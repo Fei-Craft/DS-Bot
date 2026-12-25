@@ -2902,3 +2902,255 @@ test('PR4697-R4-2: pauseWatch circuit-break preserves coalesceRetryMap to DLQ, r
   assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kDlq), false)
   assert.ok(h.rt.events.ledger.readEvent(dlqEv.event.id).decisions.some(d => d.deliveryKey === kDlq && d.outcome === 'delivered'))
 })
+
+// =============================================================================
+// PR #4697 R5-1 (P1-1): drainDeferred preserves circuit-broken deferred events
+// to DLQ (and retains them if DLQ write fails) instead of silently dropping them
+// =============================================================================
+test('PR4697-R5-1: drainDeferred preserves circuit-broken deferred events to DLQ and retains them on DLQ write failure while purging genuinely disabled/deleted watches', async (t) => {
+  const h = createHost(t, { eventsConfig: { quietDrainMs: 60_000 } })
+  await h.rt.load()
+
+  const wCb = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Circuit-broken deferred watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r5-defer-cb' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  const e1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r5-defer-cb', name: 'R5DeferCB' },
+    eventType: 'alert',
+    entityKey: 'ent-1',
+    summary: 'Deferred circuit-break event #1',
+    dedupeKey: 'pr4697-r5-cb-1',
+  }, { nowMs: quietTs })
+  const e2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r5-defer-cb', name: 'R5DeferCB' },
+    eventType: 'alert',
+    entityKey: 'ent-2',
+    summary: 'Deferred circuit-break event #2',
+    dedupeKey: 'pr4697-r5-cb-2',
+  }, { nowMs: quietTs + 1_000 })
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 2)
+
+  // Block dead-letters.json so circuit-break pauseWatch persists watches.json (`paused`, `rate_limit`, v+1)
+  // while preserveEventsOnCircuitBreak fails, leaving deferredQueue & pendingDeliveries intact!
+  const dlqPath = join(h.home, 'events', 'dead-letters.json')
+  const dlqBackup = existsSync(dlqPath) ? readFileSync(dlqPath, 'utf8') : null
+  rmSync(dlqPath, { recursive: true, force: true })
+  mkdirSync(dlqPath, { recursive: true })
+
+  h.rt.events.router.pauseWatch(wCb.id, 'rate_limit', { lastError: 'Rate limit exceeded', nowMs: quietTs + 2_000 })
+  assert.equal(h.rt.events.router.getWatch(wCb.id).status, 'paused')
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 2, 'pauseWatch must retain deferredQueue when DLQ write fails')
+
+  // drainDeferred while dead-letters.json is STILL broken MUST retain both items instead of dropping them!
+  const morningTs = Date.UTC(2026, 11, 15, 10, 0)
+  await h.rt.events.router.drainDeferred(morningTs)
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 2, 'drainDeferred must retain deferredQueue when DLQ preservation fails')
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === wCb.id).length, 2, 'drainDeferred must retain pendingDeliveries when DLQ preservation fails')
+
+  // Restore dead-letters.json -> drainDeferred MUST now preserve both events to DLQ + record paused_rate_limit!
+  rmSync(dlqPath, { recursive: true, force: true })
+  if (dlqBackup !== null) writeFileSync(dlqPath, dlqBackup)
+  const drainedCount = await h.rt.events.router.drainDeferred(morningTs + 1_000)
+  assert.equal(drainedCount, 2)
+  assert.equal(h.rt.events.router.bufferStats().deferredItems, 0)
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === wCb.id).length, 0)
+  const dlqIds = new Set(h.rt.events.router.listDeadLetters({ limit: 50 }).map(d => d.eventId))
+  assert.ok(dlqIds.has(e1.event.id), 'circuit-broken deferred event e1 must be preserved in DLQ by drainDeferred')
+  assert.ok(dlqIds.has(e2.event.id), 'circuit-broken deferred event e2 must be preserved in DLQ by drainDeferred')
+  assert.ok(h.rt.events.ledger.readEvent(e1.event.id).decisions.some(d => d.outcome === 'paused_rate_limit'))
+  assert.ok(h.rt.events.ledger.readEvent(e2.event.id).decisions.some(d => d.outcome === 'paused_rate_limit'))
+
+  // Subcase B: Genuinely disabled watch with deferred item (e.g. crash/reload before pending pruned)
+  // is purged WITHOUT enqueuing into DLQ.
+  const wDis = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Manually disabled deferred watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r5-defer-dis' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+  const e3 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r5-defer-dis', name: 'R5DeferDis' },
+    eventType: 'alert',
+    entityKey: 'ent-3',
+    summary: 'Deferred on manually disabled watch',
+    dedupeKey: 'pr4697-r5-dis-1',
+  }, { nowMs: quietTs })
+  // Simulate persisted disabled watch while deferred pending remained on disk
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const rawWatches = JSON.parse(readFileSync(watchesPath, 'utf8'))
+  const disRec = rawWatches.find(x => x.id === wDis.id)
+  disRec.enabled = false
+  disRec.status = 'disabled'
+  disRec.version += 1
+  writeFileSync(watchesPath, JSON.stringify(rawWatches, null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  await h.rt.events.router.drainDeferred(morningTs + 2_000)
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === wDis.id).length, 0)
+  assert.equal(h.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.eventId === e3.event.id), false, 'manually disabled watch must NOT enqueue into DLQ')
+})
+
+// =============================================================================
+// PR #4697 R5-2 (P1-2): markContextHandedOff refuses injection when zero staged
+// claims matched and only injects durably confirmed subset on partial match
+// =============================================================================
+test('PR4697-R5-2: markContextHandedOff returns false when zero staged claims match and eventsPreStep injects only durably confirmed items', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Silent context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r5-ctx' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  // --- Subcase A: All staged claims released/purged during await next() ---
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r5-ctx', name: 'R5Ctx' },
+    eventType: 'note',
+    summary: 'Context note 1 (released mid-next)',
+    dedupeKey: 'pr4697-r5-ctx-1',
+  })
+  const queuedBeforeA = h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })
+  assert.equal(queuedBeforeA.length, 1)
+  const itemAId = queuedBeforeA[0].id
+  // Direct API check: bogus claimId returns false
+  assert.equal(h.rt.events.router.markContextHandedOff('b1', 'nonexistent-claim', [itemAId]), false)
+
+  const userMsg = { role: 'user', content: [{ type: 'text', text: 'Hello' }], source: { kind: 'user' } }
+  const decA = await h.rt.eventsPreStep({ agent: { id: 'b1' } }, async () => {
+    // Simulate concurrent claim release (e.g. reloadForLease -> reconcileContextClaims) during await next()!
+    h.rt.events.router.releaseContextClaim('b1', null, [itemAId])
+    return { kind: 'accept', messages: [userMsg] }
+  })
+  assert.equal(decA.messages.length, 1, 'eventsPreStep must NOT inject unconfirmed context item when claim was released during await next()')
+  assert.equal(decA.messages[0], userMsg)
+
+  // --- Subcase B: Partial match (1 of 2 staged items released during await next()) ---
+  // itemA is still unclaimed in queue; enqueue itemB so both get staged in the same pre-step!
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r5-ctx', name: 'R5Ctx' },
+    eventType: 'note',
+    summary: 'Context note 2 (survives handoff)',
+    dedupeKey: 'pr4697-r5-ctx-2',
+  })
+  const queuedBeforeB = h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })
+  assert.equal(queuedBeforeB.length, 2)
+  const itemBId = queuedBeforeB.find(x => x.id !== itemAId).id
+
+  const decB = await h.rt.eventsPreStep({ agent: { id: 'b1' } }, async () => {
+    // Release ONLY itemA during await next(), leaving itemB staged under the current claimId!
+    h.rt.events.router.releaseContextClaim('b1', null, [itemAId])
+    return { kind: 'accept', messages: [userMsg] }
+  })
+  assert.equal(decB.messages.length, 2, 'eventsPreStep must inject ONLY the durably confirmed itemB, not released itemA')
+  assert.equal(decB.messages[1].source?.contextId, itemBId)
+  const afterB = h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })
+  assert.equal(afterB.find(x => x.id === itemBId)?.claims?.b1?.state, 'handed_off')
+  assert.equal(afterB.find(x => x.id === itemAId)?.claims?.b1, undefined, 'released itemA must remain unclaimed (not falsely handed_off)')
+})
+
+// =============================================================================
+// PR #4697 R5-3 (P2-3): deleteWatch, toggleWatch(false), saveWatch(disabled),
+// and handleTargetRemoved preserve targetAccepted pending receipts
+// =============================================================================
+test('PR4697-R5-3: deleteWatch, toggleWatch, saveWatch(disabled), and handleTargetRemoved preserve targetAccepted pending receipts while pruning unaccepted entries', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  const cases = [
+    { label: 'deleteWatch', botId: 'b1', mutate: w => h.rt.events.router.deleteWatch(w.id) },
+    { label: 'toggleWatch(false)', botId: 'b1', mutate: w => h.rt.events.router.toggleWatch(w.id, false) },
+    { label: 'saveWatch(disabled)', botId: 'b1', mutate: w => h.rt.events.router.saveWatch({ ...w, enabled: false }, { isUser: true }) },
+    { label: 'handleTargetRemoved', botId: 'b3', mutate: () => h.rt.events.router.handleTargetRemoved('bot', 'b3') },
+  ]
+
+  for (let i = 0; i < cases.length; i += 1) {
+    const c = cases[i]
+    const sourceId = `r5-p23-${i}`
+    const w = (await h.call('events-watch-save', {
+      watch: {
+        name: `P2-3 ${c.label} watch`,
+        kind: 'push',
+        target: { kind: 'bot', botId: c.botId },
+        config: { match: { sourceId }, fastPath: { coalesceMs: 60_000 } },
+      },
+    })).value.watch
+
+    // 1) Accepted event: flush delivers to target, stamps targetAccepted, then recordDecision fails!
+    const accEv = await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: sourceId, name: c.label },
+      eventType: 'ping',
+      entityKey: `acc-${i}`,
+      summary: `Accepted event for ${c.label}`,
+      dedupeKey: `pr4697-r5-p23-acc-${i}`,
+    })
+    const kAcc = h.rt.events.router.deliveryKeyOf(accEv.event.id, w.id, `bot:${c.botId}`)
+    let failAccDecision = true
+    h.rt.events.ledger.recordDecision = async (rec, opts) => {
+      if (failAccDecision && rec?.deliveryKey === kAcc && rec?.outcome === 'delivered') {
+        throw new Error(`EIO: transient ledger failure for ${c.label}`)
+      }
+      return await origRecordDecision(rec, opts)
+    }
+    const flushRes = await h.rt.events.router.flushCoalesced(`${w.id}\u0000acc-${i}`)
+    assert.equal(flushRes?.bookkeepingComplete, false)
+    h.rt.events.ledger.recordDecision = origRecordDecision
+
+    // 2) Unaccepted event: sits buffered in coalesceMap/pendingDeliveries with NO targetAccepted.
+    const unaccEv = await h.rt.events.acceptEvent({
+      source: { kind: 'api', id: sourceId, name: c.label },
+      eventType: 'ping',
+      entityKey: `unacc-${i}`,
+      summary: `Unaccepted buffered event for ${c.label}`,
+      dedupeKey: `pr4697-r5-p23-unacc-${i}`,
+    })
+    const kUnacc = h.rt.events.router.deliveryKeyOf(unaccEv.event.id, w.id, `bot:${c.botId}`)
+    assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kAcc), true)
+    assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kUnacc), true)
+
+    const followupsBefore = h.followups.length
+
+    // Mutate watch lifecycle (delete / toggle off / save disabled / target removed)
+    c.mutate(w)
+
+    const afterMutate = h.rt.events.router.listPendingDeliveries()
+    assert.equal(afterMutate.some(p => p.deliveryKey === kUnacc), false, `${c.label} must prune unaccepted pending entry`)
+    const keptAcc = afterMutate.find(p => p.deliveryKey === kAcc)
+    assert.ok(keptAcc, `${c.label} must preserve targetAccepted pending receipt`)
+    assert.equal(keptAcc.kind, 'immediate')
+    assert.equal(keptAcc.coalesceKey, undefined)
+    assert.equal(keptAcc.targetAccepted?.deliveryKey, kAcc)
+
+    // Recovery reconciles the confirmed receipt cleanly with ZERO duplicate delivery!
+    failAccDecision = false
+    const rec = await h.rt.events.router.recoverPendingDeliveries()
+    assert.equal(rec.deferred, 0)
+    assert.equal(h.followups.length, followupsBefore, `${c.label} recovery must NOT double-deliver`)
+    assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kAcc), false)
+    assert.ok(
+      h.rt.events.ledger.readEvent(accEv.event.id).decisions.some(d => d.deliveryKey === kAcc && d.outcome === 'delivered' && d.deduplicated === true),
+      `${c.label} must reconcile targetAccepted receipt as delivered (deduplicated: true)`,
+    )
+  }
+})

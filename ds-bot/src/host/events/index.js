@@ -1063,15 +1063,19 @@ export function install(rt) {
       applyActiveCausal(baseChain)
       return decision
     }
-    const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds)
-    if (!handedOff) {
+    const confirmedIds = new Set()
+    const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds, { confirmedIds })
+    const confirmedItems = handedOff
+      ? claim.items.filter(item => confirmedIds.has(item.id))
+      : []
+    if (confirmedItems.length === 0) {
       releaseStaged()
       applyActiveCausal(baseChain)
       return decision
     }
-    const stagedChains = claim.items.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
+    const stagedChains = confirmedItems.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
     applyActiveCausal(mergeCausalChains([baseChain, ...stagedChains]))
-    const injected = claim.items.map(item => createUserMessage({
+    const injected = confirmedItems.map(item => createUserMessage({
       content: [
         { type: 'text', text: item.text },
         ...(Array.isArray(item.files) ? item.files.map(attachment => ({ type: 'file', attachment })) : []),
