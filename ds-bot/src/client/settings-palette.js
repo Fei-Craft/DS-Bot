@@ -24,6 +24,7 @@ export const SEARCH_ENTRIES = [
   { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
   { id: 'enter-while-running', label: 'Enter while running', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-while-running', keywords: 'enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送' },
+  { id: 'settings-expanded', label: 'Always open full settings', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'settings-expanded', keywords: 'classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式' },
   { id: 'approval-model', label: 'Approval model', group: 'General', section: 'Approvals', page: 'general', icon: 'general', settingId: 'approval-model', keywords: 'approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查' },
   { id: 'locations', label: 'Locations', group: 'General', page: 'general', icon: 'general', settingId: 'locations', keywords: 'team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径' },
   { id: 'team-workspace', label: 'Team workspace', group: 'General', section: 'Locations', page: 'general', icon: 'general', settingId: 'team-workspace', keywords: 'workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径' },
@@ -522,15 +523,15 @@ export function entityEntries({ roster, dsh, device, pageAvailable = () => true 
 // The hits for one query, in the order the list shows them: settings (exact/title hits before
 // keyword-only hits), apps and plugins, Bots, group chats, then models with the batch switch
 // beside each one.
-export function searchHits(query, context) {
+export function searchHits(query, context, index = null) {
   const plan = buildQueryPlan(query)
   if (plan.tokens.length === 0) return []
   const { roster } = context
   const named = text => matchesTokens(text, plan.tokens) || (plan.core !== '' && text.includes(plan.core))
-  const entities = entityEntries(context).filter(entry => named(entry.haystack)).slice(0, PER_KIND)
+  const entities = (index?.entities ?? entityEntries(context)).filter(entry => named(entry.haystack)).slice(0, PER_KIND)
   // A page that came up for a word in its keywords gives way to the thing of that name.
   const covered = new Set(entities.map(entry => entry.page))
-  const scoredSettings = settingEntries(context)
+  const scoredSettings = (index?.settings ?? settingEntries(context))
     .map((entry, order) => ({ entry, score: matchSetting(entry, plan), order }))
     .filter(item => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page)))
     .sort((a, b) => (b.score - a.score) || (a.order - b.order))
