@@ -2360,12 +2360,79 @@ test('useTeamLink ignores stale client bot/read-only refusal after reconnect wit
 
   // Verify on client 2 that neither rebuild() (since === -1) nor readOnly.current === true was poisoned:
   // two serialized optimistic writes on the same bot must both succeed and use incremental since === 2.
-  const w1 = h.render().call('set-bot-model', { id: 'b1', model: 'm1' })
-  const w2 = h.render().call('set-bot-model', { id: 'b1', model: 'm2' })
+  const w1 = h.render().call('update-bot', { id: 'b1', model: 'm1' })
+  const w2 = h.render().call('update-bot', { id: 'b1', model: 'm2' })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.ok(releaseFirstNewWrite, 'first optimistic write on client 2 is in flight')
   releaseFirstNewWrite!()
   await Promise.all([w1, w2])
   assert.equal(newClientWrites, 2, 'queued optimistic write on client 2 must not abort with READ_ONLY')
   assert.equal(newClientWriteSinces[0], 2, 'stale client refusal must not call rebuild() and reset since to -1 on client 2')
+})
+
+test('useTeamLink detach baseline rollback preserves readOnly after bot/read-only refusal while another optimistic write is in flight', async (t) => {
+  let stateCalls = 0
+  let rejectFirstWrite: ((err: unknown) => void) | undefined
+  let rejectSecondWrite: ((err: unknown) => void) | undefined
+  let blockFollowupPoll = false
+  let releasePoll: (() => void) | undefined
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      if (blockFollowupPoll) {
+        await new Promise<void>(resolve => { releasePoll = resolve })
+      }
+      return {
+        revision: 1,
+        bots: [
+          { id: 'b1', name: 'Chief', model: 'm0' },
+          { id: 'b2', name: 'Helper', model: 'm0' },
+        ],
+      } as TeamState
+    },
+    async onCallBotState(_endpoint, payload) {
+      const id = (payload as { id?: string })?.id
+      if (id === 'b1') {
+        return await new Promise((_, reject) => { rejectFirstWrite = reject })
+      }
+      return await new Promise((_, reject) => { rejectSecondWrite = reject })
+    },
+  })
+  t.after(() => {
+    releasePoll?.()
+    h.cleanup()
+  })
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(stateCalls, 1)
+  assert.equal(h.render().team?.readOnly, undefined)
+
+  // Two optimistic writes on different bots are in flight concurrently.
+  blockFollowupPoll = true
+  const w1 = h.render().call('update-bot', { id: 'b1', model: 'm1' })
+  const w2 = h.render().call('update-bot', { id: 'b2', model: 'm2' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(rejectFirstWrite && rejectSecondWrite, 'both optimistic writes are in flight')
+
+  // First write is refused with bot/read-only -> markReadOnly marks team.readOnly immediately.
+  rejectFirstWrite!(Object.assign(new Error('host read-only'), { code: 'bot/read-only' }))
+  await assert.rejects(w1, (err: any) => err?.code === 'bot/read-only')
+  assert.equal(
+    h.render().team?.readOnly,
+    'This window is read-only. Close the other DS Bot window to make changes here.',
+    'markReadOnly sets localized readOnly copy immediately',
+  )
+
+  // Link drops while second optimistic write is still in writes.current -> detach rolls back to confirmed baseline.
+  h.dropLink()
+  rejectSecondWrite!(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
+  await assert.rejects(w2, (err: any) => err?.code === 'link/offline')
+
+  const afterDetach = h.render().team
+  assert.equal(
+    afterDetach?.readOnly,
+    'This window is read-only. Close the other DS Bot window to make changes here.',
+    'detach baseline rollback must preserve readOnly when readOnly.current is true',
+  )
+  assert.equal(afterDetach?.bots.find((b: any) => b.id === 'b2')?.model, 'm0', 'detach rolls back in-flight optimistic edit')
 })

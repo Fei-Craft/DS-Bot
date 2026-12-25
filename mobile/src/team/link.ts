@@ -235,6 +235,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     requireFull()
     baselineGen.current = forceFullGen.current
   }
+  const withReadOnly = (snapped: TeamState): TeamState => (
+    readOnly.current && !snapped.readOnly ? { ...snapped, readOnly: t(READ_ONLY_COPY) } : snapped
+  )
   const markReadOnly = (client: typeof clientRef.current, failure: unknown) => {
     const code = (failure as { code?: unknown } | null)?.code
     if (code !== 'bot/read-only' && code !== 'READ_ONLY') return
@@ -332,10 +335,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (guessed && OPTIMISTIC.has(endpoint) && clientRef.current === client) {
         if (confirmed.current !== null) {
           const baseline = confirmed.current
-          setTeam(prev => {
-            const snapped = fillPhotos(withWrites(baseline, writes.current), prev)
-            return readOnly.current && !snapped.readOnly ? { ...snapped, readOnly: t(READ_ONLY_COPY) } : snapped
-          })
+          setTeam(prev => withReadOnly(fillPhotos(withWrites(baseline, writes.current), prev)))
         }
         requireFull()
         pollRef.current()
@@ -422,7 +422,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         writes.current = []
         if (confirmed.current !== null) {
           const baseline = confirmed.current
-          setTeam(prev => fillPhotos(baseline, prev))
+          setTeam(prev => withReadOnly(fillPhotos(baseline, prev)))
         }
         requireFull()
       }
