@@ -332,6 +332,158 @@ test('visibleCharCount handles backslash escapes, CJK intraword underscores, and
   assert.equal(visibleCharCount(deepNested, { markdown: true }), 1)
 })
 
+test('compactQuotes keeps long quotes and short replies unfolded while still folding huge quotes, fenced > blocks, and long bodies', () => {
+  const longQuote = Array.from({ length: 35 }, (_, i) => `> 引用第 ${i + 1} 行：${'这是一段较长的引用内容用于测试长引用折叠。'.repeat(3)}`).join('\n')
+  assert.ok(longQuote.length > 2000)
+
+  // Without compactQuotes (plain text / raw Markdown), a 2,000+ char quote still folds as before.
+  assert.ok(foldView(longQuote, FOLD_AT, false, { compactQuotes: false }) !== null)
+  assert.ok(foldView(longQuote, FOLD_AT, true, { compactQuotes: false }) !== null)
+
+  // With compactQuotes, a pure 2,300-char quote renders compactly (DSH chip / desktop 3-line clamp) and does not double-fold.
+  assert.equal(foldView(longQuote, FOLD_AT, false, { compactQuotes: true }), null)
+  fresh()
+  const pureRes = render(longQuote, { markdown: false, compactQuotes: true })
+  assert.equal(pureRes.folded, undefined)
+  assert.equal(pureRes.control, null)
+  assert.equal(pureRes.shown, longQuote)
+
+  // A long quote followed by a short reply stays unfolded so the user's reply is immediately visible.
+  const quoteAndReply = `${longQuote}\n\n我建议保留，你看看这段`
+  assert.equal(foldView(quoteAndReply, FOLD_AT, false, { compactQuotes: true }), null)
+
+  // Multiple long quotes + short annotations under the visual line budget stay unfolded.
+  const multiQuotes = [longQuote, '第一处意见', longQuote, '第二处意见'].join('\n\n')
+  assert.equal(foldView(multiQuotes, FOLD_AT, false, { compactQuotes: true }), null)
+
+  // A long quote + a long body (> 25 lines) still folds, keeping the entire quote intact and previewing the body start.
+  const longBody = Array.from({ length: 30 }, (_, i) => `正文第 ${i + 1} 行：讨论具体实现细节`).join('\n')
+  const quoteAndLongBody = `${longQuote}\n\n${longBody}`
+  const foldedBody = foldView(quoteAndLongBody, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedBody !== null)
+  assert.equal(foldedBody.start, 0)
+  assert.ok(foldedBody.head.startsWith(`${longQuote}\n\n正文第 1 行`), 'preview keeps the full quote and shows the body start')
+  assert.ok(quoteAndLongBody.startsWith(foldedBody.head), 'preview remains a strict contiguous prefix so offsets stay exact')
+
+  // A long quote + a single 2,000-char body paragraph without newlines previews the intact quote + start of the paragraph.
+  const singleLineBody = `${'a'.repeat(419)}😀${'b'.repeat(1600)}`
+  const quoteAndSingleLine = `${longQuote}\n\n${singleLineBody}`
+  const foldedSingle = foldView(quoteAndSingleLine, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedSingle !== null)
+  assert.ok(foldedSingle.head.startsWith(`${longQuote}\n\n${'a'.repeat(419)}`))
+  assert.equal(foldedSingle.head.endsWith('\ud83d'), false, 'never splits a surrogate pair')
+  assert.ok(quoteAndSingleLine.startsWith(foldedSingle.head))
+
+  // Mention refs after an intact quote keep exact offsets in the folded preview.
+  const bodyWithMention = '@Chief 请看这段\n' + longBody
+  const withMention = `${longQuote}\n\n${bodyWithMention}`
+  const mentionStart = longQuote.length + 2
+  fresh()
+  const mentionRes = render(withMention, {
+    markdown: false,
+    compactQuotes: true,
+    mentionRefs: [{ start: mentionStart, end: mentionStart + 6, botId: 'chief' }],
+  })
+  assert.equal(mentionRes.folded, true)
+  assert.deepEqual(JSON.parse(JSON.stringify(mentionRes.shownMentionRefs)), [{ start: mentionStart, end: mentionStart + 6, botId: 'chief' }])
+
+  // Body lines before a quote stop cleanly before the quote when the quote no longer fits.
+  const bodyBeforeQuote = `${Array.from({ length: 8 }, (_, i) => `前面第 ${i + 1} 行`).join('\n')}\n\n${longQuote}\n\n${longBody}`
+  const cutBeforeQuote = foldView(bodyBeforeQuote, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(cutBeforeQuote !== null)
+  assert.equal(cutBeforeQuote.head.includes('> 引用'), false)
+
+  // Many separate quotes (> 25 visual lines) fold cleanly on whole-quote boundaries.
+  const manyQuotes = Array.from({ length: 12 }, (_, i) => `> Q${i + 1}a\n> Q${i + 1}b\n> Q${i + 1}c`).join('\n\n')
+  const foldedMany = foldView(manyQuotes, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedMany !== null)
+  assert.ok(foldedMany.head.includes('> Q2c'))
+  assert.equal(foldedMany.head.includes('> Q3a'), false)
+
+  // Quotes past FOLD_HUGE (> 20,000 chars) still fold to protect render performance.
+  const hugeQuote = `> ${'x'.repeat(20_500)}`
+  const foldedHuge = foldView(hugeQuote, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedHuge !== null)
+  assert.equal(foldedHuge.head.length, 600)
+
+  // `>` lines inside a fenced code block and blank-only `>` runs are not treated as compact quotes.
+  const fencedGreater = `\`\`\`\n${Array.from({ length: 30 }, (_, i) => `> code line ${i + 1}`).join('\n')}\n\`\`\``
+  assert.ok(foldView(fencedGreater, FOLD_AT, false, { compactQuotes: true }) !== null)
+  const blankQuotes = Array.from({ length: 30 }, () => '>').join('\n')
+  assert.ok(foldView(blankQuotes, FOLD_AT, false, { compactQuotes: true }) !== null)
+
+  // Attachment-backed cut messages (`whole.length > text.length`) always fold even when they start with a quote.
+  fresh()
+  const cutQuote = render(longQuote.slice(0, 400), {
+    markdown: false,
+    compactQuotes: true,
+    whole: { length: 30_000, load: async () => ({ text: longQuote, whole: true }) },
+  })
+  assert.equal(cutQuote.folded, true)
+
+  // Many leading blank lines still fold instead of rendering blank space unfolded.
+  const blankLead = `${'\n'.repeat(30)}> short quote\n\nhi`
+  const foldedLead = foldView(blankLead, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedLead !== null)
+  assert.equal(foldedLead.start, 30)
+  assert.equal(foldedLead.head, '> short quote\n\nhi')
+})
+
+test('compactQuotes honors CommonMark 0-3 leading spaces for DSH while keeping column-0 strict mode for desktop', () => {
+  for (const n of [0, 1, 2, 3, 4]) {
+    const line = `${' '.repeat(n)}> ${'文'.repeat(33 - n)}`
+    const text = `${Array(28).fill(line).join('\n')}\n\n好的`
+
+    // DSH CommonMark mode (boolean `true` and `{ compactQuotes: true }`): 0-3 spaces recognized, 4 spaces rejected.
+    const dshView = foldView(text, FOLD_AT, false, true)
+    const dshOptView = foldView(text, FOLD_AT, false, { compactQuotes: true })
+    const expectDshVisible = n <= 3
+    assert.equal((dshView?.head ?? text).endsWith('好的'), expectDshVisible, `DSH shorthand n=${n}`)
+    assert.equal((dshOptView?.head ?? text).endsWith('好的'), expectDshVisible, `DSH options n=${n}`)
+    if (expectDshVisible) assert.equal(dshView, null, `DSH n=${n} stays unfolded`)
+
+    // Desktop column-0 mode (`'column0'`): only column 0 is recognized so indented plain text still folds.
+    const desktopView = foldView(text, FOLD_AT, false, { compactQuotes: 'column0' })
+    const expectDesktopVisible = n === 0
+    assert.equal((desktopView?.head ?? text).endsWith('好的'), expectDesktopVisible, `desktop column0 n=${n}`)
+  }
+
+  // Leading tab before `>` is never a CommonMark blockquote.
+  const tabQuote = `${Array(28).fill(`\t> ${'文'.repeat(30)}`).join('\n')}\n\n好的`
+  const tabView = foldView(tabQuote, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(tabView !== null)
+  assert.equal(tabView.head.endsWith('好的'), false)
+})
+
+test('trailing blank lines or spaces after a long quote never fall back to raw 600-char mid-quote truncation', () => {
+  const longQuote = Array.from({ length: 35 }, (_, i) => `> 引用第 ${i + 1} 行：${'这是一段较长的引用内容用于测试长引用折叠。'.repeat(3)}`).join('\n')
+  assert.ok(longQuote.length > 2000)
+
+  // A couple of trailing newlines stay completely unfolded.
+  assert.equal(foldView(`${longQuote}\n`, FOLD_AT, false, { compactQuotes: true }), null)
+  assert.equal(foldView(`${longQuote}\n\n`, FOLD_AT, false, { compactQuotes: true }), null)
+
+  // >= 23 trailing blank lines fold the blank tail while keeping the full quote intact (never 600-char raw cut).
+  const trailingBlanks = `${longQuote}${'\n'.repeat(23)}`
+  const foldedBlanks = foldView(trailingBlanks, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedBlanks !== null)
+  assert.equal(foldedBlanks.start, 0)
+  assert.equal(foldedBlanks.head, longQuote)
+
+  // Long quote + short reply + >= 23 trailing blank lines keeps both quote and reply intact.
+  const replyWithBlanks = `${longQuote}\n\n好的${'\n'.repeat(23)}`
+  const foldedReplyBlanks = foldView(replyWithBlanks, FOLD_AT, false, { compactQuotes: true })
+  assert.ok(foldedReplyBlanks !== null)
+  assert.equal(foldedReplyBlanks.start, 0)
+  assert.equal(foldedReplyBlanks.head, `${longQuote}\n\n好的`)
+
+  // Trailing whitespace-only line past 1,500 chars and internal 1,500-space blank line keep the quote intact.
+  const trailingSpaces = `${longQuote}\n${' '.repeat(1500)}`
+  assert.equal(foldView(trailingSpaces, FOLD_AT, false, { compactQuotes: true })?.head, longQuote)
+  const internalSpaces = `${longQuote}\n\n${' '.repeat(1500)}\n好的`
+  assert.equal(foldView(internalSpaces, FOLD_AT, false, { compactQuotes: true })?.head, longQuote)
+})
+
 test('complete Deep View fences with short prose stay unfolded under FOLD_AT while non-UI and nested fences still fold', () => {
   const htmlBody = Array.from({ length: 35 }, (_, i) => `  <div class="row-${i}">Item ${i}</div>`).join('\n')
   for (const fence of [
