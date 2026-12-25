@@ -569,8 +569,13 @@ export function install(rt) {
         // caller wakes through the normal required-wait path instead of hanging forever.
         // Whether it fired is read from the work itself, never from its return value (a
         // parentless work settles just the same while returning undefined).
-        rt.closeWork?.(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
-          resultMeta === undefined ? {} : { resultMeta })
+        if (typeof rt.closeWorkAsync === 'function') {
+          await rt.closeWorkAsync(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
+            resultMeta === undefined ? {} : { resultMeta })
+        } else {
+          rt.closeWork?.(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
+            resultMeta === undefined ? {} : { resultMeta })
+        }
         settled = isTerminal(work.workId)
         if (!settled) {
           const res = coordDb.settleWork({
@@ -766,6 +771,7 @@ export function install(rt) {
       rt.refreshCoordDb?.()
       await rt.adoptLiveTurnMaps?.()
       if (disposed) return
+      rt.syncScopedTools?.({ resetRetries: true })
 
       if (rt.readOnly?.() !== undefined) return
       if (lazy && typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) {
@@ -980,7 +986,8 @@ export function install(rt) {
           const current = coordDb.getWork(work.workId)
           if (!current || current.status !== work.status
             || current.claimToken !== work.claimToken
-            || current.activeDeliveryKey !== work.activeDeliveryKey) {
+            || current.activeDeliveryKey !== work.activeDeliveryKey
+            || rt.isPendingAttachWork?.(work.workId) === true) {
             return { action: 'stale_snapshot', work: current ?? work }
           }
           let reconcileResultMeta
@@ -1261,6 +1268,7 @@ export function install(rt) {
       // atomically now, but a database recovered from a crash before those repairs existed
       // (or killed between them) self-heals here instead of deadlocking silently forever.
       try {
+        rt.hydrateDispatchedSessions?.()
         const busySessionIds = new Set()
         const agents = rt.ctx?.get?.('agents')
         for (const work of coordDb.listWorks({ statuses: ['running', 'waiting', 'idle'], limit: null })) {
@@ -1270,6 +1278,7 @@ export function install(rt) {
           if ((agentStatus !== undefined && agentStatus !== 'idle')
             || (rt.runningJobs?.(sid)?.length ?? 0) > 0
             || rt.hasSubagents?.(sid) === true
+            || rt.hasDispatchedSessions?.(sid, work.workId) === true
             || rt.waitsForApproval?.(sid) === true) {
             busySessionIds.add(sid)
           }

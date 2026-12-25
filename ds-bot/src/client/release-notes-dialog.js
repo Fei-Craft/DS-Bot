@@ -3,7 +3,7 @@
 // and CHANGELOG.md, follows --bt-* theme tokens, and shows only the current version's
 // highlights (with a footer link to the full GitHub changelog for earlier releases).
 import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { MAIN_LOOK } from './characters.js'
+import { MAIN_LOOK } from '../shared/characters.js'
 import { language, t } from './i18n.js'
 import { ArrowUpRightIcon, CloseIcon } from './icons.js'
 import { toTraditional } from './locales/zh-tw.js'

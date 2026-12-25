@@ -1445,6 +1445,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && entry !== undefined && await hasStoredKey(entry, profile, credentials)
       const extraHeaders = !drafted && !keyRemoved && isRecord(profile?.headers) ? profile.headers : undefined
       const result = await probeHttpModel({
+        provider,
         baseURL: targetURL,
         api: targetApi,
         apiKey,
@@ -2087,7 +2088,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const old = current.get(id)
       const saved = typeof old === 'string' ? { id: old } : old
       const incoming = typeof model === 'string' ? { id: model } : model
-      const incomingHasEfforts = Object.prototype.hasOwnProperty.call(incoming, 'reasoningEfforts') && incoming.reasoningEfforts !== undefined
+      const incomingHasEfforts = Object.hasOwn(incoming, 'reasoningEfforts') && incoming.reasoningEfforts !== undefined
       let fallbackEfforts
       if (provider === CHATGPT_PROVIDER && !incomingHasEfforts && saved?.reasoningEfforts === undefined && id) {
         if (hasOfficialOpenAI) {

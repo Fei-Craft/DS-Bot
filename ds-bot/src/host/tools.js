@@ -6,11 +6,13 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
+import { sameToolDefinition } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
   EXTRA_COLORS,
   GROUP_ONLY_TOOLS,
+  LAZY_MCP_TOOLS,
   MESSAGE_INLINE_MAX,
   ROLE_MAX,
   ROOM_MODES,
@@ -22,7 +24,7 @@ import {
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
-import { splitProfileRoute } from './local-agents/engines.js'
+import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -30,10 +32,12 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
+import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
+import { orderToolsByStability } from './tool-bucket-order.js'
+import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
+import { mergeCapabilityLibrary } from './catalog-skills.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -84,6 +88,34 @@ export function projectToolSchemaEntry(entry) {
   }
 }
 
+function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false } = {}) {
+  if (fromModelSurface) {
+    const tools = ctx?.tools ?? agent?.ctx?.tools
+    if (typeof tools?.selectExecutor === 'function') {
+      try {
+        if (tools.selectExecutor(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
+  }
+  if (!Array.isArray(entries)) return false
+  // A DSH native PTC root serves `run_code` as its sole model-facing entry.
+  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') {
+    return true
+  }
+  // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
+  // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
+  // registered tools behind the programmatic sandbox surface.
+  let hasRunCode = false
+  let hasCodeModeCompanion = false
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (entry.name === 'run_code') hasRunCode = true
+    else if (entry.name === 'wait_for_script' || entry.name === 'tool_search') hasCodeModeCompanion = true
+    if (hasRunCode && hasCodeModeCompanion) return true
+  }
+  return false
+}
+
 function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   const tools = ctx?.tools
   // On DSH <= 0.2.2, `tools.schemas(agent)` calls `definitions(agent).map(projectToolSchema)`
@@ -91,11 +123,13 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
-  const enumerate = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
+  const useDefinitionsFirst = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
-    ? () => tools.definitions(agent)
-    : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
-      : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+  const useSchemas = !useDefinitionsFirst && typeof tools?.schemas === 'function'
+  const useGetAll = !useDefinitionsFirst && !useSchemas && typeof tools?.getAll === 'function'
+  const enumerate = useDefinitionsFirst ? () => tools.definitions(agent)
+    : useSchemas ? () => tools.schemas(agent)
+      : useGetAll ? () => tools.getAll(agent)
         : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
           : undefined
   if (enumerate === undefined) return undefined
@@ -106,11 +140,12 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
     return undefined
   }
   if (!Array.isArray(entries)) return undefined
-  // A PTC-rooted host serves `run_code` as its whole model-facing list: the
-  // underlying tools never enumerate, so masking and bridging decisions must
-  // treat this as non-enumerable (undefined), not as "the Agent serves exactly
-  // one tool" — or every bridged and blind-denied tool falls away (#2553).
-  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+  // A PTC/Code-Mode-rooted host folds underlying registered tools behind `run_code`
+  // (either sole `run_code` or layered/hybrid/script multi-tool top-level surface):
+  // the underlying tools never enumerate in bulk, so masking and bridging decisions
+  // must treat this as non-enumerable (undefined) — or every bridged and blind-denied
+  // tool falls away (#2553).
+  if (isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface: useGetAll })) return undefined
   return entries
 }
 
@@ -196,7 +231,7 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
+const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -222,6 +257,14 @@ const AVATAR_PARAM = {
   description: 'Profile picture: a local image path (a relative path starts in your working folder) or a data URL. PNG, JPEG, WebP, or GIF; square, 256x256 recommended, up to 120 KB. Images are not resized.',
 }
 const WORKING_DIRECTORY_TOOL = 'working_directory'
+
+export const BOT_TOOLS_RETRY_BASE_MS = 500
+export const BOT_TOOLS_RETRY_MAX_MS = 30_000
+export const BOT_TOOLS_RETRY_MAX_ATTEMPTS = 10
+export const retryBotToolsDelayMs = (attempt) => Math.min(
+  BOT_TOOLS_RETRY_MAX_MS,
+  BOT_TOOLS_RETRY_BASE_MS * (2 ** Math.max(0, attempt)),
+)
 
 const oneLine = (text, max) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
@@ -979,7 +1022,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'delegate_work',
-    description: 'Delegate a concrete task or specific question to another Bot on the team. By default, the final reply returns to the caller and closes the tracked work. Do not delegate back to a Bot already waiting on your work. In a group chat, set the "to" parameter to the exact name of one group member. Mentions in your group replies are for display only. In your own chat, use note_bot for silent updates, or cancel_work to stop open work. Never delegate thanks, acknowledgements, wrap-ups, or "收工/待命".',
+    description: 'Delegate a concrete task or specific question to another Bot on the team. In a Bot chat, deliver_to is required: "me" opens tracked work (#W…) whose final reply returns privately to you, while "user" hands off the task so the receiving Bot replies directly to the user in its own chat with nothing returning to you. Do not delegate back to a Bot already waiting on your work. In a group chat, set the "to" parameter to the exact name of one group member (deliver_to is omitted; results return to you in the group). Mentions in your group replies are for display only. In your own chat, use note_bot for silent updates, or cancel_work to stop open work. Never delegate thanks, acknowledgements, wrap-ups, or "收工/待命".',
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       goal: { type: 'string', required: true, description: 'Self-contained task to execute or specific question to answer; the other Bot cannot see this conversation' },
@@ -987,12 +1030,12 @@ export function install(rt) {
       deliver_to: {
         type: 'string',
         enum: ['me', 'user'],
-        description: 'Applies to delegations from a Bot chat. "me" (default) returns the result privately to you and closes the work. "user" sends the response to the user in the receiving Bot\'s chat.',
+        description: 'Required when delegating from a Bot chat (ignored in group chats). "me" opens tracked work (#W…) and returns the final result privately to you; "user" hands off directly so the receiving Bot answers the user in its own chat and nothing comes back to you.',
       },
       when: {
         type: 'string',
         enum: ['now', 'queue'],
-        description: 'Applies to work delegated from a Bot chat that returns to you. "now" (default) delivers promptly when the receiving Bot is available. "queue" schedules the work at background priority.',
+        description: 'Applies to work delegated from a Bot chat with deliver_to "me". "now" (default) delivers promptly when the receiving Bot is available. "queue" schedules the work at background priority.',
       },
       request_id: {
         type: 'string',
@@ -1017,7 +1060,11 @@ export function install(rt) {
         refuse('Group background task sessions have been retired. Use delegate_work from the active group chat to assign work to a member.')
       }
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
-      const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
+      const rawDeliver = args.deliver_to !== undefined ? args.deliver_to : args.reply_to
+      if (room === undefined && rawDeliver !== 'me' && rawDeliver !== 'user') {
+        refuse('Specify deliver_to: "me" (tracked work whose final reply returns privately to you) or "user" (direct handoff where the receiving Bot replies to the user in its own chat and nothing comes back to you).')
+      }
+      const deliverTo = rawDeliver === 'user' ? 'user' : 'me'
       const when = args.when === 'queue' ? 'queue' : 'now'
       const trigger = rt.live.get(exec.agent?.id)?.info
       const resultRef = trigger?.resultRef ?? (trigger?.role === 'reply' ? trigger.workRef ?? rt.workRefOf?.(trigger.replyTo) ?? trigger.replyTo : undefined)
@@ -1029,8 +1076,7 @@ export function install(rt) {
         payload: {
           to: target.id,
           goal: rawGoal.replace(/\r\n?/g, '\n').trim(),
-          deliver_to: deliverTo,
-          when,
+          ...(room === undefined ? { deliver_to: deliverTo, when } : {}),
           ...(followUp ? { followUp } : {}),
         },
       })
@@ -1478,7 +1524,7 @@ export function install(rt) {
     parameters: {
       name: { type: 'string', required: true, description: 'Short display name, e.g. "Researcher" or "Editor"' },
       role: { type: 'string', required: true, description: `Short role label shown under the name; at most ${ROLE_MAX} characters` },
-      instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and how it should work' },
+      instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and its unique boundaries; keep concise and do not repeat project rules already in AGENTS.md' },
       brief: { type: 'string', description: 'Why the user wants it, passed to the new Bot as its first context' },
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
@@ -1514,7 +1560,7 @@ export function install(rt) {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
       role: { type: 'string', description: `New role label; at most ${ROLE_MAX} characters` },
-      instructions: { type: 'string', description: 'Replacement instructions' },
+      instructions: { type: 'string', description: 'Replacement instructions; keep concise and focused on role boundaries instead of duplicating project rules in AGENTS.md' },
       color: { type: 'string', description: `One of ${[...COLORS, ...EXTRA_COLORS].join(', ')}` },
       avatar: { ...AVATAR_PARAM, description: `${AVATAR_PARAM.description} An empty string removes the photo and shows the Bot's character again.` },
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between DS Bot models and a local agent CLI, or between two CLIs, in its settings.' },
@@ -1546,12 +1592,42 @@ export function install(rt) {
         if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, botId: bot.id, who: { en: bot.name, zh: ` ${bot.name} ` } })
         const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
         if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
+        const roleBefore = bot.role
+        const instructionsBefore = bot.instructions
+        const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
         const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
-        if (!moving) return `Updated ${next.name}.${extras}`
+        let hygieneNote = ''
+        if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {
+          const canSeeMem = next.id === caller.id || next.private !== true
+          const memCount = canSeeMem && typeof rt.botMemoryEntryCount === 'function'
+            ? await rt.botMemoryEntryCount(next.id).catch(() => 0)
+            : 0
+          const library = mergeCapabilityLibrary(state.capabilities?.items)
+          const skillNames = new Set()
+          for (const capName of [...(next.capabilities ?? []), ...(next.packs ?? [])]) {
+            const item = Object.hasOwn(library, capName) ? library[capName] : undefined
+            if (!item) continue
+            if (item.kind === 'skill') skillNames.add(capName)
+            else if (item.kind === 'pack') {
+              for (const childName of item.items ?? []) {
+                const child = Object.hasOwn(library, childName) ? library[childName] : undefined
+                if (child?.kind === 'skill') skillNames.add(childName)
+              }
+            }
+          }
+          const skillCount = skillNames.size
+          const hints = []
+          if (memCount > 0) hints.push(`${memCount} saved memory ${memCount === 1 ? 'entry' : 'entries'}`)
+          if (skillCount > 0) hints.push(`${skillCount} attached ${skillCount === 1 ? 'skill' : 'skills'}`)
+          if (hints.length > 0) {
+            hygieneNote = ` Note: ${next.name} still has ${hints.join(' and ')} from before this change; review or detach any that no longer fit.`
+          }
+        }
+        if (!moving) return `Updated ${next.name}.${extras}${hygieneNote}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}` : `Updated ${next.name}. It now works in ${folder}.${extras}`
+        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${extras}${hygieneNote}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }
@@ -2163,7 +2239,7 @@ export function install(rt) {
         if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
       }
       const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
-      if (resolved.error !== undefined) return resolved.error
+      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
       const checked = resolved.shown
       const title = checked.title
       const view = checked.view
@@ -2274,16 +2350,17 @@ export function install(rt) {
     const route = rt.engineOfBot?.(rt.botOf(rt.selfOf(id)))
     return (splitProfileRoute(route)?.baseRoute ?? route) === 'local-codex-cli'
   }
-  const scopeKeyOf = (id) => {
+  const scopeKeyOf = (id, scope) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
-  const hiddenTeamToolsFor = (id) => {
+  const hiddenTeamToolsFor = (id, scope) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
@@ -2310,10 +2387,13 @@ export function install(rt) {
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
+    if (rt.isLazyMcpEnabled?.(id, scope) !== true) {
+      for (const name of LAZY_MCP_TOOLS) hidden.add(name)
+    }
     return hidden
   }
-  const hiddenSessionTools = (id) => {
-    const hidden = hiddenTeamToolsFor(id)
+  const hiddenSessionTools = (id, scope) => {
+    const hidden = hiddenTeamToolsFor(id, scope)
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
@@ -2459,7 +2539,7 @@ export function install(rt) {
     withToolMutation(undefined, () => {
       for (const [id, held] of scoped.entries()) {
         const agent = held.agent
-        if (agent === undefined || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
+        if (agent === undefined || held.shadowOnly || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
         const fresh = added.filter(name => !held.added?.has(name))
         if (fresh.length === 0) continue
         const botId = rt.selfOf(id)
@@ -2567,11 +2647,22 @@ export function install(rt) {
       try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
     }
   }
+  const clearBotToolsRetry = (held, { resetBudget = false } = {}) => {
+    if (held === undefined) return
+    if (held.retryTimer !== undefined) {
+      clearTimeout(held.retryTimer)
+      held.retryTimer = undefined
+    }
+    if (resetBudget) {
+      held.retries = 0
+      held.retryExhaustedWarned = false
+    }
+  }
   const unscope = (id) => {
     const held = scoped.get(id)
     if (held === undefined) return
     scoped.delete(id)
-    clearTimeout(held.retryTimer)
+    clearBotToolsRetry(held)
     withToolMutation(id, () => {
       for (const lift of held.taskGlobalLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.taskGlobalLifts = []
@@ -2615,16 +2706,29 @@ export function install(rt) {
     return scoped.get(id)?.agent?.status === 'running'
   }
   const isRoomRelaySession = (id) => isCurrentRoomSession(id) || isActiveRotatedRoomPart(id)
+  const isClassicShadowSession = (id) => (
+    id !== undefined
+    && !rt.isBotSession(id)
+    && !isRoomRelaySession(id)
+    && !rt.chatOwners?.has(id)
+    && !rt.groupOwners?.has(id)
+    && !rt.taskOwners?.has(id)
+    && rt.agentOf?.(id) !== undefined
+  )
 
   const syncScopedSession = (id) => {
     if (id === undefined) return
     const held = scoped.get(id)
     if (held?.agent !== undefined) hideBotUnusedTools(held.agent)
   }
-  const syncScopedTools = () => {
+  const syncScopedTools = ({ resetRetries = false } = {}) => {
+    if (disposed || isContextDisposing()) return
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) {
-        if (!rt.isBotSession(id) && !isRoomRelaySession(id)) unscope(id)
+        if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) unscope(id)
+      }
+      if (resetRetries) {
+        for (const held of scoped.values()) clearBotToolsRetry(held, { resetBudget: true })
       }
       const agents = ctx.get?.('agents')
       const seen = new Set()
@@ -2645,39 +2749,60 @@ export function install(rt) {
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
   })
-  ctx.effect(() => () => {
-    disposed = true
-    reapplyScheduled = false
-    externalToolsChanged = false
-    systemPromptPinner.clear()
-    withToolMutation(undefined, () => {
-      for (const id of Array.from(scoped.keys())) unscope(id)
-    }, { notify: false })
+  ctx.effect(() => {
+    const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
+      if (tookOver) syncScopedTools({ resetRetries: true })
+    })
+    return () => {
+      offRefresh?.()
+      disposed = true
+      reapplyScheduled = false
+      externalToolsChanged = false
+      systemPromptPinner.clear()
+      withToolMutation(undefined, () => {
+        for (const id of Array.from(scoped.keys())) unscope(id)
+      }, { notify: false })
+    }
   }, 'ds-bot: scoped team tools')
 
   const retryBotTools = (agent, held) => {
-    if (held.retryTimer !== undefined || (held.retries ?? 0) >= 5) return
+    if (disposed || isContextDisposing() || isAgentInactive(agent)) {
+      clearBotToolsRetry(held)
+      return
+    }
+    if (held.retryTimer !== undefined) return
+    const attempt = held.retries ?? 0
+    if (attempt >= BOT_TOOLS_RETRY_MAX_ATTEMPTS) {
+      if (held.retryExhaustedWarned !== true) {
+        held.retryExhaustedWarned = true
+        rt.warn('ds-bot: pausing background team tool retries for %s after %d attempts; missing tools will retry on next turn or state sync', agent.session?.id, attempt)
+      }
+      return
+    }
+    const delayMs = retryBotToolsDelayMs(attempt)
     held.retryTimer = setTimeout(() => {
       held.retryTimer = undefined
-      held.retries = (held.retries ?? 0) + 1
-      if (scoped.get(agent.session?.id) !== held) return
+      if (disposed || isContextDisposing() || scoped.get(agent.session?.id) !== held || isAgentInactive(agent)) return
+      held.retries = attempt + 1
       shareBotTools(agent)
-    }, 1000)
+    }, delayMs)
     held.retryTimer.unref?.()
   }
 
   const registerless = new WeakSet()
   const shareBotTools = (agent) => {
-    if (isAgentInactive(agent)) return
+    if (disposed || isContextDisposing() || isAgentInactive(agent)) return
     const id = agent.session?.id
     withToolMutation(id, () => {
       const owns = rt.isBotSession(id)
       const relayOnly = !owns && isRoomRelaySession(id)
+      const shadowOnly = !owns && !relayOnly && isClassicShadowSession(id)
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
       const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
       if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
+        if (shadowOnly && held.shadowOnly === true && held.agent === agent) return
         unscope(id)
         held = undefined
       }
@@ -2691,16 +2816,34 @@ export function install(rt) {
       const scopedDenied = botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
       const connectorOffPrefixes = botId ? (rt.connectorOffFor?.(botId) ?? []) : []
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
-      const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id)
-      const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id)
+      const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
+      const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
+      const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]
+      const hasMissingRetryableTool = () => candidateTools.some(def => (
+        (!relayOnly || def.name === 'group_relay')
+        && (relayOnly || !hiddenScoped.has(def.name))
+        && !scopedDenied.has(def.name)
+        && (relayOnly || !connectorDenied(def.name))
+        && !held.added?.has(def.name)
+        && !held.foreign?.has(def.name)
+      ))
       if (held?.tools === true) {
+        let scopeChanged = false
         if (!relayOnly && held.scopeKey !== scopeKey) {
+          scopeChanged = true
           held.scopeKey = scopeKey
           for (const name of held.added ?? []) {
             if (hiddenScoped.has(name)) disposeScopedTool(held, name)
           }
         }
-        for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+        if (scopeChanged) clearBotToolsRetry(held, { resetBudget: true })
+        if (typeof agent.ctx?.tools?.register !== 'function') {
+          if (hasMissingRetryableTool()) retryBotTools(agent, held)
+          else clearBotToolsRetry(held, { resetBudget: true })
+          return
+        }
+        let addedCount = 0
+        for (const def of candidateTools) {
           if (relayOnly && def.name !== 'group_relay') continue
           if (!relayOnly && hiddenScoped.has(def.name)) continue
           const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -2717,7 +2860,9 @@ export function install(rt) {
             }
             ;(held.added ??= new Set()).add(def.name)
             held.foreign?.delete(def.name)
+            held.missed?.delete(def.name)
             held.unlisted.add(def.name)
+            addedCount += 1
           } catch (error) {
             if (/already registered/i.test(String(error?.message ?? error))) {
               // Another scope holds the name: retrying cannot free it, so it must not keep the
@@ -2725,16 +2870,17 @@ export function install(rt) {
               ;(held.foreign ??= new Set()).add(def.name)
               continue
             }
+            held.foreign?.delete(def.name)
             if (held.missed?.has(def.name) === true) continue
             ;(held.missed ??= new Set()).add(def.name)
             rt.warn('ds-bot: team tool %s not added to %s: %s', def.name, id, error)
           }
         }
-        if ([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].some(def => (!relayOnly || def.name === 'group_relay') && (relayOnly || !hiddenScoped.has(def.name)) && !scopedDenied.has(def.name) && (relayOnly || !connectorDenied(def.name)) && !held.added?.has(def.name) && !held.foreign?.has(def.name))) {
+        if (hasMissingRetryableTool()) {
+          if (addedCount > 0) clearBotToolsRetry(held, { resetBudget: true })
           retryBotTools(agent, held)
         } else {
-          clearTimeout(held.retryTimer)
-          held.retryTimer = undefined
+          clearBotToolsRetry(held, { resetBudget: true })
         }
         return
       }
@@ -2749,7 +2895,7 @@ export function install(rt) {
       const disposers = []
       const failed = []
       const registered = []
-      for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+      for (const def of candidateTools) {
         if (relayOnly && def.name !== 'group_relay') continue
         if (!relayOnly && hiddenScoped.has(def.name)) continue
         const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -2766,6 +2912,10 @@ export function install(rt) {
           }
           registered.push(def.name)
         } catch (error) {
+          if (/already registered/i.test(String(error?.message ?? error))) {
+            ;(held.foreign ??= new Set()).add(def.name)
+            continue
+          }
           failed.push(`${def.name}: ${error.message ?? error}`)
         }
       }
@@ -2779,10 +2929,11 @@ export function install(rt) {
       scoped.set(id, held)
       for (const name of registered) held.unlisted.add(name)
       if (failed.length > 0) rt.warn('ds-bot: team tools not served to %s: %s', id, failed.join('; '))
-      if (failed.length > 0) retryBotTools(agent, held)
-      else {
-        clearTimeout(held.retryTimer)
-        held.retryTimer = undefined
+      if (failed.length > 0) {
+        if (registered.length > 0) clearBotToolsRetry(held, { resetBudget: true })
+        retryBotTools(agent, held)
+      } else {
+        clearBotToolsRetry(held, { resetBudget: true })
       }
     })
   }
@@ -2794,9 +2945,11 @@ export function install(rt) {
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
+  let teamToolsVersion = 0
   const addTeamTool = (def) => {
     if (rt.teamTools.some(tool => tool.name === def.name)) return
     rt.teamTools.push(def)
+    teamToolsVersion += 1
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent === undefined) continue
@@ -2805,7 +2958,7 @@ export function install(rt) {
           continue
         }
         if (held.relay || held.tools !== true || held.added?.has(def.name) || typeof held.agent?.ctx?.tools?.register !== 'function') continue
-        if (hiddenTeamToolsFor(id).has(def.name)) continue
+        if (hiddenTeamToolsFor(id, held.agent).has(def.name)) continue
         const botId = rt.selfOf(id)
         const deniedByPlugin = Boolean(botId && rt.pluginDeniedRules?.(botId)?.scopedDenied?.has(def.name))
         const deniedByConnector = Boolean(botId && isConnectorDeniedTool(botId, def.name))
@@ -2826,7 +2979,10 @@ export function install(rt) {
   }
   const removeTeamTool = (name) => {
     const at = rt.teamTools.findIndex(tool => tool.name === name)
-    if (at !== -1) rt.teamTools.splice(at, 1)
+    if (at !== -1) {
+      rt.teamTools.splice(at, 1)
+      teamToolsVersion += 1
+    }
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent !== undefined && isAgentInactive(held.agent)) {
@@ -2885,7 +3041,7 @@ export function install(rt) {
             }
           } else if (hiddenScoped.has(def.name)) {
             hiddenScoped.delete(def.name)
-            hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id)
+            hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id, agent)
             pluginScopedDenied ??= botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
             if (!hiddenTeam.has(def.name) && !pluginScopedDenied.has(def.name) && !held.added?.has(def.name)) {
               try {
@@ -3023,7 +3179,7 @@ export function install(rt) {
             if (isConnectorDeniedTool(botId, def.name)) {
               ;(held.connectorHiddenScoped ??= new Set()).add(def.name)
             } else {
-              hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id)
+              hiddenTeam ??= hiddenTeamToolsFor(agent.session?.id, agent)
               if (!hiddenTeam.has(def.name) && !held.added?.has(def.name)) {
                 try {
                   const dispose = runSelfToolOp(() => agent.ctx.tools.register(def))
@@ -3333,6 +3489,7 @@ export function install(rt) {
               }
               if (scoped.get(id) !== held) continue
               try { rt.refreshShellShadows?.(held.agent) } catch (error) { rt.warn('ds-bot: shell shadow refresh failed: %s', error) }
+              if (held.shadowOnly) continue
               applyAgentMasks(held.agent, held, { isolateErrors: true })
             }
           } while (reapplyQueued && !isContextDisposing())
@@ -3370,6 +3527,7 @@ export function install(rt) {
   }
 
   const hideBotUnusedTools = (agent) => {
+    if (disposed || isContextDisposing()) return
     const id = agent?.session?.id
     if (isAgentInactive(agent)) {
       if (id !== undefined && scoped.get(id)?.agent === agent) unscope(id)
@@ -3382,14 +3540,21 @@ export function install(rt) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
       }
       shareBotTools(agent)
+      const owns = rt.isBotSession(id)
+      const shadowOnly = !owns && !isRoomRelaySession(id) && isClassicShadowSession(id)
       const shadows = rt.shadowShells?.(agent) ?? []
       if (shadows.length > 0) {
         const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
         held.agent = agent
+        if (shadowOnly) held.shadowOnly = true
         ;(held.nonToolDisposers ??= []).push(...shadows)
         scoped.set(id, held)
+        if (shadowOnly && held.effectBound !== true) {
+          held.effectBound = true
+          agent.ctx?.effect?.(() => () => { if (scoped.get(id) === held) unscope(id) })
+        }
       }
-      if (agent === undefined || !rt.isBotSession(id)) return
+      if (agent === undefined || !owns) return
       const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
       held.agent = agent
       scoped.set(id, held)
@@ -3437,6 +3602,7 @@ export function install(rt) {
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
+      if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
@@ -3496,6 +3662,13 @@ export function install(rt) {
       ? previous.step.original
       : context.toolStep
     if (previous !== undefined) {
+      // Discard an unclaimed lazySlot only on synchronous re-entry replacing an
+      // active override (`expected === undefined`), never on microtask cleanup
+      // (`expected !== undefined`) so async `{ prepend: true }` assemble hooks
+      // still find their slot when `scopeTeamTools` runs.
+      if (expected === undefined && previous.lazySlot !== undefined) {
+        rt.discardLazyMcpSlot?.(context, previous.lazySlot)
+      }
       if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
         if (previous.set.hadOwn) context.toolSet = toolSet
         else delete context.toolSet
@@ -3516,31 +3689,47 @@ export function install(rt) {
   // one `context` object never clobber a newer assembly's filter. Keep
   // registered names intact for toolOrder.
   systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
-    if (context === null || typeof context !== 'object') return
+    if (context === null || typeof context !== 'object') return ''
     const { agent, scope } = context
     const { toolSet, toolStep } = restoreAssemblyTools(context)
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
-    if (scope === undefined || !rt.isBotSession(id)) return
+    if (scope === undefined || !rt.isBotSession(id)) return ''
     flushPendingToolMasks()
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     const hasConnectorOff = prefixes.some(Boolean)
+    const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
+    const held = scoped.get(id)
+    const dropStaleLazyMeta = !lazyMcp && (held?.added?.has('mcp_search') === true || held?.added?.has('mcp_call') === true)
+    const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
-    if (hasConnectorOff && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+    // Note on DSH 0.2.2 execution admission: `dsh-agent-loop` retains its own
+    // original `toolSet` local variable as `decision.toolSet` for step execution
+    // and only passes `context.toolSet` to `systemPrompt.assemble` for prompt
+    // schema enumeration, so filtering `context.toolSet` here omits MCP schemas
+    // from the prompt while preserving silent direct-call execution on DSH 0.2.2.
+    if ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
       const hadOwn = Object.hasOwn(context, 'toolSet')
       const filtered = {
         dispose() {},
         view(viewScope) {
           if (viewScope !== scope) return new Map()
-          const tools = ctx.tools.definitions(scope, toolSet)
-          return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
+          const raw = ctx.tools.definitions(scope, toolSet)
+          const enabled = hasConnectorOff
+            ? raw.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
+            : raw
+          const visible = lazyMcp
+            ? (rt.filterLazyMcpDefinitions?.(id, enabled, lazySlot ?? context, scope) ?? enabled)
+            : (dropStaleLazyMeta ? enabled.filter(tool => !LAZY_MCP_TOOLS.includes(tool?.name)) : enabled)
+          if (lazyMcp) rt.attachFoldedMcpToToolSet?.(filtered, lazySlot, toolSet)
+          return new Map(visible.map(tool => [tool.name, tool]))
         },
       }
       setRecord = { original: toolSet, filtered, hadOwn }
     }
     const hasStep = toolStep !== null && toolStep !== undefined
       && toolStep.agent === scope && Array.isArray(toolStep.declarations)
-    if (hasStep || (hasConnectorOff && typeof ctx.tools?.getAll === 'function')) {
+    if ((hasStep || ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
       let declarations
       if (hasStep) {
         declarations = toolStep.declarations
@@ -3552,33 +3741,52 @@ export function install(rt) {
         }
       }
       if (Array.isArray(declarations)) {
-        const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+        const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
         const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
-        const kept = declarations.filter(tool => !dropName(tool?.name))
-        if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
+        const afterMask = declarations.filter(tool => !dropName(tool?.name))
+        const kept = lazyMcp
+          ? (rt.filterLazyMcpDefinitions?.(id, afterMask, lazySlot ?? context, scope) ?? afterMask)
+          : afterMask
+        if (kept.length < declarations.length) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
           const keptByName = new Map(kept.map(tool => [tool.name, tool]))
+          const foldedByName = lazyMcp && lazySlot?.snapshot?.active === true && Array.isArray(lazySlot.snapshot.mcpTools)
+            ? new Map(lazySlot.snapshot.mcpTools.map(tool => [tool.name, tool]))
+            : undefined
           const filtered = {
             agent: scope,
             declarations: kept,
-            declares: definition => definition !== undefined && keptByName.get(definition.name) === definition,
+            declares: (definition) => {
+              if (definition === undefined) return false
+              const keptDef = keptByName.get(definition.name)
+              if (keptDef !== undefined && sameToolDefinition(definition, keptDef)) return true
+              const foldedDef = foldedByName?.get(definition.name)
+              return foldedDef !== undefined && sameToolDefinition(definition, foldedDef)
+            },
           }
+          if (lazyMcp) rt.attachFoldedMcpToToolStep?.(filtered, lazySlot)
           stepRecord = { original: toolStep, filtered, hadOwn }
         }
       }
     }
-    if (setRecord !== undefined || stepRecord !== undefined) {
-      const entry = { set: setRecord, step: stepRecord }
-      if (setRecord !== undefined) context.toolSet = setRecord.filtered
-      if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
-      assemblyOverrides.set(context, entry)
-      queueMicrotask(() => restoreAssemblyTools(context, entry))
+    if (setRecord === undefined && stepRecord === undefined) {
+      if (lazySlot !== undefined && lazySlot.snapshot === undefined) {
+        rt.discardLazyMcpSlot?.(context, lazySlot)
+        return ''
+      }
+      return lazySlot?.token ?? ''
     }
+    const entry = { set: setRecord, step: stepRecord, lazySlot }
+    if (setRecord !== undefined) context.toolSet = setRecord.filtered
+    if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
+    assemblyOverrides.set(context, entry)
+    queueMicrotask(() => restoreAssemblyTools(context, entry))
+    return lazySlot?.token ?? ''
   })
 
   const filterAssembled = (agent, id, assembled) => {
     if (!rt.isBotSession(id) || assembled === undefined || assembled === null) return assembled
-    const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+    const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, agent)])
     const localCli = rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
@@ -3608,7 +3816,22 @@ export function install(rt) {
     }
   }
 
-  ctx.on('system-prompt/assemble', async function scopeTeamTools(_assembly, context, next) {
+  const mainOnlyToolSet = new Set(MAIN_ONLY_TOOLS)
+  let cachedTeamToolNames = null
+  let cachedTeamToolVersion = -1
+  let cachedTeamToolCount = -1
+
+  ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
+    // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
+    // tool-provider pass BEFORE the first await using the per-assembly token
+    // carried on `assembly.variables.ds_bot_connector_scope`, so concurrent
+    // assemblies sharing one `context` object (even with async `{ prepend: true }`
+    // hooks or lazy disabled on one assembly) never cross-claim each other's slot.
+    const hasVarToken = assembly?.variables !== null
+      && typeof assembly?.variables === 'object'
+      && Object.hasOwn(assembly.variables, 'ds_bot_connector_scope')
+    const lazyToken = hasVarToken ? (assembly.variables.ds_bot_connector_scope ?? '') : undefined
+    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context, lazyToken)
     flushPendingToolMasks()
     const agent = context?.agent
     if (agent === undefined) return next()
@@ -3629,7 +3852,7 @@ export function install(rt) {
         const pending = [...held.unlisted]
         held.unlisted.clear()
         const schemas = toolSchemasOf(ctx, agent)
-        if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && schemas !== undefined) {
+        if (!isNonEnumerableToolRoot(ctx, agent, assembled.tools, { fromModelSurface: true }) && schemas !== undefined) {
           try {
             const wanted = new Set(pending)
             const current = new Map(schemas.filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))
@@ -3655,7 +3878,25 @@ export function install(rt) {
     }
     const filtered = filterAssembled(agent, id, assembled)
     if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
-    return systemPromptPinner.stabilize(agent, id, filtered)
+    // Pass `undefined` for `assembleContext` because `scopeTeamTools` already
+    // claimed `lazySnapshot` synchronously at entry before its first `await`;
+    // a missed/absent token must never re-read `assemblySlots` after awaits and
+    // steal a concurrent assembly's slot.
+    const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, undefined, lazySnapshot) ?? filtered
+    let ordered = folded
+    if (Array.isArray(folded?.tools) && folded.tools.length > 1) {
+      if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
+        cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+        cachedTeamToolVersion = teamToolsVersion
+        cachedTeamToolCount = rt.teamTools.length
+      }
+      const orderedTools = orderToolsByStability(folded.tools, {
+        teamToolNames: cachedTeamToolNames,
+        mainToolNames: mainOnlyToolSet,
+      })
+      if (orderedTools !== folded.tools) ordered = { ...folded, tools: orderedTools }
+    }
+    return systemPromptPinner.stabilize(agent, id, ordered)
   })
 
   const plainSchemas = new WeakMap()
@@ -3673,7 +3914,8 @@ export function install(rt) {
       const cache = connector ? plainSchemas : resolvedSchemas
       let entry = cache.get(tool.parameters)
       if (entry === undefined) {
-        const plain = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const normalized = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const plain = compactToolSchema(normalized)
         const same = plain === tool.parameters || (connector && JSON.stringify(plain) === JSON.stringify(tool.parameters))
         entry = { plain: same ? tool.parameters : plain, same }
         cache.set(tool.parameters, entry)
@@ -4517,9 +4759,10 @@ export function install(rt) {
         if (!rt.botOf(self)) return `Only Bots on the team can use ${name}.`
         try {
           const result = await rt.changeCapabilityAttachment(endpoint, args, self)
-          const attached = rt.own(state.capabilities.items, args.name)
+          const library = mergeCapabilityLibrary(state.capabilities?.items)
+          const attached = Object.hasOwn(library, args.name) ? library[args.name] : undefined
           const members = attached?.kind === 'pack'
-            ? (attached.items ?? []).map(child => rt.own(state.capabilities.items, child)).filter(Boolean)
+            ? (attached.items ?? []).map(child => (Object.hasOwn(library, child) ? library[child] : undefined)).filter(Boolean)
             : attached ? [attached] : []
           const approvals = members
             .filter(item => item.kind === 'mcp' && item.transport === 'stdio' && item.approved !== true)
@@ -4549,7 +4792,17 @@ export function install(rt) {
               : ''
             return `Detached ${args.name} ${whom}. Changes apply from ${result.bot}'s next message.${inheritedMounted}${inheritedCatalog}`
           }
-          return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${approvals}`
+          const targetBot = args.bot ? rt.findBot(args.bot) : rt.botOf(self)
+          const hasSkillMember = members.some(item => item.kind === 'skill')
+          const localProvider = splitRef(targetBot?.model || targetBot?.appliedModel)?.provider
+          const isLocalTarget = targetBot !== undefined && (
+            rt.localAgentOf?.(targetBot) !== undefined
+            || (localProvider !== undefined && (rt.isLocalAgentRoute?.(localProvider) === true || isLocalAgentRoute(localProvider)))
+          )
+          const localSkillNote = hasSkillMember && isLocalTarget
+            ? ` Note: ${result.bot} runs on a local agent CLI, which does not load DS Bot runtime skills; keep project rules in AGENTS.md or the CLI's native skills instead.`
+            : ''
+          return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${approvals}${localSkillNote}`
         } catch (error) { return error.message }
       },
     }))
@@ -4573,7 +4826,7 @@ export function install(rt) {
     }))
   }
 
-  const hiddenToolsFor = id => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+  const hiddenToolsFor = (id, scope) => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
   const scopedToolsOf = (id) => {
     const held = scoped.get(id)
     if (held?.added === undefined || held.added.size === 0) return []

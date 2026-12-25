@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { bumpShapeRevision } from '../src/client/characters.js'
+import { bumpShapeRevision } from '../src/shared/characters.js'
 import { botAvatarSvg, botRecentOrderKey, selectTrayBots, trayIconKey, workSummaryKey } from '../src/client/tray-status.js'
 
 describe('tray status selection', () => {
