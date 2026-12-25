@@ -2,23 +2,8 @@
 // for backward compatibility with DS Bot show_view blueprints.
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
+import { VIEW_THEME_VARS } from './canvas/theme-bridge.js'
 import { useViewUi } from './ui.jsx'
-
-const THEME_VARS = [
-  ['--view-ink', '--bt-ink', '--dv-ink'],
-  ['--view-ink-2', '--bt-ink-2', '--dv-ink-2'],
-  ['--view-ink-3', '--bt-ink-3', '--dv-ink-3'],
-  ['--view-line', '--bt-line', '--dv-line'],
-  ['--view-line-2', '--bt-line-2', '--dv-line-2'],
-  ['--view-card', '--bt-card', '--dv-card'],
-  ['--view-main', '--bt-main', '--dv-main'],
-  ['--view-hover', '--bt-hover', '--dv-hover'],
-  ['--view-accent', '--bt-accent', '--dv-accent'],
-  ['--view-accent-ink', '--bt-accent-ink', '--dv-accent-ink'],
-  ['--view-green', '--bt-green', '--dv-green'],
-  ['--view-star', '--bt-star', '--dv-star'],
-  ['--view-danger', '--bt-danger', '--dv-danger'],
-]
 
 export const FRAME_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
 const HEIGHT = 'dv-view-height'
@@ -49,7 +34,7 @@ export function themeVars() {
   if (typeof getComputedStyle !== 'function' || typeof document === 'undefined' || !document.body) return {}
   const style = getComputedStyle(document.body)
   const vars = {}
-  for (const [view, legacy, source] of THEME_VARS) {
+  for (const [view, legacy, source] of VIEW_THEME_VARS) {
     const value = style.getPropertyValue(source).trim() || style.getPropertyValue(legacy).trim()
     if (value === '') continue
     vars[view] = value
@@ -132,6 +117,7 @@ export function HtmlFrame({ node, t }) {
         html={String(node.html ?? '')}
         streaming={false}
         initialHeight={clampFrameHeight(node.height)}
+        title={String(node.summary ?? '')}
         t={tr}
       />
     )
