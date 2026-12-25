@@ -1560,15 +1560,17 @@ test('#4620-R15: required wait/card guard, mixed human-after-adoption turn isola
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
 
-  // Interim progress message must NOT settle the wait.
+  // Interim progress message on idle Bot must NOT settle the wait AND must suppress/hide the unowned idle wakeup turn.
+  const cancelsBeforeProg = (agents.get('b')?.calls ?? []).filter(([k]) => k === 'cancel').length
   emit('b', 'turn/start', { turn: 3 })
   emit('b', 'user/message', {
     content: [{ type: 'text', text: 'Progress 50%' }],
     source: { kind: 'agent-message', form: 'relay', senderSessionId: 'mix-child-1', progress: true },
   })
   assert.equal(rt.hasDispatchedSessions('b', w2Id), true, 'progress-tagged agent-message must keep dispatched wait active')
-  emit('b', 'assistant/message', assistantText('Noted progress.'))
-  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.ok((rt.state.exchangeTurns?.b ?? []).includes(3), 'idle interim progress turn must be marked hidden')
+  assert.ok((agents.get('b')?.calls ?? []).filter(([k]) => k === 'cancel').length > cancelsBeforeProg, 'idle interim progress turn must be cancelled')
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } })
   assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
 
   // Now final receipt arrives and adopts #W2 in Turn 4, followed by a human `user` message in the SAME turn.
@@ -1901,4 +1903,36 @@ test('#4620-R18: pendingSuppressedDispatchedReceipt never aborts legitimate turn
   emit('b', 'assistant/message', assistantText('Side chat done.'))
   emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
   await tool('cancel_work', { target: 'W3', reason: 'cleanup' }, 'a')
+
+  // 4) R18-P2: pre-turn SOURCE_KIND overwriting an adopted `entry.pending` releases the adopted claim and purges DSH inbox receipt.
+  await tool('delegate_work', { to: 'Writer', goal: 'Pre-turn SOURCE_KIND preemption', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && ![w1Id, w2Id, w3Id].includes(m.source.coordWorkId)))
+  const w4Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && ![w1Id, w2Id, w3Id].includes(m.source.coordWorkId))
+  const w4Id = w4Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 8 })
+  emit('b', 'user/message', { content: w4Msg.content, source: w4Msg.source })
+  emit('b', 'tool/call', { callId: 'c-src-pre', name: 'create_session', arguments: '{"title":"src-pre"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-src-pre', content: [{ type: 'text', text: '{"session_id":"src-pre-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on src-pre-1.'))
+  emit('b', 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+
+  agentOf('b').inbox.nextTurn.push({
+    id: 'raw-src-pre-1',
+    content: [{ type: 'text', text: 'src-pre-1 receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'src-pre-1' },
+  })
+  emit('b', 'user/message', {
+    id: 'raw-src-pre-1',
+    content: [{ type: 'text', text: 'src-pre-1 receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'src-pre-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w4Id).status, 'running')
+  // Another SOURCE_KIND message arrives before turn/start -> must release w4Id's claim and purge raw-src-pre-1.
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: '[Another bot message]' }],
+    source: { kind: 'bot', role: 'request', exchangeId: 'other-ex-1', senderSessionId: 'a', senderName: 'Chief' },
+  })
+  assert.equal(agentOf('b').inbox.nextTurn.length, 0, 'SOURCE_KIND overwriting adopted pending must purge DSH inbox receipt')
+  assert.equal(rt.coordDb.getWork(w4Id).status, 'queued', 'SOURCE_KIND overwriting adopted pending must release #W4 claim cleanly')
+  await tool('cancel_work', { target: 'W4', reason: 'cleanup' }, 'a')
 })

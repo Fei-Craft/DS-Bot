@@ -4264,25 +4264,31 @@ export function install(rt) {
         const matchedDispatched = matchDispatchedReceipt(id, source, event.data?.content, ownerComposer)
         let dispatchedReceiptAdopted = false
         if (matchedDispatched === undefined && ownerComposer !== true && !DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(source?.kind)) {
+          const canSuppressIdleDispatchedTurn = () => (entry.turn === undefined
+            ? (entry.pending === undefined && entry.pendingUserInput !== true && entry.carry === undefined)
+            : (entry.opened !== true && entry.userInput !== true && entry.info === undefined))
+          const suppressIdleDispatchedTurn = () => {
+            if (!canSuppressIdleDispatchedTurn()) return
+            if (entry.turn === undefined) {
+              entry.pendingSuppressedDispatchedReceipt = true
+            } else {
+              entry.suppressedSubagent = true
+              markExchangeTurn(id, entry.turn)
+              cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
+            }
+          }
           if (source?.progress === true || source?.interim === true || source?.final === false) {
             const progressSender = extractReceiptSenderId(source)
             const progressRecord = progressSender !== undefined ? dispatchedSessionsByParent.get(id)?.get(progressSender) : undefined
-            if (progressRecord !== undefined) renewDispatchedActivity(id, progressRecord, event.time)
+            if (progressRecord !== undefined) {
+              renewDispatchedActivity(id, progressRecord, event.time)
+              suppressIdleDispatchedTurn()
+              break
+            }
           }
           const stoppedSender = extractReceiptSenderId(source)
           if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
-            const canSuppressTurn = entry.turn === undefined
-              ? (entry.pending === undefined && entry.pendingUserInput !== true)
-              : (entry.opened !== true && entry.userInput !== true && entry.info === undefined)
-            if (canSuppressTurn) {
-              if (entry.turn === undefined) {
-                entry.pendingSuppressedDispatchedReceipt = true
-              } else {
-                entry.suppressedSubagent = true
-                markExchangeTurn(id, entry.turn)
-                cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
-              }
-            }
+            suppressIdleDispatchedTurn()
             break
           }
         }
@@ -4305,7 +4311,7 @@ export function install(rt) {
             // work stays hidden (`claimTrigger`/`markExchangeTurn`) and owns the coordDb claim;
             // `dsh-adapter.js` yields `#W` back to `waiting` at `turn/end` while siblings remain.
             const canAdoptTurn = entry.turn === undefined
-              ? (entry.pending === undefined && entry.pendingUserInput !== true)
+              ? (entry.pending === undefined && entry.pendingUserInput !== true && entry.carry === undefined)
               : (!alreadyRunningThisWork && entry.opened !== true && entry.userInput !== true && entry.info === undefined)
             if (canAdoptTurn) {
               const adopted = rt.adoptDispatchedSessionContinuation?.(id, {
@@ -4561,6 +4567,16 @@ export function install(rt) {
             if (source.work !== undefined && source.replyTo !== undefined) rt.takenWork?.(source.work, source.replyTo)
           }
           if (entry.turn === undefined) {
+            if (entry.pending?.dispatchedAdopted === true) {
+              const released = entry.pendingDispatchedAdopted
+              entry.pending = undefined
+              entry.pendingDispatchedWorkId = undefined
+              entry.pendingDispatchedAdopted = undefined
+              if (released !== undefined) {
+                purgeDispatchedInboxReceipts(id, released.receipts)
+                rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+              }
+            }
             markTaken()
             const payload = extractRelayPayload(event.data.content)
             entry.pending = source
@@ -4594,6 +4610,16 @@ export function install(rt) {
           if (run !== undefined) {
             const info = { kind: SOURCE_KIND, role: 'reply', work: run.parent, replyTo: run.id, exchangeId: run.id, senderSessionId: source.senderSessionId }
             if (entry.turn === undefined) {
+              if (entry.pending?.dispatchedAdopted === true) {
+                const released = entry.pendingDispatchedAdopted
+                entry.pending = undefined
+                entry.pendingDispatchedWorkId = undefined
+                entry.pendingDispatchedAdopted = undefined
+                if (released !== undefined) {
+                  purgeDispatchedInboxReceipts(id, released.receipts)
+                  rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+                }
+              }
               rt.takenWork?.(run.parent, run.id)
               entry.pending = info
             } else if (entry.info === undefined && !opened) {
