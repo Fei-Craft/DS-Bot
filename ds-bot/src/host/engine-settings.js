@@ -1076,7 +1076,10 @@ export function install(rt) {
         if (body.enabled && body.acceptRisk !== true) {
           throw refused('Explicit risk acknowledgement is required to exempt an incompatible plugin version')
         }
-        return await pm.setVersionExemption(target, runtimeVersion, body.enabled, body.acceptRisk === true)
+        const runSerialized = typeof rt.plugins?.runSerializedOp === 'function'
+          ? rt.plugins.runSerializedOp
+          : fn => fn()
+        return await runSerialized(() => pm.setVersionExemption(target, runtimeVersion, body.enabled, body.acceptRisk === true))
       }
       case 'plugins-toggle-bundle': {
         writeCheck()

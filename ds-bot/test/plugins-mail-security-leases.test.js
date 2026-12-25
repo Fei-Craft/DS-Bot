@@ -1735,3 +1735,260 @@ test('R2-P2-6: engine-plugins-toggle-bundle issued concurrently during DS Bot pl
     'setBundleEnabled:serial-race-pkg:false',
   ])
 })
+
+// --- R3 Review Fixup #1 (P1): onPluginsStoreSync() uses detached reconcile so it never bypasses pluginOpsQueue ---
+
+test('R3-P1-1: onPluginsStoreSync() triggered inside an active runSerializedOp waits for the active op before running reconcileAll', async (t) => {
+  const trace = []
+  let bundleQueries = 0
+  const h = startRuntime({
+    config: { ownWindow: true },
+    services: {
+      pluginManager: {
+        async listBundles() {
+          bundleQueries += 1
+          trace.push(`listBundles:${bundleQueries}`)
+          return []
+        },
+      },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  trace.length = 0
+  bundleQueries = 0
+
+  let releaseOp = null
+  const opGate = new Promise(resolve => { releaseOp = resolve })
+  let syncRun = null
+
+  const activeOp = h.rt.plugins.runSerializedOp(async () => {
+    trace.push('op:start')
+    // Mutate plugin store without syncing lastSyncSignature (mirroring an external state adopt
+    // during rt.load() / rt.save() -> notifyStoreSync() inside an active serialized op).
+    h.rt.state.plugins.enabled['dsh:sync-detached-test'] = true
+    syncRun = h.rt.onPluginsStoreSync()
+    assert.ok(syncRun, 'onPluginsStoreSync should schedule a reconcile when plugin state signature changed')
+    await opGate
+    trace.push('op:end')
+  })
+
+  // Give microtasks/timers plenty of time to expose any re-entrant bypass while activeOp is paused.
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.deepEqual(trace, ['op:start'], 'onPluginsStoreSync reconcileAll must NOT run while active serialized op holds the queue')
+  assert.equal(bundleQueries, 0)
+
+  releaseOp()
+  await activeOp
+  await syncRun
+  assert.equal(trace[0], 'op:start')
+  assert.equal(trace[1], 'op:end')
+  assert.ok(bundleQueries >= 1, 'detached reconcileAll must execute once active serialized op completes')
+  assert.equal(trace[2], 'listBundles:1')
+})
+
+// --- R3 Review Fixup #2 (P1 + Devin P2): bridge set_plugin/set_version_exemption & engine-settings plugins-exempt-version serialize via runSerializedOp ---
+
+test('R3-P1-2: bridge set_plugin, bridge set_version_exemption, and engine-settings plugins-exempt-version serialize behind an active runSerializedOp', async (t) => {
+  const trace = []
+  const pluginEntry = { entryId: 'entry:serial-row', moduleName: 'serial-row-pkg/a', enabled: true }
+  const bundle = {
+    name: 'serial-row-pkg',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+    rows: [{ entryId: pluginEntry.entryId, moduleName: pluginEntry.moduleName }],
+  }
+  const pm = {
+    async listBundles() { return [{ ...bundle }] },
+    async listPlugins() { return [{ ...pluginEntry }] },
+    async setPluginEnabled(id, enabled) {
+      trace.push(`setPluginEnabled:${id}:${enabled}`)
+      pluginEntry.enabled = enabled
+      return { changed: true, application: 'applied', target: id, enabled }
+    },
+    async setVersionExemption(target, runtimeVersion, enabled, acceptRisk) {
+      trace.push(`setVersionExemption:${target}:${runtimeVersion}:${enabled}:${acceptRisk}`)
+      return { changed: true, application: 'applied', target, runtimeVersion, enabled }
+    },
+  }
+
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    config: { ownWindow: true },
+    services: { pluginManager: pm, approval: {} },
+  })
+  t.after(h.stop)
+  h.rt.requestActionApproval = async () => 'allowed-once'
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  const listeners = h.ctx.listeners.get('tools/execute') ?? []
+  const bridge = listeners.find(fn => fn.name === 'bridgeBotPluginManager')
+  assert.ok(bridge)
+  const invokeBridge = async (args) => {
+    const out = await bridge({
+      name: 'plugin_manager',
+      arguments: args,
+      agent: { id: 'bot-1', session: { id: 'bot-1' } },
+      callId: 'call-r3',
+      signal: new AbortController().signal,
+    }, () => ({ isError: true, value: 'fell through' }))
+    return JSON.parse(out.value)
+  }
+
+  let releaseHold = null
+  const holdGate = new Promise(resolve => { releaseHold = resolve })
+  let holdEnteredResolve = null
+  const holdEntered = new Promise(resolve => { holdEnteredResolve = resolve })
+
+  const heldOp = h.rt.plugins.runSerializedOp(async () => {
+    trace.push('hold:start')
+    holdEnteredResolve()
+    await holdGate
+    trace.push('hold:end')
+  })
+  await holdEntered
+
+  // Concurrently invoke all three mutating paths while heldOp holds pluginOpsQueue.
+  const bridgeSetPlugin = invokeBridge({ action: 'set_plugin', target: pluginEntry.entryId, enabled: false })
+  const bridgeExempt = invokeBridge({
+    action: 'set_version_exemption',
+    target: 'serial-row-pkg@1.0.0',
+    runtimeVersion: '0.5.0',
+    enabled: true,
+    acceptRisk: true,
+  })
+  const engineExempt = h.call('engine-plugins-exempt-version', {
+    target: 'serial-row-pkg@1.0.0',
+    runtimeVersion: '0.5.0',
+    enabled: false,
+  })
+
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.deepEqual(trace, ['hold:start'], 'none of set_plugin / set_version_exemption / plugins-exempt-version may run before heldOp finishes')
+
+  releaseHold()
+  await heldOp
+  const [resSetPlugin, resBridgeExempt, resEngineExempt] = await Promise.all([bridgeSetPlugin, bridgeExempt, engineExempt])
+  assert.equal(resSetPlugin.application, 'applied')
+  assert.equal(resBridgeExempt.application, 'applied')
+  assert.equal(resEngineExempt.ok, true, JSON.stringify(resEngineExempt.error))
+  assert.equal(trace[0], 'hold:start')
+  assert.equal(trace[1], 'hold:end')
+  assert.ok(trace.slice(2).includes('setPluginEnabled:entry:serial-row:false'))
+  assert.ok(trace.slice(2).includes('setVersionExemption:serial-row-pkg@1.0.0:0.5.0:true:true'))
+  assert.ok(trace.slice(2).includes('setVersionExemption:serial-row-pkg@1.0.0:0.5.0:false:false'))
+})
+
+// --- R3 Review Fixup #3 (P2): catalogManager.writeDiskCache write-lease ABA fence ---
+
+test('R3-P2-3: catalogManager.writeDiskCache aborts before replacing disk cache across ABA lock loss + reclaim', async (t) => {
+  // 1. Direct createCatalogManager unit test with captureWriteLease / assertWriteLease.
+  const cHome = mkdtempSync(join(tmpdir(), 'ds-bot-r3-cat-lease-'))
+  t.after(() => rmSync(cHome, { recursive: true, force: true }))
+  const cCache = join(cHome, 'plugin-catalog-cache.json')
+  let activeSerial = 1
+  const hostBCache = JSON.stringify({
+    fetchedAt: 2_000_000,
+    checkedAt: 2_000_000,
+    signature: 'host-b',
+    entries: [{ id: 'dsh:host-b-fresh', name: 'Host B Fresh', kind: 'dsh' }],
+    errors: [],
+    offline: false,
+    killLists: [],
+  }, null, 2)
+
+  const mgr = createCatalogManager({
+    cachePath: cCache,
+    fetchImpl: async () => Response.json({
+      schemaVersion: 1,
+      plugins: [{ id: 'dsh:host-a-stale', name: 'Host A Stale', kind: 'dsh', install: { packageName: 'host-a-stale', spec: 'host-a-stale@1.0.0' } }],
+    }),
+    captureWriteLease: () => ({ serial: activeSerial }),
+    assertWriteLease: (lease) => {
+      if (!lease || lease.serial !== activeSerial) {
+        throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+      }
+    },
+  })
+  const origWriteFile = fsp.writeFile
+  let bumpedMidWrite = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile(path, ...args)
+    if (!bumpedMidWrite && String(path).startsWith(`${cCache}.`)) {
+      bumpedMidWrite = true
+      writeFileSync(cCache, hostBCache, 'utf8')
+      activeSerial += 1
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    await mgr.load({ force: true })
+  } finally {
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+  assert.equal(bumpedMidWrite, true)
+  assert.equal(readFileSync(cCache, 'utf8'), hostBCache, 'stale catalogManager.writeDiskCache must not overwrite Host B cache after lease bump')
+  assert.equal(readdirSync(cHome).filter(f => f.endsWith('.tmp')).length, 0)
+
+  // 2. End-to-end runtime test: plugins/index.js wires teamWriteLease/assertTeamWriteLease into catalogManager.
+  const { rt, call, stop, home } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [{ id: 'dsh:host-a-runtime', name: 'Host A Runtime', kind: 'dsh', install: { packageName: 'host-a-runtime', spec: 'host-a-runtime@1.0.0' } }],
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  const runtimeCatalogPath = join(home, 'plugin-catalog-cache.json')
+  const lockPath = join(home, 'state.lock')
+  const leaseBefore = rt.teamWriteLease()
+  const origWriteFile2 = fsp.writeFile
+  let runtimeAbaDone = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile2(path, ...args)
+    if (!runtimeAbaDone && String(path).startsWith(`${runtimeCatalogPath}.`)) {
+      runtimeAbaDone = true
+      writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-b-cat', since: Date.now() }))
+      writeFileSync(runtimeCatalogPath, hostBCache, 'utf8')
+      rmSync(lockPath, { force: true })
+      await rt.refresh()
+      assert.equal(rt.teamWriteLease()?.epoch, leaseBefore.epoch)
+      assert.notEqual(rt.teamWriteLease()?.serial, leaseBefore.serial)
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    await call('plugins-list', { refresh: true })
+  } finally {
+    fsp.writeFile = origWriteFile2
+    syncBuiltinESMExports()
+  }
+  assert.equal(runtimeAbaDone, true)
+  assert.equal(readFileSync(runtimeCatalogPath, 'utf8'), hostBCache, 'runtime catalogManager must preserve Host B cache across ABA reclaim')
+  assert.equal(readdirSync(home).filter(f => f.endsWith('.tmp')).length, 0)
+})

@@ -543,10 +543,15 @@ export function install(rt) {
     fetchImpl: rt.config.pluginFetch ?? globalThis.fetch,
     dnsLookup: rt.config.pluginDnsLookup,
     allowHttp: rt.config.allowHttpPluginRegistry === true,
-    // Read-only windows share the team's data directory: only the current state.lock
-    // owner may replace the shared catalog cache. `teamWriteAccess` re-checks real
-    // lock ownership instead of trusting a stale read-only flag.
+    // Read-only windows share the team's data directory: only the continuous state.lock
+    // lease owner may replace the shared catalog cache (mirroring killListStore).
     writable: () => rt.teamWriteAccess?.() !== undefined,
+    captureWriteLease: typeof rt.teamWriteLease === 'function'
+      ? () => rt.teamWriteLease()
+      : undefined,
+    assertWriteLease: typeof rt.assertTeamWriteLease === 'function'
+      ? (lease) => rt.assertTeamWriteLease(lease, 'plugin catalog cache')
+      : undefined,
   })
   const hydrateCatalog = () => catalogManager.hydrate({ sources: pluginStore().sources })
   const peekCatalog = () => catalogManager.peek({ sources: pluginStore().sources })
@@ -5255,7 +5260,7 @@ function oversizedConsentMessage(hashError) {
     }, { detached })
   }
 
-  function reconcileAll() {
+  function reconcileAll({ detached = false } = {}) {
     return enqueueReconcile(async () => {
       if (stopped) return
       const abortEpochAtStart = readOnlyAbortEpoch
@@ -5340,13 +5345,16 @@ function oversizedConsentMessage(hashError) {
           lastSyncSignature = null
         }
       }
-    })
+    }, { detached })
   }
 
   // Called by store.js `notifyStoreSync`: avoids running on every `/api/bot` state poll by
   // only reconciling when the host read-only status or `state.plugins` config actually changes.
   // `lastSyncSignature` is committed inside `reconcileAll()` only after convergence completes,
   // so transient read-only aborts or errors never lock out subsequent recovery syncs.
+  // Always schedule `{ detached: true }` because `notifyStoreSync` can fire synchronously
+  // during `rt.load()` / `rt.save()` inside an active serialized plugin op: inheriting that
+  // op's AsyncLocalStorage token would otherwise run the unawaited reconcile concurrently.
   function onPluginsStoreSync() {
     if (stopped) return undefined
     const ro = isReadOnly()
@@ -5357,7 +5365,7 @@ function oversizedConsentMessage(hashError) {
     pendingSyncSignature = sig
     pendingAbortEpoch = readOnlyAbortEpoch
     pendingSyncToken = token
-    const run = reconcileAll()
+    const run = reconcileAll({ detached: true })
     void run.finally(() => {
       if (pendingSyncToken === token) pendingSyncSignature = null
     })
@@ -8657,7 +8665,7 @@ function oversizedConsentMessage(hashError) {
       const generation = surfaceGeneration
       void refreshBundles()
         .then(() => {
-          if (!stopped && generation === surfaceGeneration) return reconcileAll()
+          if (!stopped && generation === surfaceGeneration) return reconcileAll({ detached: true })
         })
         .catch(() => {})
         .finally(() => {
@@ -8769,6 +8777,7 @@ function oversizedConsentMessage(hashError) {
 
   installPluginManagerBridge(rt, {
     buildPluginsView,
+    runSerializedOp: fn => runSerializedPluginOp(fn),
     isBundleInstalled: name => isBundleAvailable(cachedBundles.get(name)),
     installPlugin,
     removePlugin: removePluginInternal,

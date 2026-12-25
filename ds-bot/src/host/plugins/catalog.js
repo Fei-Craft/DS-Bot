@@ -1345,8 +1345,20 @@ async function fetchJsonWithGuard(rawUrl, { fetchImpl = globalThis.fetch, dnsLoo
   throw new Error('Could not fetch plugin registry.')
 }
 
-export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, dnsLookup = lookup, env = process.env, allowHttp = false, now = Date.now, writable = true, bundledCatalog = BUNDLED_PLUGIN_CATALOG } = {}) {
+export function createCatalogManager({
+  cachePath,
+  fetchImpl = globalThis.fetch,
+  dnsLookup = lookup,
+  env = process.env,
+  allowHttp = false,
+  now = Date.now,
+  writable = true,
+  captureWriteLease = null,
+  assertWriteLease = null,
+  bundledCatalog = BUNDLED_PLUGIN_CATALOG,
+} = {}) {
   const isWritable = typeof writable === 'function' ? writable : () => writable !== false
+  const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const bundledIds = new Set(bundledCatalog.map(entry => entry.id))
   let memoryCache = null
   const inFlightLoads = new Map()
@@ -1389,24 +1401,36 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   // and the temp file is cleaned up whatever happens so a failed write never leaves debris.
   async function writeDiskCache(payload) {
     if (!cachePath) return
-    const ensureWritable = () => {
-      if (!isWritable()) throw new Error('catalog cache is read-only')
-    }
-    // Read-only windows share the team's data directory: the cache belongs to the
-    // writable window, so they never write it (mirroring the kill-list store contract).
-    if (!isWritable()) return
     // An incomplete snapshot must never overwrite a good persisted remote catalog:
     // bundled-only offline entries are a strict subset of a healthy cache, and a
     // partial multi-source refresh is missing whichever source failed. The surviving
     // complete cache is what offline restarts hydrate from.
     if (payload?.offline === true || (Array.isArray(payload?.errors) && payload.errors.length > 0)) return
+    // Read-only windows share the team's data directory: the cache belongs to the
+    // continuous write-lease owner, so stale writers never replace it (mirroring kill-list).
+    let lease
+    if (hasLeaseFence) {
+      lease = captureWriteLease()
+      if (!lease) return
+    } else if (!isWritable()) {
+      return
+    }
+    const ensureWritable = () => {
+      if (hasLeaseFence) {
+        assertWriteLease(lease)
+      } else if (!isWritable()) {
+        throw new Error('catalog cache is read-only')
+      }
+    }
     const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
     try {
+      ensureWritable()
       await mkdir(dirname(cachePath), { recursive: true })
+      ensureWritable()
       await writeFile(temp, JSON.stringify(payload, null, 2), 'utf8')
-      // Writability can change while the temp file is being written (the writable
-      // window can close and hand the team to a read-only one). Re-check at the
-      // commit boundary so the read-only window never replaces the shared cache.
+      // Writability or lease ownership can change while the temp file is being written
+      // (including ABA lock loss + reclaim). Re-check at the commit boundary so a stale
+      // writer never replaces the shared cache.
       ensureWritable()
       await replaceFile(temp, cachePath, ensureWritable)
     } catch {

@@ -216,18 +216,25 @@ function attachNextStep(result, fallbackTarget) {
 export function installPluginManagerBridge(rt, api) {
   const { ctx } = rt
   let mutationQueue = Promise.resolve()
+  const runSerialized = (fn) => {
+    if (typeof rt.plugins?.runSerializedOp === 'function') return rt.plugins.runSerializedOp(fn)
+    if (typeof api.runSerializedOp === 'function') return api.runSerializedOp(fn)
+    return fn()
+  }
   const enqueueMutation = (signal, fn) => {
-    const run = mutationQueue.then(async () => {
+    const assertNotAborted = () => {
       if (signal?.aborted) {
         throw Object.assign(new Error('The plugin operation was cancelled, so nothing changed.'), { code: 'bot/cancelled' })
       }
-      return fn()
-    }, async () => {
-      if (signal?.aborted) {
-        throw Object.assign(new Error('The plugin operation was cancelled, so nothing changed.'), { code: 'bot/cancelled' })
-      }
-      return fn()
-    })
+    }
+    const execute = () => {
+      assertNotAborted()
+      return runSerialized(async () => {
+        assertNotAborted()
+        return await fn()
+      })
+    }
+    const run = mutationQueue.then(execute, execute)
     mutationQueue = run.then(() => {}, () => {})
     return run
   }
