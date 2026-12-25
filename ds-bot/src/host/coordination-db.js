@@ -9,8 +9,27 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
 import { terminalWorkResultText } from './work-result.js'
+
+export { isSqliteBusyError }
+
+const BUSY_SLEEP_BUFFER = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null
+const DEFAULT_BUSY_TIMEOUT_MS = 5000
+const DEFAULT_BUSY_RETRIES = 3
+const DEFAULT_BUSY_RETRY_BASE_MS = 15
+const MAX_BUSY_RETRY_WAIT_MS = 100
+const SYNC_RETRY_EXTRA_BUDGET_MS = 250
+const BUSY_WARN_MIN_INTERVAL_MS = 5000
+
+function sleepSyncMs(ms) {
+  const delay = Math.max(0, Math.trunc(ms))
+  if (delay <= 0) return
+  if (BUSY_SLEEP_BUFFER !== null) {
+    Atomics.wait(BUSY_SLEEP_BUFFER, 0, 0, delay)
+  }
+}
 
 const activeRecoveryLocks = new Set()
 let cachedOwnProcessStart
@@ -434,6 +453,9 @@ CREATE INDEX IF NOT EXISTS idx_works_room_status ON works (room_id, status) WHER
 CREATE INDEX IF NOT EXISTS idx_works_session ON works (session_id) WHERE session_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_works_logical_address ON works (logical_address);
 CREATE INDEX IF NOT EXISTS idx_works_root ON works (root_work_id);
+CREATE INDEX IF NOT EXISTS idx_works_active_status
+  ON works (status, updated_at DESC, work_id ASC)
+  WHERE status NOT IN ('done', 'failed', 'stopped');
 
 CREATE TABLE IF NOT EXISTS calls (
   call_id TEXT PRIMARY KEY,
@@ -460,6 +482,9 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE INDEX IF NOT EXISTS idx_calls_parent_status ON calls (parent_work_id, status);
 CREATE INDEX IF NOT EXISTS idx_calls_child_status ON calls (child_work_id, status);
 CREATE INDEX IF NOT EXISTS idx_calls_delivery ON calls (delivery_status) WHERE delivery_status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_calls_open_status
+  ON calls (status, created_at ASC)
+  WHERE status = 'open';
 
 CREATE TRIGGER IF NOT EXISTS trg_calls_immutable_routing
 BEFORE UPDATE ON calls
@@ -556,24 +581,49 @@ CREATE INDEX IF NOT EXISTS idx_external_group_invites_room_status
   ON external_group_invites (room_id, status, finished_at DESC, started_at);
 `
 const HAS_EXTERNAL_GROUP_INVITES_SQL = "SELECT 1 FROM sqlite_schema WHERE name = 'external_group_invites' AND type = 'table'"
+const ACTIVE_STATUS_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_works_active_status
+  ON works (status, updated_at DESC, work_id ASC)
+  WHERE status NOT IN ('done', 'failed', 'stopped');
+CREATE INDEX IF NOT EXISTS idx_calls_open_status
+  ON calls (status, created_at ASC)
+  WHERE status = 'open';
+`
+const HAS_ACTIVE_STATUS_INDEXES_SQL = "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'index' AND name IN ('idx_works_active_status', 'idx_calls_open_status')"
 
 export function openCoordinationDb({
   path: explicitPath,
   home,
   readonly = false,
-  busyTimeoutMs = 5000,
+  busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS,
+  busyRetries = DEFAULT_BUSY_RETRIES,
+  busyRetryBaseMs = DEFAULT_BUSY_RETRY_BASE_MS,
+  busyRetryBudgetMs,
   journalMode,
   now = Date.now,
   idGenerator = randomUUID,
   onWarn,
   onWorkSettled,
+  onBusyRetry,
   writeFence,
   lstat = lstatSync,
+  openDatabase = (p, opts) => (opts ? new DatabaseSync(p, opts) : new DatabaseSync(p)),
 } = {}) {
   const dbPath = explicitPath ?? (home ? join(home, 'coordination.sqlite') : undefined)
   if (!dbPath) {
     throw new CoordinationError('coordination/invalid_argument', 'openCoordinationDb requires path or home')
   }
+  const effectiveBusyTimeoutMs = Math.max(0, Math.trunc(Number.isFinite(busyTimeoutMs) ? busyTimeoutMs : DEFAULT_BUSY_TIMEOUT_MS))
+  const maxBusyRetries = Math.max(0, Math.trunc(Number.isFinite(busyRetries) ? busyRetries : DEFAULT_BUSY_RETRIES))
+  const retryBaseMs = Math.max(1, Math.trunc(Number.isFinite(busyRetryBaseMs) ? busyRetryBaseMs : DEFAULT_BUSY_RETRY_BASE_MS))
+  // Cap synchronous retry budget so a prolonged external lock cannot multiply the 5s
+  // busy_timeout into a multi-second event-loop freeze; longer lock holds hand off to the
+  // asynchronous scheduler backoff instead.
+  const syncBusyBudgetMs = Number.isFinite(busyRetryBudgetMs) && busyRetryBudgetMs >= 0
+    ? Math.trunc(busyRetryBudgetMs)
+    : (effectiveBusyTimeoutMs <= 250
+        ? Math.max(effectiveBusyTimeoutMs * 4, 250)
+        : effectiveBusyTimeoutMs + SYNC_RETRY_EXTRA_BUDGET_MS)
   const targetJournalMode = journalMode === 'DELETE'
     ? 'DELETE'
     : journalMode === 'WAL'
@@ -587,6 +637,105 @@ export function openCoordinationDb({
   if (!readonly) assertWriteFence()
   if (!readonly && !inMemory) {
     mkdirSync(dirname(dbPath), { recursive: true })
+  }
+
+  let lastBusyWarnAt = 0
+  let lastBusyWarnKey = ''
+  const warnBusyLock = (label, attempts, error) => {
+    if (typeof onWarn !== 'function') return
+    const ts = Date.now()
+    const key = `${label}:${error?.errcode ?? error?.code ?? ''}:${error?.message ?? error}`
+    if (key === lastBusyWarnKey && ts - lastBusyWarnAt < BUSY_WARN_MIN_INTERVAL_MS) return
+    lastBusyWarnKey = key
+    lastBusyWarnAt = ts
+    onWarn(
+      'ds-bot: coordination database lock contention on %s after %d attempt(s) (%s)',
+      label,
+      attempts,
+      error?.message ?? error,
+    )
+  }
+
+  // Budget-aware bounded retry for transient SQLITE_BUSY / SQLITE_LOCKED (errcode 5/6)
+  // around side-effect-free lock acquisitions (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`, journal PRAGMA).
+  // Non-lock errors (corrupt, disk full, constraint, lease loss) are never retried.
+  const execWithBusyRetry = (
+    conn,
+    execFn,
+    { label = 'sqlite operation', beforeRetry, checkOpen, checkWriteFence = true, isClosed = () => false } = {},
+  ) => {
+    const startedAt = performance.now()
+    let attempt = 0
+    let timeoutOverridden = false
+    try {
+      for (;;) {
+        try {
+          return execFn()
+        } catch (error) {
+          if (!isSqliteBusyError(error) || maxBusyRetries === 0) throw error
+          attempt += 1
+          const remainingBeforeSleep = syncBusyBudgetMs - (performance.now() - startedAt)
+          if (attempt > maxBusyRetries || remainingBeforeSleep <= 0) {
+            warnBusyLock(label, attempt, error)
+            throw error
+          }
+          const rawWaitMs = Math.min(retryBaseMs * (2 ** (attempt - 1)), MAX_BUSY_RETRY_WAIT_MS)
+          if (effectiveBusyTimeoutMs > 0 && rawWaitMs >= remainingBeforeSleep) {
+            warnBusyLock(label, attempt, error)
+            throw error
+          }
+          const waitMs = Math.min(rawWaitMs, remainingBeforeSleep)
+          onBusyRetry?.({ label, attempt, waitMs, error })
+          sleepSyncMs(waitMs)
+          checkOpen?.()
+          if (!readonly && checkWriteFence) assertWriteFence()
+          if (typeof beforeRetry === 'function' && beforeRetry() === false) {
+            warnBusyLock(label, attempt, error)
+            throw error
+          }
+          const remainingAfterSleep = Math.max(1, Math.floor(syncBusyBudgetMs - (performance.now() - startedAt)))
+          if (effectiveBusyTimeoutMs > 0 && remainingAfterSleep < effectiveBusyTimeoutMs) {
+            try {
+              conn.exec(`PRAGMA busy_timeout = ${remainingAfterSleep}`)
+              timeoutOverridden = true
+            } catch { /* fall back to existing busy_timeout */ }
+          }
+        }
+      }
+    } finally {
+      if (timeoutOverridden && !isClosed()) {
+        try { conn.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeoutMs}`) } catch { /* ignore restore error on closed handle */ }
+      }
+    }
+  }
+
+  // Rollback releases locks and discards uncommitted writes, so it must retry transient
+  // SQLITE_BUSY without gating on `assertWriteFence()` (e.g. when a transaction aborted
+  // due to ELOCKLOST). Returns `true` only when SQLite confirms no transaction remains active.
+  const rollbackTransaction = (conn, { label = 'ROLLBACK', isClosed = () => false, onUnresolved } = {}) => {
+    if (isClosed()) return false
+    if (conn.isTransaction === false) return true
+    try {
+      execWithBusyRetry(conn, () => {
+        if (conn.isTransaction === false) return
+        conn.exec('ROLLBACK')
+      }, {
+        label,
+        checkOpen: () => {
+          if (isClosed()) throw new CoordinationError('coordination/closed', 'Coordination database is closed')
+        },
+        checkWriteFence: false,
+        isClosed,
+      })
+    } catch (rollbackError) {
+      if (!isClosed() && conn.isTransaction === false) return true
+      if (!isClosed()) onUnresolved?.(rollbackError)
+      return false
+    }
+    if (isClosed()) return false
+    if (conn.isTransaction === false) return true
+    onUnresolved?.(new Error(`SQLite transaction remained active after ${label}`))
+    return false
   }
 
   const recoverLockPath = !readonly && !inMemory ? `${dbPath}.recover.lock` : undefined
@@ -837,8 +986,8 @@ export function openCoordinationDb({
     let conn
     try {
       conn = readonly
-        ? new DatabaseSync(dbPath, { readOnly: true })
-        : new DatabaseSync(dbPath)
+        ? openDatabase(dbPath, { readOnly: true })
+        : openDatabase(dbPath)
     } catch (error) {
       if (allowCorruptReset && !readonly && !inMemory && isCorruptSqliteError(error)) {
         backupAndClearCorruptFiles(error)
@@ -849,20 +998,33 @@ export function openCoordinationDb({
 
     const schemaTransaction = (write) => {
       assertWriteFence()
-      conn.exec('BEGIN IMMEDIATE')
+      execWithBusyRetry(conn, () => conn.exec('BEGIN IMMEDIATE'), { label: 'schema BEGIN IMMEDIATE' })
       try {
         write()
         assertWriteFence()
-        conn.exec('COMMIT')
+        execWithBusyRetry(conn, () => conn.exec('COMMIT'), {
+          label: 'schema COMMIT',
+          beforeRetry: () => conn.isTransaction !== false,
+        })
       } catch (error) {
-        try { conn.exec('ROLLBACK') } catch {}
+        rollbackTransaction(conn, {
+          label: 'schema ROLLBACK',
+          isClosed: () => false,
+          onUnresolved: (rollbackError) => {
+            onWarn?.(
+              'ds-bot: coordination database schema ROLLBACK failed (%s); closing handle',
+              rollbackError?.message ?? rollbackError,
+            )
+            try { conn.close() } catch { /* ignore close error on wedged schema handle */ }
+          },
+        })
         throw error
       }
     }
 
     try {
       if (!readonly) assertWriteFence()
-      conn.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`)
+      conn.exec(`PRAGMA busy_timeout = ${effectiveBusyTimeoutMs}`)
       conn.exec('PRAGMA foreign_keys = ON')
       if (readonly) {
         conn.exec('PRAGMA query_only = ON')
@@ -894,7 +1056,7 @@ export function openCoordinationDb({
         }
         if (!inMemory) {
           if (targetJournalMode === 'WAL') {
-            conn.exec('PRAGMA journal_mode = WAL')
+            execWithBusyRetry(conn, () => conn.exec('PRAGMA journal_mode = WAL'), { label: 'PRAGMA journal_mode = WAL' })
           }
           conn.exec('PRAGMA synchronous = FULL')
         }
@@ -939,13 +1101,18 @@ export function openCoordinationDb({
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
         }
+        // Additive partial indexes for already-initialized v4 databases so periodic
+        // reconciliation stays proportional to active rows without bumping SCHEMA_VERSION.
+        if ((conn.prepare(HAS_ACTIVE_STATUS_INDEXES_SQL).get()?.n ?? 0) < 2) {
+          schemaTransaction(() => conn.exec(ACTIVE_STATUS_INDEXES_SQL))
+        }
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
           // while preserving full atomic crash-safe transactions. Switch only after
           // schema init/migration succeeds so a corrupt WAL-mode DB keeps its `-wal`
           // sidecar intact for pre-close backup before any reset.
           assertWriteFence()
-          conn.exec('PRAGMA journal_mode = DELETE')
+          execWithBusyRetry(conn, () => conn.exec('PRAGMA journal_mode = DELETE'), { label: 'PRAGMA journal_mode = DELETE' })
         }
       }
       return conn
@@ -1390,17 +1557,42 @@ export function openCoordinationDb({
     }
   }
 
+  const invalidateWedgedHandle = (rollbackError) => {
+    if (closed) return
+    closed = true
+    preparedCache.clear()
+    workSettledListeners.clear()
+    onWarn?.(
+      'ds-bot: coordination database ROLLBACK failed (%s); closed handle to prevent wedged transaction state',
+      rollbackError?.message ?? rollbackError,
+    )
+    try { db.close() } catch { /* ignore close error on wedged handle */ }
+  }
+
   function transaction(fn) {
     ensureWritable()
     if (txDepth === 0) {
-      db.exec('BEGIN IMMEDIATE')
+      execWithBusyRetry(db, () => db.exec('BEGIN IMMEDIATE'), {
+        label: 'BEGIN IMMEDIATE',
+        checkOpen: ensureOpen,
+        isClosed: () => closed,
+      })
       txDepth = 1
       txSettledEvents = []
       try {
         const result = fn()
         assertWriteFence()
         ensureOpen()
-        db.exec('COMMIT')
+        // In SQLite (especially Windows DELETE journal mode under concurrent readers),
+        // COMMIT can hit transient SQLITE_BUSY while upgrading RESERVED -> EXCLUSIVE;
+        // the transaction stays open (`db.isTransaction === true`), so retrying COMMIT
+        // alone commits cleanly without re-executing `fn()`.
+        execWithBusyRetry(db, () => db.exec('COMMIT'), {
+          label: 'COMMIT',
+          checkOpen: ensureOpen,
+          isClosed: () => closed,
+          beforeRetry: () => db.isTransaction !== false,
+        })
         txDepth = 0
         const committed = txSettledEvents
         txSettledEvents = []
@@ -1408,10 +1600,13 @@ export function openCoordinationDb({
         return result
       } catch (error) {
         txSettledEvents = []
-        try {
-          if (!closed) db.exec('ROLLBACK')
-        } catch {} finally {
-          txDepth = 0
+        if (!closed) {
+          const rolledBack = rollbackTransaction(db, {
+            label: 'ROLLBACK',
+            isClosed: () => closed,
+            onUnresolved: invalidateWedgedHandle,
+          })
+          if (rolledBack) txDepth = 0
         }
         throw error
       }
@@ -2998,6 +3193,7 @@ export function openCoordinationDb({
     deliveryStatus,
     autoSettle = false,
     resultMeta,
+    resultRef,
     resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
@@ -3232,6 +3428,7 @@ export function openCoordinationDb({
             force: false,
             releaseOnConflict: true,
             summary: deliveryStatus.assistantText,
+            ...(resultRef !== undefined ? { resultRef } : {}),
             ...(typeof resolveResultRef === 'function' ? { resolveResultRef } : {}),
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
@@ -4561,7 +4758,7 @@ export function openCoordinationDb({
         SELECT 1 WHERE
           EXISTS (SELECT 1 FROM waits WHERE status = 'open')
           OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
-          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting'))
+          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting') AND status NOT IN ('done', 'failed', 'stopped'))
           OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
       `)
     }
@@ -4652,9 +4849,10 @@ export function openCoordinationDb({
       const strandedChildren = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'idle'
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND w.kind <> 'foreground'
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND (
@@ -4721,8 +4919,9 @@ export function openCoordinationDb({
       const missingReady = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'queued'
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM ready r WHERE r.work_id = w.work_id)
@@ -4738,8 +4937,9 @@ export function openCoordinationDb({
       const starved = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status = 'waiting'
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
@@ -4759,8 +4959,9 @@ export function openCoordinationDb({
       const unblockedUnread = db.prepare(`
         SELECT w.* FROM works w
         WHERE w.status IN ('idle', 'waiting')
+          AND w.status NOT IN ('done', 'failed', 'stopped')
           AND NOT (w.kind = 'room_work' AND w.origin_kind IN ('group', 'group_report'))
-          AND w.api_run_id IS NULL
+          AND +w.api_run_id IS NULL
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND w.active_delivery_key IS NULL
@@ -5601,7 +5802,9 @@ export function openCoordinationDb({
       where.push(`status IN (${statuses.map(() => '?').join(', ')})`)
       args.push(...statuses)
     }
-    if (activeOnly) where.push("status NOT IN ('done', 'failed', 'stopped')")
+    const hasNonTerminalStatusFilter = (typeof status === 'string' && !TERMINAL_WORK_STATUSES.has(status))
+      || (Array.isArray(statuses) && statuses.length > 0 && statuses.every(s => typeof s === 'string' && !TERMINAL_WORK_STATUSES.has(s)))
+    if (activeOnly || hasNonTerminalStatusFilter) where.push("status NOT IN ('done', 'failed', 'stopped')")
     if (roomId !== undefined) { where.push('room_id = ?'); args.push(roomId) }
     if (rootWorkId !== undefined) { where.push('root_work_id = ?'); args.push(rootWorkId) }
     // `limit: null` asks for every matching row: callers classifying chains or repairing

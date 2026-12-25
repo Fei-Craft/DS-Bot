@@ -450,7 +450,10 @@ async function handleKeepalive(): Promise<void> {
             await closed
           }
         }
-      } catch {
+      } catch (failure) {
+        if ((failure as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED') {
+          break
+        }
         /* backoff before retry */
       } finally {
         clearLiveTimers()
