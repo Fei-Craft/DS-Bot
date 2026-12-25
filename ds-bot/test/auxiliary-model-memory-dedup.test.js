@@ -667,7 +667,16 @@ test('askSteward enforces fail-closed Private Bot provider isolation across task
   }))
   const rt = createRuntime(root, { home, checkRatio: 0.5, scheduleAttachWaitMs: 0 })
   await rt.load()
+  await rt.save()
   t.after(async () => { await root.fiber.dispose() })
+
+  // Keep synthetic taskOwners-only entries stable even if a background save() runs
+  // indexSessions() (which clears and rebuilds taskOwners from persisted state.bots).
+  const syntheticTaskOwners = new Map()
+  const origTaskOwnersGet = rt.taskOwners.get.bind(rt.taskOwners)
+  const origTaskOwnersHas = rt.taskOwners.has.bind(rt.taskOwners)
+  rt.taskOwners.get = id => origTaskOwnersGet(id) ?? syntheticTaskOwners.get(id)
+  rt.taskOwners.has = id => origTaskOwnersHas(id) || syntheticTaskOwners.has(id)
 
   // Allow synthetic taskOwners-only / subagent / orphan sessions to enter the real
   // agent/status -> checkContext -> decide -> askSteward pipeline while keeping
@@ -686,24 +695,21 @@ test('askSteward enforces fail-closed Private Bot provider isolation across task
     await done
   }
 
-  // 1A) Live Private Bot task session (in both chatOwners + taskOwners, matching runtime task launch):
+  // 1A) Live Private Bot foreground session (indexed in chatOwners):
   // MUST NOT leak to cross-provider auxprov/mini!
-  const privLiveId = 'task-priv-live'
-  rt.chatOwners.set(privLiveId, 'p1')
-  rt.taskOwners.set(privLiveId, { botId: 'p1', taskId: 't-live' })
-  const { agent: privLiveTaskAgent } = await agents.create({
-    sessionId: privLiveId,
+  const { agent: privFgAgent } = await agents.create({
+    sessionId: 'p1',
     agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
     meta: { cwd: home },
   })
-  await runTurnOn(privLiveTaskAgent, 'Live private background task work')
+  await runTurnOn(privFgAgent, 'Live private foreground work')
   await waitFor(() => stewardCalls.length >= 1)
-  assert.deepEqual(stewardCalls, ['mock/big'], 'Live Private Bot task session must NOT send steward prompt to cross-provider auxprov/mini')
+  assert.deepEqual(stewardCalls, ['mock/big'], 'Live Private Bot session must NOT send steward prompt to cross-provider auxprov/mini')
 
   // 1B) Private Bot task session registered ONLY in taskOwners (selfOf returns undefined):
   // MUST NOT leak to cross-provider auxprov/mini!
   const privTaskId = 'task-priv-only'
-  rt.taskOwners.set(privTaskId, { botId: 'p1', taskId: 't-priv' })
+  syntheticTaskOwners.set(privTaskId, { botId: 'p1', taskId: 't-priv' })
   assert.equal(rt.selfOf(privTaskId), undefined, 'precondition: selfOf does not include taskOwners')
   const { agent: privTaskAgent } = await agents.create({
     sessionId: privTaskId,
@@ -737,7 +743,7 @@ test('askSteward enforces fail-closed Private Bot provider isolation across task
 
   // 4) Control: non-private Bot task session registered ONLY in taskOwners CAN use cross-provider auxprov/mini!
   const pubTaskId = 'task-pub-only'
-  rt.taskOwners.set(pubTaskId, { botId: 'b1', taskId: 't-pub' })
+  syntheticTaskOwners.set(pubTaskId, { botId: 'b1', taskId: 't-pub' })
   const { agent: pubTaskAgent } = await agents.create({
     sessionId: pubTaskId,
     agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
