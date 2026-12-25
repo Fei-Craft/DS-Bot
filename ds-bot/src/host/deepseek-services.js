@@ -64,6 +64,38 @@ export function install(rt) {
   const { ctx } = rt
   const credentials = () => ctx.get?.('credentials')
   const isRef = value => /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
+  const ENV_URL_LAYERS = ['process', 'project-env', 'user-env']
+  // The launch environment has three credential source ids: the inherited process env
+  // ('env') and the project/user .env fallbacks. A gateway base URL in any layer makes
+  // the credential from that environment its gateway's key.
+  const ENV_LAYER_CREDENTIAL_SOURCES = new Set(['env', 'project-env', 'user-env'])
+  const originOf = (raw) => {
+    if (typeof raw !== 'string' || raw.trim() === '') return undefined
+    try { return new URL(raw.trim()).origin } catch { return 'unparseable' }
+  }
+  // `launchEnvironment.get()` returns only the highest-precedence layer. The local
+  // credential provider can still fall back to a lower layer while a higher layer's
+  // official URL masks the lower layer's gateway URL, so inspect every layer:
+  // process -> 'env', project .env -> 'project-env', user .env -> 'user-env'.
+  const envUrlLayers = (env, name) => {
+    if (typeof env?.getFrom === 'function') {
+      const values = []
+      for (const layer of ENV_URL_LAYERS) {
+        const value = env.getFrom(name, [layer])?.value
+        if (typeof value === 'string' && value.trim() !== '') values.push(value)
+      }
+      return values
+    }
+    // Lightweight test doubles may expose only the aggregate get().
+    const value = env?.get?.(name)?.value
+    return typeof value === 'string' && value.trim() !== '' ? [value] : []
+  }
+  const isAllowedCredentialSource = (source, writable) => {
+    if (writable === false) return false
+    const cleanSource = typeof source === 'string' ? source.trim().toLowerCase() : ''
+    return cleanSource !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(cleanSource)
+  }
+  const envBlockedReason = ref => `DS Bot cannot tell the DeepSeek key from another server's: a lower environment layer sets DEEPSEEK_BASE_URL to another endpoint and the ${ref} credential comes from the launch environment. These services stay off until the DeepSeek model route points at api.deepseek.com or its key uses a different credential name.`
 
   // The official DeepSeek route may point somewhere else — a gateway the user gave a
   // baseURL in settings, or DEEPSEEK_BASE_URL in the launch environment (the adapter's
@@ -74,17 +106,20 @@ export function install(rt) {
   const BASE_URL_ENV = 'DEEPSEEK_BASE_URL'
   function keyRoute() {
     let ref = DEFAULT_REF
+    const env = ctx.get?.('launchEnvironment')
     const entry = ctx.llm?.listConfigurableProviders?.().find(candidate => candidate.provider === PROVIDER)
+    const envUrlNames = [...new Set([...(entry?.baseURLEnv ?? []), BASE_URL_ENV])]
+    const envGatewayActive = envUrlNames.some(name =>
+      envUrlLayers(env, name).some(value => {
+        const origin = originOf(value)
+        return origin !== undefined && origin !== OFFICIAL_ORIGIN
+      }))
     if (entry === undefined) {
-      const rawEnvURL = ctx.get?.('launchEnvironment')?.get?.(BASE_URL_ENV)?.value
-      const envURL = typeof rawEnvURL === 'string' && rawEnvURL.trim() !== '' ? rawEnvURL : undefined
-      let envOrigin
-      try { envOrigin = envURL === undefined ? undefined : new URL(envURL).origin } catch { envOrigin = 'unparseable' }
       // Without a route there is no profile to name another ref, so DEEPSEEK_API_KEY
       // is the only credential an independent service could mean — unless the env
       // points the route elsewhere: then a DEEPSEEK_API_KEY set for that env is the
       // gateway's key under the official name.
-      if (envOrigin !== undefined && envOrigin !== OFFICIAL_ORIGIN) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
+      if (envGatewayActive) return { blocked: `DEEPSEEK_BASE_URL points at another endpoint and the only credential name is ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
       return { ref: DEFAULT_REF }
     }
     const section = ctx.get?.('settings')?.describe?.({ redactSecrets: true })?.find(section => section.ns === entry.settingsNs)
@@ -94,9 +129,8 @@ export function install(rt) {
     // (the names the adapter publishes, plus the one this repo's adapter reads),
     // then the shipped default. Any origin that is not api.deepseek.com is another
     // server whose key must not leave under the official name.
-    const env = ctx.get?.('launchEnvironment')
-    const envURL = [...(entry.baseURLEnv ?? []), BASE_URL_ENV]
-      .map(name => env?.get?.(name)?.value).find(value => typeof value === 'string' && value !== '')
+    const envURL = envUrlNames
+      .map(name => env?.get?.(name)?.value).find(value => typeof value === 'string' && value.trim() !== '')
     // The descriptor carries no defaultBaseURL: the shipped endpoint is the
     // adapter's own default (dsh-llm-deepseek's PUBLIC_BASE_URL), which is
     // api.deepseek.com — used only when neither profile nor env overrides it.
@@ -106,7 +140,7 @@ export function install(rt) {
     try {
       official = baseURL !== undefined && new URL(baseURL).origin === OFFICIAL_ORIGIN
     } catch { official = false }
-    if (official) return { ref }
+    if (official) return { ref, envGatewayActive }
     // The route is not the official endpoint, so the key its profile names is the
     // other server's. A custom env name is harmless: the independent ref below still
     // resolves DEEPSEEK_API_KEY. Only when both names coincide would the other
@@ -114,7 +148,7 @@ export function install(rt) {
     if (ref === DEFAULT_REF) {
       return { blocked: `the DeepSeek model route points at another endpoint and stores its key as ${DEFAULT_REF}; DS Bot cannot tell that key from the official DeepSeek API key` }
     }
-    return { ref: DEFAULT_REF }
+    return { ref: DEFAULT_REF, envGatewayActive }
   }
 
   // A plain-string ref rides the credentials seam the same way providers.js' set does.
@@ -124,6 +158,9 @@ export function install(rt) {
     const creds = credentials()
     if (creds === undefined) return { ref: route.ref, configured: false, reason: 'This DSH has no credential store.' }
     const info = await creds.describe(route.ref).catch(() => undefined)
+    if (route.envGatewayActive === true && info?.configured === true && !isAllowedCredentialSource(info?.source, info?.writable)) {
+      return { ref: route.ref, configured: false, reason: envBlockedReason(route.ref) }
+    }
     return { ref: route.ref, configured: info?.configured === true }
   }
 
@@ -135,6 +172,9 @@ export function install(rt) {
     }
     const resolved = await credentials().resolve(key.ref).catch(() => undefined)
     if (resolved?.value === undefined) throw unavailable(`The DeepSeek API key (${key.ref}) could not be read.`)
+    if (keyRoute().envGatewayActive === true && !isAllowedCredentialSource(resolved?.source, resolved?.writable)) {
+      throw unavailable(envBlockedReason(key.ref))
+    }
     return resolved.value
   }
 
