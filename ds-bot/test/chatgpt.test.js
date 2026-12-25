@@ -1568,3 +1568,161 @@ test('isPiAiProvider enforces displayName and adapter-ownership conflict checks 
     { provider: 'deepseek', sessionId: HEADLESS_ROOT, purpose: 'browser-task' },
   ])
 })
+
+test('testProvider with real LlmRuntime + dsh-llm-pi-ai sends synthetic probe sessionId only to PiAiAdapter-owned routes', async t => {
+  const upstreamRequests = []
+  const upstream = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    upstreamRequests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const messageItem = {
+      type: 'message', id: 'msg_probe_1', status: 'completed', role: 'assistant',
+      content: [{ type: 'output_text', text: 'ok', annotations: [] }],
+    }
+    res.end([
+      `data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_probe_1', status: 'in_progress', role: 'assistant', content: [] } })}`,
+      `data: ${JSON.stringify({ type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } })}`,
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'ok' })}`,
+      `data: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: messageItem })}`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_probe_1', status: 'completed', output: [messageItem], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } })}`,
+      '',
+    ].join('\n\n'))
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
+
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.plugin(dshLlm.LlmRuntime)
+  await new Promise(resolve => setImmediate(resolve))
+
+  const nonPiAiCalls = []
+  const nonPiAiNames = {
+    neartoken: 'NearToken',
+    'deepseek-official': 'DeepSeek',
+    openai: 'OpenAI',
+  }
+  class NonPiAiAdapter extends dshLlm.LlmAdapter {
+    providerInfo(provider) {
+      return { id: provider, name: nonPiAiNames[provider] ?? provider }
+    }
+    async listModels(provider) {
+      const modelOf = (id, name) => ({ provider, id, name, inputModalities: ['text'], context: { contextWindow: 100_000 } })
+      if (provider === 'neartoken') return [modelOf('nt-1', 'NearToken 1')]
+      if (provider === 'deepseek-official') return [modelOf('deepseek-chat', 'DeepSeek Chat')]
+      if (provider === 'openai') return [modelOf('s1', 'Shadowed 1')]
+      return []
+    }
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      nonPiAiCalls.push({
+        provider: options.provider,
+        model: options.model,
+        purpose: options.purpose,
+        hasSessionId: Object.hasOwn(options, 'sessionId'),
+        sessionId: options.sessionId,
+      })
+      yield { type: 'text-delta', index: 0, text: 'ok' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+
+  const piAiRoutes = {
+    'my-gateway': {
+      displayName: 'My Gateway',
+      api: 'openai-responses',
+      baseURL: `http://127.0.0.1:${upstream.address().port}/v1`,
+      apiKeyEnv: 'MY_GATEWAY_KEY',
+      models: [{ id: 'm1', name: 'M1' }],
+    },
+  }
+  let volatileProviders = dshPiAi.Config({ providers: structuredClone(piAiRoutes) }).providers.get()
+  let piAiRevision = 1
+  ctx.plugin(
+    { name: dshPiAi.name, inject: dshPiAi.inject, apply: dshPiAi.apply },
+    { providers: { get: () => volatileProviders } },
+  )
+  ctx.provide('settings', {
+    configure: () => () => {},
+    describe: () => [
+      { ns: 'llm-pi-ai', revision: piAiRevision, value: { providers: structuredClone(piAiRoutes) }, user: { providers: structuredClone(piAiRoutes) }, base: {} },
+      { ns: 'llm-deepseek', revision: 1, value: { apiKeyEnv: 'DEEPSEEK_API_KEY' }, user: {}, base: { apiKeyEnv: 'DEEPSEEK_API_KEY' } },
+      { ns: 'ui-neartoken-provider', revision: 1, value: { apiKeyEnv: 'NEARTOKEN_API_KEY' }, user: {}, base: { apiKeyEnv: 'NEARTOKEN_API_KEY' } },
+    ],
+  })
+  const keyMap = {
+    MY_GATEWAY_KEY: 'sk-my-gateway',
+    OPENAI_API_KEY: 'sk-shadowed-openai',
+    DEEPSEEK_API_KEY: 'sk-deepseek',
+    NEARTOKEN_API_KEY: 'sk-neartoken',
+  }
+  ctx.provide('credentials', {
+    describe: async ref => ({ configured: ref in keyMap, writable: true }),
+    resolve: async ref => (ref in keyMap ? { value: keyMap[ref], source: 'file' } : undefined),
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  ctx.llm.registerAdapter(['neartoken', 'deepseek-official', 'openai'], new NonPiAiAdapter())
+  ctx.llm.registerConfigurableProviders([
+    { provider: 'neartoken', displayName: 'NearToken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
+    { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
+  ])
+
+  // Add a conflicting catalog `openai` route to llm-pi-ai after the third-party adapter already
+  // owns `openai`; dsh-llm-pi-ai still advertises `openai` in listConfigurableProviders() and
+  // settings retains the profile, while the third-party adapter owns the live route.
+  piAiRoutes.openai = {
+    displayName: 'OpenAI',
+    api: 'openai-responses',
+    baseURL: `http://127.0.0.1:${upstream.address().port}/v1`,
+    apiKeyEnv: 'OPENAI_API_KEY',
+    models: [{ id: 's1', name: 'Shadowed 1' }],
+  }
+  piAiRevision = 2
+  volatileProviders = dshPiAi.Config({ providers: structuredClone(piAiRoutes) }).providers.get()
+  ctx.emit('loader/volatile-update', [['providers']])
+  ctx.emit('settings/document-updated', 'llm-pi-ai', piAiRevision)
+
+  const rt = {
+    ctx,
+    state: { bots: {} },
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installModels(rt)
+  installProviders(rt)
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+
+  assert.equal(rt.isPiAiProvider('my-gateway'), true)
+  assert.equal(rt.isPiAiProvider('neartoken'), false)
+  assert.equal(rt.isPiAiProvider('deepseek-official'), false)
+  assert.equal(rt.isPiAiProvider('openai'), false, 'DUPLICATE_ADAPTER conflict stays fail-closed')
+
+  // Active llm-pi-ai route keeps its synthetic provider-test cache affinity key end-to-end.
+  const piAiRes = await rt.testProvider({ provider: 'my-gateway', model: 'm1' })
+  assert.equal(piAiRes.ok, true, `my-gateway probe failed: ${piAiRes.error}`)
+  assert.equal(upstreamRequests.length, 1)
+  const expectedKey = stableCacheKey('provider-test', 'my-gateway', 'm1')
+  assert.equal(upstreamRequests[0].body.prompt_cache_key, expectedKey)
+  assert.equal(upstreamRequests[0].headers['x-session-affinity'], expectedKey)
+  assert.equal(upstreamRequests[0].headers['x-session-id'], expectedKey)
+
+  // Non-pi-ai routes (third-party adapter, native DeepSeek, and DUPLICATE_ADAPTER shadow)
+  // never receive a synthetic sessionId during Settings -> Test Model.
+  for (const [provider, model] of [
+    ['neartoken', 'nt-1'],
+    ['deepseek-official', 'deepseek-chat'],
+    ['openai', 's1'],
+  ]) {
+    const res = await rt.testProvider({ provider, model })
+    assert.equal(res.ok, true, `${provider}/${model} probe failed: ${res.error}`)
+  }
+  assert.deepEqual(nonPiAiCalls, [
+    { provider: 'neartoken', model: 'nt-1', purpose: 'provider-test', hasSessionId: false, sessionId: undefined },
+    { provider: 'deepseek-official', model: 'deepseek-chat', purpose: 'provider-test', hasSessionId: false, sessionId: undefined },
+    { provider: 'openai', model: 's1', purpose: 'provider-test', hasSessionId: false, sessionId: undefined },
+  ])
+})

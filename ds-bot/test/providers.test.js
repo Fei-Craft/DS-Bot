@@ -7,7 +7,9 @@ import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import { stableCacheKey } from '../src/host/cache-key.js'
 import { install as installModels } from '../src/host/models.js'
+import { probeStreamModel } from '../src/host/provider-probe.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
 import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
@@ -2741,4 +2743,125 @@ test('#4683: read-only settings rejects removing a page-derived nativeAuth key b
   )
   assert.equal('ANTHROPIC_API_KEY' in unnamed.store, false)
   assert.deepEqual(unnamed.writes, [])
+})
+
+test('probeStreamModel attaches synthetic provider-test sessionId only when isPiAi is true', async () => {
+  const seen = []
+  const llm = {
+    stream: async function* (options) {
+      seen.push({ hasSessionId: Object.hasOwn(options, 'sessionId'), sessionId: options.sessionId, purpose: options.purpose })
+      yield { type: 'text-delta', text: 'OK' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+
+  // Default (omitted isPiAi) fails closed and omits sessionId.
+  const defaultRes = await probeStreamModel({ llm, provider: 'neartoken', model: 'nt-1' })
+  assert.equal(defaultRes.ok, true)
+  assert.deepEqual(seen.at(-1), { hasSessionId: false, sessionId: undefined, purpose: 'provider-test' })
+
+  // Explicit isPiAi: false omits sessionId.
+  const nonPiAiRes = await probeStreamModel({ llm, provider: 'deepseek-official', model: 'deepseek-flash', isPiAi: false })
+  assert.equal(nonPiAiRes.ok, true)
+  assert.deepEqual(seen.at(-1), { hasSessionId: false, sessionId: undefined, purpose: 'provider-test' })
+
+  // Explicit isPiAi: true sends the deterministic one-way digest for cache/session affinity.
+  const piAiRes = await probeStreamModel({ llm, provider: 'opencode-go', model: 'claude-haiku-5-5', isPiAi: true })
+  assert.equal(piAiRes.ok, true)
+  assert.deepEqual(seen.at(-1), {
+    hasSessionId: true,
+    sessionId: stableCacheKey('provider-test', 'opencode-go', 'claude-haiku-5-5'),
+    purpose: 'provider-test',
+  })
+})
+
+test('testProvider scopes synthetic probe sessionId to active llm-pi-ai routes and omits it for DeepSeek and third-party adapters', async () => {
+  const { rt } = dsh({
+    keys: { DEEPSEEK_API_KEY: 'sk-ds-test', NEARTOKEN_API_KEY: 'sk-nt-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    catalog: { anthropic: ['claude-a'] },
+  })
+  const origDescribe = rt.ctx.get('settings').describe
+  rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'ui-neartoken-provider',
+      revision: 1,
+      value: { apiKeyEnv: 'NEARTOKEN_API_KEY' },
+      base: { apiKeyEnv: 'NEARTOKEN_API_KEY' },
+      user: {},
+    },
+  ]
+  const origListProviders = rt.ctx.llm.listProviders
+  rt.ctx.llm.listProviders = () => [...origListProviders(), { id: 'neartoken', name: 'NearToken' }]
+  const origListModels = rt.ctx.llm.listModels
+  rt.ctx.llm.listModels = async id => (id === 'neartoken' ? [{ id: 'nt-chat', name: 'NearToken Chat' }] : origListModels(id))
+  const origListConfigurable = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...origListConfigurable(),
+    { provider: 'neartoken', displayName: 'NearToken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
+  ]
+  rt.ctx.get('credentials').resolve = async ref => ({
+    DEEPSEEK_API_KEY: { value: 'sk-ds-test', source: 'file' },
+    NEARTOKEN_API_KEY: { value: 'sk-nt-test', source: 'file' },
+    ANTHROPIC_API_KEY: { value: 'sk-ant-test', source: 'file' },
+  }[ref])
+
+  const calls = []
+  rt.ctx.llm.stream = async function* (options) {
+    calls.push({
+      provider: options.provider,
+      model: options.model,
+      purpose: options.purpose,
+      hasSessionId: Object.hasOwn(options, 'sessionId'),
+      sessionId: options.sessionId,
+    })
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  // 1) Active llm-pi-ai route gets the synthetic provider-test cache key (both via fallback and rt.isPiAiProvider).
+  const piAiRes = await rt.testProvider({ provider: 'anthropic', model: 'claude-a' })
+  assert.equal(piAiRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'anthropic',
+    model: 'claude-a',
+    purpose: 'provider-test',
+    hasSessionId: true,
+    sessionId: stableCacheKey('provider-test', 'anthropic', 'claude-a'),
+  })
+
+  // 2) Saved native DeepSeek route omits sessionId.
+  const dsRes = await rt.testProvider({ provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.equal(dsRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    purpose: 'provider-test',
+    hasSessionId: false,
+    sessionId: undefined,
+  })
+
+  // 3) Saved third-party custom-namespace adapter (dsh-neartoken) omits sessionId.
+  const ntRes = await rt.testProvider({ provider: 'neartoken', model: 'nt-chat' })
+  assert.equal(ntRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'neartoken',
+    model: 'nt-chat',
+    purpose: 'provider-test',
+    hasSessionId: false,
+    sessionId: undefined,
+  })
+
+  // 4) When rt.isPiAiProvider returns false (e.g. third-party adapter shadows a route), sessionId is omitted.
+  rt.isPiAiProvider = () => false
+  const shadowedRes = await rt.testProvider({ provider: 'anthropic', model: 'claude-a' })
+  assert.equal(shadowedRes.ok, true)
+  assert.deepEqual(calls.at(-1), {
+    provider: 'anthropic',
+    model: 'claude-a',
+    purpose: 'provider-test',
+    hasSessionId: false,
+    sessionId: undefined,
+  })
 })
