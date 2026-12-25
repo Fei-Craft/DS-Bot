@@ -1,11 +1,13 @@
-import { GetOwnPropertyNamesFlags, newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
+import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
 import {
   DEFAULT_HEAP_BYTES,
   DEFAULT_STACK_BYTES,
   IMAGE_DATA_PLACEHOLDER,
+  MAX_HEADER_BYTES,
   MAX_INFLIGHT_CALLS,
   MAX_INFLIGHT_INPUT_BYTES,
+  MAX_SLOTS_BYTES,
   MAX_TIMER_DELAY_MS,
   MAX_TIMERS,
   PROTOCOL_VERSION,
@@ -14,16 +16,22 @@ import {
   liftStringSlots,
   omitImageData,
 } from './protocol.js'
+import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
-const URL_OR_PATH_PATTERN = /^(?:https?:\/\/|file:\/\/|\/|[a-zA-Z]:[\\/])/
+const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
+const MAX_VALUE_BYTES = MAX_HEADER_BYTES + MAX_SLOTS_BYTES
+// Reading an error after the script failed: enough for any real error, and an end for one
+// whose getters never return or keep allocating.
+const ERROR_READ_MS = 1000
+const ERROR_READ_HEAP_BYTES = 16 * 1024 * 1024
 
 function readMemoryUsedBytes(rt) {
   try {
@@ -58,9 +66,10 @@ function parsePositionFromStack(stack, scriptOrigin) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const m = pattern.exec(line)
-    if (!m) continue
+    // QuickJS only tracks the lines of calls and throws. Line 1 is the wrapper: no line is known.
+    if (!m || Number(m[1]) === 1) continue
     const pos = {
-      line: Math.max(1, Number(m[1]) - 1),
+      line: Number(m[1]) - 1,
       column: m[2] ? Number(m[2]) : 1,
     }
     if (!line.includes('at <eval>')) return pos
@@ -70,7 +79,7 @@ function parsePositionFromStack(stack, scriptOrigin) {
 }
 
 function validateAndNormalizeImage(value) {
-  const errMsg = 'image() requires an image block { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
+  const errMsg = 'image() requires the image block a tool returned, { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
 
   if (typeof value === 'string') {
     const m = DATA_IMAGE_URI_PATTERN.exec(value)
@@ -93,8 +102,13 @@ function validateAndNormalizeImage(value) {
   }
 
   if (value.type !== 'image') return { error: errMsg }
-  const source = value.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+  // read_image and MCP tools return a stored image. The host checks that it exists.
+  if (typeof value.attachment?.attachmentId === 'string') return { image: { type: 'image', attachment: value.attachment } }
+  // The result an MCP tool declares has the bytes in the block itself.
+  const source = value.source ?? (typeof value.data === 'string'
+    ? { type: 'base64', mediaType: value.mimeType ?? value.mediaType, data: value.data }
+    : undefined)
+  if (source === undefined || source === null || typeof source !== 'object' || Array.isArray(source)) {
     return { error: `${errMsg}; missing source object` }
   }
   if (source.type !== 'base64') {
@@ -106,7 +120,8 @@ function validateAndNormalizeImage(value) {
   if (typeof source.data !== 'string' || source.data.length === 0) {
     return { error: `${errMsg}; source.data must be a non-empty base64 string` }
   }
-  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_OR_PATH_PATTERN.test(source.data)) {
+  // Not a test for a leading slash: the base64 of every JPEG starts with one.
+  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_PATTERN.test(source.data)) {
     return { error: `${errMsg}; source.data must contain raw base64 image bytes` }
   }
   const compact = source.data.replace(/\s+/g, '')
@@ -135,6 +150,241 @@ function formatConsoleValue(item) {
     return String(item)
   }
 }
+
+// searchTools() over ALL_TOOLS, for scripts and for their dry run: the dry run checks the
+// arguments of whichever tool a script picks from the matches, so both must rank alike.
+const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0
+  }
+
+  function tokenizeSearch(text) {
+    const matches = String(text ?? '')
+      .toLowerCase()
+      .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
+    return matches ? matches.filter(Boolean) : []
+  }
+
+  function matchesNamespace(entryNs, filter) {
+    if (!filter) return true
+    const ns = String(filter).trim()
+    if (!ns) return true
+    return entryNs === ns || entryNs.startsWith(ns + '.')
+  }
+
+  function leafOfPath(dotPath) {
+    const idx = dotPath.lastIndexOf('.')
+    return idx >= 0 ? dotPath.slice(idx + 1) : dotPath
+  }
+
+  function scoreEntry(entry, rawQuery, queryTokens) {
+    const nameLower = entry.name.toLowerCase()
+    const pathLower = entry.path.toLowerCase()
+    const leafLower = leafOfPath(pathLower)
+    const nsLower = entry.namespace.toLowerCase()
+    const descLower = entry.description.toLowerCase()
+
+    let score = 0
+    if (nameLower === rawQuery || pathLower === rawQuery) score += 1000
+    else if (leafLower === rawQuery) score += 600
+    else if (nsLower === rawQuery) score += 400
+    else if (nameLower.startsWith(rawQuery) || pathLower.startsWith(rawQuery) || leafLower.startsWith(rawQuery)) score += 300
+    else if (nsLower.startsWith(rawQuery)) score += 200
+    else if (nameLower.includes(rawQuery) || pathLower.includes(rawQuery)) score += 150
+    else if (descLower.includes(rawQuery)) score += 80
+
+    if (queryTokens.length > 0) {
+      const idTokens = new Set(tokenizeSearch(entry.name).concat(tokenizeSearch(entry.path)))
+      const nsTokens = new Set(tokenizeSearch(entry.namespace))
+      const descTokens = new Set(tokenizeSearch(entry.description))
+      const idList = Array.from(idTokens)
+      const descList = Array.from(descTokens)
+
+      let matched = 0
+      for (let i = 0; i < queryTokens.length; i++) {
+        const tok = queryTokens[i]
+        let ts = 0
+        if (idTokens.has(tok)) ts = Math.max(ts, 100)
+        else if (idList.some(t => t.startsWith(tok))) ts = Math.max(ts, 70)
+        else if (nameLower.includes(tok) || pathLower.includes(tok)) ts = Math.max(ts, 40)
+
+        if (nsTokens.has(tok)) ts = Math.max(ts, 60)
+        else if (nsLower.startsWith(tok)) ts = Math.max(ts, 35)
+
+        if (descTokens.has(tok)) ts = Math.max(ts, 25)
+        else if (descList.some(t => t.startsWith(tok))) ts = Math.max(ts, 20)
+        else if (descLower.includes(tok)) ts = Math.max(ts, 10)
+
+        if (ts > 0) {
+          matched++
+          score += ts
+        }
+      }
+      if (matched === queryTokens.length) score += 120
+    }
+
+    return score
+  }
+
+  function searchTools(query, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {}
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.max(0, Math.floor(options.limit))
+      : 12
+    const nsFilter = options.namespace
+    const filtered = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      if (matchesNamespace(ALL_TOOLS[i].namespace, nsFilter)) filtered.push(ALL_TOOLS[i])
+    }
+    const rawQuery = String(query ?? '').trim().toLowerCase()
+    if (!rawQuery) {
+      filtered.sort((a, b) => cmpCodeUnit(a.path, b.path))
+      return {
+        matches: filtered.slice(0, limit).map(e => ({
+          name: e.name,
+          path: e.path,
+          namespace: e.namespace,
+          description: e.description,
+        })),
+        total: filtered.length,
+      }
+    }
+    const queryTokens = tokenizeSearch(rawQuery)
+    const scored = []
+    for (let i = 0; i < filtered.length; i++) {
+      const score = scoreEntry(filtered[i], rawQuery, queryTokens)
+      if (score > 0) scored.push({ entry: filtered[i], score })
+    }
+    scored.sort((a, b) => (b.score - a.score) || cmpCodeUnit(a.entry.path, b.entry.path))
+    return {
+      matches: scored.slice(0, limit).map(s => ({
+        name: s.entry.name,
+        path: s.entry.path,
+        namespace: s.entry.namespace,
+        description: s.entry.description,
+      })),
+      total: scored.length,
+    }
+  }
+
+  function collectClosest(missing) {
+    const seen = new Set()
+    const out = []
+    for (let i = 0; i < missing.length; i++) {
+      const res = searchTools(missing[i], { limit: 3 })
+      for (let j = 0; j < res.matches.length; j++) {
+        const label = res.matches[j].path || res.matches[j].name
+        if (label && !seen.has(label)) {
+          seen.add(label)
+          out.push(label)
+        }
+      }
+    }
+    return out.slice(0, 6)
+  }
+
+  function resolveDocsForSelector(sel) {
+    const lower = sel.toLowerCase()
+    if (Object.hasOwn(toolDocsExact, sel)) return [toolDocsExact[sel]]
+    if (Object.hasOwn(toolDocsLower, lower)) return [toolDocsLower[lower]]
+
+    // Exact path match in ALL_TOOLS -> look up canonical doc by tool name.
+    const byExactPath = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      if (entry.path === sel || entry.path.toLowerCase() === lower || entry.name.toLowerCase() === lower) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byExactPath.push(d)
+      }
+    }
+    if (byExactPath.length > 0) return byExactPath
+
+    // Namespace expansion (e.g. "mcp.github", "browser", or "mcp") lazily assembled from canonical per-tool docs.
+    const byNamespace = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      const nsLower = entry.namespace.toLowerCase()
+      if (nsLower === lower || (lower === 'mcp' && nsLower.indexOf('mcp.') === 0)) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byNamespace.push(d)
+      }
+    }
+    return byNamespace
+  }
+`
+
+const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
+  const toolDocsLower = Object.create(null)
+  if (config.toolDocs && typeof config.toolDocs === 'object') {
+    const docKeys = Object.keys(config.toolDocs)
+    for (let i = 0; i < docKeys.length; i++) {
+      const k = docKeys[i]
+      const v = config.toolDocs[k]
+      if (typeof v !== 'string') continue
+      toolDocsExact[k] = v
+      const lower = k.toLowerCase()
+      if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
+    }
+  }
+
+  function describeTool(namesOrPaths) {
+    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
+    const selectors = []
+    for (let i = 0; i < rawList.length; i++) {
+      const sel = String(rawList[i] ?? '').trim()
+      if (sel) selectors.push(sel)
+    }
+    if (selectors.length === 0) return ''
+
+    const docs = []
+    const seenDocs = new Set()
+    const missing = []
+    for (let i = 0; i < selectors.length; i++) {
+      const sel = selectors[i]
+      const matched = resolveDocsForSelector(sel)
+      if (matched.length > 0) {
+        for (let j = 0; j < matched.length; j++) {
+          const doc = matched[j]
+          if (!seenDocs.has(doc)) {
+            seenDocs.add(doc)
+            docs.push(doc)
+          }
+        }
+      } else {
+        missing.push(sel)
+      }
+    }
+
+    if (docs.length === 0) {
+      const suggestions = collectClosest(missing)
+      const base = 'No tool documentation found for: ' + missing.join(', ') + '.'
+      return suggestions.length > 0
+        ? base + ' Closest matches: ' + suggestions.join(', ') + '.'
+        : base
+    }
+    if (missing.length === 0) return docs.join('\\n\\n')
+    const suggestions = collectClosest(missing)
+    const hint = suggestions.length > 0 ? ' Closest matches: ' + suggestions.join(', ') + '.' : ''
+    return docs.join('\\n\\n') + '\\nNot found: ' + missing.join(', ') + '.' + hint
+  }
+
+  // The top-level tool_search for a script that calls it as a function: same input, same answer.
+  function tool_search(input) {
+    const args = input !== null && typeof input === 'object' ? input : { query: input }
+    const query = String(args.query ?? '').trim()
+    const limit = Math.max(1, Math.min(25, Number.isInteger(args.limit) ? args.limit : 10))
+    const { matches, total } = searchTools(query, { limit, namespace: args.namespace })
+    if (matches.length === 0) {
+      const namespaces = Array.from(new Set(ALL_TOOLS.map(entry => entry.namespace))).sort(cmpCodeUnit)
+      return 'No tools matched "' + query + '"' + (args.namespace ? ' in namespace "' + args.namespace + '"' : '')
+        + '. Available namespaces: ' + (namespaces.join(', ') || '(none)') + '.'
+    }
+    const list = matches.map(m => '- ' + m.path + ' (' + m.name + '): ' + m.description).join('\\n')
+    const found = 'Found ' + matches.length + ' of ' + total + ' matching tool(s)'
+    return args.unlock === false
+      ? found + ':\\n' + list
+      : found + ' (ready to call in this script):\\n' + list + '\\n\\n' + describeTool(matches.map(m => m.name))
+  }
+`
 
 const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   'use strict'
@@ -168,6 +418,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   }
 
   const rootNode = { children: Object.create(null), toolName: null, path: null }
+  const flatAliases = Object.create(null)
   const bindings = Array.isArray(config.bindings) ? config.bindings : []
   for (let i = 0; i < bindings.length; i++) {
     const entry = bindings[i]
@@ -180,8 +431,12 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       }
       cur = cur.children[seg]
     }
-    cur.toolName = String(entry.toolName)
+    const toolName = String(entry.toolName)
+    cur.toolName = toolName
     cur.path = entry.path.map(String)
+    if (toolName.startsWith('mcp__') && toolName !== cur.path.join('.') && !Object.hasOwn(flatAliases, toolName)) {
+      flatAliases[toolName] = { toolName, path: [toolName] }
+    }
   }
 
   function makeToolFn(toolName, path) {
@@ -193,7 +448,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     return Object.freeze(fn)
   }
 
-  function buildNamespace(node, prefix) {
+  function buildNamespace(node, prefix, isRoot) {
     const target = Object.create(null)
     const keys = Object.keys(node.children)
     for (let i = 0; i < keys.length; i++) {
@@ -203,7 +458,22 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       if (child.toolName !== null && childKeys.length === 0) {
         target[k] = makeToolFn(child.toolName, child.path)
       } else {
-        target[k] = buildNamespace(child, prefix + '.' + k)
+        target[k] = buildNamespace(child, prefix + '.' + k, false)
+      }
+    }
+    if (isRoot) {
+      const aliasKeys = Object.keys(flatAliases)
+      for (let i = 0; i < aliasKeys.length; i++) {
+        const ak = aliasKeys[i]
+        if (!Object.hasOwn(target, ak)) {
+          const alias = flatAliases[ak]
+          Object.defineProperty(target, ak, {
+            value: makeToolFn(alias.toolName, alias.path),
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
       }
     }
     Object.freeze(target)
@@ -221,7 +491,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     })
   }
 
-  const toolsProxy = buildNamespace(rootNode, 'tools')
+  const toolsProxy = buildNamespace(rootNode, 'tools', true)
 
   const inputTarget = Object.create(null)
   if (config.inputs && typeof config.inputs === 'object') {
@@ -335,6 +605,151 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
+  function deepFreeze(value) {
+    if (value === null || typeof value !== 'object') return value
+    if (Object.isFrozen(value)) return value
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) deepFreeze(value[keys[i]])
+    return Object.freeze(value)
+  }
+
+  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
+  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
+    name: String(item && item.name !== undefined ? item.name : ''),
+    path: String(item && item.path !== undefined ? item.path : ''),
+    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
+    description: String(item && item.description !== undefined ? item.description : ''),
+  })))
+
+${SEARCH_TOOLS_SOURCE}
+${DESCRIBE_TOOL_SOURCE}
+  const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const rawStoreLimits = config.storeLimits && typeof config.storeLimits === 'object' ? config.storeLimits : {}
+  const maxEntryBytes = Number.isFinite(rawStoreLimits.maxEntryBytes) && rawStoreLimits.maxEntryBytes >= 0
+    ? Math.floor(rawStoreLimits.maxEntryBytes)
+    : 8 * 1024 * 1024
+  const maxTotalBytes = Number.isFinite(rawStoreLimits.maxTotalBytes) && rawStoreLimits.maxTotalBytes >= 0
+    ? Math.floor(rawStoreLimits.maxTotalBytes)
+    : 16 * 1024 * 1024
+  const maxKeys = Number.isFinite(rawStoreLimits.maxKeys) && rawStoreLimits.maxKeys >= 0
+    ? Math.floor(rawStoreLimits.maxKeys)
+    : 256
+
+  function utf8ByteLength(str) {
+    let bytes = 0
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i)
+      if (c < 0x80) bytes += 1
+      else if (c < 0x800) bytes += 2
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i += 1
+        } else {
+          bytes += 3
+        }
+      } else {
+        bytes += 3
+      }
+    }
+    return bytes
+  }
+
+  const storeMap = new Map()
+  const initialStoreKeys = new Set()
+  const storeOpsByKey = new Map()
+  // The writes are read once the script is over and its limits no longer apply. These are the
+  // built-ins from before the script ran: it can replace the ones on Map.prototype.
+  const mapSet = Function.prototype.call.bind(Map.prototype.set)
+  const mapDelete = Function.prototype.call.bind(Map.prototype.delete)
+  const mapForEach = Function.prototype.call.bind(Map.prototype.forEach)
+  const isArray = Array.isArray
+
+  if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
+    const snapKeys = Object.keys(config.storeSnapshot)
+    for (let i = 0; i < snapKeys.length; i++) {
+      const k = snapKeys[i]
+      if (!k || FORBIDDEN_STORE_KEYS.has(k)) continue
+      const entry = config.storeSnapshot[k]
+      if (!entry || typeof entry !== 'object') continue
+      const bytes = entry.bytes
+      const desc = typeof entry.desc === 'string' ? entry.desc.slice(0, 160) : ''
+      // The value itself stays outside this heap until load() asks for it.
+      storeMap.set(k, { json: null, bytes, desc })
+      initialStoreKeys.add(k)
+    }
+  }
+
+  function validateStoreKey(key) {
+    if (typeof key !== 'string' || key.length === 0) {
+      throw new TypeError('Store key must be a non-empty string')
+    }
+    if (FORBIDDEN_STORE_KEYS.has(key)) {
+      throw new TypeError('Forbidden store key "' + key + '"')
+    }
+  }
+
+  function load(key) {
+    validateStoreKey(key)
+    const entry = storeMap.get(key)
+    return entry ? JSON.parse(entry.json ?? throwBridgeError(bridge.readStored(key))) : undefined
+  }
+
+  function store(key, value, desc) {
+    validateStoreKey(key)
+    if (value === undefined) {
+      storeMap.delete(key)
+      if (initialStoreKeys.has(key)) {
+        mapSet(storeOpsByKey, key, { op: 'delete', key, json: undefined, desc: undefined })
+      } else {
+        // Never emit a delete op for a transient key created and deleted within this script,
+        // so concurrent scripts creating the same key are never clobbered.
+        mapDelete(storeOpsByKey, key)
+      }
+      return
+    }
+    // An object is written out in full wherever the value refers to it, so a small value can
+    // need gigabytes. This counts what the text needs at least, and stops when that is too much.
+    // The value itself comes first, under an empty name that the text does not contain.
+    let room = maxEntryBytes + 3
+    let json
+    try {
+      json = JSON.stringify(value, function (name, item) {
+        const type = typeof item
+        if (type === 'undefined' || type === 'function' || type === 'symbol') return item
+        room -= (type === 'string' ? item.length : 1) + (isArray(this) ? 0 : name.length + 3)
+        if (room < 0) throw new RangeError('too large')
+        return item
+      })
+    } catch (err) {
+      if (room < 0) throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (more than ' + maxEntryBytes + ')')
+      throw new TypeError('Store value is not JSON-serializable: ' + err.message)
+    }
+    if (json === undefined) {
+      throw new TypeError('Store value is not JSON-serializable')
+    }
+    const bytes = utf8ByteLength(json)
+    if (bytes > maxEntryBytes) {
+      throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (' + bytes + ' > ' + maxEntryBytes + ')')
+    }
+    // The limits on the whole store hold for what the script leaves behind, not for each step.
+    const safeDesc = typeof desc === 'string' ? desc.slice(0, 160) : ''
+    storeMap.set(key, { json, bytes, desc: safeDesc })
+    // Keep only the already-serialized JSON string in storeOpsByKey so guest heap
+    // is never doubled by a duplicate parsed object graph and binary-slot IPC lifts it zero-copy.
+    mapSet(storeOpsByKey, key, { op: 'set', key, json, desc: safeDesc, bytes })
+  }
+
+  function storeKeys() {
+    const out = []
+    storeMap.forEach((entry, key) => {
+      out.push({ key, bytes: entry.bytes, desc: entry.desc })
+    })
+    out.sort((a, b) => cmpCodeUnit(a.key, b.key))
+    return out
+  }
+
   const globals = {
     tools: toolsProxy,
     inputs: inputsProxy,
@@ -348,6 +763,13 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     clearTimeout,
     clearInterval,
     require,
+    ALL_TOOLS,
+    searchTools,
+    describeTool,
+    tool_search,
+    store,
+    load,
+    storeKeys,
   }
 
   for (const name of Object.keys(globals)) {
@@ -368,6 +790,35 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     isError(v) { return v instanceof Error },
     isNull(v) { return v === null },
     isSame(a, b) { return Object.is(a, b) },
+    isOneOf(value, ...others) {
+      for (let i = 0; i < others.length; i++) if (others[i] === value) return true
+      return false
+    },
+    keysOf: Object.keys,
+    // Four fields per write, one after the other, on an object without a prototype: reading them
+    // reaches no getter and no toJSON() of the script.
+    getStoreOps() {
+      const fields = { __proto__: null }
+      let length = 0
+      let keys = 0
+      let bytes = 0
+      mapForEach(storeOpsByKey, (entry) => {
+        if (entry.op === 'set') {
+          keys += 1
+          bytes += entry.bytes
+        }
+        fields[length++] = entry.op
+        fields[length++] = entry.key
+        fields[length++] = entry.json
+        fields[length++] = entry.desc
+      })
+      fields.length = length
+      // The host checks the limits against what is stored by then. Writes that are over a limit
+      // on their own can never fit, so they are not sent there.
+      if (keys > maxKeys) fields.error = 'Store exceeds maxKeys (' + keys + ' > ' + maxKeys + ')'
+      if (bytes > maxTotalBytes) fields.error = 'Store exceeds maxTotalBytes (' + bytes + ' > ' + maxTotalBytes + ')'
+      return fields
+    },
   }
 })`
 
@@ -650,6 +1101,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   }
 
   const rootNode = { children: Object.create(null), toolName: null, path: null }
+  const flatAliases = Object.create(null)
   const bindings = Array.isArray(config.bindings) ? config.bindings : []
   for (let i = 0; i < bindings.length; i++) {
     const entry = bindings[i]
@@ -662,8 +1114,12 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       }
       cur = cur.children[seg]
     }
-    cur.toolName = String(entry.toolName)
+    const toolName = String(entry.toolName)
+    cur.toolName = toolName
     cur.path = entry.path.map(String)
+    if (toolName.startsWith('mcp__') && toolName !== cur.path.join('.') && !Object.hasOwn(flatAliases, toolName)) {
+      flatAliases[toolName] = { toolName, path: [toolName] }
+    }
   }
 
   function makeDryToolFn(toolName, path) {
@@ -683,7 +1139,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     })
   }
 
-  function buildDryNamespace(node, path) {
+  function buildDryNamespace(node, path, isRoot) {
     const target = function __dryNs() {}
     const keys = Object.keys(node.children)
     for (let i = 0; i < keys.length; i++) {
@@ -694,7 +1150,22 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       if (child.toolName !== null && childKeys.length === 0) {
         target[k] = makeDryToolFn(child.toolName, child.path)
       } else {
-        target[k] = buildDryNamespace(child, childPath)
+        target[k] = buildDryNamespace(child, childPath, false)
+      }
+    }
+    if (isRoot) {
+      const aliasKeys = Object.keys(flatAliases)
+      for (let i = 0; i < aliasKeys.length; i++) {
+        const ak = aliasKeys[i]
+        if (!Object.hasOwn(target, ak)) {
+          const alias = flatAliases[ak]
+          Object.defineProperty(target, ak, {
+            value: makeDryToolFn(alias.toolName, alias.path),
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
       }
     }
     return new Proxy(target, {
@@ -721,7 +1192,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     })
   }
 
-  const toolsProxy = buildDryNamespace(rootNode, [])
+  const toolsProxy = buildDryNamespace(rootNode, [], true)
 
   const inputTarget = Object.create(null)
   if (config.inputs && typeof config.inputs === 'object') {
@@ -758,6 +1229,40 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
+  function deepFreeze(value) {
+    if (value === null || typeof value !== 'object') return value
+    if (Object.isFrozen(value)) return value
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) deepFreeze(value[keys[i]])
+    return Object.freeze(value)
+  }
+
+  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
+  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
+    name: String(item && item.name !== undefined ? item.name : ''),
+    path: String(item && item.path !== undefined ? item.path : ''),
+    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
+    description: String(item && item.description !== undefined ? item.description : ''),
+  })))
+
+${SEARCH_TOOLS_SOURCE}
+${DESCRIBE_TOOL_SOURCE}
+  function dryLoad() { return makeTainted() }
+  const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
+  // The saved keys are known exactly until the script stores or removes one itself.
+  let dryStoreChanged = false
+  function dryStore() { dryStoreChanged = true }
+  function dryStoreKeys() {
+    if (dryKnownStoreKeys && !dryStoreChanged) {
+      return dryKnownStoreKeys.map(item => ({
+        key: String(item && item.key !== undefined ? item.key : ''),
+        bytes: typeof item?.bytes === 'number' ? item.bytes : 0,
+        desc: typeof item?.desc === 'string' ? item.desc : '',
+      }))
+    }
+    return makeTainted()
+  }
+
   const consoleProxy = Object.freeze({
     log: noop,
     info: noop,
@@ -779,6 +1284,13 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     clearTimeout: noop,
     clearInterval: noop,
     require,
+    ALL_TOOLS,
+    searchTools,
+    describeTool,
+    tool_search,
+    store: dryStore,
+    load: dryLoad,
+    storeKeys: dryStoreKeys,
   }
 
   for (const name of Object.keys(globals)) {
@@ -915,6 +1427,8 @@ function toGuestHandle(ctx, value, budget = null) {
   return ctx.undefined
 }
 
+class ValueTooLargeError extends RangeError {}
+
 function makeBridgeErrorHandle(ctx, kind, message) {
   return toGuestHandle(ctx, { __dsbErr: true, kind, message })
 }
@@ -935,6 +1449,7 @@ function runEvaluation(quickjs, frame, onDone) {
   const stepCpuMs = Number.isFinite(limits.cpuMs) && limits.cpuMs > 0 ? limits.cpuMs : 0
 
   const rt = quickjs.newRuntime()
+  readMemoryAfterGrowth(rt)
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
@@ -954,6 +1469,8 @@ function runEvaluation(quickjs, frame, onDone) {
   let lastHeldElsewhere = Number.isFinite(frame.heldElsewhere) && frame.heldElsewhere > 0 ? frame.heldElsewhere : 0
 
   const pendingCalls = new Map()
+  let returned = false
+  const lateErrors = []
   const activeTimers = new Map()
   let mainPromiseHandle = null
   let helpers = null
@@ -990,6 +1507,9 @@ function runEvaluation(quickjs, frame, onDone) {
       helpers.isError.dispose()
       helpers.isNull.dispose()
       helpers.isSame.dispose()
+      helpers.isOneOf.dispose()
+      helpers.keysOf.dispose()
+      helpers.getStoreOps?.dispose()
       helpers = null
     }
 
@@ -1019,23 +1539,75 @@ function runEvaluation(quickjs, frame, onDone) {
     return false
   }
 
-  function fromGuestHandle(handle, ancestors = []) {
+  // Not ctx.getOwnPropertyNames(): with quickjs-emscripten-core 0.32 each call makes the engine
+  // count 8 bytes less in use than there are. Once the count falls below zero every allocation
+  // fails, so a script ran "out of memory" after some 1,700 tool calls.
+  function keysOfHandle(handle) {
+    const res = ctx.callFunction(helpers.keysOf, ctx.undefined, handle)
+    if (res.error) {
+      const msg = readErrorMessage(res.error)
+      res.error.dispose()
+      throw new TypeError(`Cannot read the keys of an object: ${msg}`)
+    }
+    const listH = res.value
+    try {
+      const keys = []
+      const length = lengthOfHandle(listH)
+      for (let i = 0; i < length; i++) {
+        const keyH = ctx.getProp(listH, i)
+        keys.push(ctx.getString(keyH))
+        keyH.dispose()
+      }
+      return keys
+    } finally {
+      listH.dispose()
+    }
+  }
+
+  function lengthOfHandle(handle) {
+    const lenH = ctx.getProp(handle, 'length')
+    try {
+      return ctx.typeof(lenH) === 'number' ? ctx.getNumber(lenH) : 0
+    } finally {
+      lenH.dispose()
+    }
+  }
+
+  // A value leaves the sandbox as JSON does it: an object is written out in full wherever the
+  // value refers to it, so a small value can need gigabytes. `room` counts down the bytes the
+  // JSON needs at least, and what cannot pass anyway is refused before it is built.
+  function fromGuestHandle(handle, maxBytes = MAX_VALUE_BYTES) {
+    const room = { maxBytes, left: maxBytes }
+    return readGuestValue(handle, [], room)
+  }
+
+  function takeRoom(room, bytes) {
+    room.left -= bytes
+    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script: more than ${room.maxBytes} bytes`)
+  }
+
+  function readGuestValue(handle, ancestors, room) {
+    if (cpuTimedOut || oomTriggered) throw new Error('Stopped while a value was read')
     const t = ctx.typeof(handle)
     if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined
+    takeRoom(room, 1)
     if (t === 'boolean') return ctx.dump(handle) === true
     if (t === 'number') {
       const n = ctx.getNumber(handle)
       return Number.isFinite(n) ? n : null
     }
-    if (t === 'string') return ctx.getString(handle)
+    if (t === 'string') {
+      const value = ctx.getString(handle)
+      takeRoom(room, value.length)
+      return value
+    }
     if (t === 'bigint') throw new TypeError('Cannot serialize BigInt value')
 
     if (isNullHandle(handle)) return null
 
-    for (let i = 0; i < ancestors.length; i++) {
-      if (isSameHandle(ancestors[i], handle)) {
-        throw new TypeError('Cannot serialize circular structure')
-      }
+    // One call for all of them: a call into the sandbox costs far more than the comparison.
+    if (ancestors.length > 0 && callBoolHelper(helpers.isOneOf, handle, ...ancestors)) {
+      throw new TypeError('Cannot serialize circular structure')
     }
 
     ancestors.push(handle)
@@ -1053,7 +1625,7 @@ function runEvaluation(quickjs, frame, onDone) {
         const converted = convertedRes.value
         try {
           if (!isSameHandle(converted, handle)) {
-            return fromGuestHandle(converted, ancestors)
+            return readGuestValue(converted, ancestors, room)
           }
         } finally {
           converted.dispose()
@@ -1077,18 +1649,12 @@ function runEvaluation(quickjs, frame, onDone) {
       }
 
       if (helpers && callBoolHelper(helpers.isArray, handle)) {
-        const lenH = ctx.getProp(handle, 'length')
-        let len = 0
-        try {
-          len = ctx.typeof(lenH) === 'number' ? ctx.getNumber(lenH) : 0
-        } finally {
-          lenH.dispose()
-        }
+        const len = lengthOfHandle(handle)
         const out = []
         for (let i = 0; i < len; i++) {
           const itemH = ctx.getProp(handle, i)
           try {
-            const val = fromGuestHandle(itemH, ancestors)
+            const val = readGuestValue(itemH, ancestors, room)
             out.push(val === undefined ? null : val)
           } finally {
             itemH.dispose()
@@ -1097,36 +1663,23 @@ function runEvaluation(quickjs, frame, onDone) {
         return out
       }
 
-      const namesRes = ctx.getOwnPropertyNames(
-        handle,
-        GetOwnPropertyNamesFlags.JS_GPN_STRING_MASK | GetOwnPropertyNamesFlags.JS_GPN_ENUM_ONLY,
-      )
-      if (namesRes.error) {
-        namesRes.error.dispose()
-        return {}
-      }
-      const keyHandles = namesRes.value
       const out = {}
-      try {
-        for (let i = 0; i < keyHandles.length; i++) {
-          const k = ctx.getString(keyHandles[i])
-          const valH = ctx.getProp(handle, k)
-          try {
-            const val = fromGuestHandle(valH, ancestors)
-            if (val !== undefined) {
-              Object.defineProperty(out, k, {
-                value: val,
-                writable: true,
-                enumerable: true,
-                configurable: true,
-              })
-            }
-          } finally {
-            valH.dispose()
+      for (const k of keysOfHandle(handle)) {
+        const valH = ctx.getProp(handle, k)
+        try {
+          const val = readGuestValue(valH, ancestors, room)
+          if (val !== undefined) {
+            takeRoom(room, k.length + 3)
+            Object.defineProperty(out, k, {
+              value: val,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            })
           }
+        } finally {
+          valH.dispose()
         }
-      } finally {
-        for (let i = 0; i < keyHandles.length; i++) keyHandles[i].dispose()
       }
       return out
     } finally {
@@ -1145,8 +1698,18 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 
   function extractErrorInfo(errHandle) {
-    // Lift limits before reading error properties so OOM/interrupt cannot block diagnostics.
-    rt.removeInterruptHandler()
+    // Lift the script's limits before reading error properties so OOM/interrupt cannot block
+    // diagnostics. An error can bring its own getters, so the read has limits of its own.
+    const readUntil = Date.now() + ERROR_READ_MS
+    const readHeapBytes = readMemoryUsedBytes(rt) + ERROR_READ_HEAP_BYTES
+    let nextReadCheckAt = 0
+    rt.setInterruptHandler(() => {
+      const now = Date.now()
+      if (now >= readUntil) return true
+      if (now < nextReadCheckAt) return false
+      nextReadCheckAt = now + MEM_CHECK_INTERVAL_MS
+      return readMemoryUsedBytes(rt) > readHeapBytes
+    })
     rt.setMemoryLimit(-1)
 
     let name = ''
@@ -1230,11 +1793,65 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 
   function withStepCpuBudget(fn) {
+    const outer = cpuDeadline
     if (stepCpuMs > 0) cpuDeadline = Date.now() + stepCpuMs
     try {
       return fn()
     } finally {
-      cpuDeadline = 0
+      cpuDeadline = outer
+    }
+  }
+
+  function readStoreOps() {
+    if (!helpers || !helpers.getStoreOps) return { ops: [], error: null }
+    // The script is over: neither its memory limit nor its interrupt may cut this read short,
+    // or the writes of a script that ended near heapBytes would be lost without a word.
+    // With both lifted, nothing here may run code of the script (see getStoreOps).
+    readingStoreOps = true
+    try { rt.setMemoryLimit(-1) } catch {}
+    try {
+      const opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
+      if (opsRes.error) {
+        opsRes.error.dispose()
+        return { ops: [], error: 'Failed to collect store() operations from sandbox' }
+      }
+      const fieldsH = opsRes.value
+      try {
+        const field = (index) => {
+          const valueH = ctx.getProp(fieldsH, index)
+          try {
+            return ctx.typeof(valueH) === 'string' ? ctx.getString(valueH) : undefined
+          } finally {
+            valueH.dispose()
+          }
+        }
+        const refused = field('error')
+        if (refused !== undefined) return { ops: [], error: refused }
+        const lengthH = ctx.getProp(fieldsH, 'length')
+        const length = ctx.getNumber(lengthH)
+        lengthH.dispose()
+        const ops = []
+        for (let i = 0; i < length; i += 4) {
+          const op = field(i)
+          const key = field(i + 1)
+          if (op === 'delete') {
+            ops.push({ op, key })
+            continue
+          }
+          const json = field(i + 2)
+          // JSON.stringify and slice are the script's to replace, so either can be anything here.
+          if (json === undefined) return { ops: [], error: 'Failed to read store() operations from sandbox' }
+          ops.push({ op, key, json, desc: field(i + 3) ?? '' })
+        }
+        return { ops, error: null }
+      } finally {
+        fieldsH.dispose()
+      }
+    } catch (err) {
+      return { ops: [], error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      readingStoreOps = false
+      try { rt.setMemoryLimit(heapBytes) } catch {}
     }
   }
 
@@ -1246,7 +1863,13 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const state = ctx.getPromiseState(mainPromiseHandle)
-    if (state.type === 'pending') {
+    // Calls that were not awaited still belong to the script: ending here would cancel them.
+    const waitsForCalls = state.type === 'fulfilled' && pendingCalls.size > 0
+    if (waitsForCalls) {
+      returned = true
+      state.value.dispose()
+    }
+    if (state.type === 'pending' || waitsForCalls) {
       if (oomTriggered) {
         finishWithHostError('memory', 'out of memory')
       } else if (cpuTimedOut) {
@@ -1269,16 +1892,45 @@ function runEvaluation(quickjs, frame, onDone) {
 
     const valH = state.value
     let returnValue
+    let readError
+    const ranOutBefore = cpuTimedOut || oomTriggered
     try {
-      returnValue = fromGuestHandle(valH)
+      // A returned object can bring its own getters and toJSON().
+      returnValue = omitImageData(withStepCpuBudget(() => fromGuestHandle(valH)))
     } catch (err) {
-      valH.dispose()
-      finishWithHostError('program', err.message || String(err))
-      return
+      readError = err
     }
     valH.dispose()
+    if (!ranOutBefore && (cpuTimedOut || oomTriggered)) {
+      if (oomTriggered) finishWithHostError('memory', 'out of memory')
+      else finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+      return
+    }
+    if (readError) {
+      finishWithHostError('program', readError.message || String(readError))
+      return
+    }
 
-    if (returnValue !== undefined) {
+    const { ops: storeOps, error: storeOpsError } = readStoreOps()
+    if (storeOps.length > 0) {
+      const { skeleton, slots, buffers } = liftStringSlots({
+        hasReturn: returnValue !== undefined,
+        returnValue,
+        storeOps,
+      })
+      const header = {
+        type: 'done',
+        hasReturn: returnValue !== undefined,
+        slotTarget: 'payload',
+        payload: skeleton,
+      }
+      if (storeOpsError) header.storeOpsError = storeOpsError
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+      if (slots.length > 0) header.slots = slots
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header, buffers)
+    } else if (returnValue !== undefined) {
       const { skeleton, slots, buffers } = liftStringSlots(returnValue)
       const header = {
         type: 'done',
@@ -1286,11 +1938,17 @@ function runEvaluation(quickjs, frame, onDone) {
         slotTarget: 'returnValue',
         returnValue: skeleton,
       }
+      if (storeOpsError) header.storeOpsError = storeOpsError
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'done', hasReturn: false }
+      if (storeOpsError) header.storeOpsError = storeOpsError
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -1321,7 +1979,9 @@ function runEvaluation(quickjs, frame, onDone) {
   // QuickJS-ng WASM lacks malloc_usable_size, so rt.setMemoryLimit() only caps single
   // allocations; time-throttled dumpMemoryUsage() enforces cumulative heapBytes with
   // zero QuickJSHandle allocations inside the interrupt handler.
+  let readingStoreOps = false
   rt.setInterruptHandler(() => {
+    if (readingStoreOps) return false
     if (interrupted || exited) return true
     const now = Date.now()
     if (cpuDeadline > 0 && now >= cpuDeadline) {
@@ -1355,8 +2015,15 @@ function runEvaluation(quickjs, frame, onDone) {
 
     let input
     try {
-      input = inputH === undefined || ctx.typeof(inputH) === 'undefined' ? {} : fromGuestHandle(inputH)
+      input = inputH === undefined || ctx.typeof(inputH) === 'undefined' ? {} : fromGuestHandle(inputH, maxInflightInputBytes)
     } catch (err) {
+      if (err instanceof ValueTooLargeError) {
+        return makeBridgeErrorHandle(
+          ctx,
+          'RangeError',
+          `In-flight tool input size (more than ${maxInflightInputBytes} bytes) exceeds limit (${maxInflightInputBytes} bytes)`,
+        )
+      }
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
 
@@ -1489,11 +2156,29 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const emitExitFn = ctx.newFunction('emitExit', () => {
     if (ended || exited) return ctx.undefined
+    const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
+    const droppedTimers = activeTimers.size
     clearAllTimers()
-    const header = { type: 'exit' }
-    if (lastSettled) header.settled = lastSettled
-    writeFrame(header)
+    if (storeOps.length > 0) {
+      const { skeleton, slots, buffers } = liftStringSlots(storeOps)
+      const header = {
+        type: 'exit',
+        slotTarget: 'storeOps',
+        storeOps: skeleton,
+      }
+      if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
+      if (slots.length > 0) header.slots = slots
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header, buffers)
+    } else {
+      const header = { type: 'exit' }
+      if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header)
+    }
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitExit', emitExitFn)
@@ -1552,12 +2237,45 @@ function runEvaluation(quickjs, frame, onDone) {
   ctx.setProp(bridgeObj, 'clearTimer', clearTimerFn)
   clearTimerFn.dispose()
 
+  const frameInputs = frame.payload && typeof frame.payload === 'object'
+    ? frame.payload.inputs
+    : frame.inputs
+  const frameStoreSnapshot = frame.payload && typeof frame.payload === 'object'
+    ? frame.payload.storeSnapshot
+    : frame.storeSnapshot
+
+  const storedJson = new Map()
+  const storedMeta = Object.create(null)
+  if (frameStoreSnapshot && typeof frameStoreSnapshot === 'object') {
+    for (const key of Object.keys(frameStoreSnapshot)) {
+      const { json, desc } = frameStoreSnapshot[key] ?? {}
+      if (typeof json !== 'string') continue
+      storedJson.set(key, json)
+      storedMeta[key] = { bytes: Buffer.byteLength(json, 'utf8'), desc }
+    }
+  }
+  const readStoredFn = ctx.newFunction('readStored', keyH => {
+    const key = ctx.getString(keyH)
+    try {
+      const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+      return toGuestHandle(ctx, storedJson.get(key), { remaining })
+    } catch {
+      return makeBridgeErrorHandle(ctx, 'RangeError', `Stored value "${key}" does not fit in the memory left to this script`)
+    }
+  })
+  ctx.setProp(bridgeObj, 'readStored', readStoredFn)
+  readStoredFn.dispose()
+
   let configHandle
   try {
     const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
-      inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
+      inputs: frameInputs && typeof frameInputs === 'object' ? frameInputs : {},
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+      storeSnapshot: storedMeta,
+      storeLimits: frame.storeLimits && typeof frame.storeLimits === 'object' ? frame.storeLimits : null,
       maxTimerDelayMs: MAX_TIMER_DELAY_MS,
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
@@ -1629,6 +2347,9 @@ function runEvaluation(quickjs, frame, onDone) {
     isError: ctx.getProp(helperObj, 'isError'),
     isNull: ctx.getProp(helperObj, 'isNull'),
     isSame: ctx.getProp(helperObj, 'isSame'),
+    isOneOf: ctx.getProp(helperObj, 'isOneOf'),
+    keysOf: ctx.getProp(helperObj, 'keysOf'),
+    getStoreOps: ctx.getProp(helperObj, 'getStoreOps'),
   }
   helperObj.dispose()
 
@@ -1679,6 +2400,7 @@ function runEvaluation(quickjs, frame, onDone) {
           errText = msg.value !== undefined ? JSON.stringify(msg.value) : 'Tool call failed'
         }
         const fullMsg = `${entry.label}: ${errText}`
+        if (returned) lateErrors.push(fullMsg)
         let kindH
         let msgH
         let stackH
@@ -1689,7 +2411,7 @@ function runEvaluation(quickjs, frame, onDone) {
           msgH = ctx.newString(fullMsg)
           stackH = ctx.newString(entry.callSiteStack || '')
           idH = ctx.newString(msg.id)
-          const errRes = ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH)
+          const errRes = withStepCpuBudget(() => ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH))
           if (errRes.error) {
             errRes.error.dispose()
             const fallbackErr = ctx.newError(fullMsg)
@@ -1738,12 +2460,15 @@ function runEvaluation(quickjs, frame, onDone) {
         }
         let resolveErr = null
         try {
-          if (msg.isExecuteResult && msg.value !== null && typeof msg.value === 'object') {
-            const regRes = ctx.callFunction(helpers.registerExecuteResult, ctx.undefined, valH)
-            if (regRes.error) regRes.error.dispose()
-            else regRes.value.dispose()
-          }
-          entry.deferred.resolve(valH)
+          // Resolving looks up `then` on the value, which a script can define on Object.prototype.
+          withStepCpuBudget(() => {
+            if (msg.isExecuteResult && msg.value !== null && typeof msg.value === 'object') {
+              const regRes = ctx.callFunction(helpers.registerExecuteResult, ctx.undefined, valH)
+              if (regRes.error) regRes.error.dispose()
+              else regRes.value.dispose()
+            }
+            entry.deferred.resolve(valH)
+          })
         } catch (err) {
           resolveErr = err
         } finally {
@@ -1792,6 +2517,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     : DEFAULT_DRY_RUN_MAX_CALLS
 
   const rt = quickjs.newRuntime()
+  readMemoryAfterGrowth(rt)
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
@@ -1962,6 +2688,9 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
       inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+      storeKeysMeta: Array.isArray(frame.storeKeysMeta) ? frame.storeKeysMeta : undefined,
       taintSentinelJson: JSON.stringify(TAINT_SENTINEL),
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
