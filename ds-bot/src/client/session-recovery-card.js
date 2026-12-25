@@ -99,6 +99,7 @@ export function SessionRecoveryCard({
   const copySeqRef = useRef(0)
   const timerTokenRef = useRef(0)
   const activeSessionRef = useRef(record?.sessionId ?? null)
+  const copiedRef = useRef(null)
   const mountedRef = useRef(true)
 
   const clearCopiedTimer = () => {
@@ -120,6 +121,9 @@ export function SessionRecoveryCard({
   const repairCommand = record ? (record.repairCommand || record.recoveryCommand || checkCommand) : ''
   const primaryCommand = repairable ? repairCommand : checkCommand
   const logPath = record?.logPath ?? ''
+  const copyTargetsRef = useRef({ path: logPath, check: checkCommand, primary: primaryCommand })
+  copyTargetsRef.current = { path: logPath, check: checkCommand, primary: primaryCommand }
+  copiedRef.current = copied
 
   useEffect(() => {
     mountedRef.current = true
@@ -139,14 +143,11 @@ export function SessionRecoveryCard({
   }, [record?.sessionId])
 
   useEffect(() => {
-    copySeqRef.current += 1
-    setCopied(prev => {
-      if (!prev) return null
-      if (prev.key === 'path' && prev.text === logPath) return prev
-      if (prev.key === 'check' && prev.text === checkCommand) return prev
-      if (prev.key === 'primary' && prev.text === primaryCommand) return prev
-      return null
-    })
+    const prev = copiedRef.current
+    if (!prev) return
+    if (copyTargetsRef.current[prev.key] === prev.text) return
+    clearCopiedTimer()
+    setCopied(null)
   }, [primaryCommand, checkCommand, logPath])
 
   if (!record) return null
@@ -161,7 +162,12 @@ export function SessionRecoveryCard({
     const targetSessionId = record.sessionId ?? null
     const seq = ++copySeqRef.current
     void Promise.resolve(copyText(text)).then((ok) => {
-      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq) return
+      if (!mountedRef.current
+        || activeSessionRef.current !== targetSessionId
+        || copySeqRef.current !== seq
+        || copyTargetsRef.current[key] !== text) {
+        return
+      }
       clearCopiedTimer()
       if (ok === false) {
         setCopied(null)

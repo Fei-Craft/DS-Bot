@@ -122190,6 +122190,17 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
 var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
 var SESSION_ID_RE = /^[\w-]{1,128}$/;
+var PERSISTENCE_FAILED_CODE = "SESSION_QUERY_PERSISTENCE_FAILED";
+var ABORT_OR_TIMEOUT_CODES = /* @__PURE__ */ new Set([
+  "ABORT_ERR",
+  "SESSION_QUERY_ABORTED",
+  "gateway/cancelled",
+  "ETIMEDOUT"
+]);
+var EXPLICIT_CORRUPT_ERROR_NAMES = /* @__PURE__ */ new Set([
+  "SessionPersistenceCorruptionError",
+  "SessionFormatError"
+]);
 var GATEWAY_WRAPPED_ERROR_CODES = /* @__PURE__ */ new Set([
   "gateway/internal",
   "INTERNAL_ERROR",
@@ -122209,6 +122220,117 @@ var EXPLICIT_CORRUPT_ERROR_CODES = /* @__PURE__ */ new Set([
   "SESSION_QUERY_CORRUPT_SESSION",
   ...PERSISTENCE_CORRUPT_ERROR_CODES
 ]);
+var PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b)/i;
+var DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/;
+var SERIALIZED_PERSISTENCE_CORRUPT_RE = /^(?:failed to (?:observe|read stored) session "[^"\r\n]+": |session persistence listing failed: )(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b|duplicate JSONL session id "[\s\S]+" appears in multiple project directories$)/i;
+var LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/;
+var ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/;
+var RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i;
+var GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i;
+var UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i;
+var CORRUPT_LOG_PATH_RE = /^corrupt session log "([\s\S]+?)": /;
+var RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/;
+var GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/;
+var SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY|PERM|NOLFS|AUTH)/;
+function isHistoricalRawLog(rawPath) {
+  const match = GEN_VERSION_SUFFIX_RE.exec(rawPath);
+  if (match === null) return /\.jsonl(?:\.zstd)?$/.test(rawPath);
+  return Number(match[1]) < 4;
+}
+function collectErrorChain(error) {
+  const nodes = [];
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [error];
+  while (stack.length > 0) {
+    const current2 = stack.pop();
+    if (current2 === void 0 || current2 === null || typeof current2 !== "object") continue;
+    if (seen.has(current2)) continue;
+    seen.add(current2);
+    nodes.push(current2);
+    if (Array.isArray(current2.errors)) {
+      for (let i = current2.errors.length - 1; i >= 0; i -= 1) stack.push(current2.errors[i]);
+    }
+    if (current2.cause !== void 0 && current2.cause !== null) stack.push(current2.cause);
+  }
+  return nodes;
+}
+function hasLiveCause(node) {
+  return node?.cause !== void 0 && node.cause !== null || Array.isArray(node?.errors) && node.errors.length > 0;
+}
+function isCompressionDecodeError(node) {
+  return typeof node?.code === "string" && (node.code.startsWith("ZSTD_") || node.code.startsWith("ERR_ZSTD") || node.code.startsWith("Z_"));
+}
+function isAbortOrTimeoutNode(node) {
+  if (node?.name === "AbortError" || node?.name === "TimeoutError") return true;
+  return typeof node?.code === "string" && ABORT_OR_TIMEOUT_CODES.has(node.code);
+}
+function isSystemOrSqliteError(node) {
+  if (node === void 0 || node === null || typeof node !== "object") return false;
+  if (isCompressionDecodeError(node)) return false;
+  if (typeof node.syscall === "string") return true;
+  if (typeof node.errcode === "number") return true;
+  if (typeof node.code === "string") {
+    if (node.code === "ERR_SQLITE_ERROR" || SQLITE_TRANSIENT_OR_IO_CODE_RE.test(node.code)) return true;
+    if (/^E(?!RR_)[A-Z0-9_]+$/.test(node.code)) return true;
+  }
+  return typeof node.errno === "number";
+}
+function hasExcludedCause(chain) {
+  for (const node of chain) {
+    if (isAbortOrTimeoutNode(node) || isSystemOrSqliteError(node)) return true;
+  }
+  let historicalRawLogPath;
+  let historicalIndex = -1;
+  for (let i = 0; i < chain.length; i += 1) {
+    const node = chain[i];
+    const msg = String(node.message ?? "");
+    const rawMatch = RAW_LOG_CAPTURE_RE.exec(msg);
+    if (ENCODING_MISMATCH_RE.test(msg) || LEGACY_FLAT_LAYOUT_RE.test(msg)) return true;
+    if (node.name === "SessionFormatUnsupportedError" || node.name === "SessionFormatUnsupportedMigrationError") {
+      const msgWithoutRawLog = rawMatch !== null ? msg.slice(0, rawMatch.index).trimEnd() : msg;
+      if (UNSUPPORTED_MIGRATION_RE.test(msgWithoutRawLog)) return true;
+      if (rawMatch !== null && isHistoricalRawLog(rawMatch[1])) return true;
+    }
+    if (historicalRawLogPath === void 0 && node.name === "SessionPersistenceCorruptionError" && rawMatch !== null && isHistoricalRawLog(rawMatch[1])) {
+      historicalRawLogPath = rawMatch[1];
+      historicalIndex = i;
+    }
+  }
+  if (historicalRawLogPath !== void 0) {
+    for (let i = historicalIndex + 1; i < chain.length; i += 1) {
+      const msg = String(chain[i].message ?? "");
+      if (RETIRED_POLICY_BASELINE_RE.test(msg) || GENERATION_VERSION_MISMATCH_RE.test(msg)) {
+        return true;
+      }
+      const pathMatch = CORRUPT_LOG_PATH_RE.exec(msg);
+      if (pathMatch !== null && pathMatch[1] !== historicalRawLogPath) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function hasPersistenceCorruptCause(chain) {
+  for (let i = 1; i < chain.length; i += 1) {
+    const node = chain[i];
+    if (typeof node.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(node.name)) return true;
+    if (typeof node.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(node.code)) return true;
+    if (node.code === "SESSION_QUERY_CORRUPT_SESSION" && CORRUPT_MESSAGE_RE.test(String(node.message ?? ""))) {
+      return true;
+    }
+    if (node.code === PERSISTENCE_FAILED_CODE) {
+      if (!hasLiveCause(node) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(node.message ?? ""))) {
+        return true;
+      }
+      continue;
+    }
+    if (node.code === void 0 || node.code === null || node.code === "") {
+      const msg = String(node.message ?? "");
+      if (PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg)) return true;
+    }
+  }
+  return false;
+}
 function extractRawLogPath(error) {
   if (error === void 0 || error === null) return void 0;
   const message = String(error?.message ?? error ?? "");
@@ -122218,23 +122340,29 @@ function extractRawLogPath(error) {
 }
 function errorSessionId(error) {
   if (error === void 0 || error === null || typeof error !== "object") return void 0;
-  const candidates = [
-    error.sessionId,
-    error.details?.sessionId,
-    error.cause?.sessionId,
-    error.cause?.details?.sessionId
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate !== "") return candidate;
+  for (const node of collectErrorChain(error)) {
+    if (typeof node.sessionId === "string" && node.sessionId !== "") return node.sessionId;
+    if (typeof node.details?.sessionId === "string" && node.details.sessionId !== "") return node.details.sessionId;
   }
   return void 0;
 }
 function quotedSessionIdFromError(error) {
   if (error === void 0 || error === null) return void 0;
-  const direct = /\bsession\s+"([^"]+)"/i.exec(String(error?.message ?? error))?.[1];
-  if (direct !== void 0) return direct;
-  if (typeof error === "object" && error.cause !== void 0 && error.cause !== null) {
-    return /\bsession\s+"([^"]+)"/i.exec(String(error.cause?.message ?? error.cause))?.[1];
+  if (typeof error !== "object") {
+    return /\bsession\s+"([^"]+)"/i.exec(String(error))?.[1];
+  }
+  for (const node of collectErrorChain(error)) {
+    const match = /\bsession\s+"([^"]+)"/i.exec(String(node?.message ?? node))?.[1];
+    if (match !== void 0) return match;
+  }
+  return void 0;
+}
+function duplicateSessionIdFromError(error) {
+  if (error === void 0 || error === null) return void 0;
+  if (typeof error !== "object") return DUPLICATE_SESSION_ID_RE.exec(String(error))?.[1];
+  for (const node of collectErrorChain(error)) {
+    const match = DUPLICATE_SESSION_ID_RE.exec(String(node?.message ?? node));
+    if (match !== null) return match[1];
   }
   return void 0;
 }
@@ -122245,7 +122373,7 @@ function isForeignRawLogPath(sessionId, rawPath) {
   const file = parts.at(-1) ?? "";
   const parent = parts.at(-2) ?? "";
   const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, "");
-  if (file === sessionId || stem === sessionId || stem === "session" && parent === sessionId || normalized2.includes(`/${sessionId}/`)) {
+  if (file === sessionId || stem === sessionId || parent === sessionId) {
     return false;
   }
   if (stem === "session") return parent !== "" && SESSION_ID_RE.test(parent);
@@ -122255,11 +122383,24 @@ function isForeignSessionError(error, sessionId) {
   if (error === void 0 || error === null || typeof sessionId !== "string" || sessionId === "") return false;
   const sid = errorSessionId(error);
   if (sid !== void 0 && sid !== sessionId) return true;
+  const dupSid = duplicateSessionIdFromError(error);
+  if (dupSid !== void 0 && dupSid !== sessionId) return true;
   const quoted3 = quotedSessionIdFromError(error);
   if (quoted3 !== void 0 && quoted3 !== sessionId) return true;
   if (quoted3 !== sessionId) {
     const rawPath = extractRawLogPath(error) ?? (typeof error === "object" ? extractRawLogPath(error.cause) : void 0);
     if (rawPath !== void 0 && isForeignRawLogPath(sessionId, rawPath)) return true;
+  }
+  return false;
+}
+function isPersistenceWrappedCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (error.code !== PERSISTENCE_FAILED_CODE) return false;
+  const chain = collectErrorChain(error);
+  if (hasExcludedCause(chain)) return false;
+  if (hasPersistenceCorruptCause(chain)) return true;
+  if (!hasLiveCause(error)) {
+    return SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
   }
   return false;
 }
@@ -122269,20 +122410,32 @@ function isGatewayWrappedCorruptSessionError(error) {
 }
 function hasExplicitCorruptSessionCode(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
-  return typeof error.code === "string" && EXPLICIT_CORRUPT_ERROR_CODES.has(error.code);
+  if (typeof error.code !== "string" || !EXPLICIT_CORRUPT_ERROR_CODES.has(error.code)) return false;
+  return !hasExcludedCause(collectErrorChain(error));
 }
 function isExplicitCorruptSessionError(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
   if (hasExplicitCorruptSessionCode(error)) return true;
-  return error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError";
+  if (typeof error.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) {
+    return !hasExcludedCause(collectErrorChain(error));
+  }
+  return false;
 }
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
   if (typeof error === "object") {
-    if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
+    const chain = collectErrorChain(error);
+    if (hasExcludedCause(chain)) return false;
+    if (typeof error.name === "string" && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) return true;
     if (typeof error.code === "string" && PERSISTENCE_CORRUPT_ERROR_CODES.has(error.code)) return true;
+    if (error.code === PERSISTENCE_FAILED_CODE) {
+      if (hasPersistenceCorruptCause(chain)) return true;
+      return !hasLiveCause(error) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ""));
+    }
     if (error.code !== void 0 && error.code !== null && error.code !== "") {
-      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false;
+      const code = String(error.code);
+      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(code)) return false;
+      if (GATEWAY_WRAPPED_ERROR_CODES.has(code) && hasPersistenceCorruptCause(chain)) return true;
     }
   }
   const message = String(error?.message ?? error);
@@ -122429,6 +122582,7 @@ function SessionRecoveryCard({
   const copySeqRef = (0, import_react131.useRef)(0);
   const timerTokenRef = (0, import_react131.useRef)(0);
   const activeSessionRef = (0, import_react131.useRef)(record?.sessionId ?? null);
+  const copiedRef = (0, import_react131.useRef)(null);
   const mountedRef = (0, import_react131.useRef)(true);
   const clearCopiedTimer = () => {
     if (timerRef.current !== null) {
@@ -122446,6 +122600,9 @@ function SessionRecoveryCard({
   const repairCommand = record ? record.repairCommand || record.recoveryCommand || checkCommand : "";
   const primaryCommand = repairable ? repairCommand : checkCommand;
   const logPath = record?.logPath ?? "";
+  const copyTargetsRef = (0, import_react131.useRef)({ path: logPath, check: checkCommand, primary: primaryCommand });
+  copyTargetsRef.current = { path: logPath, check: checkCommand, primary: primaryCommand };
+  copiedRef.current = copied;
   (0, import_react131.useEffect)(() => {
     mountedRef.current = true;
     return () => {
@@ -122462,14 +122619,11 @@ function SessionRecoveryCard({
     clearCopiedTimer();
   }, [record?.sessionId]);
   (0, import_react131.useEffect)(() => {
-    copySeqRef.current += 1;
-    setCopied((prev) => {
-      if (!prev) return null;
-      if (prev.key === "path" && prev.text === logPath) return prev;
-      if (prev.key === "check" && prev.text === checkCommand) return prev;
-      if (prev.key === "primary" && prev.text === primaryCommand) return prev;
-      return null;
-    });
+    const prev = copiedRef.current;
+    if (!prev) return;
+    if (copyTargetsRef.current[prev.key] === prev.text) return;
+    clearCopiedTimer();
+    setCopied(null);
   }, [primaryCommand, checkCommand, logPath]);
   if (!record) return null;
   const docsUrl = typeof record.docsUrl === "string" && /^https:\/\//i.test(record.docsUrl) ? record.docsUrl : OFFLINE_REPAIR_DOCS_URL;
@@ -122479,7 +122633,9 @@ function SessionRecoveryCard({
     const targetSessionId = record.sessionId ?? null;
     const seq = ++copySeqRef.current;
     void Promise.resolve(copyText(text)).then((ok) => {
-      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq) return;
+      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq || copyTargetsRef.current[key] !== text) {
+        return;
+      }
       clearCopiedTimer();
       if (ok === false) {
         setCopied(null);

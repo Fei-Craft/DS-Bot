@@ -20,6 +20,8 @@ import {
   isCorruptSessionError,
   isExplicitCorruptSessionError,
   isForeignRawLogPath,
+  isForeignSessionError,
+  isPersistenceWrappedCorruptSessionError,
 } from '../src/shared/session-corruption.js'
 import { isCorruptSessionError as isRepairCorruptSessionError } from '../src/host/session-log-repair.js'
 import { SessionRecoveryCard, SessionRecoveryTail } from '../src/client/session-recovery-card.js'
@@ -1663,4 +1665,529 @@ test('SessionRecoveryCard ignores stale clipboard copy resolution after switchin
   })
   const inlineBtnAfter = container.querySelector('.dsb-tool-copy')
   assert.equal(inlineBtnAfter?.getAttribute('aria-label'), 'Copy', 'embedded DeepViewCode copy button must not show Copied after command upgrade')
+
+  // P2-2: Upgrading primaryCommand/checkCommand while a copy of unchanged logPath is in flight
+  // must preserve the 'Copied' confirmation for logPath without cancelling it.
+  let resolvePathCopy
+  const pathCopyText = () => new Promise((resolve) => { resolvePathCopy = resolve })
+  const partialRecordWithPath = {
+    ...recordB,
+    status: 'unknown',
+    repairable: false,
+    checkCommand: 'ds-bot repair-session --check /var/tmp/s-copy-b.v4.jsonl.zstd',
+    repairCommand: 'ds-bot repair-session --check /var/tmp/s-copy-b.v4.jsonl.zstd',
+  }
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: partialRecordWithPath, loading: true, copyText: pathCopyText }))
+  })
+  const copyPathBtnBefore = container.querySelector('.bt-sr-path button')
+  assert.ok(copyPathBtnBefore, 'expected log path copy button')
+  await act(async () => { copyPathBtnBefore.click() })
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, loading: false, copyText: pathCopyText }))
+  })
+  await act(async () => {
+    resolvePathCopy(true)
+    await Promise.resolve()
+  })
+  const copyPathBtnAfter = container.querySelector('.bt-sr-path button')
+  assert.equal(copyPathBtnAfter?.getAttribute('aria-label'), 'Copied', 'unchanged logPath copy must keep Copied confirmation when command props upgrade')
+})
+
+test('P1-1: SESSION_QUERY_PERSISTENCE_FAILED inspects cause chains for real corruption while excluding abort, timeout, OS errno, SQLite, misconfig, and cross-session migration failures', async (t) => {
+  const makeQueryError = (message, code, cause) => Object.assign(
+    new Error(message, cause === undefined ? undefined : { cause }),
+    { name: 'SessionQueryError', code },
+  )
+
+  // 1) Genuine DSH persistence corruption wrapped in SESSION_QUERY_PERSISTENCE_FAILED -> true.
+  const realPersistenceCorrupt = [
+    [
+      'header id mismatch (live DSH 0.2.2-rc.5 contract)',
+      makeQueryError(
+        'failed to observe session "s-bad": corrupt session log "/tmp/proj/s-bad/session.v4.jsonl.zstd": requested id "s-bad" does not match header id "s-other"',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        new Error('corrupt session log "/tmp/proj/s-bad/session.v4.jsonl.zstd": requested id "s-bad" does not match header id "s-other"'),
+      ),
+    ],
+    [
+      'invalid JSON header with SyntaxError inner cause',
+      makeQueryError(
+        'failed to observe session "s-bad": corrupt session log: header line is not valid JSON',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        new Error('corrupt session log: header line is not valid JSON', { cause: new SyntaxError('Unexpected token') }),
+      ),
+    ],
+    [
+      'generation filename/header version mismatch',
+      makeQueryError(
+        'failed to observe session "s-bad": session generation filename identifies v4, but its header identifies v99',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        new Error('session generation filename identifies v4, but its header identifies v99'),
+      ),
+    ],
+    [
+      'retired policy baseline fields',
+      makeQueryError(
+        'failed to observe session "s-bad": session header uses retired policy baseline fields',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        new Error('session header uses retired policy baseline fields'),
+      ),
+    ],
+    [
+      'duplicate JSONL session id',
+      makeQueryError(
+        'failed to observe session "s-dup": duplicate JSONL session id "s-dup" appears in multiple project directories',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        new Error('duplicate JSONL session id "s-dup" appears in multiple project directories'),
+      ),
+    ],
+    [
+      'Zstd decode error with numeric errno inside SessionPersistenceCorruptionError',
+      makeQueryError(
+        'failed to observe session "s-bad": corrupt frame',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        Object.assign(
+          new Error('corrupt Zstandard session log', {
+            cause: Object.assign(new Error('Unknown frame descriptor'), { code: 'ZSTD_error_prefix_unknown', errno: 10 }),
+          }),
+          { name: 'SessionPersistenceCorruptionError' },
+        ),
+      ),
+    ],
+    [
+      'zlib decode error with numeric errno inside SessionFormatError',
+      makeQueryError(
+        'failed to read stored session "s-bad": bad frame',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        Object.assign(
+          new Error('bad frame', {
+            cause: Object.assign(new Error('unexpected end of file'), { code: 'Z_BUF_ERROR', errno: -5 }),
+          }),
+          { name: 'SessionFormatError' },
+        ),
+      ),
+    ],
+    [
+      'nested wrapper (session-pool) around serialized SESSION_QUERY_PERSISTENCE_FAILED',
+      Object.assign(
+        new Error('failed to observe session "s-bad": corrupt session log "/tmp/s-bad": requested id "s-bad" does not match header id "s-other"', {
+          cause: {
+            code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+            message: 'failed to observe session "s-bad": corrupt session log "/tmp/s-bad": requested id "s-bad" does not match header id "s-other"',
+          },
+        }),
+        { code: 'SESSION_QUERY_PERSISTENCE_FAILED' },
+      ),
+    ],
+    [
+      'serialized RPC/client SESSION_QUERY_PERSISTENCE_FAILED without live cause',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to observe session "s-bad": corrupt session log "/tmp/s-bad/session.v4.jsonl.zstd": requested id "s-bad" does not match header id "s-other"',
+      },
+    ],
+    [
+      'serialized read stored session wrapper without live cause',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to read stored session "s-bad": session header uses retired policy baseline fields',
+      },
+    ],
+  ]
+  for (const [label, err] of realPersistenceCorrupt) {
+    assert.equal(isPersistenceWrappedCorruptSessionError(err), true, `isPersistenceWrappedCorruptSessionError must accept: ${label}`)
+    assert.equal(isCorruptSessionError(err), true, `isCorruptSessionError must accept: ${label}`)
+    assert.equal(isRepairCorruptSessionError(err), true, `session-log-repair re-export must accept: ${label}`)
+  }
+
+  // Gateway wrapper carrying a persistence-wrapped corruption cause must also classify as corrupt.
+  const gwWrappedMismatch = Object.assign(
+    new Error('failed to observe session "s-bad": version mismatch', {
+      cause: makeQueryError(
+        'failed to observe session "s-bad": version mismatch',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        new Error('session generation filename identifies v4, but its header identifies v99'),
+      ),
+    }),
+    { code: 'gateway/internal' },
+  )
+  assert.equal(isCorruptSessionError(gwWrappedMismatch), true)
+
+  // Cyclic cause graph without transient errors must terminate cleanly.
+  const cyclicCause = new Error('corrupt session log "/tmp/s-cyc": header mismatch')
+  cyclicCause.cause = cyclicCause
+  const cyclicErr = makeQueryError('failed to observe session "s-cyc": corrupt session log', 'SESSION_QUERY_PERSISTENCE_FAILED', cyclicCause)
+  assert.equal(isCorruptSessionError(cyclicErr), true)
+
+  // 2) Anti-contract: aborts, timeouts, transient OS errno, SQLite, unknown causes, unsupported
+  //    versions, whole-root misconfig, and cross-session v3->v4 migration errors MUST return false.
+  const deepTimeout = (() => {
+    let cur = new DOMException('timed out', 'TimeoutError')
+    for (let i = 0; i < 10; i += 1) cur = new Error(`wrap-${i}`, { cause: cur })
+    return cur
+  })()
+  const deepEio = (() => {
+    let cur = Object.assign(new Error('EIO: input/output error'), { code: 'EIO', errno: -5, syscall: 'read' })
+    for (let i = 0; i < 10; i += 1) cur = new Error(`wrap-${i}`, { cause: cur })
+    return cur
+  })()
+  const excludedCases = [
+    [
+      'EACCES with hostile path containing "corrupt session log" (live cause)',
+      makeQueryError(
+        'failed to observe session "s1": EACCES: permission denied, open "/tmp/corrupt session log/s1"',
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        Object.assign(new Error('EACCES: permission denied, open "/tmp/corrupt session log/s1"'), { code: 'EACCES', errno: -13, syscall: 'open' }),
+      ),
+    ],
+    [
+      'EACCES with hostile path containing "corrupt session log" (serialized without cause)',
+      {
+        code: 'SESSION_QUERY_PERSISTENCE_FAILED',
+        message: 'failed to observe session "s1": EACCES: permission denied, open "/tmp/corrupt session log/s1"',
+      },
+    ],
+    ['EBUSY cause', makeQueryError('failed to observe session "s1": EBUSY', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('resource busy'), { code: 'EBUSY', errno: -16, syscall: 'open' }))],
+    ['EAGAIN cause', makeQueryError('failed to observe session "s1": EAGAIN', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('try again'), { code: 'EAGAIN', errno: -11, syscall: 'read' }))],
+    ['ENOSPC cause', makeQueryError('failed to observe session "s1": ENOSPC', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('no space left'), { code: 'ENOSPC', errno: -28, syscall: 'write' }))],
+    ['EMFILE cause', makeQueryError('failed to observe session "s1": EMFILE', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('too many open files'), { code: 'EMFILE', errno: -24, syscall: 'open' }))],
+    ['ENOENT cause', makeQueryError('failed to observe session "s1": ENOENT', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('no such file'), { code: 'ENOENT', errno: -2, syscall: 'open' }))],
+    ['EACCES code without errno/syscall on corrupt-looking cause', makeQueryError('failed to observe session "s1": corrupt session log', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('corrupt session log "/tmp/s1"'), { code: 'EACCES' }))],
+    ['AbortError cause', makeQueryError('failed to observe session "s1": corrupt session log', 'SESSION_QUERY_PERSISTENCE_FAILED', new DOMException('aborted', 'AbortError'))],
+    ['TimeoutError cause', makeQueryError('failed to observe session "s1": corrupt session log', 'SESSION_QUERY_PERSISTENCE_FAILED', new DOMException('timed out', 'TimeoutError'))],
+    ['SESSION_QUERY_ABORTED cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', makeQueryError('aborted', 'SESSION_QUERY_ABORTED'))],
+    ['gateway/cancelled cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('cancelled'), { code: 'gateway/cancelled' }))],
+    ['ETIMEDOUT cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }))],
+    ['10-level deep TimeoutError under corrupt cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', new Error('corrupt session log: truncated', { cause: deepTimeout }))],
+    ['10-level deep EIO under corrupt cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', new Error('corrupt session log: truncated', { cause: deepEio }))],
+    ['SQLITE_BUSY cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }))],
+    ['SQLITE_LOCKED cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('database table is locked'), { code: 'SQLITE_LOCKED' }))],
+    ['SQLITE_IOERR cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }))],
+    ['Node ERR_SQLITE_ERROR / errcode 8 cause', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('readonly database'), { code: 'ERR_SQLITE_ERROR', errcode: 8 }))],
+    ['SESSION_QUERY_CORRUPT_SESSION wrapping EIO', makeQueryError('stored session "s1" is corrupt', 'SESSION_QUERY_CORRUPT_SESSION', Object.assign(new Error('EIO'), { code: 'EIO', errno: -5, syscall: 'read' }))],
+    ['SESSION_QUERY_CORRUPT_SESSION wrapping SQLITE_BUSY', makeQueryError('stored session "s1" is corrupt', 'SESSION_QUERY_CORRUPT_SESSION', Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }))],
+    ['generic unknown cause', makeQueryError('failed to observe session "s1": temporary storage stall', 'SESSION_QUERY_PERSISTENCE_FAILED', new Error('temporary storage stall'))],
+    ['outer corrupt text with unrelated live cause', makeQueryError('failed to observe session "s1": corrupt session log', 'SESSION_QUERY_PERSISTENCE_FAILED', new Error('temporary storage stall'))],
+    ['bare SESSION_QUERY_PERSISTENCE_FAILED without message/cause', { code: 'SESSION_QUERY_PERSISTENCE_FAILED' }],
+    ['SessionFormatUnsupportedError (future v99 -> upgrade harness)', makeQueryError('failed to observe session "s1"', 'SESSION_QUERY_PERSISTENCE_FAILED', Object.assign(new Error('session "s1" uses log format v99'), { name: 'SessionFormatUnsupportedError' }))],
+    ['whole-root flat-file layout error', makeQueryError('failed', 'SESSION_QUERY_PERSISTENCE_FAILED', new Error('session artifact "/tmp/proj/s1.jsonl.zstd" uses the unsupported flat-file layout'))],
+    ['whole-root compression encoding mismatch', makeQueryError('failed', 'SESSION_QUERY_PERSISTENCE_FAILED', new Error('session artifact "/tmp/proj/s1/s1.v4.jsonl" uses .jsonl, but this backend is configured for compression "zstd"'))],
+    [
+      'cross-session v3->v4 migration failure from sibling corrupt header',
+      makeQueryError(
+        'stored session "s-v3" is corrupt: Error: corrupt session log "/tmp/proj/s-bad-v4/session.v4.jsonl.zstd": header id mismatch',
+        'SESSION_QUERY_CORRUPT_SESSION',
+        Object.assign(
+          new Error('session "s-v3": stored log is corrupt: Error: corrupt session log "/tmp/proj/s-bad-v4/session.v4.jsonl.zstd": header id mismatch (raw log: /tmp/proj/s-v3/session.v3.jsonl.zstd)', {
+            cause: new Error('corrupt session log "/tmp/proj/s-bad-v4/session.v4.jsonl.zstd": header id mismatch'),
+          }),
+          { name: 'SessionPersistenceCorruptionError' },
+        ),
+      ),
+    ],
+  ]
+  for (const [label, err] of excludedCases) {
+    assert.equal(isPersistenceWrappedCorruptSessionError(err), false, `isPersistenceWrappedCorruptSessionError must reject: ${label}`)
+    assert.equal(isCorruptSessionError(err), false, `isCorruptSessionError must reject: ${label}`)
+    assert.equal(hasExplicitCorruptSessionCode(err), false, `hasExplicitCorruptSessionCode must reject: ${label}`)
+    assert.equal(isExplicitCorruptSessionError(err), false, `isExplicitCorruptSessionError must reject: ${label}`)
+  }
+
+  // Foreign duplicate session id & P2-1 ancestor directory guard.
+  const foreignDup = makeQueryError(
+    'failed to observe session "s-target": duplicate JSONL session id "s-other" appears in multiple project directories',
+    'SESSION_QUERY_PERSISTENCE_FAILED',
+    new Error('duplicate JSONL session id "s-other" appears in multiple project directories'),
+  )
+  const ownDup = makeQueryError(
+    'failed to observe session "s-other": duplicate JSONL session id "s-other" appears in multiple project directories',
+    'SESSION_QUERY_PERSISTENCE_FAILED',
+    new Error('duplicate JSONL session id "s-other" appears in multiple project directories'),
+  )
+  assert.equal(isForeignSessionError(foreignDup, 's-target'), true)
+  assert.equal(isForeignSessionError(ownDup, 's-other'), false)
+  assert.equal(isForeignSessionError(ownDup, 's-target'), true)
+  assert.equal(isForeignRawLogPath('bot', '/tmp/bot/.dsh/sessions/other-session.v4.jsonl.zstd'), true)
+  assert.equal(isForeignRawLogPath('bot', '/tmp/bot/.dsh/sessions/bot/session.v4.jsonl.zstd'), false)
+
+  // 3) End-to-end host verification: real DSH SESSION_QUERY_PERSISTENCE_FAILED header-id mismatch
+  //    quarantines, redacts remote send errors, and recovers via passive observeSession / events;
+  //    hostile-path EACCES does NOT quarantine or replace.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-persistence-failed-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const mismatchPath = join(home, 's-mismatch.v4.jsonl.zstd')
+  writeV4ZstdLog(mismatchPath, { version: 4, id: 's-wrong-header', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 's-mismatch', name: 'Chief', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let createdSeq = 0
+  let mode = 'eacces-hostile-path'
+  const mismatchErr = makeQueryError(
+    `failed to observe session "s-mismatch": corrupt session log "${mismatchPath}": requested id "s-mismatch" does not match header id "s-wrong-header"`,
+    'SESSION_QUERY_PERSISTENCE_FAILED',
+    new Error(`corrupt session log "${mismatchPath}": requested id "s-mismatch" does not match header id "s-wrong-header"`),
+  )
+  const eaccesHostileErr = makeQueryError(
+    'failed to observe session "s-mismatch": EACCES: permission denied, open "/tmp/corrupt session log/s-mismatch"',
+    'SESSION_QUERY_PERSISTENCE_FAILED',
+    Object.assign(new Error('EACCES: permission denied, open "/tmp/corrupt session log/s-mismatch"'), { code: 'EACCES', errno: -13, syscall: 'open' }),
+  )
+  const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+  ctx = fakeContext()
+  ctx.workspaceRegistry = {
+    get: id => workspaces.get(id),
+    resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+    create: async (path) => {
+      const ws = { id: `ws-${workspaces.size + 1}`, path }
+      workspaces.set(ws.id, ws)
+      return ws
+    },
+    archiveSession: async () => {},
+  }
+  ctx.sessionPersistence = {
+    stat: async id => (id === 's-mismatch' ? { location: { kind: 'jsonl', path: mismatchPath } } : undefined),
+  }
+  ctx.sessionQuery = {
+    observeSession: async (id) => {
+      assert.equal(id, 's-mismatch')
+      throw mode === 'mismatch' ? mismatchErr : eaccesHostileErr
+    },
+  }
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    resolveAgent: async (id) => {
+      if (id === 's-mismatch') return { error: mode === 'mismatch' ? mismatchErr : eaccesHostileErr }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    prompt: async ({ sessionId }) => {
+      if (sessionId === 's-mismatch') throw mismatchErr
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+
+  // Hostile-path EACCES wrapped in SESSION_QUERY_PERSISTENCE_FAILED must NOT quarantine or recover.
+  const eaccesRecover = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(eaccesRecover.ok, false)
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('m1'), 's-mismatch')
+  assert.equal(rt.corruptSessionOf('s-mismatch'), undefined)
+
+  // Real header-id-mismatch SESSION_QUERY_PERSISTENCE_FAILED must redact remote send, quarantine on probe, and recover!
+  mode = 'mismatch'
+  const remoteSend = await rt.channelCall('send', { sessionId: 's-mismatch', text: 'hello' }, undefined, { remote: true })
+  assert.equal(remoteSend.ok, false)
+  assert.equal(remoteSend.error.code, 'bot/session-corrupt')
+  assert.equal(remoteSend.error.message, REMOTE_CORRUPT_SESSION_MESSAGE)
+  assert.equal(remoteSend.error.message.includes(home), false)
+
+  const probed = await rt.inspectCorruptSession('s-mismatch', { bypassCache: true })
+  assert.equal(probed?.confirmedByDsh, true)
+  assert.equal(probed?.status, 'unverified')
+  assert.equal(rt.corruptSessionOf('s-mismatch')?.status, 'unverified')
+
+  const recovered = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(recovered.ok, true, recovered.error?.message)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('m1'), 's-fresh-1')
+  assert.equal(rt.corruptSessionOf('s-mismatch'), undefined)
+})
+
+test('P1-2: recover-session runs passive read-only probes before treating archived sessions as missing during startup unarchive window', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4203-archived-unarchive-race-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 's-arch-1', name: 'Chief', createdAt: 1 },
+      b2: { id: 'b2', sessionId: 's-arch-2', name: 'Worker', createdAt: 2 },
+      b3: { id: 'b3', sessionId: 's-arch-gone', name: 'Vanished', createdAt: 3 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  // Two readable archived foreground chats + one archived chat whose log truly vanished on disk.
+  const archivedSet = new Set(['s-arch-1', 's-arch-2', 's-arch-gone'])
+  let releaseFirstUnarchive
+  const firstUnarchiveStarted = new Promise((resolve) => {
+    ctx = fakeContext()
+    const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
+    ctx.workspaceRegistry = {
+      get archivedSessionIds() { return [...archivedSet] },
+      get: id => workspaces.get(id),
+      resolveByPath: async path => [...workspaces.values()].find(ws => ws.path === path),
+      create: async (path) => {
+        const ws = { id: `ws-${workspaces.size + 1}`, path }
+        workspaces.set(ws.id, ws)
+        return ws
+      },
+      archiveSession: async (id) => { archivedSet.add(id) },
+      unarchiveSession: async (id) => {
+        if (id === 's-arch-1') {
+          resolve()
+          await new Promise(r => { releaseFirstUnarchive = r })
+        }
+        if (id === 's-arch-gone') throw Object.assign(new Error('not found'), { code: 'session/not-found' })
+        archivedSet.delete(id)
+      },
+    }
+  })
+
+  let createdSeq = 0
+  let eventsProbeCalls = 0
+  let statProbeCalls = 0
+  let observeProbeCalls = 0
+  let observeDisposed = 0
+  ctx.sessionController = {
+    create: async () => ({ sessionId: `s-fresh-${++createdSeq}` }),
+    events: async ({ address }) => {
+      eventsProbeCalls += 1
+      if (address.sessionId === 's-arch-gone') {
+        throw Object.assign(new Error('session "s-arch-gone" not found'), { code: 'session/not-found' })
+      }
+      return { cursor: 1, records: [], hasMore: false }
+    },
+    resolveAgent: async (id) => {
+      if (id === 's-arch-gone') {
+        return { error: Object.assign(new Error(`session "${id}" not found`), { code: 'session/not-found' }) }
+      }
+      if (archivedSet.has(id)) {
+        // Exact error shape thrown by session-pool.js `resumeOwnedAgent` while a foreground session is still archived.
+        return { error: Object.assign(new Error(`session "${id}" is no longer resumable`), { code: 'session/not-found', archived: true }) }
+      }
+      return {
+        agent: {
+          session: { id },
+          inbox: { nextStep: [], nextTurn: [] },
+          followup: () => {},
+          inject: () => {},
+        },
+      }
+    },
+    selectModel: async () => {},
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+  ctx.sessionPersistence = {
+    stat: async (id) => {
+      statProbeCalls += 1
+      return id === 's-arch-gone' ? undefined : { location: { kind: 'jsonl', path: join(home, `${id}.v4.jsonl.zstd`) } }
+    },
+  }
+  ctx.sessionQuery = {
+    observeSession: async (id) => {
+      observeProbeCalls += 1
+      if (id === 's-arch-gone') {
+        throw Object.assign(new Error(`session "${id}" not found`), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+      }
+      return { [Symbol.dispose]: () => { observeDisposed += 1 } }
+    },
+  }
+
+  const rt = apply(ctx, { home })
+  await rt.load()
+  await firstUnarchiveStarted
+  assert.equal(archivedSet.has('s-arch-2'), true, 'precondition: b2 is still archived while restoreCurrent awaits m1')
+
+  // 1) With controller.events available: passive probe sees s-arch-2 is readable -> MUST NOT replace b2.
+  const whileArchivedEvents = await rt.channelCall('recover-session', { botId: 'b2' })
+  assert.equal(whileArchivedEvents.ok, false)
+  assert.equal(eventsProbeCalls, 1, 'recover-session must run passive events probe for archived session')
+  assert.equal(createdSeq, 0)
+  assert.equal(rt.chatOf('b2'), 's-arch-2')
+  assert.equal(rt.chatOwners.get('s-arch-2'), 'b2')
+
+  // 2) With only persistence.stat available: passive stat sees s-arch-2 exists -> MUST NOT replace b2.
+  const origEvents = ctx.sessionController.events
+  ctx.sessionController.events = undefined
+  try {
+    const whileArchivedStat = await rt.channelCall('recover-session', { botId: 'b2' })
+    assert.equal(whileArchivedStat.ok, false)
+    assert.equal(statProbeCalls, 1, 'recover-session must run passive stat probe for archived session')
+    assert.equal(createdSeq, 0)
+    assert.equal(rt.chatOf('b2'), 's-arch-2')
+
+    // 3) With only sessionQuery.observeSession available: passive observe succeeds & disposes -> MUST NOT replace b2.
+    const origPersistence = ctx.sessionPersistence
+    ctx.sessionPersistence = undefined
+    try {
+      const whileArchivedObserve = await rt.channelCall('recover-session', { botId: 'b2' })
+      assert.equal(whileArchivedObserve.ok, false)
+      assert.equal(observeProbeCalls, 1, 'recover-session must run passive observeSession probe for archived session')
+      assert.equal(observeDisposed, 1, 'observeSession probe lease must be disposed')
+      assert.equal(createdSeq, 0)
+      assert.equal(rt.chatOf('b2'), 's-arch-2')
+
+      // 4) With no existence verifiers at all: archived refusal must STILL not treat archived chat as missing.
+      const origQuery = ctx.sessionQuery
+      ctx.sessionQuery = undefined
+      try {
+        const whileArchivedNoVerifier = await rt.channelCall('recover-session', { botId: 'b2' })
+        assert.equal(whileArchivedNoVerifier.ok, false)
+        assert.equal(createdSeq, 0)
+        assert.equal(rt.chatOf('b2'), 's-arch-2')
+      } finally {
+        ctx.sessionQuery = origQuery
+      }
+    } finally {
+      ctx.sessionPersistence = origPersistence
+    }
+  } finally {
+    ctx.sessionController.events = origEvents
+  }
+
+  // 5) Conversely, an archived session whose log genuinely vanished on disk MUST still recover once probed.
+  const goneRes = await rt.channelCall('recover-session', { botId: 'b3' })
+  assert.equal(goneRes.ok, true, goneRes.error?.message)
+  assert.equal(createdSeq, 1)
+  assert.equal(rt.chatOf('b3'), 's-fresh-1')
+
+  // 6) Once startup unarchiving completes, b2's original readable session resolves cleanly without replacement.
+  releaseFirstUnarchive()
+  await rt.waitForRestore()
+  assert.equal(archivedSet.has('s-arch-2'), false)
+  const afterUnarchive = await rt.channelCall('recover-session', { botId: 'b2' })
+  assert.equal(afterUnarchive.ok, true, afterUnarchive.error?.message)
+  assert.equal(afterUnarchive.value.recovered, false)
+  assert.equal(afterUnarchive.value.sessionId, 's-arch-2')
+  assert.equal(rt.chatOf('b2'), 's-arch-2')
+  assert.equal(createdSeq, 1)
 })

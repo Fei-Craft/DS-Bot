@@ -8,6 +8,7 @@
 // Never mutates, deletes, or overwrites DSH-owned session files or private caches.
 import {
   buildSessionRecoveryCommands,
+  duplicateSessionIdFromError,
   errorSessionId,
   extractRawLogPath,
   isCorruptSessionError,
@@ -15,6 +16,7 @@ import {
   isForeignRawLogPath,
   isForeignSessionError,
   isGatewayWrappedCorruptSessionError,
+  isPersistenceWrappedCorruptSessionError,
   quotedSessionIdFromError,
 } from '../shared/session-corruption.js'
 import {
@@ -131,6 +133,8 @@ export function install(rt) {
     if (error === undefined) return undefined
     const sid = errorSessionId(error)
     if (sid !== undefined && sid !== sessionId) return undefined
+    const dupSid = duplicateSessionIdFromError(error)
+    if (dupSid !== undefined && dupSid !== sessionId) return undefined
     const quotedSessionId = quotedSessionIdFromError(error)
     if (quotedSessionId !== undefined && quotedSessionId !== sessionId) return undefined
     const rawPath = extractRawLogPath(error) ?? (typeof error === 'object' ? extractRawLogPath(error.cause) : undefined)
@@ -282,11 +286,14 @@ export function install(rt) {
       if (disposed || generationOf(sessionId) !== gen) return undefined
       const probeSid = errorSessionId(probeError)
       if (probeSid !== undefined && probeSid !== sessionId) return undefined
+      const dupSid = duplicateSessionIdFromError(probeError)
+      if (dupSid !== undefined && dupSid !== sessionId) return undefined
       const quotedSid = quotedSessionIdFromError(probeError)
       if (quotedSid !== undefined && quotedSid !== sessionId) return undefined
       const explicitDshCorrupt = isExplicitCorruptSessionError(probeError)
       const gatewayWrappedCorrupt = isGatewayWrappedCorruptSessionError(probeError)
-      if (!explicitDshCorrupt && !isCorruptSessionError(probeError)) return undefined
+      const persistenceWrappedCorrupt = isPersistenceWrappedCorruptSessionError(probeError)
+      if (!explicitDshCorrupt && !persistenceWrappedCorrupt && !isCorruptSessionError(probeError)) return undefined
       const rawPath = quotedSid === sessionId
         ? undefined
         : (extractRawLogPath(probeError) ?? (typeof probeError === 'object' ? extractRawLogPath(probeError.cause) : undefined))
@@ -298,9 +305,10 @@ export function install(rt) {
       const record = await inspectAndRecord(sessionId, probeError, { publish: true })
       // Keep live DSH corruption confirmation separate from cached structural status
       // so callers never trust a cached `unknown` or `unverified` quarantine record on its own.
-      // Passive read-only probes never run Bot startup/preset hooks, so both explicit DSH
-      // corruption errors and gateway-wrapped DSH corruption errors confirm live corruption.
-      return record !== undefined && (explicitDshCorrupt || gatewayWrappedCorrupt)
+      // Passive read-only probes never run Bot startup/preset hooks, so explicit DSH
+      // corruption errors, gateway-wrapped DSH corruption errors, and persistence-wrapped
+      // DSH corruption errors all confirm live corruption.
+      return record !== undefined && (explicitDshCorrupt || gatewayWrappedCorrupt || persistenceWrappedCorrupt)
         ? { ...record, confirmedByDsh: true }
         : record
     }

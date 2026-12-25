@@ -603,4 +603,22 @@ test('group-new-part refuses to retire a healthy group session on loose corrupt/
     assert.equal(archived.includes('g-b2-1'), false)
     assert.equal((rt.roomOf('r1').segments?.b2 ?? []).some(seg => seg.sessionId === 'g-b2-1'), false)
   }
+
+  // P1-2: A readable group session that is temporarily in workspaceRegistry.archivedSessionIds
+  // (e.g. during startup unarchive) must still run the passive probe and refuse retirement as missing.
+  archived.push('g-b2-1')
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'g-b2-1') {
+      throw Object.assign(new Error('session "g-b2-1" is no longer resumable'), { code: 'session/not-found', archived: true })
+    }
+    return origResolve(id)
+  }
+  const beforeArchivedCalls = eventsCalls
+  const archivedRes = await rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'] })
+  assert.equal(archivedRes.ok, true)
+  assert.deepEqual(archivedRes.value.switched, [], 'readable archived group session must not be retired as missing')
+  assert.deepEqual(archivedRes.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'failed' }])
+  assert.equal(eventsCalls, beforeArchivedCalls + 1, 'archived group session must run passive events probe')
+  assert.equal(rt.roomOf('r1').sessions.b2, 'g-b2-1')
+  assert.equal((rt.roomOf('r1').segments?.b2 ?? []).some(seg => seg.sessionId === 'g-b2-1'), false)
 })

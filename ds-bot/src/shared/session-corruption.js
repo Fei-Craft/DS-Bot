@@ -23,6 +23,17 @@ export const OFFLINE_REPAIR_PACKAGES = Object.freeze([
 const CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u
 const SESSION_ID_RE = /^[\w-]{1,128}$/
+const PERSISTENCE_FAILED_CODE = 'SESSION_QUERY_PERSISTENCE_FAILED'
+const ABORT_OR_TIMEOUT_CODES = new Set([
+  'ABORT_ERR',
+  'SESSION_QUERY_ABORTED',
+  'gateway/cancelled',
+  'ETIMEDOUT',
+])
+const EXPLICIT_CORRUPT_ERROR_NAMES = new Set([
+  'SessionPersistenceCorruptionError',
+  'SessionFormatError',
+])
 const GATEWAY_WRAPPED_ERROR_CODES = new Set([
   'gateway/internal',
   'INTERNAL_ERROR',
@@ -45,6 +56,142 @@ const EXPLICIT_CORRUPT_ERROR_CODES = new Set([
   ...PERSISTENCE_CORRUPT_ERROR_CODES,
 ])
 
+// Permanent on-disk header/identity corruption messages that DSH 0.2.2-rc.5
+// `dsh-session-persistence-jsonl` throws as plain `Error` (no errno/code),
+// which `dsh-session-query` wraps in `SESSION_QUERY_PERSISTENCE_FAILED`.
+const PERMANENT_PERSISTENCE_CAUSE_RE = /^(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b)/i
+const DUPLICATE_SESSION_ID_RE = /^duplicate JSONL session id "([\s\S]+)" appears in multiple project directories$/
+// Serialized `SESSION_QUERY_PERSISTENCE_FAILED` payloads over RPC/IPC omit `.cause`;
+// only match DSH's exact query wrapper prefix immediately followed by an anchored
+// permanent persistence corruption message (never an OS error whose path mentions it).
+const SERIALIZED_PERSISTENCE_CORRUPT_RE = /^(?:failed to (?:observe|read stored) session "[^"\r\n]+": |session persistence listing failed: )(?:corrupt session log\b|corrupt Zstandard session log\b|session generation filename identifies v\d+, but its header identifies v\d+|session header uses retired policy baseline fields\b|duplicate JSONL session id "[\s\S]+" appears in multiple project directories$)/i
+const LEGACY_FLAT_LAYOUT_RE = /^session artifact "(?:\\.|[^"\\])+" uses the unsupported flat-file layout\b/
+const ENCODING_MISMATCH_RE = /^session artifact "(?:\\.|[^"\\])+" uses \.jsonl(?:\.zstd)?, but this backend is configured for compression\b/
+const RETIRED_POLICY_BASELINE_RE = /^session header uses retired policy baseline fields\b/i
+const GENERATION_VERSION_MISMATCH_RE = /^session generation filename identifies v\d+, but its header identifies v\d+/i
+const UNSUPPORTED_MIGRATION_RE = /(?:;\s*source v\d+ artifact remains unchanged\b|conflicts with its parent catalog\b)/i
+const CORRUPT_LOG_PATH_RE = /^corrupt session log "([\s\S]+?)": /
+const RAW_LOG_CAPTURE_RE = /\(raw log: ([\s\S]+?\.jsonl(?:\.zstd)?)\)$/
+const GEN_VERSION_SUFFIX_RE = /\.v(\d+)\.jsonl(?:\.zstd)?$/
+const SQLITE_TRANSIENT_OR_IO_CODE_RE = /^SQLITE_(?:BUSY|LOCKED|IOERR|NOMEM|FULL|PROTOCOL|INTERRUPT|ABORT|CANTOPEN|READONLY|PERM|NOLFS|AUTH)/
+
+function isHistoricalRawLog(rawPath) {
+  const match = GEN_VERSION_SUFFIX_RE.exec(rawPath)
+  if (match === null) return /\.jsonl(?:\.zstd)?$/.test(rawPath)
+  return Number(match[1]) < 4
+}
+
+function collectErrorChain(error) {
+  const nodes = []
+  const seen = new Set()
+  const stack = [error]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (current === undefined || current === null || typeof current !== 'object') continue
+    if (seen.has(current)) continue
+    seen.add(current)
+    nodes.push(current)
+    if (Array.isArray(current.errors)) {
+      for (let i = current.errors.length - 1; i >= 0; i -= 1) stack.push(current.errors[i])
+    }
+    if (current.cause !== undefined && current.cause !== null) stack.push(current.cause)
+  }
+  return nodes
+}
+
+function hasLiveCause(node) {
+  return (node?.cause !== undefined && node.cause !== null)
+    || (Array.isArray(node?.errors) && node.errors.length > 0)
+}
+
+function isCompressionDecodeError(node) {
+  return typeof node?.code === 'string' && (
+    node.code.startsWith('ZSTD_')
+    || node.code.startsWith('ERR_ZSTD')
+    || node.code.startsWith('Z_')
+  )
+}
+
+function isAbortOrTimeoutNode(node) {
+  if (node?.name === 'AbortError' || node?.name === 'TimeoutError') return true
+  return typeof node?.code === 'string' && ABORT_OR_TIMEOUT_CODES.has(node.code)
+}
+
+function isSystemOrSqliteError(node) {
+  if (node === undefined || node === null || typeof node !== 'object') return false
+  if (isCompressionDecodeError(node)) return false
+  if (typeof node.syscall === 'string') return true
+  if (typeof node.errcode === 'number') return true
+  if (typeof node.code === 'string') {
+    if (node.code === 'ERR_SQLITE_ERROR' || SQLITE_TRANSIENT_OR_IO_CODE_RE.test(node.code)) return true
+    if (/^E(?!RR_)[A-Z0-9_]+$/.test(node.code)) return true
+  }
+  return typeof node.errno === 'number'
+}
+
+// Excludes transient, abort/timeout, OS errno, SQLite, whole-root misconfiguration,
+// and cross-session historical v3->v4 migration scan failures anywhere in `chain`.
+function hasExcludedCause(chain) {
+  for (const node of chain) {
+    if (isAbortOrTimeoutNode(node) || isSystemOrSqliteError(node)) return true
+  }
+  let historicalRawLogPath
+  let historicalIndex = -1
+  for (let i = 0; i < chain.length; i += 1) {
+    const node = chain[i]
+    const msg = String(node.message ?? '')
+    const rawMatch = RAW_LOG_CAPTURE_RE.exec(msg)
+    if (ENCODING_MISMATCH_RE.test(msg) || LEGACY_FLAT_LAYOUT_RE.test(msg)) return true
+    if (node.name === 'SessionFormatUnsupportedError' || node.name === 'SessionFormatUnsupportedMigrationError') {
+      const msgWithoutRawLog = rawMatch !== null ? msg.slice(0, rawMatch.index).trimEnd() : msg
+      if (UNSUPPORTED_MIGRATION_RE.test(msgWithoutRawLog)) return true
+      if (rawMatch !== null && isHistoricalRawLog(rawMatch[1])) return true
+    }
+    if (historicalRawLogPath === undefined
+      && node.name === 'SessionPersistenceCorruptionError'
+      && rawMatch !== null
+      && isHistoricalRawLog(rawMatch[1])) {
+      historicalRawLogPath = rawMatch[1]
+      historicalIndex = i
+    }
+  }
+  if (historicalRawLogPath !== undefined) {
+    for (let i = historicalIndex + 1; i < chain.length; i += 1) {
+      const msg = String(chain[i].message ?? '')
+      if (RETIRED_POLICY_BASELINE_RE.test(msg) || GENERATION_VERSION_MISMATCH_RE.test(msg)) {
+        return true
+      }
+      const pathMatch = CORRUPT_LOG_PATH_RE.exec(msg)
+      if (pathMatch !== null && pathMatch[1] !== historicalRawLogPath) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function hasPersistenceCorruptCause(chain) {
+  for (let i = 1; i < chain.length; i += 1) {
+    const node = chain[i]
+    if (typeof node.name === 'string' && EXPLICIT_CORRUPT_ERROR_NAMES.has(node.name)) return true
+    if (typeof node.code === 'string' && PERSISTENCE_CORRUPT_ERROR_CODES.has(node.code)) return true
+    if (node.code === 'SESSION_QUERY_CORRUPT_SESSION' && CORRUPT_MESSAGE_RE.test(String(node.message ?? ''))) {
+      return true
+    }
+    if (node.code === PERSISTENCE_FAILED_CODE) {
+      if (!hasLiveCause(node) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(node.message ?? ''))) {
+        return true
+      }
+      continue
+    }
+    if (node.code === undefined || node.code === null || node.code === '') {
+      const msg = String(node.message ?? '')
+      if (PERMANENT_PERSISTENCE_CAUSE_RE.test(msg) || DUPLICATE_SESSION_ID_RE.test(msg)) return true
+    }
+  }
+  return false
+}
+
 /**
  * Extract the `(raw log: <path>)` annotation DSH includes on persistence corruption errors.
  */
@@ -57,32 +204,42 @@ export function extractRawLogPath(error) {
 }
 
 /**
- * Extract the sessionId targeted by a DSH error or RemoteError (checking top-level,
- * `details`, `cause`, and `cause.details`).
+ * Extract the sessionId targeted by a DSH error or RemoteError (walking `cause` chains
+ * and checking both top-level `sessionId` and `details.sessionId`).
  */
 export function errorSessionId(error) {
   if (error === undefined || error === null || typeof error !== 'object') return undefined
-  const candidates = [
-    error.sessionId,
-    error.details?.sessionId,
-    error.cause?.sessionId,
-    error.cause?.details?.sessionId,
-  ]
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate !== '') return candidate
+  for (const node of collectErrorChain(error)) {
+    if (typeof node.sessionId === 'string' && node.sessionId !== '') return node.sessionId
+    if (typeof node.details?.sessionId === 'string' && node.details.sessionId !== '') return node.details.sessionId
   }
   return undefined
 }
 
 /**
- * Extract a quoted `session "<id>"` identifier from an error message (or its cause).
+ * Extract a quoted `session "<id>"` identifier from an error message (or its cause chain).
  */
 export function quotedSessionIdFromError(error) {
   if (error === undefined || error === null) return undefined
-  const direct = /\bsession\s+"([^"]+)"/i.exec(String(error?.message ?? error))?.[1]
-  if (direct !== undefined) return direct
-  if (typeof error === 'object' && error.cause !== undefined && error.cause !== null) {
-    return /\bsession\s+"([^"]+)"/i.exec(String(error.cause?.message ?? error.cause))?.[1]
+  if (typeof error !== 'object') {
+    return /\bsession\s+"([^"]+)"/i.exec(String(error))?.[1]
+  }
+  for (const node of collectErrorChain(error)) {
+    const match = /\bsession\s+"([^"]+)"/i.exec(String(node?.message ?? node))?.[1]
+    if (match !== undefined) return match
+  }
+  return undefined
+}
+
+/**
+ * Extract the duplicated session id from DSH's `duplicate JSONL session id "<id>"` error.
+ */
+export function duplicateSessionIdFromError(error) {
+  if (error === undefined || error === null) return undefined
+  if (typeof error !== 'object') return DUPLICATE_SESSION_ID_RE.exec(String(error))?.[1]
+  for (const node of collectErrorChain(error)) {
+    const match = DUPLICATE_SESSION_ID_RE.exec(String(node?.message ?? node))
+    if (match !== null) return match[1]
   }
   return undefined
 }
@@ -98,7 +255,7 @@ export function isForeignRawLogPath(sessionId, rawPath) {
   const file = parts.at(-1) ?? ''
   const parent = parts.at(-2) ?? ''
   const stem = file.replace(/\.v\d+\.jsonl(?:\.zstd)?$|\.jsonl(?:\.zstd)?$/i, '')
-  if (file === sessionId || stem === sessionId || (stem === 'session' && parent === sessionId) || normalized.includes(`/${sessionId}/`)) {
+  if (file === sessionId || stem === sessionId || parent === sessionId) {
     return false
   }
   if (stem === 'session') return parent !== '' && SESSION_ID_RE.test(parent)
@@ -107,13 +264,15 @@ export function isForeignRawLogPath(sessionId, rawPath) {
 
 /**
  * True when an error identifies a different session than `sessionId` via structured
- * `sessionId`/`details.sessionId`/`cause`, a quoted `session "<other>"` message, or an
- * unquoted foreign `(raw log: ...)` path.
+ * `sessionId`/`details.sessionId`/`cause`, a quoted `session "<other>"` or duplicate-id
+ * message, or an unquoted foreign `(raw log: ...)` path.
  */
 export function isForeignSessionError(error, sessionId) {
   if (error === undefined || error === null || typeof sessionId !== 'string' || sessionId === '') return false
   const sid = errorSessionId(error)
   if (sid !== undefined && sid !== sessionId) return true
+  const dupSid = duplicateSessionIdFromError(error)
+  if (dupSid !== undefined && dupSid !== sessionId) return true
   const quoted = quotedSessionIdFromError(error)
   if (quoted !== undefined && quoted !== sessionId) return true
   if (quoted !== sessionId) {
@@ -124,8 +283,26 @@ export function isForeignSessionError(error, sessionId) {
 }
 
 /**
+ * True when a DSH `SESSION_QUERY_PERSISTENCE_FAILED` error wraps a permanent
+ * session-log corruption cause (walking `cause` chains and excluding aborts,
+ * timeouts, OS errno, SQLite, whole-root misconfiguration, and cross-session
+ * migration failures).
+ */
+export function isPersistenceWrappedCorruptSessionError(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return false
+  if (error.code !== PERSISTENCE_FAILED_CODE) return false
+  const chain = collectErrorChain(error)
+  if (hasExcludedCause(chain)) return false
+  if (hasPersistenceCorruptCause(chain)) return true
+  if (!hasLiveCause(error)) {
+    return SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ''))
+  }
+  return false
+}
+
+/**
  * True when a passive DSH RPC/gateway probe error carries a gateway-wrapped code
- * (e.g. `gateway/internal`) whose message matches a DSH corruption error.
+ * (e.g. `gateway/internal`) whose message or cause matches a DSH corruption error.
  */
 export function isGatewayWrappedCorruptSessionError(error) {
   if (error === undefined || error === null || typeof error !== 'object') return false
@@ -136,11 +313,13 @@ export function isGatewayWrappedCorruptSessionError(error) {
 
 /**
  * True only when the error carries an explicit DSH session corruption error code
- * (never a bare `error.name` or loose message match).
+ * (never a bare `error.name` or loose message match, and never wrapping an excluded
+ * transient/abort/OS/SQLite/cross-session migration cause).
  */
 export function hasExplicitCorruptSessionCode(error) {
   if (error === undefined || error === null || typeof error !== 'object') return false
-  return typeof error.code === 'string' && EXPLICIT_CORRUPT_ERROR_CODES.has(error.code)
+  if (typeof error.code !== 'string' || !EXPLICIT_CORRUPT_ERROR_CODES.has(error.code)) return false
+  return !hasExcludedCause(collectErrorChain(error))
 }
 
 /**
@@ -152,7 +331,10 @@ export function hasExplicitCorruptSessionCode(error) {
 export function isExplicitCorruptSessionError(error) {
   if (error === undefined || error === null || typeof error !== 'object') return false
   if (hasExplicitCorruptSessionCode(error)) return true
-  return error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError'
+  if (typeof error.name === 'string' && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) {
+    return !hasExcludedCause(collectErrorChain(error))
+  }
+  return false
 }
 
 /**
@@ -162,15 +344,26 @@ export function isExplicitCorruptSessionError(error) {
  * distinct so IM redelivery admission scans fail closed; callers verifying live
  * DSH corruption directly should check `hasExplicitCorruptSessionCode` or
  * `isExplicitCorruptSessionError`.
+ * `SESSION_QUERY_PERSISTENCE_FAILED` inspects `cause` chains (or DSH's anchored
+ * serialized wrapper format) while excluding aborts, timeouts, OS errno, SQLite,
+ * whole-root misconfiguration, and cross-session migration scan failures.
  * Message matching is skipped when the error already carries an unrelated explicit code.
  */
 export function isCorruptSessionError(error) {
   if (error === undefined || error === null) return false
   if (typeof error === 'object') {
-    if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
+    const chain = collectErrorChain(error)
+    if (hasExcludedCause(chain)) return false
+    if (typeof error.name === 'string' && EXPLICIT_CORRUPT_ERROR_NAMES.has(error.name)) return true
     if (typeof error.code === 'string' && PERSISTENCE_CORRUPT_ERROR_CODES.has(error.code)) return true
+    if (error.code === PERSISTENCE_FAILED_CODE) {
+      if (hasPersistenceCorruptCause(chain)) return true
+      return !hasLiveCause(error) && SERIALIZED_PERSISTENCE_CORRUPT_RE.test(String(error.message ?? ''))
+    }
     if (error.code !== undefined && error.code !== null && error.code !== '') {
-      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false
+      const code = String(error.code)
+      if (!MESSAGE_MATCHABLE_ERROR_CODES.has(code)) return false
+      if (GATEWAY_WRAPPED_ERROR_CODES.has(code) && hasPersistenceCorruptCause(chain)) return true
     }
   }
   const message = String(error?.message ?? error)
