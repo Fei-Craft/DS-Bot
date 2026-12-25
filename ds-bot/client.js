@@ -490,6 +490,8 @@ var init_zh = __esm({
       Modified: "已修改",
       "Show all {count} lines": "展开全部 {count} 行",
       "Skill update": "技能更新",
+      "Retire skill": "停用技能",
+      "Removed": "已移除",
       "AGENTS.md update": "AGENTS.md 更新",
       Approve: "批准",
       Decline: "拒绝",
@@ -3953,6 +3955,7 @@ var init_zh = __esm({
       "Open config file": "打开配置文件",
       "Open folder": "打开文件夹",
       "Enter while running": "运行中按 Enter",
+      "Always open full settings": "默认展开完整设置页",
       "Queue": "排队",
       "Steer": "插话",
       "Open a side chat": "打开侧边对话",
@@ -4507,6 +4510,7 @@ var init_ja = __esm({
       "Session statistics": "セッション統計",
       "System prompt": "システムプロンプト",
       "Enter while running": "実行中の Enter",
+      "Always open full settings": "常にフル設定を開く",
       "Queue": "キュー",
       "Steer": "割り込み",
       "Open a side chat": "サイドチャットを開く",
@@ -4954,6 +4958,8 @@ var init_ja = __esm({
       "Modified": "変更",
       "Show all {count} lines": "全 {count} 行を表示",
       "Skill update": "スキルの更新",
+      "Retire skill": "スキルの削除",
+      "Removed": "削除済み",
       "AGENTS.md update": "AGENTS.md の更新",
       "Approve": "承認",
       "Decline": "却下",
@@ -9233,6 +9239,7 @@ var init_ko = __esm({
       "Session statistics": "세션 통계",
       "System prompt": "시스템 프롬프트",
       "Enter while running": "실행 중 Enter",
+      "Always open full settings": "항상 전체 설정 열기",
       "Queue": "대기열",
       "Steer": "즉시 개입",
       "Open a side chat": "사이드 채팅 열기",
@@ -9682,6 +9689,8 @@ var init_ko = __esm({
       Modified: "수정됨",
       "Show all {count} lines": "{count}줄 모두 표시",
       "Skill update": "스킬 업데이트",
+      "Retire skill": "스킬 제거",
+      "Removed": "제거됨",
       "AGENTS.md update": "AGENTS.md 업데이트",
       Approve: "승인",
       Decline: "거절",
@@ -14004,6 +14013,7 @@ var init_es = __esm({
       "Session statistics": "Estadísticas de sesión",
       "System prompt": "Prompt del sistema",
       "Enter while running": "Enter al ejecutar",
+      "Always open full settings": "Abrir siempre la configuración completa",
       "Queue": "En cola",
       "Steer": "Intervenir",
       "Open a side chat": "Abrir chat lateral",
@@ -14453,6 +14463,8 @@ var init_es = __esm({
       Modified: "Modificado",
       "Show all {count} lines": "Mostrar las {count} líneas",
       "Skill update": "Actualización de habilidad",
+      "Retire skill": "Retirar habilidad",
+      "Removed": "Eliminado",
       "AGENTS.md update": "Actualización de AGENTS.md",
       Approve: "Aprobar",
       Decline: "Rechazar",
@@ -18775,6 +18787,7 @@ var init_fr = __esm({
       "Session statistics": "Statistiques de session",
       "System prompt": "Prompt système",
       "Enter while running": "Entrée en cours d’exécution",
+      "Always open full settings": "Toujours ouvrir les paramètres complets",
       "Queue": "File d’attente",
       "Steer": "Intervenir",
       "Open a side chat": "Ouvrir une discussion annexe",
@@ -19222,6 +19235,8 @@ var init_fr = __esm({
       "Modified": "Modifié",
       "Show all {count} lines": "Afficher les {count} lignes",
       "Skill update": "Mise à jour de compétence",
+      "Retire skill": "Retirer la compétence",
+      "Removed": "Supprimé",
       "AGENTS.md update": "Mise à jour d’AGENTS.md",
       "Approve": "Approuver",
       "Decline": "Refuser",
@@ -23501,6 +23516,7 @@ var init_de = __esm({
       "Session statistics": "Sitzungsstatistik",
       "System prompt": "Systemprompt",
       "Enter while running": "Enter während der Ausführung",
+      "Always open full settings": "Immer vollständige Einstellungen öffnen",
       "Queue": "Warteschlange",
       "Steer": "Eingreifen",
       "Open a side chat": "Nebenchat öffnen",
@@ -23950,6 +23966,8 @@ var init_de = __esm({
       Modified: "Geändert",
       "Show all {count} lines": "Alle {count} Zeilen anzeigen",
       "Skill update": "Skill-Update",
+      "Retire skill": "Skill entfernen",
+      "Removed": "Entfernt",
       "AGENTS.md update": "AGENTS.md-Update",
       Approve: "Freigeben",
       Decline: "Ablehnen",
@@ -30898,6 +30916,30 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
 }
 
 // src/client/sources.js
+var batchDepth = 0;
+var batchedListeners = /* @__PURE__ */ new Map();
+function batchSources(fn2) {
+  batchDepth += 1;
+  try {
+    return fn2();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchedListeners.size > 0) {
+      const pending = Array.from(batchedListeners);
+      batchedListeners.clear();
+      for (const [listener, buckets] of pending) {
+        let active = false;
+        for (const bucket of buckets) {
+          if (bucket.has(listener)) {
+            active = true;
+            break;
+          }
+        }
+        if (active) listener();
+      }
+    }
+  }
+}
 function createSource(initial) {
   let value = initial;
   const listeners6 = /* @__PURE__ */ new Set();
@@ -30922,6 +30964,17 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
+      if (batchDepth > 0) {
+        for (const listener of listeners6) {
+          let buckets = batchedListeners.get(listener);
+          if (buckets === void 0) {
+            buckets = /* @__PURE__ */ new Set();
+            batchedListeners.set(listener, buckets);
+          }
+          buckets.add(listeners6);
+        }
+        return;
+      }
       for (const listener of Array.from(listeners6)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
@@ -33862,7 +33915,8 @@ var CACHED_PREF_KEYS = [
   "defaultBotModel",
   "defaultBotPreset",
   "enterToSend",
-  "runningEnter"
+  "runningEnter",
+  "settingsExpanded"
 ];
 function readSavedPrefs(storage = globalThis.localStorage) {
   try {
@@ -34360,17 +34414,17 @@ function createTeamPull({
     });
     if (order < applied) return false;
     applied = order;
-    const prevLiveKey = appliedRosterLiveKey;
-    const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
-    if (value.liveKey !== void 0) liveKey = value.liveKey;
-    let nonTailLiveChanged = false;
-    if (!liveSame) {
+    const applyLive = () => {
+      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      if (value.liveKey !== void 0) liveKey = value.liveKey;
+      if (liveSame) return false;
+      let changed = false;
       if (value.activity !== void 0) {
         const prevActivity = activity.getSnapshot();
         const nextActivity = shareMap(value.activity, prevActivity);
         if (nextActivity !== prevActivity) {
           activity.set(nextActivity);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.work !== void 0) {
@@ -34378,7 +34432,7 @@ function createTeamPull({
         const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
         if (nextWork !== prevWork) {
           work.set(nextWork);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.computerLive !== void 0) {
@@ -34386,39 +34440,48 @@ function createTeamPull({
         const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
         if (nextComputer !== prevComputer) {
           computer.set(nextComputer);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
-        nonTailLiveChanged = true;
+        changed = true;
       }
       let nextLiveValue = value;
       if (value.sessionQueues !== void 0) {
         const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
         if (nextQueues !== lastSessionQueues) {
           lastSessionQueues = nextQueues;
-          nonTailLiveChanged = true;
+          changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
       } else {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
-    }
-    const current2 = roster.getSnapshot();
-    const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return changed;
+    };
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey;
+      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      let nonTailLiveChanged = false;
       let rosterUrgent = false;
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) {
-          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
-          roster.set({ ...current2, ...changed });
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = diffLiveRosterFields(value, baseRoster);
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
+            roster.set({ ...baseRoster, ...changed });
+          }
+          if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
-        if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
-      }
+        nonTailLiveChanged = applyLive();
+      });
       return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+    };
+    const current2 = roster.getSnapshot();
+    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return applyLiveOnly(current2);
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34427,17 +34490,7 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      let rosterUrgent = false;
-      const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) {
-          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
-          roster.set({ ...latest, ...changed });
-        }
-        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-      }
-      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+      return applyLiveOnly(latest);
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34446,8 +34499,11 @@ function createTeamPull({
     const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
-    roster.set(indexed);
-    if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+    batchSources(() => {
+      roster.set(indexed);
+      if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      applyLive();
+    });
     persistPrefs(indexed.prefs, storage);
     onHydrated?.(indexed, latest);
     return true;
@@ -34460,6 +34516,33 @@ function createTeamPull({
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
+}
+
+// src/shared/task-status.js
+var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "done",
+  "completed",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "stopped"
+]);
+var isTerminalTaskStatus = (status) => TERMINAL_TASK_STATUSES.has(status);
+function collectArchivedTaskSessionIds(task, out = null) {
+  if (!task || typeof task !== "object") return out;
+  let target = out;
+  const add = (sid) => {
+    if (typeof sid !== "string" || sid === "") return;
+    if (target === null) target = /* @__PURE__ */ new Set();
+    target.add(sid);
+  };
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part);
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+  }
+  return target;
 }
 
 // src/client/avatar/clips.js
@@ -38077,6 +38160,12 @@ init_text();
 var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
+var addSessionId = (sid, out) => {
+  if (typeof sid !== "string" || sid === "") return out;
+  const target = out ?? /* @__PURE__ */ new Set();
+  target.add(sid);
+  return target;
+};
 function createBus() {
   const listeners6 = /* @__PURE__ */ new Set();
   return {
@@ -38552,22 +38641,75 @@ ${text}`, seq });
       return { ...row, replyCount: base + delta };
     });
   };
+  const liveRunning = /* @__PURE__ */ new Set();
+  const liveToolParts = /* @__PURE__ */ new Set();
   const followWork = () => {
     const snap = work.getSnapshot();
     const bots = snap.bots ?? {};
     const rooms = snap.rooms ?? {};
     const agentsWork = snap.agents ?? {};
     const r = roster.getSnapshot();
-    for (const bot of r.bots) {
+    const statusSnap = status.getSnapshot();
+    const nextRunning = /* @__PURE__ */ new Set();
+    const nextToolParts = /* @__PURE__ */ new Set();
+    let allTaskSids = null;
+    let retiredRunning = null;
+    const noteRetired = (sid, current2, skip = null) => {
+      if (sid && sid !== current2 && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
+        if (retiredRunning === null) retiredRunning = /* @__PURE__ */ new Set();
+        retiredRunning.add(sid);
+      }
+    };
+    for (const bot of r.bots ?? []) {
       const part = currentPart(bot);
+      let taskSids = null;
+      let retiredTaskSids = null;
+      if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
+        for (const task of bot.tasks) {
+          if (!task || typeof task !== "object") continue;
+          if (isTerminalTaskStatus(task.status)) {
+            retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          } else {
+            taskSids = addSessionId(task.sessionId, taskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          }
+        }
+        if (taskSids !== null) {
+          if (allTaskSids === null) allTaskSids = /* @__PURE__ */ new Set();
+          for (const sid of taskSids) allTaskSids.add(sid);
+        }
+      }
+      noteRetired(bot.id, part, taskSids);
+      if (Array.isArray(bot.parts)) {
+        for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
+      }
+      if (retiredTaskSids !== null) {
+        for (const oldTaskSid of retiredTaskSids) noteRetired(oldTaskSid, part, taskSids);
+      }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
-      setStatus(part, { running: doing !== void 0 });
-      onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
+      const running = doing !== void 0;
+      if (running) nextRunning.add(part);
+      else liveRunning.delete(part);
+      setStatus(part, { running });
+      if (doing?.tool) {
+        nextToolParts.add(part);
+        onNoteLive?.(part, "tool", { label: workPhrase2(doing), state: toolState(doing.tool) });
+      } else {
+        liveToolParts.delete(part);
+        onNoteLive?.(part, "tool", null);
+      }
     }
     const activeRooms = new Set(snap.activeRooms ?? []);
     for (const room2 of r.rooms ?? []) {
       const part = currentPart(room2);
+      noteRetired(room2.id, part);
+      if (Array.isArray(room2.ownParts)) {
+        for (const oldPart of room2.ownParts) noteRetired(oldPart, part);
+      }
       const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
+      if (busy) nextRunning.add(part);
+      else liveRunning.delete(part);
       setStatus(part, { running: busy });
     }
     const turns2 = snap.turns ?? {};
@@ -38575,9 +38717,36 @@ ${text}`, seq });
       const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
       for (const sid of agent.sessions ?? []) {
         const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
+        if (running) nextRunning.add(sid);
+        else liveRunning.delete(sid);
         setStatus(sid, { running });
       }
     }
+    if (retiredRunning !== null) {
+      for (const sid of retiredRunning) {
+        if (!nextRunning.has(sid) && !allTaskSids?.has(sid)) {
+          liveRunning.delete(sid);
+          setStatus(sid, { running: false });
+        }
+      }
+    }
+    const keptTaskRunning = [];
+    for (const sid of liveRunning) {
+      if (nextRunning.has(sid)) continue;
+      if (allTaskSids?.has(sid)) {
+        if (statusSnap.get(sid)?.running === true) keptTaskRunning.push(sid);
+        continue;
+      }
+      setStatus(sid, { running: false });
+    }
+    liveRunning.clear();
+    for (const sid of nextRunning) liveRunning.add(sid);
+    for (const sid of keptTaskRunning) liveRunning.add(sid);
+    for (const sid of liveToolParts) {
+      if (!nextToolParts.has(sid)) onNoteLive?.(sid, "tool", null);
+    }
+    liveToolParts.clear();
+    for (const sid of nextToolParts) liveToolParts.add(sid);
   };
   const pruneSessions = (indexed) => {
     const activeShown = shown.getSnapshot();
@@ -38617,6 +38786,13 @@ ${text}`, seq });
     for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
     for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
     for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
+    for (const id of liveToolParts) {
+      if (!keep(id)) {
+        liveToolParts.delete(id);
+        onNoteLive?.(id, "tool", null);
+      }
+    }
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id);
@@ -44237,6 +44413,231 @@ function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
   return "load";
 }
 
+// src/client/css-scale.js
+var RADIUS2 = /(border(?:-[a-z]+)*-radius\s*:\s*)([^;}]+)/g;
+var TEXT = /((?:^|[;{\s])(?:font-size|line-height)\s*:\s*)(\d+(?:\.\d+)?)px/g;
+var PX = /(?<![\w.-])(\d+(?:\.\d+)?)px/g;
+var PILL_PX = 100;
+var corners = (value) => value.replace(PX, (whole2, size) => {
+  const px = Number(size);
+  return px > 0 && px < PILL_PX ? `calc(${size}px*var(--bt-r,1))` : whole2;
+});
+function scaleCss(css) {
+  return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
+}
+
+// src/client/style-install.js
+var PLUGIN_ID = "ds-bot";
+var lastSheet = null;
+var tailSheets = /* @__PURE__ */ new Set();
+function syncTailOrder() {
+  for (const sheet of tailSheets) {
+    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
+  }
+  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
+}
+function installStyles(text, tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  style.textContent = scaleCss(text);
+  document.head.appendChild(style);
+  syncTailOrder();
+  return style;
+}
+function installLastStyles(tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  document.head.appendChild(style);
+  lastSheet = style;
+  return style;
+}
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
+}
+
+// src/client/managed-style.js
+var PLUGIN_ID2 = "ds-bot";
+var managedDocs = /* @__PURE__ */ new WeakMap();
+function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
+  if (typeof document === "undefined" || !document.head) return null;
+  let map = managedDocs.get(document);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    managedDocs.set(document, map);
+  }
+  let entry = map.get(tag);
+  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
+    return entry.style;
+  }
+  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
+  const isNew = !entry;
+  const wasAfterLazy = Boolean(entry?.afterLazy);
+  if (!entry) {
+    let style = null;
+    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
+      if (node.dataset?.dshBot === tag) {
+        style = node;
+        break;
+      }
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dshBot = tag;
+      style.dataset.plugin = PLUGIN_ID2;
+    }
+    entry = { style, raw: text, scaled, afterLazy };
+    map.set(tag, entry);
+  } else {
+    entry.raw = text;
+    entry.scaled = scaled;
+    entry.afterLazy = afterLazy;
+  }
+  if (afterLazy) tailSheets.add(entry.style);
+  else tailSheets.delete(entry.style);
+  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
+  if (!entry.style.isConnected) {
+    document.head.appendChild(entry.style);
+    syncTailOrder();
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
+    syncTailOrder();
+  }
+  return entry.style;
+}
+function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
+  if (!doc) return;
+  const map = managedDocs.get(doc);
+  if (!map) return;
+  for (const entry of map.values()) {
+    tailSheets.delete(entry.style);
+    entry.style.remove();
+  }
+  map.clear();
+}
+
 // src/shared/motion-springs.js
 var SPRINGS2 = {
   shape: { stiffness: 400, damping: 31.2 },
@@ -44921,165 +45322,6 @@ function stepMenuFocus(menu, event, trigger) {
   return true;
 }
 
-// src/client/css-scale.js
-var RADIUS2 = /(border(?:-[a-z]+)*-radius\s*:\s*)([^;}]+)/g;
-var TEXT = /((?:^|[;{\s])(?:font-size|line-height)\s*:\s*)(\d+(?:\.\d+)?)px/g;
-var PX = /(?<![\w.-])(\d+(?:\.\d+)?)px/g;
-var PILL_PX = 100;
-var corners = (value) => value.replace(PX, (whole2, size) => {
-  const px = Number(size);
-  return px > 0 && px < PILL_PX ? `calc(${size}px*var(--bt-r,1))` : whole2;
-});
-function scaleCss(css) {
-  return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
-}
-
-// src/client/style-install.js
-var PLUGIN_ID = "ds-bot";
-var lastSheet = null;
-function installStyles(text, tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
-  document.head.appendChild(style);
-  if (lastSheet?.isConnected) document.head.appendChild(lastSheet);
-  return style;
-}
-function installLastStyles(tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  document.head.appendChild(style);
-  lastSheet = style;
-  return style;
-}
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
-
 // src/client/styles.js
 init_text();
 var BOT_BASE_TOKENS = `
@@ -45423,7 +45665,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-fold-code>.bt-fold-pre{margin:0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,currentColor 6%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:20px;overflow-x:auto}
 .bt-fold-code>*+.bt-fold-pre{margin-top:6px}
 .bt-fold-note{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent)}
+.bt-fold-body{max-width:100%;min-width:0;box-sizing:border-box}
+[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent)}
 .bt-ubody .bt-fold .bt-more,.bt-ububble .bt-fold .bt-more,.bt-ubody .bt-fold-note,.bt-ububble .bt-fold-note{color:inherit;opacity:.7}
 .bt-ubody .bt-fold .bt-more:hover,.bt-ububble .bt-fold .bt-more:hover{opacity:1}
 .bt-ubody .bt-fold-code>.bt-tool,.bt-ububble .bt-fold-code>.bt-tool{color:inherit;opacity:.7}
@@ -50970,13 +51213,7 @@ var SLIDER_CSS = `
 // src/client/ui/liquid.js
 var import_react18 = require("react");
 var RIM = 22;
-var BEND = 46;
 var MAP_SCALE = 0.5;
-var canRefract = () => {
-  if (typeof document === "undefined" || typeof navigator === "undefined") return false;
-  if (document.body?.dataset?.btOs === "windows" || reducedEffects()) return false;
-  return (navigator.userAgentData?.brands ?? []).some((brand) => brand.brand === "Chromium");
-};
 function drawRimMap(width, height, radius, rim = RIM) {
   const w = Math.max(2, Math.round(width * MAP_SCALE));
   const h210 = Math.max(2, Math.round(height * MAP_SCALE));
@@ -51009,62 +51246,69 @@ function drawRimMap(width, height, radius, rim = RIM) {
   }
   return { width: w, height: h210, data };
 }
-function mapUrl(width, height, radius) {
-  const map = drawRimMap(width, height, radius);
-  const canvas = document.createElement("canvas");
-  canvas.width = map.width;
-  canvas.height = map.height;
-  const context = canvas.getContext("2d");
-  if (!context) return void 0;
-  context.putImageData(new ImageData(map.data, map.width, map.height), 0, 0);
-  return canvas.toDataURL("image/png");
-}
-function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, className = "", children, ...rest }) {
-  const id = `bt-liquid-${(0, import_react18.useId)().replace(/[^\w-]/g, "")}`;
+function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, snap = false, className = "", children, ...rest }) {
   const pane = (0, import_react18.useRef)(null);
   const inner = (0, import_react18.useRef)(null);
-  const image = (0, import_react18.useRef)(null);
-  const [refract] = (0, import_react18.useState)(canRefract);
   const aim2 = (0, import_react18.useRef)({ width, height, radius, y });
   aim2.current = { width, height, radius, y };
-  const bends = refract && !plain2;
-  const bending = (0, import_react18.useRef)(bends);
-  bending.current = bends;
   const wide = (0, import_react18.useRef)(0);
+  const lastLead = (0, import_react18.useRef)({ node: null, width: "" });
   const springs = (0, import_react18.useRef)(null);
   const lead = () => {
     const node = follow?.current;
     if (!node || wide.current === 0) return;
-    node.style.width = `${wide.current}px`;
+    const nextW = `${wide.current}px`;
+    if (lastLead.current.node === node && lastLead.current.width === nextW) return;
+    lastLead.current = { node, width: nextW };
+    node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
   };
   if (springs.current === null) {
-    let drawn = "";
-    const redraw = ({ w, h: tall, r }) => {
-      const key = `${Math.round(w)}x${Math.round(tall)}/${Math.round(r)}`;
-      if (key === drawn || !image.current) return;
-      drawn = key;
-      const url = mapUrl(w, tall, r);
-      if (url) image.current.setAttribute("href", url);
-    };
+    let lastW = "";
+    let lastH = "";
+    let lastR = "";
+    let lastTranslate = "";
+    let lastLeft = "";
+    let lastTop = "";
     springs.current = liveSprings((now3, moving) => {
       const node = pane.current;
       if (!node) return;
-      const w = Math.max(1, now3.w);
-      const tall = Math.max(1, now3.h);
-      node.style.width = `${w}px`;
-      node.style.height = `${tall}px`;
-      node.style.setProperty("--bt-liquid-corner", `${Math.min(now3.r, w / 2, tall / 2)}px`);
+      const w = Math.max(1, Math.round(now3.w * 2) / 2);
+      const tall = Math.max(1, Math.round(now3.h * 2) / 2);
+      const corner = Math.round(Math.min(now3.r, w / 2, tall / 2) * 2) / 2;
+      const topY = Math.round(now3.y * 2) / 2;
+      const wCss = `${w}px`;
+      const hCss = `${tall}px`;
+      const rCss = `${corner}px`;
+      if (wCss !== lastW) {
+        lastW = wCss;
+        node.style.width = wCss;
+      }
+      if (hCss !== lastH) {
+        lastH = hCss;
+        node.style.height = hCss;
+      }
+      if (rCss !== lastR) {
+        lastR = rCss;
+        node.style.setProperty("--bt-liquid-corner", rCss);
+      }
       wide.current = w;
       lead();
       if (node.hasAttribute("data-moving") !== moving) node.toggleAttribute("data-moving", moving);
-      node.style.translate = moving ? `-50% ${now3.y}px` : "none";
-      node.style.left = moving ? "50%" : `calc(50% - ${w / 2}px)`;
-      node.style.top = moving ? "0" : `${now3.y}px`;
-      if (image.current && bending.current) {
-        image.current.setAttribute("width", String(w));
-        image.current.setAttribute("height", String(tall));
-        if (!moving) redraw({ w, h: tall, r: now3.r });
+      const nextTranslate = moving ? `-50% ${topY}px` : "none";
+      const nextLeft = moving ? "50%" : `calc(50% - ${w / 2}px)`;
+      const nextTop = moving ? "0" : `${topY}px`;
+      if (nextTranslate !== lastTranslate) {
+        lastTranslate = nextTranslate;
+        node.style.translate = nextTranslate;
+      }
+      if (nextLeft !== lastLeft) {
+        lastLeft = nextLeft;
+        node.style.left = nextLeft;
+      }
+      if (nextTop !== lastTop) {
+        lastTop = nextTop;
+        node.style.top = nextTop;
       }
     });
   }
@@ -51076,19 +51320,21 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (tall === 0 && fixed === void 0) return;
     const before = springs.current.target();
     if (before && before.w === w && before.h === tall && before.r === r && before.y === top) return;
-    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_STRETCH, h: SPRING_SHAPE, r: SPRING_SHAPE, y: SPRING_SHAPE }, jump || before === null || reducedMotion() || reducedEffects());
+    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_SLIDE, h: SPRING_SLIDE, r: SPRING_SLIDE, y: SPRING_SLIDE }, jump || before === null || reducedMotion() || reducedEffects());
   };
   (0, import_react18.useLayoutEffect)(() => {
-    pour();
-  }, [width, height, radius, y]);
+    pour(snap);
+  }, [width, height, radius, y, snap]);
   (0, import_react18.useLayoutEffect)(lead);
+  const fixedHeight = height !== void 0;
   (0, import_react18.useEffect)(() => {
+    if (fixedHeight) return void 0;
     const content = inner.current;
     if (!content || typeof ResizeObserver !== "function") return void 0;
     const observer2 = new ResizeObserver(() => pour());
     observer2.observe(content);
     return () => observer2.disconnect();
-  }, []);
+  }, [fixedHeight]);
   (0, import_react18.useEffect)(() => () => springs.current.stop(), []);
   return (0, import_react18.createElement)(
     "div",
@@ -51096,19 +51342,8 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
       ...rest,
       ref: pane,
       className: className ? `bt-liquid ${className}` : "bt-liquid",
-      "data-refract": bends ? "" : void 0,
-      style: bends ? { "--bt-liquid-bend": `url(#${id})` } : void 0
+      "data-plain": plain2 ? "" : void 0
     },
-    refract ? (0, import_react18.createElement)(
-      "svg",
-      { className: "bt-liquid-defs", width: 0, height: 0, "aria-hidden": true },
-      (0, import_react18.createElement)(
-        "filter",
-        { id, x: 0, y: 0, width: "100%", height: "100%", colorInterpolationFilters: "sRGB", primitiveUnits: "userSpaceOnUse" },
-        (0, import_react18.createElement)("feImage", { ref: image, x: 0, y: 0, width, height: height ?? 64, preserveAspectRatio: "none", result: "rim" }),
-        (0, import_react18.createElement)("feDisplacementMap", { in: "SourceGraphic", in2: "rim", scale: BEND, xChannelSelector: "R", yChannelSelector: "G" })
-      )
-    ) : null,
     (0, import_react18.createElement)("span", { className: "bt-liquid-glass", "aria-hidden": true }),
     (0, import_react18.createElement)(
       "div",
@@ -51118,24 +51353,25 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     (0, import_react18.createElement)("span", { className: "bt-liquid-rim", "aria-hidden": true })
   );
 }
-var LIQUID_CSS = `
-@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}
-.bt-liquid{--bt-liquid-bend:opacity(1);--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
-.bt-liquid[data-moving]{contain:layout;will-change:width,height,translate}
-.bt-liquid[data-moving] .bt-liquid-in{will-change:transform}
-.bt-liquid-defs{position:absolute}
+var LIQUID_PROPERTY_CSS = `@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}`;
+var LIQUID_RULES_CSS = `
+.bt-liquid{--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
+.bt-liquid[data-moving]{contain:layout style}
 .bt-liquid-glass,.bt-liquid-rim,.bt-liquid-clip{position:absolute;inset:0;border-radius:inherit}
-.bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 72%,transparent);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
-.bt-liquid[data-refract] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 56%,transparent);-webkit-backdrop-filter:blur(5px) var(--bt-liquid-bend) saturate(190%);backdrop-filter:blur(5px) var(--bt-liquid-bend) saturate(190%)}
+.bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 78%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%)}
+.bt-liquid[data-plain] .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
 /* Not hidden: while the pane is smaller than its content, bringing something into view
    would scroll the content off its place. */
 .bt-liquid-clip{overflow:clip}
 .bt-liquid-in{position:absolute;left:50%;top:0}
 .bt-liquid-rim{pointer-events:none;border:.5px solid var(--bt-island-rim);box-shadow:inset 0 1px 1px var(--bt-island-rim),inset 0 -1px 1px var(--bt-island-rim),inset 0 0 14px color-mix(in srgb,var(--bt-island-rim) 40%,transparent)}
-/* As strong as the bent rim's rule: the effects can be turned down while the pane is open. */
+.bt-liquid[data-plain] .bt-liquid-rim{border-color:var(--bt-glass-rim);box-shadow:inset 0 1px 0 var(--bt-island-rim)}
+/* Effects can be turned down while the pane is open. */
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);opacity:1}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `;
+var LIQUID_CSS = `${LIQUID_PROPERTY_CSS}
+${LIQUID_RULES_CSS}`;
 
 // src/client/ui/hover.js
 var import_react19 = require("react");
@@ -51708,7 +51944,14 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
 body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 div:has(> nav [class*="_marks"]){display:none!important}
 .bt-uhost [class*="_userStack"]{max-width:100%}
-[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+/* DSH's QuotePreview uses max-width:min(80%,300px) with white-space:nowrap text. Inside a
+   shrink-to-fit user bubble, a percentage inside min() is unresolved during intrinsic sizing
+   (stretching the bubble wide) and then clamps standalone quotes to 80% of the bubble. Cap the
+   quote text at its definite 280px interior width (300 - 16 marker - 4 gap) and let the quote
+   itself reach 100% of the bubble up to 300px. */
+.bt-uhost [data-quote-preview],[class*="_userRow"] [data-quote-preview]{max-width:min(100%,300px);color:color-mix(in srgb,currentColor 82%,transparent)}
+.bt-uhost [data-quote-preview-text],[class*="_userRow"] [data-quote-preview-text]{max-width:280px}
 [class*="_userRow"] [class*="_bubble"] [class*="_markdown"],[class*="_userRow"] [class*="_bubble"] a,.bt-uhost [class*="_bubble"] a{color:inherit}
 [class*="_userRow"] [class*="_actions"]{display:none!important}
 [data-chat-flow-kind=user] [class*="_userRow"]{flex-direction:row-reverse;align-items:center;justify-content:flex-start}
@@ -80017,6 +80260,12 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
+var QUOTE_COMPACT_LINES = 3;
+var QUOTE_COMPACT_CHARS = 180;
+var QUOTE_FAST_COMMONMARK = /^ {0,3}>/m;
+var QUOTE_LINE_COMMONMARK = /^ {0,3}>[ \t]?/;
+var QUOTE_FAST_COLUMN0 = /^>/m;
+var QUOTE_LINE_COLUMN0 = /^>[ \t]?/;
 var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
 var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
 var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
@@ -80182,21 +80431,184 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
+function compactQuoteSegments(body, allowIndent = true) {
+  const quoteLineRe = allowIndent ? QUOTE_LINE_COMMONMARK : QUOTE_LINE_COLUMN0;
+  const lines = [];
+  let pos = 0;
+  let open = null;
+  while (pos <= body.length) {
+    const nl = body.indexOf("\n", pos);
+    const end = nl === -1 ? body.length : nl;
+    const raw = body.slice(pos, end);
+    const lineNoCr = stripCR(raw);
+    let isFence = false;
+    if (open !== null) {
+      if (closes(lineNoCr, open)) {
+        open = null;
+        isFence = true;
+      }
+    } else {
+      const parsed = parseFenceOpen(lineNoCr);
+      if (parsed !== null) {
+        open = parsed.marker;
+        isFence = true;
+      }
+    }
+    const qMatch = open !== null || isFence ? null : quoteLineRe.exec(lineNoCr);
+    lines.push({
+      start: pos,
+      end,
+      isQuote: qMatch !== null,
+      quoteContent: qMatch !== null ? lineNoCr.slice(qMatch[0].length) : "",
+      rawLen: end - pos
+    });
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  const segments = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].isQuote) {
+      const startIdx2 = i;
+      let hasText = false;
+      let rawChars = 0;
+      while (i < lines.length && lines[i].isQuote) {
+        if (lines[i].quoteContent.trim() !== "") hasText = true;
+        rawChars += lines[i].quoteContent.length + (i > startIdx2 ? 1 : 0);
+        i += 1;
+      }
+      if (hasText) {
+        segments.push({
+          kind: "quote",
+          start: lines[startIdx2].start,
+          end: lines[i - 1].end,
+          lines: Math.min(i - startIdx2, QUOTE_COMPACT_LINES),
+          chars: Math.min(rawChars, QUOTE_COMPACT_CHARS)
+        });
+        continue;
+      }
+      i = startIdx2;
+    }
+    const startIdx = i;
+    while (i < lines.length) {
+      if (lines[i].isQuote) {
+        let j = i;
+        let hasText = false;
+        while (j < lines.length && lines[j].isQuote) {
+          if (lines[j].quoteContent.trim() !== "") hasText = true;
+          j += 1;
+        }
+        if (hasText) break;
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+    const segLines = lines.slice(startIdx, i);
+    segments.push({
+      kind: "body",
+      start: segLines[0].start,
+      end: segLines.at(-1).end,
+      lineItems: segLines,
+      lines: segLines.length,
+      chars: segLines.at(-1).end - segLines[0].start
+    });
+  }
+  return segments;
+}
+function compactQuotePreview(body, limit, leadingChars = 0, leadingLines = 0, allowIndent = true) {
+  const segments = compactQuoteSegments(body, allowIndent);
+  if (!segments.some((seg) => seg.kind === "quote")) return void 0;
+  let totalLines = leadingLines;
+  let totalChars = leadingChars;
+  for (const seg of segments) {
+    totalLines += seg.lines;
+    totalChars += seg.chars;
+  }
+  if (totalChars <= limit.chars && totalLines <= limit.lines) return null;
+  let linesLeft = PREVIEW_LINES;
+  let charsLeft = PREVIEW_CHARS;
+  let cutEnd = 0;
+  let hasContent = false;
+  for (const seg of segments) {
+    if (linesLeft <= 0 || charsLeft <= 0) break;
+    if (seg.kind === "quote") {
+      if (hasContent && (seg.lines > linesLeft || seg.chars > charsLeft)) break;
+      cutEnd = seg.end;
+      linesLeft -= seg.lines;
+      charsLeft -= seg.chars;
+      hasContent = true;
+      continue;
+    }
+    let tookLineInSeg = false;
+    for (const ln2 of seg.lineItems) {
+      if (linesLeft <= 0) break;
+      const isBlank = ln2.rawLen === 0 || body.slice(ln2.start, ln2.end).trim() === "";
+      if (isBlank) {
+        if (!hasContent) continue;
+        if (ln2.rawLen > charsLeft) {
+          charsLeft = 0;
+          break;
+        }
+        cutEnd = ln2.end;
+        charsLeft -= ln2.rawLen;
+        linesLeft -= 1;
+        continue;
+      }
+      const need = ln2.rawLen + (tookLineInSeg ? 1 : 0);
+      if (need <= charsLeft) {
+        cutEnd = ln2.end;
+        charsLeft -= need;
+        linesLeft -= 1;
+        hasContent = true;
+        tookLineInSeg = true;
+      } else {
+        if (!tookLineInSeg && charsLeft > 0) {
+          cutEnd = cutAt(body, ln2.start + charsLeft).length;
+          hasContent = true;
+        }
+        charsLeft = 0;
+        break;
+      }
+    }
+  }
+  const head = body.slice(0, cutEnd).replace(/[ \t\r\n]+$/, "");
+  if (head === "" || leadingChars === 0 && head.length >= body.length) return void 0;
+  return head;
+}
+function foldView(text, limit = FOLD_AT, markdown = true, options = {}) {
+  const { cut = false, compactQuotes = false } = options && typeof options === "object" ? options : { compactQuotes: options ?? false };
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
-  let head = body.split("\n", PREVIEW_LINES).join("\n");
-  if (head.length > PREVIEW_CHARS) {
-    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
-  }
-  if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
+  let head;
+  let usedCompactQuotes = false;
+  const allowIndent = compactQuotes !== "column0";
+  const quoteFastRe = allowIndent ? QUOTE_FAST_COMMONMARK : QUOTE_FAST_COLUMN0;
+  if (compactQuotes && !cut && limit !== ALWAYS && text.length <= FOLD_HUGE.chars && quoteFastRe.test(body)) {
+    let leadingLines = 0;
+    for (let at3 = text.indexOf("\n"); at3 !== -1 && at3 < start; at3 = text.indexOf("\n", at3 + 1)) leadingLines += 1;
+    const quoted3 = compactQuotePreview(body, limit, start, leadingLines, allowIndent);
+    if (quoted3 === null) return null;
+    if (typeof quoted3 === "string") {
+      head = quoted3;
+      usedCompactQuotes = true;
+    }
+  }
+  if (head === void 0) {
+    head = body.split("\n", PREVIEW_LINES).join("\n");
+    if (head.length > PREVIEW_CHARS) {
+      const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+      head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
+    }
+    if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
+  }
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
   if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened !== null && opened.isUi) {
@@ -80223,7 +80635,8 @@ function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) 
     }
   }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened === null) return { head, start };
@@ -80241,14 +80654,14 @@ ${opened.marker}`,
     code: blockCode(body, opened.line, opened.marker)
   };
 }
-function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs } = {}) {
+function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs, compactQuotes = false } = {}) {
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
   const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
   const view = (0, import_react64.useMemo)(
-    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
-    [text, live2, effectiveLimit, markdown, cut]
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut, compactQuotes }),
+    [text, live2, effectiveLimit, markdown, cut, compactQuotes]
   );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
@@ -83172,8 +83585,14 @@ var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
+var USER_TEXT_NODE_SLOT = "conversation.user.text.node";
+var hostQuotesSource = createSource(false);
+var hostQuotesOwner = null;
 function installUserBubble(slots, drawRows) {
   let dispose;
+  let active = true;
+  const owner = /* @__PURE__ */ Symbol("user-bubble");
+  hostQuotesOwner = owner;
   const refresh = () => {
     const marked2 = slots.entries(USER_SOURCE_SLOT).length > 0;
     if (marked2 && dispose !== void 0) {
@@ -83183,17 +83602,45 @@ function installUserBubble(slots, drawRows) {
       dispose = drawRows();
     }
   };
-  const unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+  const refreshQuotes = () => {
+    if (hostQuotesOwner === owner) {
+      hostQuotesSource.set(slots.entries(USER_TEXT_NODE_SLOT).some((entry) => entry.options?.key === "quote"));
+    }
+  };
+  let unsubscribe;
+  let unsubscribeQuotes;
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    const oldDispose = dispose;
+    dispose = void 0;
+    try {
+      oldDispose?.();
+    } finally {
+      try {
+        unsubscribeQuotes?.();
+      } finally {
+        try {
+          unsubscribe?.();
+        } finally {
+          if (hostQuotesOwner === owner) {
+            hostQuotesOwner = null;
+            hostQuotesSource.set(false);
+          }
+        }
+      }
+    }
+  };
   try {
+    unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+    unsubscribeQuotes = slots.subscribe(USER_TEXT_NODE_SLOT, refreshQuotes);
+    refreshQuotes();
     refresh();
   } catch (error) {
-    unsubscribe();
+    cleanup();
     throw error;
   }
-  return () => {
-    unsubscribe();
-    dispose?.();
-  };
+  return cleanup;
 }
 function contentParts(content) {
   const texts2 = [];
@@ -83603,6 +84050,7 @@ var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"]
 function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
   const data = node.data ?? {};
   const prev = (0, import_react70.useRef)(null);
+  const hostQuotes = (0, import_react70.useSyncExternalStore)(hostQuotesSource.subscribe, hostQuotesSource.getSnapshot, hostQuotesSource.getSnapshot);
   const picked = useRoster((value) => {
     if (!projects) {
       const apiName2 = value.apiVia?.[sessionId]?.[data.seq];
@@ -83621,7 +84069,11 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const steering = node.kind === "steering";
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
-  const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
+  const { shown, folded, control, shownMentionRefs } = useFold(text, {
+    markdown: false,
+    mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined,
+    compactQuotes: !projects && hostQuotes
+  });
   const fullSecrets = (0, import_react70.useMemo)(() => detectSecrets(text), [text]);
   const [revealedSecrets, setRevealedSecrets] = (0, import_react70.useState)(EMPTY_REVEALED_SECRETS);
   (0, import_react70.useEffect)(() => {
@@ -84506,7 +84958,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
-    mentionRefs: row.mentionRefs
+    mentionRefs: row.mentionRefs,
+    // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
+    compactQuotes: customRender !== null ? "column0" : false
   });
   const [revealedSecrets, setRevealedSecrets] = (0, import_react71.useState)(() => /* @__PURE__ */ new Set());
   (0, import_react71.useEffect)(() => {
@@ -109401,7 +109855,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      (0, import_react111.createElement)(
+        SettingRow,
+        { label: t("Always open full settings"), settingId: "settings-expanded" },
+        (0, import_react111.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+      )
     ),
     (0, import_react111.createElement)(
       SettingSection,
@@ -110159,47 +110618,6 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-body .bt-error{margin:0 0 12px}
 `;
 
-// src/client/settings-look.js
-var LINE = "linear-gradient(to right,transparent 16px,var(--bt-line) 16px,var(--bt-line) calc(100% - 16px),transparent calc(100% - 16px)) 1";
-var CARD = ":is(.bt-set-card,.bt-connectors-card)";
-var GROUP = ":is(.bt-set-section,.bt-la-sec-head,.bt-ov-head,.bt-plg-sec-head,.bt-app-section-head,.dsb-preset-group)>h3";
-var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
-var SETTINGS_LOOK_CSS = `
-/* Text lines up with the page's title; the line under the pointer reaches past it. */
-.bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
-.bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
-/* Three sizes of heading and no more: the page, a part of it, a group of rows. */
-.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
-.bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
-.bt-intent .bt-settings-scroll{gap:28px}
-.bt-intent .bt-set-part{gap:24px}
-.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
-.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
-/* A page is as tall as what it holds, so the window can be too. A plugin's own page may
-   count on the height it is given instead (a list that scrolls by itself), so it gets it. */
-.bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
-.bt-live-page .bt-dsh-section${FILLS}{height:min(560px,60vh)}
-.bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
-.bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
-/* The form for a new Bot: its looks in two lines instead of a screen of them. */
-.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
-.bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
-.bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
-.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
-/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
-.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
-.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
-.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
-.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
-.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
-.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
-`;
-
 // src/client/settings.js
 var import_react113 = require("react");
 init_i18n();
@@ -110251,42 +110669,10 @@ function partAt(box) {
   for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part;
   return found.dataset.part;
 }
-function useFit(frameRef, mainRef, onFit, pageKey) {
-  (0, import_react113.useLayoutEffect)(() => {
-    const main = mainRef.current;
-    if (!onFit || !main || typeof ResizeObserver !== "function") return void 0;
-    const lowest = (box, over2) => Math.max(0, ...[...box.children].map((node) => node.offsetTop + node.offsetHeight - (node.offsetParent === box ? 0 : over2)));
-    const measure = () => {
-      const scroll = main.querySelector(".bt-settings-scroll:not([data-off])");
-      if (!scroll) return;
-      if (scroll.querySelector(`.bt-dsh-section${FILLS}`)) {
-        onFit(Number.MAX_SAFE_INTEGER);
-        return;
-      }
-      const pad2 = Number.parseFloat(getComputedStyle(scroll).paddingBottom) || 0;
-      const nav = frameRef.current?.querySelector(".bt-settings-nav");
-      const page = scroll.offsetTop + lowest(scroll, scroll.offsetTop) + pad2;
-      onFit(Math.ceil(Math.max(page, nav ? lowest(nav, 0) + 12 : 0)));
-    };
-    const sizes2 = new ResizeObserver(measure);
-    const watch2 = () => {
-      sizes2.disconnect();
-      for (const node of main.querySelectorAll(".bt-settings-scroll:not([data-off])>*")) sizes2.observe(node);
-      measure();
-    };
-    watch2();
-    const tree = new MutationObserver(watch2);
-    for (const node of [main, ...main.querySelectorAll(".bt-settings-scroll")]) tree.observe(node, { childList: true });
-    return () => {
-      sizes2.disconnect();
-      tree.disconnect();
-    };
-  }, [pageKey, onFit]);
-}
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, onFit, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react113.useEffect)(() => {
     if (leaving) {
       closeActiveQuotaPopover();
@@ -110390,13 +110776,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     queryList.addEventListener?.("change", sync2);
     return () => queryList.removeEventListener?.("change", sync2);
   }, []);
-  const run2 = (promise) => Promise.resolve(promise).then(() => {
+  const run2 = (0, import_react113.useCallback)((promise) => Promise.resolve(promise).then(() => {
     setError("");
     return true;
   }).catch((failure) => {
     setError(failure?.message ?? String(failure));
     return false;
-  });
+  }), []);
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasAnyAccount = hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function";
@@ -110796,13 +111182,23 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       observer2?.disconnect();
     };
   }, [shown, pageKey, jump]);
+  const scrollSpyRaf = (0, import_react113.useRef)(0);
+  (0, import_react113.useEffect)(() => () => {
+    if (scrollSpyRaf.current && typeof cancelAnimationFrame === "function") cancelAnimationFrame(scrollSpyRaf.current);
+  }, []);
   const onPartsScroll = () => {
-    const next = partAt(scrollRef.current);
-    if (heading.current !== null) {
-      if (next !== heading.current) return;
-      heading.current = null;
-    }
-    if (next && next !== spied) setSpied(next);
+    if (scrollSpyRaf.current) return;
+    const check = () => {
+      scrollSpyRaf.current = 0;
+      const next = partAt(scrollRef.current);
+      if (heading.current !== null) {
+        if (next !== heading.current) return;
+        heading.current = null;
+      }
+      if (next) setSpied((prev) => prev === next ? prev : next);
+    };
+    if (typeof requestAnimationFrame === "function") scrollSpyRaf.current = requestAnimationFrame(check);
+    else check();
   };
   const takeOver = () => {
     userScrolled.current = true;
@@ -110869,7 +111265,6 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [usageOpened, setUsageOpened] = (0, import_react113.useState)(shown === "usage");
   if (shown === "usage" && !usageOpened) setUsageOpened(true);
   const mainRef = (0, import_react113.useRef)(null);
-  useFit(dialogRef, mainRef, onFit, `${pageKey}|${shown}`);
   const errorLine = error ? (0, import_react113.createElement)(
     "div",
     { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
@@ -111199,6 +111594,14 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
+function addAllTaskSessionIds(bot, ids, add) {
+  if (!Array.isArray(bot?.tasks)) return;
+  for (const task of bot.tasks) {
+    if (!task || typeof task !== "object") continue;
+    add(task.sessionId);
+    collectArchivedTaskSessionIds(task, ids);
+  }
+}
 function botSessionIds(bot) {
   if (!bot || typeof bot !== "object") return [];
   const ids = /* @__PURE__ */ new Set();
@@ -111209,19 +111612,38 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
+  addAllTaskSessionIds(bot, ids, add);
+  return [...ids];
+}
+function botLiveSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== "object") continue;
+      if (isTerminalTaskStatus(task.status)) continue;
+      add(task.sessionId);
+    }
+  }
+  return [...ids];
+}
+function botUnreadSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
   if (Array.isArray(bot.tasks)) {
     for (const task of bot.tasks) {
       if (!task || typeof task !== "object") continue;
       add(task.sessionId);
-      if (Array.isArray(task.parts)) {
-        for (const part of task.parts) add(part);
-      }
-      if (Array.isArray(task.segments)) {
-        for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
-      }
     }
   }
-  add(bot.sessionId ?? bot.id);
   return [...ids];
 }
 function botRecentOrderKey(roster, sessionsById) {
@@ -111306,6 +111728,8 @@ function selectTrayBots({
     const main = isMainBot(roster, bot.id);
     if (bot.hidden === true && !main) continue;
     const ownedIds = botSessionIds(bot);
+    const liveIds = botLiveSessionIds(bot);
+    const unreadIds = botUnreadSessionIds(bot);
     const waits = waitsOf(roster, { botId: bot.id });
     let pending = waits.any || approvalWaiting.has(bot.id);
     let working = activeWork.has(bot.id);
@@ -111321,12 +111745,17 @@ function selectTrayBots({
       }
     }
     for (const sid of ownedIds) {
+      const at3 = activityTime(updatedAtBySession?.[sid]);
+      if (at3 > lastAt) lastAt = at3;
+    }
+    for (const sid of liveIds) {
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
+    }
+    for (const sid of unreadIds) {
+      const status = statuses?.get?.(sid);
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
-      const at3 = activityTime(updatedAtBySession?.[sid]);
-      if (at3 > lastAt) lastAt = at3;
     }
     const state = pending ? "waiting" : working ? "working" : unread ? "unread" : "idle";
     const rank = recencyRank instanceof Map ? recencyRank.get(bot.id) ?? Number.MAX_SAFE_INTEGER : null;
@@ -111732,6 +112161,47 @@ function readPlan(text, specs, models2 = []) {
   return { items: [...items.values()], note: clip4(answer.note, NOTE_MAX), dropped };
 }
 
+// src/client/settings-look.js
+var LINE = "linear-gradient(to right,transparent 16px,var(--bt-line) 16px,var(--bt-line) calc(100% - 16px),transparent calc(100% - 16px)) 1";
+var CARD = ":is(.bt-set-card,.bt-connectors-card)";
+var GROUP = ":is(.bt-set-section,.bt-la-sec-head,.bt-ov-head,.bt-plg-sec-head,.bt-app-section-head,.dsb-preset-group)>h3";
+var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
+var SETTINGS_LOOK_CSS = `
+/* Text lines up with the page's title; the line under the pointer reaches past it. */
+.bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
+.bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
+/* Three sizes of heading and no more: the page, a part of it, a group of rows. */
+.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
+.bt-intent .bt-settings-scroll{gap:28px}
+.bt-intent .bt-set-part{gap:24px}
+.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
+.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
+/* A page is as tall as what it holds, so the window can be too. A plugin's own page may
+   count on the height it is given instead (a list that scrolls by itself), so it gets it. */
+.bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
+.bt-live-page .bt-dsh-section${FILLS}{height:min(560px,60vh)}
+.bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
+.bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
+/* The form for a new Bot: its looks in two lines instead of a screen of them. */
+.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
+.bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
+.bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
+.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
+/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
+.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
+.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
+.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
+.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
+.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
+`;
+
 // src/client/settings-palette.js
 init_i18n();
 var SEARCH_ENTRIES = [
@@ -111747,6 +112217,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -112163,14 +112634,14 @@ function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
     ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
   ];
 }
-function searchHits(query, context) {
+function searchHits(query, context, index = null) {
   const plan = buildQueryPlan(query);
   if (plan.tokens.length === 0) return [];
   const { roster } = context;
   const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
-  const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
+  const entities = (index?.entities ?? entityEntries(context)).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
   const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const scoredSettings = (index?.settings ?? settingEntries(context)).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
   const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
@@ -112296,6 +112767,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
+  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded === true }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -112368,14 +112840,17 @@ function intentCatalog(context) {
   const controls2 = settingControls(context);
   const places = /* @__PURE__ */ new Map();
   const homes = /* @__PURE__ */ new Map();
-  for (const entry of settingEntries(context)) {
+  const settings = settingEntries(context);
+  const entities = entityEntries(context);
+  for (const entry of settings) {
     if (controls2.has(entry.id)) homes.set(entry.id, entry);
     else if (!places.has(entry.id)) places.set(entry.id, entry);
   }
-  for (const entry of entityEntries(context)) places.set(`go:${entry.id}`, entry);
+  for (const entry of entities) places.set(`go:${entry.id}`, entry);
   for (const bot of context.roster.bots ?? []) places.set(`go:bot:${bot.id}`, { id: `bot:${bot.id}`, kind: "bot", bot, title: bot.name, meta: t("Bot settings"), page: "bots", target: bot.id });
   for (const room2 of context.roster.rooms ?? []) places.set(`go:room:${room2.id}`, { id: `room:${room2.id}`, kind: "room", room: room2, title: room2.name, meta: t("Group settings"), page: "groups", target: room2.id });
-  return { controls: controls2, places, homes, models: intentModels(context.roster) };
+  const namedEntries = [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit }));
+  return { controls: controls2, places, homes, namedEntries, searchIndex: { settings, entities }, models: intentModels(context.roster) };
 }
 var both2 = (source, shown) => source && source !== shown ? `${source} (${shown})` : shown;
 var PLACE_NAMES = {
@@ -112434,13 +112909,23 @@ var byValue = (clause, controls2) => [...controls2.values()].filter((control) =>
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   const rows2 = [];
   const clauses = String(text ?? "").split(CLAUSE).map((part) => part?.trim()).filter(Boolean);
-  const finds = (words) => words !== "" && searchHits(words, context).length > 0;
+  const hitCache = /* @__PURE__ */ new Map();
+  const lookup = (words) => {
+    if (words === "") return [];
+    let cached = hitCache.get(words);
+    if (cached === void 0) {
+      cached = searchHits(words, context, catalog.searchIndex);
+      hitCache.set(words, cached);
+    }
+    return cached;
+  };
+  const finds = (words) => lookup(words).length > 0;
   const phrases = clauses.flatMap((clause) => {
     const words = clause.replace(FIGURE, "").replace(ASK, "").trim();
     return finds(clause) ? [clause] : finds(words) ? [words] : (words || clause).split(/\s+/);
   });
   const found = phrases.map((phrase) => {
-    const hits = searchHits(phrase, context).map((hit) => ({ id: placeId(hit), hit }));
+    const hits = lookup(phrase).map((hit) => ({ id: placeId(hit), hit }));
     const named = namedRows(phrase, catalog);
     if (named.length > 0) return named;
     const model = rowsNamed(phrase, hits);
@@ -112465,7 +112950,7 @@ function rowsNamed(text, rows2) {
   if (page) return [page];
   return named.length > 0 ? named : rows2.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta));
 }
-var namedRows = (text, { homes, places }) => plain(text) === "" ? [] : rowsNamed(text, [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
+var namedRows = (text, { homes, places, namedEntries }) => plain(text) === "" ? [] : rowsNamed(text, namedEntries ?? [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
 var holdsSecret = (text) => detectSecrets(String(text ?? "")).length > 0;
 async function saveChanges(changes) {
   const batches2 = /* @__PURE__ */ new Map();
@@ -112511,8 +112996,31 @@ var PAGE_ROWS = 10;
 var PHONE = 768;
 var NARROW = 620;
 var ROOMY = 780;
-var SHORTEST = 460;
-var SHRINK_AFTER = 260;
+var DEVICE_SETTLE_TIMEOUT_MS = 450;
+var DEVICE_SETTING_IDS = /* @__PURE__ */ new Set([
+  "network",
+  "network-proxy-address",
+  "network-proxy-bypass",
+  "privacy-usage",
+  "privacy-errors"
+]);
+var EMPTY_CATALOG = Object.freeze({
+  controls: /* @__PURE__ */ new Map(),
+  places: /* @__PURE__ */ new Map(),
+  homes: /* @__PURE__ */ new Map(),
+  namedEntries: [],
+  searchIndex: null,
+  models: []
+});
+var INTENT_PROPERTY_CSS = `${LIQUID_PROPERTY_CSS}
+@property --bt-overlay-top{syntax:"<length>";inherits:true;initial-value:32px}
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}`;
+var intentRulesCss = null;
+function ensureIntentStyles() {
+  intentRulesCss ??= LIQUID_RULES_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
+  ensureManagedStyle(INTENT_PROPERTY_CSS, "liquid-property");
+  ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
+}
 var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
@@ -112525,49 +113033,340 @@ function useWindowSize() {
   }, []);
   return size;
 }
-function pagesBox({ width, height }, fit3) {
+var PLAIN_PX = /^[+-]?(?:\d+\.?\d*|\.\d+)px$/i;
+var ZERO_LEN = /^[+-]?0+(?:\.0+)?(?:[a-z%]+)?$/i;
+function splitTopLevel2(text, sep, maxParts = Infinity) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === sep && depth === 0 && parts.length + 1 < maxParts) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+function evalCssLength(raw, style, screen, depth = 0) {
+  if (depth > 8) return Number.NaN;
+  const text = String(raw ?? "").trim();
+  if (text === "") return Number.NaN;
+  let pos = 0;
+  const skip = () => {
+    while (pos < text.length && /\s/.test(text[pos])) pos += 1;
+  };
+  const readParens = () => {
+    if (text[pos] !== "(") return null;
+    pos += 1;
+    const start = pos;
+    let nest = 1;
+    while (pos < text.length && nest > 0) {
+      const ch = text[pos];
+      if (ch === "(") nest += 1;
+      else if (ch === ")") nest -= 1;
+      pos += 1;
+    }
+    return nest === 0 ? text.slice(start, pos - 1) : null;
+  };
+  const unitFactor = (unit) => {
+    switch (unit.toLowerCase()) {
+      case "":
+      case "px":
+        return 1;
+      case "rem": {
+        const root = typeof document !== "undefined" && document.documentElement ? Number.parseFloat(getComputedStyle(document.documentElement)?.fontSize) : Number.NaN;
+        return Number.isFinite(root) && root > 0 ? root : 16;
+      }
+      case "em": {
+        const em = Number.parseFloat(style?.fontSize);
+        return Number.isFinite(em) && em > 0 ? em : 16;
+      }
+      case "vh":
+      case "dvh":
+      case "svh":
+      case "lvh":
+      case "%":
+        return (screen?.height ?? 0) / 100;
+      case "vw":
+      case "dvw":
+      case "svw":
+      case "lvw":
+        return (screen?.width ?? 0) / 100;
+      default:
+        return Number.NaN;
+    }
+  };
+  const parsePrimary = () => {
+    skip();
+    if (text[pos] === "(") {
+      const inner = readParens();
+      return inner === null ? Number.NaN : evalCssLength(inner, style, screen, depth + 1);
+    }
+    const fn2 = text.slice(pos).match(/^([a-z-]+)\s*(?=\()/i);
+    if (fn2) {
+      const name = fn2[1].toLowerCase();
+      pos += fn2[0].length;
+      const inner = readParens();
+      if (inner === null) return Number.NaN;
+      if (name === "var") {
+        const [prop, fallback] = splitTopLevel2(inner, ",", 2);
+        const key = prop.trim();
+        if (!key.startsWith("--")) return Number.NaN;
+        const resolved = style?.getPropertyValue?.(key)?.trim() ?? "";
+        if (resolved !== "") return evalCssLength(resolved, style, screen, depth + 1);
+        return fallback !== void 0 ? evalCssLength(fallback, style, screen, depth + 1) : Number.NaN;
+      }
+      if (name === "env") {
+        const [, fallback] = splitTopLevel2(inner, ",", 2);
+        return fallback !== void 0 ? evalCssLength(fallback, style, screen, depth + 1) : 0;
+      }
+      if (name === "calc") return evalCssLength(inner, style, screen, depth + 1);
+      if (name === "min" || name === "max" || name === "clamp") {
+        const values = splitTopLevel2(inner, ",").map((part) => evalCssLength(part, style, screen, depth + 1));
+        if (values.length === 0 || values.some((v) => !Number.isFinite(v))) return Number.NaN;
+        if (name === "min") return Math.min(...values);
+        if (name === "max") return Math.max(...values);
+        return values.length === 3 ? Math.min(values[2], Math.max(values[0], values[1])) : Number.NaN;
+      }
+      return Number.NaN;
+    }
+    const num2 = text.slice(pos).match(/^(?:\d+\.?\d*|\.\d+)([a-z%]*)/i);
+    if (!num2) return Number.NaN;
+    pos += num2[0].length;
+    const n = Number.parseFloat(num2[0]);
+    return n * unitFactor(num2[1]);
+  };
+  const parseUnary = () => {
+    skip();
+    if (text[pos] === "+") {
+      pos += 1;
+      return parseUnary();
+    }
+    if (text[pos] === "-") {
+      pos += 1;
+      return -parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parseMul = () => {
+    let left = parseUnary();
+    while (Number.isFinite(left)) {
+      skip();
+      const op = text[pos];
+      if (op !== "*" && op !== "/") break;
+      pos += 1;
+      const right = parseUnary();
+      if (!Number.isFinite(right) || op === "/" && right === 0) return Number.NaN;
+      left = op === "*" ? left * right : left / right;
+    }
+    return left;
+  };
+  const parseAdd = () => {
+    let left = parseMul();
+    while (Number.isFinite(left)) {
+      skip();
+      const op = text[pos];
+      if (op !== "+" && op !== "-") break;
+      pos += 1;
+      const right = parseMul();
+      if (!Number.isFinite(right)) return Number.NaN;
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  };
+  const value = parseAdd();
+  skip();
+  return pos === text.length && Number.isFinite(value) ? value : Number.NaN;
+}
+function resolveCssLengthProbe(name) {
+  if (typeof document === "undefined" || typeof document.createElement !== "function" || typeof document.body?.appendChild !== "function") return null;
+  const probe = document.createElement("div");
+  if (!probe?.style) return null;
+  probe.style.cssText = "position:fixed;left:0;width:0;height:0;margin:0;padding:0;border:0;visibility:hidden;pointer-events:none";
+  probe.style.top = `var(${name},0px)`;
+  if (!probe.style.top) return null;
+  document.body.appendChild(probe);
+  try {
+    const resolved = String(getComputedStyle(probe)?.top ?? "").trim();
+    return PLAIN_PX.test(resolved) ? Number.parseFloat(resolved) : null;
+  } finally {
+    probe.remove?.();
+  }
+}
+function readCssLength(name, bodyStyle, screen) {
+  const raw = String(bodyStyle?.getPropertyValue?.(name) ?? "").trim();
+  if (raw === "" || ZERO_LEN.test(raw)) return 0;
+  if (PLAIN_PX.test(raw)) return Math.max(0, Number.parseFloat(raw) || 0);
+  const probed = resolveCssLengthProbe(name);
+  if (probed !== null && probed !== 0) return Math.max(0, probed);
+  const evaluated = evalCssLength(raw, bodyStyle, screen);
+  return Number.isFinite(evaluated) ? Math.max(0, evaluated) : 0;
+}
+function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body);
-  const read = (name) => Number.parseFloat(style.getPropertyValue(name)) || 0;
-  if (width <= PHONE) return { width, height: height - read("--bt-chrome-top"), y: 0, radius: 0 };
-  const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
-  return { width: Math.min(1100, width - 48), height: fit3 === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit3 + 10)), y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
+  const screen = { width, height };
+  const chromeTop = readCssLength("--bt-chrome-top", style, screen);
+  const avail = Math.max(0, height - chromeTop);
+  if (width <= PHONE) return { width, height: Math.max(120, avail), y: 0, radius: 0 };
+  const margin2 = Math.max(32, readCssLength("--bt-overlay-top", style, screen));
+  const tall = Math.max(120, Math.min(820, avail - 2 * margin2));
+  const centered = Math.round((avail - tall) / 2);
+  const y = centered < margin2 && margin2 + tall <= avail ? margin2 : Math.max(0, centered);
+  return { width: Math.min(1100, width - 48), height: tall, y, radius: 26 };
 }
-function useHeld(read, deps) {
+var sameFlat = (prev, next) => {
+  if (prev === next) return true;
+  if (!prev || !next || typeof prev !== "object" || typeof next !== "object") return false;
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(prev).length && keys.every((key) => prev[key] === next[key]);
+};
+var sameDeps = (a, b2) => a !== null && b2 !== null && a.length === b2.length && a.every((v, i) => Object.is(v, b2[i]));
+function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = (0, import_react115.useState)(null);
+  const mountedRef = (0, import_react115.useRef)(true);
   (0, import_react115.useEffect)(() => {
-    let live2 = true;
-    void Promise.resolve().then(read).then((next) => {
-      if (live2 && next) setValue(next);
-    }, () => {
-    });
+    mountedRef.current = true;
     return () => {
-      live2 = false;
+      mountedRef.current = false;
     };
-  }, deps);
-  return [value, setValue];
+  }, []);
+  const stateRef = (0, import_react115.useRef)({ value: null, pending: null, startedEpoch: 0, startedDeps: null, seq: 0 });
+  const commit = (0, import_react115.useCallback)((next) => {
+    stateRef.current.value = next;
+    setValue((prev) => equals(prev, next) ? prev : next);
+  }, []);
+  const setTracked = (0, import_react115.useCallback)((next) => {
+    stateRef.current.seq += 1;
+    commit(next);
+  }, [commit]);
+  const start = (0, import_react115.useCallback)(() => {
+    if (epoch === 0) return Promise.resolve(stateRef.current.value);
+    if (stateRef.current.startedEpoch === epoch && sameDeps(stateRef.current.startedDeps, deps)) {
+      return stateRef.current.pending ?? Promise.resolve(stateRef.current.value);
+    }
+    const mySeq = ++stateRef.current.seq;
+    stateRef.current.startedEpoch = epoch;
+    stateRef.current.startedDeps = deps;
+    const req = Promise.resolve().then(read).then((next) => {
+      if (mountedRef.current && next && stateRef.current.seq === mySeq) {
+        commit(next);
+      }
+      return stateRef.current.value;
+    }, () => {
+      if (stateRef.current.seq === mySeq) {
+        stateRef.current.startedEpoch = 0;
+        stateRef.current.startedDeps = null;
+      }
+      return stateRef.current.value;
+    });
+    stateRef.current.pending = req;
+    void req.finally(() => {
+      if (stateRef.current.pending === req) stateRef.current.pending = null;
+    });
+    return req;
+  }, [epoch, commit, ...deps]);
+  (0, import_react115.useEffect)(() => {
+    if (epoch === 0) return void 0;
+    void start();
+    return void 0;
+  }, [epoch, start]);
+  return [value, setTracked, stateRef, start];
 }
+var raceWith = (promise, signal, timeoutMs = 0) => {
+  if (!promise) return Promise.resolve();
+  if (signal?.aborted) return Promise.resolve();
+  if (!signal && !(timeoutMs > 0)) return promise;
+  let onAbort = null;
+  let timer3 = null;
+  const cleanup = () => {
+    if (onAbort && signal) {
+      signal.removeEventListener("abort", onAbort);
+      onAbort = null;
+    }
+    if (timer3 !== null) {
+      clearTimeout(timer3);
+      timer3 = null;
+    }
+  };
+  const racers = [promise];
+  if (signal) {
+    racers.push(new Promise((resolve2) => {
+      onAbort = () => {
+        cleanup();
+        resolve2();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }));
+  }
+  if (timeoutMs > 0) {
+    racers.push(new Promise((resolve2) => {
+      timer3 = setTimeout(() => {
+        cleanup();
+        resolve2();
+      }, timeoutMs);
+    }));
+  }
+  return Promise.race(racers).finally(cleanup);
+};
 var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "system", url: info?.url ?? before.url ?? "", bypass: info?.bypass ?? before.bypass ?? "" });
-function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
-  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), [bridge3, asking]);
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), [actions.telemetryStatus, asking]);
-  const [plugins] = useHeld(() => asking ? actions.pluginsList?.(false) : void 0, [actions.pluginsList, asking]);
+  const deviceEpoch = 1 + askEpoch;
+  const [proxy, setProxy, proxyRef, kickProxy] = useHeld(
+    () => bridge3?.proxy?.get().then(proxyOf),
+    bridge3?.proxy?.get ? deviceEpoch : 0,
+    [bridge3],
+    sameFlat
+  );
+  const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
+    () => actions.telemetryStatus?.(),
+    typeof actions.telemetryStatus === "function" ? deviceEpoch : 0,
+    [actions.telemetryStatus],
+    sameFlat
+  );
+  const [plugins, , pluginsRef, kickPlugins] = useHeld(
+    () => actions.pluginsList?.(false),
+    typeof actions.pluginsList === "function" ? askEpoch : 0,
+    [actions.pluginsList]
+  );
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
-  return (0, import_react115.useMemo)(() => ({
-    proxy: bridge3?.proxy && proxy ? { value: proxy, save: async (patch) => {
+  const buildDevice = (0, import_react115.useCallback)((p, tel, plg) => ({
+    proxy: bridge3?.proxy && p ? { value: p, save: async (patch) => {
       const next = { ...proxyOf(await bridge3.proxy.get()), ...patch };
       setProxy(proxyOf(await bridge3.proxy.set(next), next));
       onSaved();
     } } : null,
-    telemetry: telemetry && typeof actions.telemetryUpdate === "function" ? { value: telemetry, save: async (patch) => {
+    telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
       setTelemetry(await actions.telemetryUpdate(patch));
       onSaved();
     } } : null,
     notify: ownWindow ? { on: notify2.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
     updates: update?.source === "app" ? update.ownApp : null,
-    plugins
-  }), [bridge3, proxy, telemetry, plugins, notify2, update, ownWindow, actions, onSaved]);
+    plugins: plg
+  }), [bridge3, setProxy, setTelemetry, notify2, update, ownWindow, actions, onSaved]);
+  const buildDeviceRef = (0, import_react115.useRef)(buildDevice);
+  buildDeviceRef.current = buildDevice;
+  const readDevice = (0, import_react115.useCallback)(() => buildDeviceRef.current(
+    proxyRef.current.value,
+    telemetryRef.current.value,
+    pluginsRef.current.value
+  ), []);
+  const settle = (0, import_react115.useCallback)(async (signal) => {
+    const waits = [];
+    if (bridge3?.proxy?.get) waits.push(kickProxy());
+    if (typeof actions.telemetryStatus === "function") waits.push(kickTelemetry());
+    if (typeof actions.pluginsList === "function") waits.push(kickPlugins());
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS);
+    if (signal?.aborted) return null;
+    return readDevice();
+  }, [bridge3, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice]);
+  const device = (0, import_react115.useMemo)(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins]);
+  return { device, readDevice, settle };
 }
 function ColorWell({ value, label, disabled, set, delay }) {
   const [shown, pick2] = useResting(value, set, delay);
@@ -112653,17 +113452,15 @@ var firstFocusable = (item) => {
   return all.find((node) => node.getClientRects().length > 0) ?? all[0];
 };
 function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
+  ensureIntentStyles();
   const { roster, actions, dsh } = base;
   const paged = pages !== null;
   const readOnly = Boolean(roster.readOnly);
   const dark = useDarkMode();
   const [text, setText] = (0, import_react115.useState)("");
+  const [askEpoch, setAskEpoch] = (0, import_react115.useState)(0);
   const [deviceSaves, setDeviceSaves] = (0, import_react115.useState)(0);
   const onDeviceSaved = (0, import_react115.useCallback)(() => setDeviceSaves((count) => count + 1), []);
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
-  const context = (0, import_react115.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
-  const catalog = (0, import_react115.useMemo)(() => intentCatalog(context), [context]);
-  const screen = useWindowSize();
   const [entry] = (0, import_react115.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react115.useState)("idle");
   const [rows2, setRows] = (0, import_react115.useState)([]);
@@ -112671,23 +113468,24 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [failures, setFailures] = (0, import_react115.useState)({});
   const [done, setDone] = (0, import_react115.useState)(null);
   const [folds, setFolds] = (0, import_react115.useState)({});
-  const [fit3, setFit] = (0, import_react115.useState)(null);
-  const shrink = (0, import_react115.useRef)(0);
-  const onFit = (0, import_react115.useCallback)((height) => {
-    clearTimeout(shrink.current);
-    if (height <= 0) return;
-    setFit((now3) => now3 === null || height > now3 ? height : now3);
-    shrink.current = setTimeout(() => setFit(height), SHRINK_AFTER);
-  }, []);
-  (0, import_react115.useEffect)(() => () => clearTimeout(shrink.current), []);
+  const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
+  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, askEpoch, onSaved: onDeviceSaved });
+  const context = (0, import_react115.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
+  const catalog = (0, import_react115.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
+  const screen = useWindowSize();
+  const wasPaged = (0, import_react115.useRef)(paged);
+  const snapPages = paged && wasPaged.current;
+  (0, import_react115.useEffect)(() => {
+    wasPaged.current = paged;
+  }, [paged]);
   const dialog = (0, import_react115.useRef)(null);
   const barRef = (0, import_react115.useRef)(null);
   const input = (0, import_react115.useRef)(null);
   const found = (0, import_react115.useRef)(null);
-  const asked = (0, import_react115.useRef)({ text: "", at: Infinity, abort: null });
+  const asked = (0, import_react115.useRef)({ text: "", at: Infinity, abort: null, settling: false });
   const latest = (0, import_react115.useRef)({});
-  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged });
-  const needsModel = catalog.models.length === 0 && typeof actions.providers === "function";
+  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving });
+  const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react115.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
     if (select) input.current?.select();
@@ -112697,6 +113495,11 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (paged && !hasKeyboard()) dialog.current?.focus({ preventScroll: true });
     else toInput();
   }, [leaving, toInput]);
+  (0, import_react115.useEffect)(() => {
+    if (!leaving) return;
+    asked.current.abort?.abort();
+    asked.current.settling = false;
+  }, [leaving]);
   (0, import_react115.useEffect)(() => () => {
     asked.current.abort?.abort();
   }, []);
@@ -112734,6 +113537,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const clear = (0, import_react115.useCallback)(() => {
     if (latest.current.phase === "saving") return;
     asked.current.abort?.abort();
+    asked.current.settling = false;
     setText("");
     setDone(null);
     show2("idle");
@@ -112755,7 +113559,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2(hits.length > 0 ? "preview" : "idle", hits);
     }, PREVIEW_DELAY);
     return () => clearTimeout(timer3);
-  }, [text, device.plugins]);
+  }, [text, device.plugins, device.proxy, device.telemetry]);
   (0, import_react115.useEffect)(() => {
     if (phase !== "done") return void 0;
     const timer3 = setTimeout(() => {
@@ -112773,43 +113577,66 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const end = input.current?.value.length ?? 0;
     input.current?.setSelectionRange(end, end);
   }, [phase]);
-  const fallBack = (wish, message) => show2("plan", previewRows(wish, latest.current.context, latest.current.catalog), message);
+  const openNamed = (named) => {
+    if (paged && !named.some(({ hit }) => hit.only) || named[0].hit.page === "overview") open(named[0].hit);
+    else {
+      setFolds({});
+      show2("preview", named);
+    }
+  };
+  const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) => show2("plan", previewRows(wish, fallbackContext, fallbackCatalog), message);
   const ask = async () => {
     const wish = text.trim();
     if (wish === "" || phase === "thinking" || phase === "saving") return;
+    if (asked.current.settling && asked.current.text === wish && !asked.current.abort?.signal.aborted) return;
     asked.current.abort?.abort();
     const abort = new AbortController();
-    asked.current = { text: wish, at: Infinity, abort };
+    asked.current = { text: wish, at: Infinity, abort, settling: true };
     if (holdsSecret(wish)) {
+      asked.current.settling = false;
       show2("plan", planRows((wish.includes("://") ? ["network-proxy-address"] : ["add-provider", "secrets"]).map((id) => ({ id })), catalog), t("That looks like a key, so it was not sent to a model. Add it here:"));
       return;
     }
-    const named = namedRows(wish, catalog);
+    const localNamed = namedRows(wish, latest.current.catalog);
+    if (localNamed.length > 0 && localNamed.every(({ id, hit }) => !hit.only && !DEVICE_SETTING_IDS.has(id))) {
+      asked.current.settling = false;
+      openNamed(localNamed);
+      return;
+    }
+    let settledDevice = null;
+    try {
+      settledDevice = await settleDevice(abort.signal);
+    } finally {
+      if (asked.current.abort === abort) asked.current.settling = false;
+    }
+    if (abort.signal.aborted || latest.current.leaving || latest.current.text.trim() !== wish) return;
+    const activeContext = settledDevice ? { ...latest.current.context, device: settledDevice } : latest.current.context;
+    const activeCatalog = settledDevice ? intentCatalog(activeContext) : latest.current.catalog;
+    const named = namedRows(wish, activeCatalog);
     if (named.length > 0) {
-      if (paged && !named.some(({ hit }) => hit.only) || named[0].hit.page === "overview") open(named[0].hit);
-      else {
-        setFolds({});
-        show2("preview", named);
-      }
+      openNamed(named);
       return;
     }
-    if (catalog.models.length === 0 || typeof actions.planSettings !== "function") {
-      fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "");
+    if (activeCatalog.models.length === 0 || typeof actions.planSettings !== "function") {
+      fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "", activeContext, activeCatalog);
       return;
     }
-    show2("thinking", paged ? rows2.map(({ id, hit }) => ({ id, hit })) : []);
+    show2("thinking", paged ? latest.current.rows.map(({ id, hit }) => ({ id, hit })) : []);
     let plan;
     try {
-      plan = await actions.planSettings({ text: wish, settings: intentSpecs(catalog), models: catalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
+      plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
     } catch (error) {
-      if (abort.signal.aborted) return;
-      fallBack(wish, hostText(error?.message ?? String(error)));
+      if (abort.signal.aborted || latest.current.leaving) return;
+      const errorContext = { ...latest.current.context, device: readDevice() };
+      fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext));
       return;
     }
-    if (abort.signal.aborted) return;
-    let next = planRows(plan.items ?? [], latest.current.catalog);
-    if (next.length === 0 && !plan.note) next = previewRows(wish, latest.current.context, latest.current.catalog);
-    const place = next.length === 1 && !plan.note ? latest.current.catalog.places.get(next[0].id) : void 0;
+    if (abort.signal.aborted || latest.current.leaving) return;
+    const resolvedContext = { ...latest.current.context, device: readDevice() };
+    const resolvedCatalog = intentCatalog(resolvedContext);
+    let next = planRows(plan.items ?? [], resolvedCatalog);
+    if (next.length === 0 && !plan.note) next = previewRows(wish, resolvedContext, resolvedCatalog);
+    const place = next.length === 1 && !plan.note ? resolvedCatalog.places.get(next[0].id) : void 0;
     if (place?.page === "overview") {
       open(place);
       return;
@@ -112874,8 +113701,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const stop = () => {
     if (phase === "saving") return;
-    if (phase === "thinking") {
+    if (phase === "thinking" || asked.current.settling && !asked.current.abort?.signal.aborted) {
       asked.current.abort?.abort();
+      asked.current.settling = false;
       show2("idle");
       return;
     }
@@ -112903,6 +113731,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     void ask();
   };
   const type = (value) => {
+    asked.current.abort?.abort();
+    asked.current.settling = false;
+    if (latest.current.text === "" && value !== "") setAskEpoch((count) => count + 1);
     setText(value);
     if (phase === "done") {
       setDone(null);
@@ -112952,15 +113783,15 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   (0, import_react115.useEffect)(() => {
     const node = dropRef.current;
     if (!drop || !node) return void 0;
-    const fit4 = () => setDropWidth(Math.ceil(node.offsetWidth));
-    fit4();
+    const fit3 = () => setDropWidth(Math.ceil(node.offsetWidth));
+    fit3();
     if (typeof ResizeObserver !== "function") return void 0;
-    const observer2 = new ResizeObserver(fit4);
+    const observer2 = new ResizeObserver(fit3);
     observer2.observe(node);
     return () => observer2.disconnect();
   }, [drop, phase]);
   const top = Math.round(roomy ? Math.max(36, screen.height * 0.07) : Math.max(56, screen.height * 0.22));
-  const box = paged ? pagesBox(screen, filled ? null : fit3) : null;
+  const box = (0, import_react115.useMemo)(() => paged ? pagesBox(screen) : null, [paged, screen]);
   const shape = box ?? (drop ? { width: dropWidth, height: 48, radius: 24, y: top + 6 } : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full2, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top });
   const env = {
     roster,
@@ -113070,11 +113901,10 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       className: "bt-intent",
       dataAttrs: { "data-shortcut-modal": "settings", "data-phase": phase, "data-entry": entry, "data-pages": paged ? "" : void 0 }
     },
-    (0, import_react115.createElement)("style", { "data-ds-bot": "settings-intent" }, LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS),
-    (0, import_react115.createElement)("span", { className: "bt-intent-aura", "aria-hidden": true, style: { top: shape.y, width: Math.min(shape.width, full2), height: drop ? 48 : INPUT_HEIGHT } }),
+    !paged ? (0, import_react115.createElement)("span", { className: "bt-intent-aura", "aria-hidden": true, style: { top: shape.y, width: Math.min(shape.width, full2), height: drop ? 48 : INPUT_HEIGHT } }) : null,
     (0, import_react115.createElement)(
       LiquidSurface,
-      { ...shape, follow: barRef, plain: paged, className: "bt-intent-pane" },
+      { ...shape, follow: barRef, plain: paged, snap: snapPages, className: "bt-intent-pane" },
       drop ? (0, import_react115.createElement)(
         "div",
         { key: `drop:${phase}`, ref: dropRef, className: "bt-intent-drop", role: "status", style: { maxWidth: full2 } },
@@ -113083,7 +113913,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         "div",
         { key: "sheet", ref: frameRef, className: paged ? "bt-intent-sheet bt-settings" : "bt-intent-sheet", style: box ? { height: box.height } : void 0 },
         askBar,
-        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, onFit }) : null,
+        paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
         results
       )
     )
@@ -113093,18 +113923,18 @@ var SETTINGS_INTENT_CSS = `
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent){background:color-mix(in srgb,var(--bt-main) 58%,transparent);animation:none;transition:background-color .28s ease-out}
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent[data-pages]){background:color-mix(in srgb,rgba(0,0,0,.34) 46%,color-mix(in srgb,var(--bt-main) 58%,transparent))}
 .bt-ui-dialog-mask[data-variant=console]>.bt-intent{position:absolute;inset:0;width:auto;height:auto;pointer-events:none;outline:none}
-.bt-intent[data-pages] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-sidebar) 82%,transparent)}
+.bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-aura{position:absolute;left:50%;translate:-50% 0;border-radius:999px;background:linear-gradient(100deg,transparent 4%,color-mix(in srgb,var(--bt-accent) 42%,transparent) 30%,color-mix(in srgb,var(--bt-accent) 16%,transparent) 58%,color-mix(in srgb,var(--bt-accent) 34%,transparent) 80%,transparent 98%);filter:blur(16px);opacity:.7;transition:opacity .22s ease-out;animation:bt-fade .22s ease-out}
 .bt-intent:is([data-phase=thinking],[data-phase=done]) .bt-intent-aura{opacity:1}
 .bt-intent[data-pages] .bt-intent-aura,.bt-ui-dialog-mask[data-leaving] .bt-intent-aura{opacity:0}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent-aura{display:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-pane{pointer-events:auto}
-.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out}
-.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.94;transition:scale .16s ease}
-@keyframes bt-intent-in{from{scale:.72 .5}}
-@keyframes bt-intent-rise{from{scale:.96}}
+.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.96;transition:scale .14s ease}
+@keyframes bt-intent-in{from{scale:.96}}
+@keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
@@ -113116,7 +113946,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent[data-phase=thinking] .bt-intent-input{color:transparent;background:linear-gradient(90deg,var(--bt-shimmer-base) 0% 25%,var(--bt-ink) 60%,var(--bt-shimmer-base) 75% 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s linear infinite}
 .bt-intent-kbd{flex:none;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:500 11px/20px var(--bt-mono)}
 .bt-intent-said{flex:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .2s ease-out}
-.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-intent .bt-intent-go:active{scale:.92}
@@ -113136,7 +113966,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent-drop{display:flex;align-items:center;gap:10px;position:absolute;left:50%;translate:-50% 0;width:max-content;height:48px;padding:0 20px;box-sizing:border-box;font-size:14px;line-height:20px;white-space:nowrap;animation:bt-veil-in .2s ease-out .06s backwards}
 .bt-intent-drop>.bt-shimmer{overflow:hidden;text-overflow:ellipsis}
 .bt-intent-drop>.bt-soft{margin-right:-8px}
-.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} .12s backwards}
+.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} .08s backwards}
 /* The settings pages in the pane: the rail lies on the glass, the page is a sheet of paper
    on it. What was found while typing is another sheet over that one, on the same spot. */
 .bt-intent-sheet.bt-settings{display:grid;grid-template:${INPUT_HEIGHT}px minmax(0,1fr) / var(--bt-set-nav-w) minmax(0,1fr);width:100%;padding:0;border:0;border-radius:0;background:none;box-shadow:none;animation:none}
@@ -113159,10 +113989,12 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-intent :is(.bt-inte
 
 // src/client/settings-home.js
 var import_react116 = require("react");
+var memoize = (fn2) => typeof import_react116.memo === "function" ? (0, import_react116.memo)(fn2) : fn2;
+var MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages);
 var isFrontPage = (page, id) => (page === void 0 || page === null || page === "overview" || page === "guide") && !id;
 function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id);
-  const [opened, setOpened] = (0, import_react116.useState)(direct);
+  const [opened, setOpened] = (0, import_react116.useState)(() => direct || roster?.prefs?.settingsExpanded === true);
   if (direct && !opened) setOpened(true);
   const [arrival, setArrival] = (0, import_react116.useState)(null);
   const frameRef = (0, import_react116.useRef)(null);
@@ -113191,7 +114023,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
-    pages: opened || direct ? ({ covered, leave, deviceSaves, onFit }) => (0, import_react116.createElement)(SettingsPages, { deviceSaves, onFit, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
+    pages: opened || direct ? ({ covered, leave, deviceSaves }) => (0, import_react116.createElement)(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
 
@@ -116439,8 +117271,9 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     }
   );
   const update = proposal.action === "update";
+  const retire = proposal.action === "retire";
   const agents = proposal.kind === "agents";
-  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update || retire ? proposal.previous?.content : "", retire ? "" : proposal.content), [update, retire, proposal.previous?.content, proposal.content]);
   const diffFiles = agents ? [{
     key: "agents",
     name: "AGENTS.md",
@@ -116452,12 +117285,12 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     key: "skill",
     name: "SKILL.md",
     path: `skills/${proposal.name}`,
-    state: update ? "Updated" : "Added",
+    state: retire ? "Removed" : update ? "Updated" : "Added",
     blocks: [rows2],
     why: proposal.why || null
   }];
   const change = (0, import_react123.createElement)(DeepViewDiff, { files: diffFiles });
-  const kind = t(agents ? "AGENTS.md update" : update ? "Skill update" : "New skill");
+  const kind = t(agents ? "AGENTS.md update" : retire ? "Retire skill" : update ? "Skill update" : "New skill");
   if (outcome) {
     const what = agents ? proposal.folder : proposal.name;
     return (0, import_react123.createElement)(DeepView, {
@@ -116488,7 +117321,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: retire ? "bt-learning-description bt-learning-old" : "bt-learning-description" }, retire ? (0, import_react123.createElement)("del", null, proposal.description) : proposal.description) : null,
       blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
     badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
@@ -134193,6 +135026,7 @@ ${rules.join("\n")}` : rules.join("\n");
       settingsShell?.dispose();
       settingsShell = null;
       offStyles();
+      disposeManagedStyles();
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });
