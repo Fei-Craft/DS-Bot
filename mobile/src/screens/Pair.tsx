@@ -22,6 +22,7 @@ import {
 import { openLink } from '../connection.ts'
 import { addComputer, type PhoneIdentity, type SavedComputer } from '../store.ts'
 import { errorText } from '../team/link.ts'
+import { useTeam } from '../team/context.tsx'
 import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -36,6 +37,7 @@ const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
 }
 
 export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneIdentity; offer?: string | null; onPaired: (computer: SavedComputer) => void; onCancel?: () => void }) {
+  const { call, computer } = useTeam()
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const [link, setLink] = useState('')
@@ -212,7 +214,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
-                    void clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+                    void clearAllDraftAttachments(computer !== null ? call : undefined, undefined, { clearOutbox: true })
                       .then(() => {
                         clearAllChatDrafts()
                         return signOutCloudAuth()

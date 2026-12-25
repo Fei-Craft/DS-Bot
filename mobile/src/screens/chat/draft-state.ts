@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
 // Interactive cards live in virtualized chat rows, and ChatView remounts on every
 // chat switch. Non-sensitive card drafts live in an external bounded LRU store keyed
@@ -9,6 +9,22 @@ export type Drafts = Map<string, unknown>
 export const CARD_DRAFTS_KEPT = 16
 
 const chatDrafts = new Map<string, Drafts>()
+const draftListeners = new Set<() => void>()
+let draftVersion = 0
+
+function notifyDraftStore(): void {
+  draftVersion += 1
+  for (const listener of [...draftListeners]) listener()
+}
+
+export function subscribeChatDrafts(listener: () => void): () => void {
+  draftListeners.add(listener)
+  return () => { draftListeners.delete(listener) }
+}
+
+export function chatDraftsVersion(): number {
+  return draftVersion
+}
 
 export function hostIdOfChatKey(chatKey: string): string {
   const match = chatKey.match(/^(.*?):(?:bot|room|agent):/)
@@ -40,17 +56,30 @@ export function hasChatDrafts(chatKey: string): boolean {
 }
 
 export function clearHostDrafts(hostId: string): void {
+  let cleared = false
   for (const [key, map] of [...chatDrafts.entries()]) {
     if (hostIdOfChatKey(key) === hostId) {
       map.clear()
       chatDrafts.delete(key)
+      cleared = true
     }
   }
+  if (cleared) notifyDraftStore()
 }
 
 export function clearAllChatDrafts(): void {
+  if (chatDrafts.size === 0) return
   for (const map of chatDrafts.values()) map.clear()
   chatDrafts.clear()
+  notifyDraftStore()
+}
+
+// Subscribes a mounted screen to clearHostDrafts / clearAllChatDrafts so that
+// clearing drops stale input in mounted cards and routes subsequent edits into
+// a freshly indexed Map instead of a detached one.
+export function useChatDrafts(chatKey: string): Drafts {
+  const version = useSyncExternalStore(subscribeChatDrafts, chatDraftsVersion)
+  return useMemo(() => draftsForChat(chatKey), [chatKey, version])
 }
 
 export function viewDraftIdentity(

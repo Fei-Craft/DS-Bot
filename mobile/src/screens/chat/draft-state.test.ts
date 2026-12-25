@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   CARD_DRAFTS_KEPT,
+  chatDraftsVersion,
   clearAllChatDrafts,
   clearDrafts,
   clearHostDrafts,
@@ -10,6 +11,7 @@ import {
   hasChatDrafts,
   hostIdOfChatKey,
   keepDrafts,
+  subscribeChatDrafts,
   viewDraftIdentity,
   viewDraftKey,
 } from './draft-state.ts'
@@ -141,15 +143,43 @@ test('unified view identity retains keyless pending views across live updates an
   assert.equal(drafts.has(`${rowOnlyKey}/custom`), false)
 })
 
+test('clearHostDrafts and clearAllChatDrafts notify subscribers and replace chat draft maps', () => {
+  clearAllChatDrafts()
+  let notifications = 0
+  const unsub = subscribeChatDrafts(() => { notifications += 1 })
+  try {
+    const v0 = chatDraftsVersion()
+    const d1 = draftsForChat('host-a:bot:1')
+    d1.set('question:s1:q1', { text: 'hello' })
+
+    clearHostDrafts('host-a')
+    assert.equal(notifications, 1)
+    assert.equal(chatDraftsVersion(), v0 + 1)
+    const d1After = draftsForChat('host-a:bot:1')
+    assert.notEqual(d1After, d1, 'cleared chat gets a fresh Map instance so mounted cards reset')
+    assert.equal(d1After.size, 0)
+
+    d1After.set('view:s1:tail/field', 'abc')
+    clearAllChatDrafts()
+    assert.equal(notifications, 2)
+    assert.equal(chatDraftsVersion(), v0 + 2)
+    assert.equal(draftsForChat('host-a:bot:1').size, 0)
+  } finally {
+    unsub()
+    clearAllChatDrafts()
+  }
+})
+
 test('ChatView uses external per-chat drafts, keeps secrets local, and unifies view identity', () => {
   const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
   const chat = read('../Chat.tsx')
   assert.match(chat, /<Item rowKey=\{row\.rawKey\}/)
-  assert.match(chat, /useMemo<Drafts>\(\(\) => draftsForChat\(chatKey\), \[chatKey\]\)/)
+  assert.match(chat, /useChatDrafts\(chatKey\)/)
   assert.match(chat, /useMemo\(createSensitiveWipeRegistry, \[chatKey\]\)/)
   assert.match(chat, /viewDraftKey\(/)
   assert.match(read('./items.tsx'), /viewDraftIdentity\(pendingView\.view, rowKey\)/)
   assert.match(read('./items.tsx'), /draftId=\{rowKey\}/)
-  assert.match(read('./pending-cards.tsx'), /viewDraftIdentity\(spec\.view\)/)
+  assert.match(read('./pending-cards.tsx'), /viewDraftIdentity\(spec\.view, 'tail'\)/)
+  assert.match(read('../NeedsYou.tsx'), /viewDraftIdentity\(view, 'tail'\)/)
   assert.match(read('./view.tsx'), /viewDraftKey\(sessionId, \{ id \}, draftId\)/)
 })

@@ -1,5 +1,6 @@
 import type { BinaryCall } from '../../team/context.tsx'
 import {
+  LEGACY_SINGLE_MAX_BYTES,
   UPLOAD_CHUNK_BYTES,
   abortStagedAttachment,
   formatBytes,
@@ -136,6 +137,10 @@ function attachmentStagedBytesOf(attachment: DraftAttachment, fallbackCanChunkUp
   return attachment.stagedBytes ?? stagedBytesOf(attachment.item, fallbackCanChunkUpload)
 }
 
+function occupiesHostQuota(attachment: DraftAttachment): boolean {
+  return attachment.status !== 'error'
+}
+
 function hasCommittedStage(attachment: DraftAttachment): boolean {
   return Boolean(
     attachment.handle?.stagedId
@@ -250,7 +255,7 @@ function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: Att
   const evicted: DraftAttachment[] = []
   const kept: DraftAttachment[] = []
   for (const attachment of chatEntry.attachments) {
-    if (attachment.item.kind === kind) evicted.push(attachment)
+    if (attachment.item.kind === kind && occupiesHostQuota(attachment)) evicted.push(attachment)
     else kept.push(attachment)
   }
   if (evicted.length === 0) return
@@ -274,8 +279,11 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
   const evicted: DraftAttachment[] = []
   const kept: DraftAttachment[] = []
   for (const attachment of chatEntry.attachments) {
-    if (attachmentPoolOf(attachment, chatEntry.transport.canChunkUpload) === pool) evicted.push(attachment)
-    else kept.push(attachment)
+    if (occupiesHostQuota(attachment) && attachmentPoolOf(attachment, chatEntry.transport.canChunkUpload) === pool) {
+      evicted.push(attachment)
+    } else {
+      kept.push(attachment)
+    }
   }
   if (evicted.length === 0) return
   if (kept.length === 0) {
@@ -297,7 +305,7 @@ function totalHostDraftsByKind(hostId: string, kind: AttachmentKind): number {
   for (const entry of entries.values()) {
     if (entry.hostId !== hostId) continue
     for (const attachment of entry.attachments) {
-      if (attachment.item.kind === kind) total += 1
+      if (occupiesHostQuota(attachment) && attachment.item.kind === kind) total += 1
     }
   }
   return total
@@ -326,7 +334,7 @@ function totalHostDraftBytesByPool(hostId: string, pool: AttachmentQuotaPool): n
   for (const entry of entries.values()) {
     if (entry.hostId !== hostId) continue
     for (const attachment of entry.attachments) {
-      if (attachmentPoolOf(attachment, entry.transport.canChunkUpload) === pool) {
+      if (occupiesHostQuota(attachment) && attachmentPoolOf(attachment, entry.transport.canChunkUpload) === pool) {
         total += attachmentStagedBytesOf(attachment, entry.transport.canChunkUpload)
       }
     }
@@ -363,7 +371,7 @@ function evictOldestInactiveForHost(
     let victim: string | undefined
     for (const [key, entry] of entries.entries()) {
       if (key === activeChatKey || entry.hostId !== hostId) continue
-      if (!entry.attachments.some(attachment => attachment.item.kind === kind)) continue
+      if (!entry.attachments.some(attachment => occupiesHostQuota(attachment) && attachment.item.kind === kind)) continue
       victim = key
       break
     }
@@ -385,7 +393,8 @@ function evictOldestInactiveForHostBytes(
     for (const [key, entry] of entries.entries()) {
       if (key === activeChatKey || entry.hostId !== hostId) continue
       const hasPoolBytes = entry.attachments.some(attachment => (
-        attachmentPoolOf(attachment, entry.transport.canChunkUpload) === pool
+        occupiesHostQuota(attachment)
+        && attachmentPoolOf(attachment, entry.transport.canChunkUpload) === pool
         && attachmentStagedBytesOf(attachment, entry.transport.canChunkUpload) > 0
       ))
       if (!hasPoolBytes) continue
@@ -405,6 +414,55 @@ function pumpUploads(): void {
     const entry = chatEntry.attachments.find(a => a.item.id === job.id)
     if (entry === undefined || entry.status !== 'queued') continue
 
+    const transport = chatEntry.transport
+    let canChunkUpload = job.canChunkUpload
+    if (transport.canChunkUpload !== job.canChunkUpload) {
+      const nextCanChunk = transport.canChunkUpload
+      const nextPool = quotaPoolOf(entry.item, nextCanChunk)
+      const nextStagedBytes = stagedBytesOf(entry.item, nextCanChunk)
+      const prevPool = attachmentPoolOf(entry, job.canChunkUpload)
+      if (!nextCanChunk && entry.item.size > LEGACY_SINGLE_MAX_BYTES) {
+        patchAttachment(job.chatKey, job.id, {
+          status: 'error',
+          error: 'Update DS Bot on the computer to send files larger than 2.8 MB',
+          pool: undefined,
+          stagedBytes: undefined,
+          uploadId: undefined,
+          promise: undefined,
+        })
+        continue
+      }
+      if (nextPool !== prevPool) {
+        const activeBytes = chatEntry.attachments.reduce((sum, other) => (
+          other.item.id !== job.id && occupiesHostQuota(other) && attachmentPoolOf(other, job.canChunkUpload) === nextPool
+            ? sum + attachmentStagedBytesOf(other, job.canChunkUpload)
+            : sum
+        ), 0)
+        const outboxBytes = totalHostOutboxBytesByPool(chatEntry.hostId, nextPool)
+        const quota = quotaForPool(nextPool)
+        if (activeBytes + outboxBytes + nextStagedBytes <= quota) {
+          evictOldestInactiveForHostBytes(chatEntry.hostId, job.chatKey, nextPool, nextStagedBytes)
+          canChunkUpload = nextCanChunk
+        } else if (!nextCanChunk) {
+          // Host downgraded to legacy and memory pool cannot fit this attachment.
+          const msg = activeBytes + nextStagedBytes > quota
+            ? 'Attachments exceed the host staging limit. Remove some and try again.'
+            : 'Too much attachment data is currently sending. Try again in a moment.'
+          patchAttachment(job.chatKey, job.id, {
+            status: 'error',
+            error: msg,
+            pool: undefined,
+            stagedBytes: undefined,
+            uploadId: undefined,
+            promise: undefined,
+          })
+          continue
+        }
+      } else {
+        canChunkUpload = nextCanChunk
+      }
+    }
+
     activeUploads += 1
     let slotReleased = false
     const releaseSlot = () => {
@@ -413,10 +471,8 @@ function pumpUploads(): void {
       activeUploads = Math.max(0, activeUploads - 1)
       queueMicrotask(pumpUploads)
     }
-    const transport = chatEntry.transport
     const uploadFn = transport.uploadFn ?? uploadAttachment
     const abortFn = transport.abortFn ?? abortStagedAttachment
-    const canChunkUpload = job.canChunkUpload
     const pool = quotaPoolOf(entry.item, canChunkUpload)
     const stagedBytes = stagedBytesOf(entry.item, canChunkUpload)
     const abort = new AbortController()
@@ -462,7 +518,14 @@ function pumpUploads(): void {
       handle.promise = undefined
       if (abort.signal.aborted) return
       const msg = failure instanceof Error ? failure.message : String(failure)
-      patchAttachment(job.chatKey, job.id, { status: 'error', error: msg, uploadId: undefined, promise: undefined })
+      patchAttachment(job.chatKey, job.id, {
+        status: 'error',
+        error: msg,
+        pool: undefined,
+        stagedBytes: undefined,
+        uploadId: undefined,
+        promise: undefined,
+      })
     }).finally(releaseSlot)
   }
 }
@@ -507,6 +570,14 @@ export function trackOutboxAttachments(
       const fallbackCanChunk = prev !== undefined ? prev.pool === 'disk' : true
       pool = attachment.pool ?? prev?.pool ?? quotaPoolOf(attachment.item, fallbackCanChunk)
       stagedBytes = attachment.stagedBytes ?? prev?.stagedBytes ?? stagedBytesOf(attachment.item, fallbackCanChunk)
+    }
+    if (prev === undefined) {
+      evictOldestInactiveForHost(hostId, chatKey, attachment.item.kind, 1)
+      evictOldestInactiveForHostBytes(hostId, chatKey, pool, stagedBytes)
+    } else if (prev.pool !== pool) {
+      evictOldestInactiveForHostBytes(hostId, chatKey, pool, stagedBytes)
+    } else if (stagedBytes > prev.stagedBytes) {
+      evictOldestInactiveForHostBytes(hostId, chatKey, pool, stagedBytes - prev.stagedBytes)
     }
     attachment.pool = pool
     attachment.stagedBytes = stagedBytes
@@ -587,6 +658,11 @@ export function enqueueDraftAttachments(
       item.cleanup?.()
       continue
     }
+    if (!options.canChunkUpload && item.size > LEGACY_SINGLE_MAX_BYTES) {
+      firstError ??= translate('Update DS Bot on the computer to send files larger than 2.8 MB')
+      item.cleanup?.()
+      continue
+    }
     candidatesByKind[item.kind].push(item)
   }
 
@@ -598,17 +674,18 @@ export function enqueueDraftAttachments(
     const incoming = candidatesByKind[kind]
     if (incoming.length === 0) continue
 
-    const activeCount = currentList.filter(entry => entry.item.kind === kind).length
+    const messageCount = currentList.filter(entry => entry.item.kind === kind).length
+    const activeHostCount = currentList.filter(entry => entry.item.kind === kind && occupiesHostQuota(entry)).length
     const outboxCount = totalHostOutboxByKind(hostId, kind)
 
-    if (activeCount + outboxCount + incoming.length > MAX_DOCUMENTS) {
+    if (messageCount + incoming.length > MAX_DOCUMENTS || activeHostCount + outboxCount + incoming.length > MAX_DOCUMENTS) {
       for (const item of incoming) item.cleanup?.()
       candidatesByKind[kind] = []
       let message: string
-      if (activeCount + incoming.length > MAX_DOCUMENTS) {
+      if (messageCount + incoming.length > MAX_DOCUMENTS) {
         if (kind === 'file') {
           try {
-            checkDocumentCount(activeCount + incoming.length)
+            checkDocumentCount(messageCount + incoming.length)
             message = 'You can send up to 20 files per message'
           } catch (failure) {
             message = failure instanceof Error ? failure.message : String(failure)
@@ -638,7 +715,7 @@ export function enqueueDraftAttachments(
       0,
     )
     const activeBytes = currentList.reduce((sum, entry) => (
-      attachmentPoolOf(entry, currentCanChunk) === pool
+      occupiesHostQuota(entry) && attachmentPoolOf(entry, currentCanChunk) === pool
         ? sum + attachmentStagedBytesOf(entry, currentCanChunk)
         : sum
     ), 0)
@@ -729,46 +806,76 @@ export function retryDraftAttachment(
   id: string,
   transport?: AttachmentTransport,
   translate: (message: string) => string = (s) => s,
-): void {
+): { ok: boolean; error: string | null } {
   const chatEntry = touchEntry(chatKey)
-  if (chatEntry === undefined) return
+  if (chatEntry === undefined) return { ok: false, error: null }
   const target = chatEntry.attachments.find(entry => entry.item.id === id)
-  if (target === undefined || target.status !== 'error') return
+  if (target === undefined || target.status !== 'error') return { ok: false, error: null }
   const prevCanChunk = chatEntry.transport.canChunkUpload
-  const prevPool = attachmentPoolOf(target, prevCanChunk)
   if (transport !== undefined) chatEntry.transport = transport
   const canChunkUpload = chatEntry.transport.canChunkUpload
+
+  if (!canChunkUpload && target.item.size > LEGACY_SINGLE_MAX_BYTES) {
+    const error = translate('Update DS Bot on the computer to send files larger than 2.8 MB')
+    patchAttachment(chatKey, id, { error })
+    return { ok: false, error }
+  }
+
+  const hostId = chatEntry.hostId
+  const kind = target.item.kind
   const nextPool = quotaPoolOf(target.item, canChunkUpload)
   const nextStagedBytes = stagedBytesOf(target.item, canChunkUpload)
 
-  if (nextPool !== prevPool) {
-    const hostId = chatEntry.hostId
-    const activeBytes = chatEntry.attachments.reduce((sum, entry) => (
-      entry.item.id !== id && attachmentPoolOf(entry, prevCanChunk) === nextPool
-        ? sum + attachmentStagedBytesOf(entry, prevCanChunk)
-        : sum
-    ), 0)
-    const outboxBytes = totalHostOutboxBytesByPool(hostId, nextPool)
-    const quota = quotaForPool(nextPool)
-    if (activeBytes + outboxBytes + nextStagedBytes > quota) {
-      const message = activeBytes + nextStagedBytes > quota
-        ? 'Attachments exceed the host staging limit. Remove some and try again.'
-        : 'Too much attachment data is currently sending. Try again in a moment.'
-      patchAttachment(chatKey, id, { error: translate(message) })
-      return
-    }
-    evictOldestInactiveForHostBytes(hostId, chatKey, nextPool, nextStagedBytes)
+  // Since errored drafts do not occupy host capacity, re-admit against both per-kind
+  // 20-entry caps and target-pool byte quotas before re-queuing.
+  const activeKindCount = chatEntry.attachments.filter(entry => (
+    entry.item.id !== id && occupiesHostQuota(entry) && entry.item.kind === kind
+  )).length
+  const outboxKindCount = totalHostOutboxByKind(hostId, kind)
+  if (activeKindCount + outboxKindCount + 1 > MAX_DOCUMENTS) {
+    const message = activeKindCount + 1 > MAX_DOCUMENTS
+      ? (kind === 'image' ? 'You can send up to 20 photos per message' : 'You can send up to 20 files per message')
+      : (kind === 'image'
+        ? 'Too many photos are currently sending. Try again in a moment.'
+        : 'Too many files are currently sending. Try again in a moment.')
+    const error = translate(message)
+    patchAttachment(chatKey, id, { error })
+    return { ok: false, error }
   }
 
+  const activeBytes = chatEntry.attachments.reduce((sum, entry) => (
+    entry.item.id !== id && occupiesHostQuota(entry) && attachmentPoolOf(entry, prevCanChunk) === nextPool
+      ? sum + attachmentStagedBytesOf(entry, prevCanChunk)
+      : sum
+  ), 0)
+  const outboxBytes = totalHostOutboxBytesByPool(hostId, nextPool)
+  const quota = quotaForPool(nextPool)
+  if (activeBytes + outboxBytes + nextStagedBytes > quota) {
+    const message = activeBytes + nextStagedBytes > quota
+      ? 'Attachments exceed the host staging limit. Remove some and try again.'
+      : 'Too much attachment data is currently sending. Try again in a moment.'
+    const error = translate(message)
+    patchAttachment(chatKey, id, { error })
+    return { ok: false, error }
+  }
+
+  evictOldestInactiveForHost(hostId, chatKey, kind, 1)
+  evictOldestInactiveForHostBytes(hostId, chatKey, nextPool, nextStagedBytes)
+
+  target.handle.uploadId = undefined
+  target.handle.promise = undefined
   patchAttachment(chatKey, id, {
     status: 'queued',
     progress: 0,
     error: undefined,
+    uploadId: undefined,
+    promise: undefined,
     pool: nextPool,
     stagedBytes: nextStagedBytes,
   })
   pendingQueue.push({ chatKey, id, canChunkUpload })
   queueMicrotask(pumpUploads)
+  return { ok: true, error: null }
 }
 
 // Detaches staged attachments from the draft store when handing them off to the
@@ -782,6 +889,7 @@ export function takeDraftAttachments(chatKey: string): DraftAttachment[] {
   entries.delete(chatKey)
   removeQueued(chatKey)
   for (const attachment of taken) {
+    if (!occupiesHostQuota(attachment)) continue
     const pool = attachmentPoolOf(attachment, chatEntry.transport.canChunkUpload)
     const stagedBytes = attachmentStagedBytesOf(attachment, chatEntry.transport.canChunkUpload)
     attachment.pool = pool

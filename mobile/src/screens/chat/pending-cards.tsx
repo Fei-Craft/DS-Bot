@@ -639,7 +639,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
         <ViewCard
           sessionId={spec.sessionId}
           id={spec.view.id}
-          draftId={viewDraftIdentity(spec.view)}
+          draftId={viewDraftIdentity(spec.view, 'tail')}
           title={spec.view.title}
           root={spec.view.view}
           p={p}

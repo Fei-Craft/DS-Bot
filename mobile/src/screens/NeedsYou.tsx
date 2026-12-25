@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { AppState, KeyboardAvoidingView, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native'
 import * as Haptics from 'expo-haptics'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -38,7 +38,7 @@ import {
   learningTitle,
   secretTitle,
 } from './chat/pending-cards.tsx'
-import { DraftProvider, keepDrafts, viewDraftIdentity, viewDraftKey, type Drafts } from './chat/draft-state.ts'
+import { DraftProvider, keepDrafts, useChatDrafts, viewDraftIdentity, viewDraftKey, type Drafts } from './chat/draft-state.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { cleanPreview } from './chat/settled.ts'
 import { ViewBlueprintBody } from './chat/view.tsx'
@@ -275,7 +275,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           {view.title ? <Text style={[styles.cardTitle, { color: p.ink }]}>{view.title}</Text> : null}
-          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} draftId={viewDraftIdentity(view)} root={view.view} p={p} onSettled={onSettled} />
+          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} draftId={viewDraftIdentity(view, 'tail')} root={view.view} p={p} onSettled={onSettled} />
         </View>
       )
     }
@@ -381,6 +381,16 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
   }
 }
 
+function ChatScopedDraftProvider({ chatKey, children }: { chatKey: string; children: ReactNode }) {
+  const drafts = useChatDrafts(chatKey)
+  return <DraftProvider value={drafts}>{children}</DraftProvider>
+}
+
+function InboxDraftScope({ chatKey, fallback, children }: { chatKey: string | null; fallback: Drafts; children: ReactNode }) {
+  if (chatKey === null) return <DraftProvider value={fallback}>{children}</DraftProvider>
+  return <ChatScopedDraftProvider chatKey={chatKey}>{children}</ChatScopedDraftProvider>
+}
+
 function EmptyState({ text, p }: { text: string; p: Palette }) {
   return (
     <View style={styles.empty}>
@@ -442,7 +452,7 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   const items = useMemo(() => pendingItemsOf(team), [team])
   const questionDraftSig = Object.entries(team?.questions ?? {}).map(([sid, q]) => `${sid}:${q.id}`).join()
   const viewDraftKeys = Object.entries(team?.views ?? {})
-    .map(([sid, v]) => viewDraftKey(sid, v))
+    .map(([sid, v]) => viewDraftKey(sid, v, 'tail'))
     .filter((key): key is string => key !== undefined)
   const viewDraftSig = viewDraftKeys.join()
   useEffect(() => {
@@ -645,16 +655,18 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
                   </Text>
                 ) : (
                   <View style={styles.cardBody}>
-                    <ItemBody
-                      row={row}
-                      bot={bot}
-                      team={team}
-                      call={call}
-                      onOpen={onOpen}
-                      onOpenConnector={onOpenConnector}
-                      onSettled={onSettled}
-                      p={p}
-                    />
+                    <InboxDraftScope chatKey={target !== null ? `${hostId}:${target.kind}:${target.id}` : null} fallback={drafts}>
+                      <ItemBody
+                        row={row}
+                        bot={bot}
+                        team={team}
+                        call={call}
+                        onOpen={onOpen}
+                        onOpenConnector={onOpenConnector}
+                        onSettled={onSettled}
+                        p={p}
+                      />
+                    </InboxDraftScope>
                   </View>
                 )}
               </View>

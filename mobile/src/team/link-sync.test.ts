@@ -2261,13 +2261,17 @@ test('useTeamLink awaits hooks.onBeforeClose before closing RpcClient on host sw
   closed = false
   events.length = 0
   await new Promise(resolve => setTimeout(resolve, 30))
+  const openCountBeforeCloudAuth = h.openArgs.length
   cloudAuthListener?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(closed, false, 'cloud-auth close must wait for onBeforeClose')
+  assert.equal(h.openArgs.length, openCountBeforeCloudAuth, 'cloud-auth must not dial replacement connection before old client closes')
   assert.ok(events.includes('before-close:cloud-auth:h2'))
   resolveAbort?.()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(closed, true)
   assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+  assert.equal(h.openArgs.length, openCountBeforeCloudAuth + 1, 'cloud-auth dials replacement connection after old client closes')
 
   // Wait for h2 to reconnect, then test unmount teardown.
   closed = false

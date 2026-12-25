@@ -380,7 +380,8 @@ export function Composer({
   }
 
   const retryAttachment = (entry: DraftAttachment) => {
-    retryDraftAttachment(chatKey, entry.item.id, { call, callBinary, canChunkUpload }, t)
+    const result = retryDraftAttachment(chatKey, entry.item.id, { call, callBinary, canChunkUpload }, t)
+    setPickError(result.error)
   }
 
   // The message shows in the chat at once; the composer is free for the next one.

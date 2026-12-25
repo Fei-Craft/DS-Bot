@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { PickedAttachment, UploadOptions, UploadedStage } from '../../team/upload.ts'
+import { LEGACY_SINGLE_MAX_BYTES, uploadAttachment, type PickedAttachment, type UploadOptions, type UploadedStage } from '../../team/upload.ts'
 import { MAX_DOCUMENTS } from './documents.ts'
 import {
   HOST_STAGED_DISK_QUOTA_BYTES,
@@ -441,35 +441,35 @@ test('host memory byte quota (64 MiB) enforces base64 image expansion and reject
   const hostA = 'host-a'
   const chatA = `${hostA}:bot:a`
   const chatB = `${hostA}:bot:b`
-  const TWELVE_MIB = 12 * 1024 * 1024 // 16 MiB base64 in host RAM
+  const IMG_BYTES = LEGACY_SINGLE_MAX_BYTES // ~3.73 MiB base64 in host RAM
 
-  // Chat A stages 3 x 12 MiB non-chunked images (48 MiB base64 <= 64 MiB).
-  const imgsA = Array.from({ length: 3 }, (_, i) => makeItem(`ma-${i}`, {
+  // Chat A stages 12 x 2.8 MiB non-chunked images (~44.8 MiB base64 <= 64 MiB).
+  const imgsA = Array.from({ length: 12 }, (_, i) => makeItem(`ma-${i}`, {
     kind: 'image',
     name: `ma-${i}.jpg`,
     mediaType: 'image/jpeg',
-    size: TWELVE_MIB,
+    size: IMG_BYTES,
   }))
   assert.equal(enqueueDraftAttachments(chatA, imgsA, legacyOptions).error, null)
-  assert.equal(hostAttachmentBytes(hostA, 'memory'), 3 * Math.ceil(TWELVE_MIB / 3) * 4)
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), 12 * Math.ceil(IMG_BYTES / 3) * 4)
 
-  // Chat B stages 2 x 12 MiB non-chunked images (32 MiB base64); 48 + 32 = 80 MiB > 64 MiB -> evicts Chat A.
-  const imgsB = Array.from({ length: 2 }, (_, i) => makeItem(`mb-${i}`, {
+  // Chat B stages 8 x 2.8 MiB non-chunked images (~29.9 MiB base64); ~74.7 MiB > 64 MiB -> evicts Chat A.
+  const imgsB = Array.from({ length: 8 }, (_, i) => makeItem(`mb-${i}`, {
     kind: 'image',
     name: `mb-${i}.jpg`,
     mediaType: 'image/jpeg',
-    size: TWELVE_MIB,
+    size: IMG_BYTES,
   }))
   assert.equal(enqueueDraftAttachments(chatB, imgsB, legacyOptions).error, null)
   assert.equal(draftAttachmentsOf(chatA).length, 0)
   assert.equal(imgsA.every(img => img.cleaned), true)
 
-  // Adding 3 more 12 MiB images to Chat B itself (32 + 48 = 80 MiB > 64 MiB) is rejected cleanly.
-  const imgsBOverflow = Array.from({ length: 3 }, (_, i) => makeItem(`mb-ov-${i}`, {
+  // Adding 10 more 2.8 MiB images to Chat B itself (18 total <= 20 limit, ~67.2 MiB > 64 MiB) is rejected cleanly.
+  const imgsBOverflow = Array.from({ length: 10 }, (_, i) => makeItem(`mb-ov-${i}`, {
     kind: 'image',
     name: `mb-ov-${i}.jpg`,
     mediaType: 'image/jpeg',
-    size: TWELVE_MIB,
+    size: IMG_BYTES,
   }))
   const rejected = enqueueDraftAttachments(chatB, imgsBOverflow, legacyOptions)
   assert.equal(rejected.accepted.length, 0)
@@ -602,7 +602,7 @@ test('updating transport.canChunkUpload does not reclassify already-staged legac
   const hostA = 'host-a'
   const chatA = `${hostA}:bot:a`
   const chatB = `${hostA}:bot:b`
-  const IMG_BYTES = Math.round(2.8 * 1024 * 1024) // ~3.73 MiB base64 in host RAM; > 256 KiB chunk threshold
+  const IMG_BYTES = LEGACY_SINGLE_MAX_BYTES // ~3.73 MiB base64 in host RAM; > 256 KiB chunk threshold
 
   // 1. Legacy host (canChunkUpload: false): stage 17 x 2.8 MB images in Chat A (~63.5 MB RAM).
   const legacyImages = Array.from({ length: 17 }, (_, i) => makeItem(`leg-img-${i}`, {
@@ -710,12 +710,12 @@ test('updating transport.canChunkUpload does not reclassify already-staged legac
   await clearAllDraftAttachments()
 })
 
-test('queued uploads keep admitted canChunkUpload and retryDraftAttachment enforces cross-pool quotas', async () => {
+test('queued uploads re-evaluate upgraded canChunkUpload and retryDraftAttachment enforces cross-pool quotas', async () => {
   await clearAllDraftAttachments()
   const hostA = 'host-a'
   const chatA = `${hostA}:bot:a`
   const chatB = `${hostA}:bot:b`
-  const IMG_BYTES = 10 * 1024 * 1024 // 10 MiB (> 256 KiB chunk threshold)
+  const FILE_BYTES = 2 * 1024 * 1024 // 2 MiB (<= 2.8 MiB legacy limit, > 256 KiB chunk threshold)
   const seenCanChunk = new Map<string, boolean>()
   const uploads: Array<{
     item: PickedAttachment
@@ -737,11 +737,11 @@ test('queued uploads keep admitted canChunkUpload and retryDraftAttachment enfor
     abortFn: async () => {},
   }
 
-  // 1. Enqueue 3 x 10 MiB files under canChunkUpload: false (memory pool).
+  // 1. Enqueue 3 x 2 MiB files under canChunkUpload: false (memory pool).
   //    First 2 start uploading; 3rd stays queued in pendingQueue.
-  const f1 = makeItem('q-1', { kind: 'file', size: IMG_BYTES })
-  const f2 = makeItem('q-2', { kind: 'file', size: IMG_BYTES })
-  const f3 = makeItem('q-3', { kind: 'file', size: IMG_BYTES })
+  const f1 = makeItem('q-1', { kind: 'file', size: FILE_BYTES })
+  const f2 = makeItem('q-2', { kind: 'file', size: FILE_BYTES })
+  const f3 = makeItem('q-3', { kind: 'file', size: FILE_BYTES })
   assert.equal(enqueueDraftAttachments(chatA, [f1, f2, f3], { ...baseTransport, canChunkUpload: false }).error, null)
   await flush()
   assert.equal(uploads.length, 2)
@@ -751,19 +751,18 @@ test('queued uploads keep admitted canChunkUpload and retryDraftAttachment enfor
   const f4 = makeItem('q-4', { kind: 'file', size: 1024 * 1024 })
   assert.equal(enqueueDraftAttachments(chatA, [f4], { ...baseTransport, canChunkUpload: true }).error, null)
 
-  // Complete f1 and f2 -> f3 starts uploading. f3 MUST still use canChunkUpload: false (memory pool),
-  // while f4 uses canChunkUpload: true (disk pool).
-  uploads[0].resolve({ id: 's-1', kind: 'file', size: IMG_BYTES })
-  uploads[1].resolve({ id: 's-2', kind: 'file', size: IMG_BYTES })
+  // Complete f1 and f2 -> f3 starts uploading. Since f3 has not started yet and the host now
+  // supports chunked uploads, f3 upgrades to canChunkUpload: true (disk pool) alongside f4.
+  uploads[0].resolve({ id: 's-1', kind: 'file', size: FILE_BYTES })
+  uploads[1].resolve({ id: 's-2', kind: 'file', size: FILE_BYTES })
   await flush()
   await flush()
-  assert.equal(seenCanChunk.get('q-3'), false, 'queued item must keep its admitted canChunkUpload=false')
-  assert.equal(seenCanChunk.get('q-4'), true, 'newly enqueued item must use canChunkUpload=true')
-  assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')?.pool, 'memory')
+  assert.equal(seenCanChunk.get('q-3'), true, 'queued item upgrades to latest canChunkUpload=true')
+  assert.equal(seenCanChunk.get('q-4'), true, 'newly enqueued item uses canChunkUpload=true')
+  assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')?.pool, 'disk')
   assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-4')?.pool, 'disk')
 
-  // 3. Fail q-3 (in memory pool), then fill disk pool in chatB (120 MiB) so retrying q-3 under
-  //    canChunkUpload: true (10 MiB disk -> 121 + 10 > 128 MiB) must evict chatB's disk draft!
+  // 3. Fail q-3: error drafts must NOT occupy host quota (pool/stagedBytes cleared).
   const u3 = uploads.find(u => u.item.id === 'q-3')!
   const u4 = uploads.find(u => u.item.id === 'q-4')!
   u4.resolve({ id: 's-4', kind: 'file', size: 1024 * 1024 })
@@ -773,37 +772,205 @@ test('queued uploads keep admitted canChunkUpload and retryDraftAttachment enfor
   assert.equal(errEntry.status, 'error')
   assert.equal(errEntry.promise, undefined)
   assert.equal(errEntry.handle.promise, undefined)
+  assert.equal(errEntry.pool, undefined)
+  assert.equal(errEntry.stagedBytes, undefined)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 1024 * 1024)
 
-  const diskB = makeItem('disk-b', { kind: 'file', size: 120 * 1024 * 1024 })
+  // Fill disk pool in chatB (126 MiB -> 127 MiB total) so retrying q-3 (2 MiB -> 129 MiB > 128 MiB) evicts chatB.
+  const diskB = makeItem('disk-b', { kind: 'file', size: 126 * 1024 * 1024 })
   assert.equal(enqueueDraftAttachments(chatB, [diskB], { ...baseTransport, canChunkUpload: true }).error, null)
-  assert.equal(hostAttachmentBytes(hostA, 'disk'), 121 * 1024 * 1024)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 127 * 1024 * 1024)
 
-  // Retry q-3 with canChunkUpload: true -> switches q-3 from memory to disk (10 MiB) and evicts chatB.
-  retryDraftAttachment(chatA, 'q-3', { ...baseTransport, canChunkUpload: true })
-  assert.equal(diskB.cleaned, true, 'cross-pool retry must evict inactive chatB in target disk pool')
+  const retryOk = retryDraftAttachment(chatA, 'q-3', { ...baseTransport, canChunkUpload: true })
+  assert.equal(retryOk.ok, true)
+  assert.equal(retryOk.error, null)
+  assert.equal(diskB.cleaned, true, 'retry must evict inactive chatB in target disk pool')
   assert.equal(draftAttachmentsOf(chatB).length, 0)
   assert.equal(draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')?.pool, 'disk')
-  assert.equal(hostAttachmentBytes(hostA, 'disk'), 11 * 1024 * 1024)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 3 * 1024 * 1024)
 
   await flush()
   const u3Retry = uploads[uploads.length - 1]
   assert.equal(u3Retry.item.id, 'q-3')
   assert.equal(u3Retry.canChunkUpload, true)
 
-  // 4. Reject cross-pool retry when non-evictable active+outbox bytes exceed target pool quota.
+  // 4. Reject retry when non-evictable active+outbox bytes exceed target pool quota.
   u3Retry.reject(new Error('failed again'))
   await flush()
-  // Fill active chatA memory pool to 60 MiB (already has q-1 10 MiB + q-2 10 MiB = 20 MiB -> add 40 MiB).
-  const memFiller = makeItem('mem-fill', { kind: 'file', size: 40 * 1024 * 1024 })
-  assert.equal(enqueueDraftAttachments(chatA, [memFiller], { ...baseTransport, canChunkUpload: false }).error, null)
-  assert.equal(hostAttachmentBytes(hostA, 'memory'), 60 * 1024 * 1024)
+  // Fill active chatA disk pool with 126 MiB (already has q-4 1 MiB -> 127 MiB total).
+  const diskFiller = makeItem('disk-fill', { kind: 'file', size: 126 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [diskFiller], { ...baseTransport, canChunkUpload: true }).error, null)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 127 * 1024 * 1024)
 
-  // Retrying q-3 (10 MiB, currently in disk pool) under canChunkUpload: false would need 60 + 10 = 70 MiB > 64 MiB.
-  retryDraftAttachment(chatA, 'q-3', { ...baseTransport, canChunkUpload: false })
+  // Retrying q-3 (2 MiB) needs 127 + 2 = 129 MiB > 128 MiB -> rejected cleanly with error.
+  const retryRejected = retryDraftAttachment(chatA, 'q-3', { ...baseTransport, canChunkUpload: true })
+  assert.equal(retryRejected.ok, false)
+  assert.match(retryRejected.error ?? '', /staging limit/i)
   const rejectedRetry = draftAttachmentsOf(chatA).find(a => a.item.id === 'q-3')!
-  assert.equal(rejectedRetry.status, 'error', 'cross-pool retry exceeding non-evictable quota must stay in error')
-  assert.match(rejectedRetry.error ?? '', /staging limit/i)
-  assert.equal(rejectedRetry.pool, 'disk')
+  assert.equal(rejectedRetry.status, 'error', 'retry exceeding non-evictable quota must stay in error')
+  assert.equal(rejectedRetry.pool, undefined)
 
   await clearAllDraftAttachments()
+})
+
+test('error drafts do not consume host count or byte quota and do not evict healthy drafts', async () => {
+  await clearAllDraftAttachments()
+  const { uploads, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+
+  const bigOptions = { ...baseOptions, maxFileBytes: 128 * 1024 * 1024 }
+  // Stage a healthy 100 MiB file in chatA.
+  const healthyA = makeItem('healthy-a', { kind: 'file', size: 100 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [healthyA], bigOptions).error, null)
+  await flush()
+  uploads[0].resolve({ id: 'staged-healthy-a', kind: 'file', size: 100 * 1024 * 1024 })
+  await flush()
+
+  // Stage 20 MiB file in chatB and fail it -> it must release its 20 MiB and file count slot.
+  const failB = makeItem('fail-b', { kind: 'file', size: 20 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatB, [failB], bigOptions).error, null)
+  await flush()
+  uploads[1].reject(new Error('upload failed'))
+  await flush()
+  assert.equal(draftAttachmentsOf(chatB)[0]?.status, 'error')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 100 * 1024 * 1024)
+
+  // Adding another 25 MiB file in chatB (100 + 25 = 125 <= 128 MiB) must NOT evict chatA's healthy draft.
+  const okB = makeItem('ok-b', { kind: 'file', size: 25 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatB, [okB], bigOptions).error, null)
+  assert.equal(draftAttachmentsOf(chatA).length, 1, 'healthy draft in chatA must not be evicted by error draft bytes')
+  assert.equal(healthyA.cleaned, false)
+
+  await clearAllDraftAttachments()
+})
+
+test('canChunkUpload=false rejects > 2.8 MiB files on enqueue and retry', async () => {
+  await clearAllDraftAttachments()
+  const { uploads, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const oversize = makeItem('too-big', { kind: 'file', size: LEGACY_SINGLE_MAX_BYTES + 1 })
+
+  const res = enqueueDraftAttachments(chatA, [oversize], { ...baseOptions, canChunkUpload: false })
+  assert.equal(res.accepted.length, 0)
+  assert.match(String(res.error), /2\.8 MB/)
+  assert.equal(oversize.cleaned, true)
+
+  // Enqueue under canChunkUpload=true, fail it, then retry under canChunkUpload=false -> rejected.
+  const bigChunked = makeItem('big-chunked', { kind: 'file', size: 5 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [bigChunked], { ...baseOptions, canChunkUpload: true }).error, null)
+  await flush()
+  uploads[0].reject(new Error('dropped'))
+  await flush()
+
+  const retryRes = retryDraftAttachment(chatA, 'big-chunked', { ...baseOptions, canChunkUpload: false })
+  assert.equal(retryRes.ok, false)
+  assert.match(String(retryRes.error), /2\.8 MB/)
+  assert.equal(draftAttachmentsOf(chatA)[0]?.status, 'error')
+
+  await clearAllDraftAttachments()
+})
+
+test('trackOutboxAttachments evicts oldest inactive drafts when newly tracking or migrating pools', async () => {
+  await clearAllDraftAttachments()
+  const { uploads, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+
+  // Chat A holds 100 MiB disk draft.
+  const draftA = makeItem('draft-a', { kind: 'file', size: 100 * 1024 * 1024 })
+  assert.equal(enqueueDraftAttachments(chatA, [draftA], { ...baseOptions, maxFileBytes: 128 * 1024 * 1024 }).error, null)
+  await flush()
+  uploads[0].resolve({ id: 'staged-a', kind: 'file', size: 100 * 1024 * 1024 })
+  await flush()
+
+  // Chat B retries an outbox attachment (40 MiB disk) via trackOutboxAttachments: 100 + 40 > 128 MiB -> evicts chatA.
+  const outboxAtt = {
+    item: makeItem('outbox-b', { kind: 'file', size: 40 * 1024 * 1024 }),
+    status: 'uploading' as const,
+    progress: 0,
+    handle: {},
+  }
+  trackOutboxAttachments(chatB, [outboxAtt], { call: baseOptions.call, canChunkUpload: true })
+  assert.equal(draftAttachmentsOf(chatA).length, 0, 'trackOutboxAttachments must evict inactive draft exceeding disk quota')
+  assert.equal(draftA.cleaned, true)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 40 * 1024 * 1024)
+
+  releaseOutboxAttachments([outboxAtt])
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+
+  await clearAllDraftAttachments()
+})
+
+test('uploadAttachment aborts late-resolving stage-upload-start for both 1-RTT and chunked uploads', async () => {
+  // 1. 1-RTT upload aborted while stage-upload-start is still in flight.
+  const singleAborted: Array<Record<string, unknown>> = []
+  let resolveSingleStart!: (val: unknown) => void
+  const singleAbort = new AbortController()
+  const singleBytes = new Uint8Array(Buffer.from('hello world 1234'))
+  const singleItem: PickedAttachment = {
+    id: 'late-1rtt',
+    kind: 'file',
+    name: 'small.txt',
+    mediaType: 'text/plain',
+    size: singleBytes.length,
+    readSlice: async (offset, length) => singleBytes.subarray(offset, offset + length),
+  }
+  const singlePromise = uploadAttachment(singleItem, {
+    call: async (endpoint, payload) => {
+      if (endpoint === 'stage-upload-start') {
+        return new Promise(resolve => { resolveSingleStart = resolve })
+      }
+      if (endpoint === 'stage-upload-abort') {
+        singleAborted.push(payload as Record<string, unknown>)
+        return {}
+      }
+      return {}
+    },
+    canChunkUpload: true,
+    signal: singleAbort.signal,
+  })
+  await flush()
+  singleAbort.abort()
+  await assert.rejects(() => singlePromise, /aborted/i)
+  resolveSingleStart({ id: 'orphan-1rtt-id', kind: 'file', size: singleBytes.length })
+  await flush()
+  assert.deepEqual(singleAborted, [{ id: 'orphan-1rtt-id' }])
+
+  // 2. Chunked upload aborted while stage-upload-start is still in flight.
+  const chunkAborted: Array<Record<string, unknown>> = []
+  let resolveChunkStart!: (val: unknown) => void
+  const chunkAbort = new AbortController()
+  const chunkBytes = new Uint8Array(300 * 1024)
+  const chunkItem: PickedAttachment = {
+    id: 'late-chunked',
+    kind: 'file',
+    name: 'big.bin',
+    mediaType: 'application/octet-stream',
+    size: chunkBytes.length,
+    readSlice: async (offset, length) => chunkBytes.subarray(offset, offset + length),
+  }
+  const chunkPromise = uploadAttachment(chunkItem, {
+    call: async (endpoint, payload) => {
+      if (endpoint === 'stage-upload-start') {
+        return new Promise(resolve => { resolveChunkStart = resolve })
+      }
+      if (endpoint === 'stage-upload-abort') {
+        chunkAborted.push(payload as Record<string, unknown>)
+        return {}
+      }
+      return {}
+    },
+    canChunkUpload: true,
+    signal: chunkAbort.signal,
+  })
+  await flush()
+  chunkAbort.abort()
+  await assert.rejects(() => chunkPromise, /aborted/i)
+  resolveChunkStart({ uploadId: 'orphan-upload-id', chunkSize: 256 * 1024 })
+  await flush()
+  assert.deepEqual(chunkAborted, [{ uploadId: 'orphan-upload-id' }])
 })

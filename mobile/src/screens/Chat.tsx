@@ -28,7 +28,7 @@ import { PendingTailCard } from './chat/pending-cards.tsx'
 import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, withTimeDividers, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
-import { DraftProvider, draftsForChat, keepDrafts, viewDraftKey, type Drafts } from './chat/draft-state.ts'
+import { DraftProvider, keepDrafts, useChatDrafts, viewDraftKey } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
@@ -391,7 +391,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // Non-sensitive interactive card drafts (questions and view inputs) live in a
   // bounded external per-chat store so switching chats preserves unfinished answers.
   // Secret fields stay in an instance-local wipe registry that clears on every exit.
-  const drafts = useMemo<Drafts>(() => draftsForChat(chatKey), [chatKey])
+  const drafts = useChatDrafts(chatKey)
   const wipeRegistry = useMemo(createSensitiveWipeRegistry, [chatKey])
   useEffect(() => () => wipeRegistry.wipeAll(), [wipeRegistry])
   // A dropped link or a move to background wipes every typed-but-unsent secret at once.
@@ -661,20 +661,25 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         const handle = att.handle ?? (att.handle = {})
         let stagedId = handle.stagedId ?? att.stagedId
         const inflight = handle.promise ?? att.promise
+        const inflightAbort = handle.abort ?? att.abort
         if (stagedId === undefined && inflight !== undefined) {
           try {
             stagedId = (await inflight).id
             handle.stagedId = stagedId
             att.stagedId = stagedId
-          } catch {
-            // Fall through to a fresh upload attempt; clear stale handle/snapshot so
-            // trackOutboxAttachments records the pool of the fresh upload below.
+          } catch (err) {
+            // Clear stale handle/snapshot so a fallback upload records the pool of the
+            // fresh upload below, or release quota immediately if the send was aborted.
             handle.promise = undefined
             handle.uploadId = undefined
             att.promise = undefined
             att.uploadId = undefined
             att.pool = undefined
             att.stagedBytes = undefined
+            if (inflightAbort?.signal.aborted) {
+              releaseOutboxAttachments([att])
+              throw err
+            }
           }
         }
         if (!outboxOf(key).some(o => o.item.localId === localId)) {
@@ -686,21 +691,32 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           const abort = new AbortController()
           handle.abort = abort
           handle.uploadId = undefined
-          const uploaded = await uploadAttachment(att.item, {
-            call,
-            callBinary,
-            canChunkUpload,
-            signal: abort.signal,
-            onUploadId: (uploadId) => {
-              handle.uploadId = uploadId
-              att.uploadId = uploadId
-            },
-          })
-          stagedId = uploaded.id
-          handle.stagedId = stagedId
-          handle.uploadId = undefined
-          att.stagedId = stagedId
-          att.uploadId = undefined
+          try {
+            const uploaded = await uploadAttachment(att.item, {
+              call,
+              callBinary,
+              canChunkUpload,
+              signal: abort.signal,
+              onUploadId: (uploadId) => {
+                handle.uploadId = uploadId
+                att.uploadId = uploadId
+              },
+            })
+            stagedId = uploaded.id
+            handle.stagedId = stagedId
+            handle.uploadId = undefined
+            att.stagedId = stagedId
+            att.uploadId = undefined
+          } catch (err) {
+            handle.uploadId = undefined
+            att.uploadId = undefined
+            handle.promise = undefined
+            att.promise = undefined
+            att.pool = undefined
+            att.stagedBytes = undefined
+            releaseOutboxAttachments([att])
+            throw err
+          }
         }
         if (!outboxOf(key).some(o => o.item.localId === localId)) {
           abortAbandoned()
@@ -778,6 +794,18 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           }
           if (uploadId || stagedId) {
             void abortStagedAttachment(call, { uploadId, id: stagedId })
+          }
+        }
+      } else {
+        for (const att of entry.attachments) {
+          if (
+            (att.handle?.stagedId ?? att.stagedId) === undefined
+            && (att.handle?.uploadId ?? att.uploadId) === undefined
+            && (att.handle?.promise ?? att.promise) === undefined
+          ) {
+            releaseOutboxAttachments([att])
+            att.pool = undefined
+            att.stagedBytes = undefined
           }
         }
       }
@@ -1072,7 +1100,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       if (key !== undefined) keys.push(key)
     }
     for (const entry of tailViews) {
-      const key = viewDraftKey(entry.sessionId, entry.view)
+      const key = viewDraftKey(entry.sessionId, entry.view, 'tail')
       if (key !== undefined) keys.push(key)
     }
     return keys

@@ -124,43 +124,47 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
-  const closingClientsRef = useRef<WeakSet<RpcClient>>(new WeakSet())
+  const closingClientsRef = useRef<WeakMap<RpcClient, Promise<void>>>(new WeakMap())
   const closeClientGracefully = useCallback((
     client: RpcClient,
     hostDeviceId: string,
     reason: 'host-switch' | 'unmount' | 'cloud-auth',
-  ) => {
-    if (closingClientsRef.current.has(client)) return
-    closingClientsRef.current.add(client)
+  ): Promise<void> => {
+    const existing = closingClientsRef.current.get(client)
+    if (existing !== undefined) return existing
     const beforeClose = hooksRef.current?.onBeforeClose
+    let done: Promise<void>
     if (beforeClose === undefined) {
-      void client.close()
-      return
-    }
-    const rawCall = (endpoint: string, payload: unknown = {}) => callBot(client, endpoint, payload)
-    let pending: Promise<void> | void
-    try {
-      pending = beforeClose(hostDeviceId, rawCall, reason)
-    } catch {
-      void client.close()
-      return
-    }
-    if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
-      let closed = false
-      const finish = () => {
-        if (closed) return
-        closed = true
-        clearTimeout(timer)
-        void client.close()
+      done = Promise.resolve(client.close()).catch(() => {})
+    } else {
+      const rawCall = (endpoint: string, payload: unknown = {}) => callBot(client, endpoint, payload)
+      let pending: Promise<void> | void
+      try {
+        pending = beforeClose(hostDeviceId, rawCall, reason)
+      } catch {
+        pending = undefined
       }
-      const timer = setTimeout(finish, CLOSE_FLUSH_TIMEOUT_MS)
-      if (typeof (timer as { unref?: () => void }).unref === 'function') {
-        ;(timer as { unref: () => void }).unref()
+      if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
+        done = new Promise<void>(resolve => {
+          let closed = false
+          const finish = () => {
+            if (closed) return
+            closed = true
+            clearTimeout(timer)
+            void Promise.resolve(client.close()).catch(() => {}).finally(resolve)
+          }
+          const timer = setTimeout(finish, CLOSE_FLUSH_TIMEOUT_MS)
+          if (typeof (timer as { unref?: () => void }).unref === 'function') {
+            ;(timer as { unref: () => void }).unref()
+          }
+          void Promise.resolve(pending).catch(() => {}).finally(finish)
+        })
+      } else {
+        done = Promise.resolve(client.close()).catch(() => {})
       }
-      void Promise.resolve(pending).catch(() => {}).finally(finish)
-      return
     }
-    void client.close()
+    closingClientsRef.current.set(client, done)
+    return done
   }, [])
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
@@ -834,9 +838,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setLinked(false)
             setSupportsBinary(false)
             hooksRef.current?.onDisconnected?.()
-            void current.close()
-          }
-          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+            const gen = connectAttempt
+            void closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth').then(() => {
+              if (stopped || configBlocked || gen !== connectAttempt) return
+              if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+                void connect()
+              }
+            })
+          } else if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
             void connect()
           }
         } else if (pendingReconnect && !stopped && clientRef.current === undefined && !bgDisconnected) {
@@ -865,7 +874,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setLinked(false)
         setSupportsBinary(false)
         hooksRef.current?.onDisconnected?.()
-        closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth')
+        const gen = connectAttempt
+        void closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth').then(() => {
+          if (stopped || configBlocked || gen !== connectAttempt) return
+          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+            void connect()
+          }
+        })
+        return
       }
       if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
         void connect()
