@@ -871,6 +871,7 @@ export class AcpEngine {
       thoughtGenerationsByModel: new Map(),
       toolCalls: new Map(),
       reportedToolCalls: new Set(),
+      reportedActivityDescs: new Map(),
       failedToolCalls: new Set(),
       push: event => queue.push(event),
       next: () => queue.next(),
@@ -967,12 +968,19 @@ export class AcpEngine {
         }
         const described = describeCall(call)
         const reported = id !== undefined && session.reportedToolCalls.has(id)
-        const markReported = () => {
+        const firstActivityDesc = id !== undefined ? session.reportedActivityDescs.get(id) : undefined
+        const markReported = (activityDesc) => {
           if (id === undefined) return
           session.reportedToolCalls.delete(id)
           session.reportedToolCalls.add(id)
+          if (activityDesc !== undefined) {
+            session.reportedActivityDescs.delete(id)
+            session.reportedActivityDescs.set(id, activityDesc)
+          }
           if (session.reportedToolCalls.size > REPORTED_TOOL_CALLS_MAX) {
-            session.reportedToolCalls.delete(session.reportedToolCalls.values().next().value)
+            const oldest = session.reportedToolCalls.values().next().value
+            session.reportedToolCalls.delete(oldest)
+            session.reportedActivityDescs.delete(oldest)
           }
         }
         // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
@@ -981,17 +989,19 @@ export class AcpEngine {
         const meta = !team && isMetaToolCall(call)
         if (!reported) {
           if (update.status === 'failed' && !alreadyFailed) {
-            markReported()
+            markReported(undefined)
             session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
           } else if (id === undefined || !isAnonymousMcpPlaceholder(call)) {
-            markReported()
+            markReported(meta ? undefined : described)
             // A demoted meta call gets a generic transient: its described line still
             // names the query and target, which is exactly the leak this demotion
             // exists to hide. Failures above keep the real line as the diagnostic.
             session.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${described}`, ...(team ? { team: true } : {}) })
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
-          session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
+          // Reuse the first reported description so the summary's replay folding
+          // matches this failure to its own earlier activity line, not a lookalike.
+          session.push({ type: 'activity', text: `▸ ${firstActivityDesc ?? described} — failed`, failed: true, ...(team ? { team: true } : {}) })
         } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known)) {
           // A follow-up update can complete the call's input (the query arrives
           // with the second in_progress, not the first). A meta call's refresh
@@ -1007,6 +1017,7 @@ export class AcpEngine {
           if (waiting !== undefined) session.push({ type: 'status', text: waiting, waiting: true })
           else if (known !== undefined) session.push({ type: 'idle' })
         }
+        if (terminal && id !== undefined) session.reportedActivityDescs.delete(id)
         break
       }
       case 'plan':

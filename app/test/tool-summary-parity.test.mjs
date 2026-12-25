@@ -581,3 +581,97 @@ test('desktop classic mode with thinking still renders the legacy CLI lines list
     view.unmount()
   }
 })
+
+test('image-only committed step with later streaming text renders exactly one summary row', () => {
+  let log = emptyLog()
+  log = applyFrame(log, {
+    type: 'snapshot',
+    header: { id: SESSION },
+    cursor: 6,
+    hasMore: false,
+    records: [
+      { event: { seq: 1, time: 1000, type: 'turn/start', data: { turn: 1 } } },
+      { event: { seq: 2, time: 1001, type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] } } },
+      { event: { seq: 3, time: 1002, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: {} } } },
+      { event: { seq: 4, time: 1003, type: 'tool/result', data: { turn: 1, step: 1, callId: 'c1', message: { source: { callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } } },
+      { event: { seq: 5, time: 1004, type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'image', attachment: { attachmentId: 'att1' } }, { type: 'tool-call', id: 'c1', name: 'bash', arguments: {} }] } } } },
+      { event: { seq: 6, time: 1005, type: 'step/start', data: { turn: 1, step: 2 } } },
+    ],
+    assistantStream: { revision: 0, activeAttempt: { attemptId: 'a2', turn: 1, step: 2, startedAfterSeq: 6, nextIndex: 0, stream: [] } },
+  }).log
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { revision: 1, type: 'chunk', attemptId: 'a2', index: 0, time: 1006, chunk: { type: 'text-delta', index: 0, text: 'Streaming now' } },
+  }).log
+
+  const parts = buildSessionRowParts(log, { roster, sessionId: SESSION, classic: false })
+  const all = [...parts.committed, ...parts.live]
+  const summaryRows = all.filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(summaryRows.length, 1, 'committed image row and writing row must not both carry toolSummary')
+  assert.equal(summaryRows[0].streaming, false, 'summary stays on the committed carrier row')
+  assert.equal(summaryRows[0].toolSummary.total, 1)
+  assert.equal(summaryRows[0].toolSummary.live, true)
+})
+
+test('pure-tool turn with no visible assistant content gets one summary carrier row but hidden turns do not', () => {
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1001, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] } },
+    { type: 'tool/call', seq: 3, time: 1002, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: {} } },
+    { type: 'tool/result', seq: 4, time: 1003, data: { turn: 1, step: 1, callId: 'c1', message: { source: { callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+    { type: 'assistant/message', seq: 5, time: 1004, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'bash', arguments: {} }] } } },
+    { type: 'turn/end', seq: 6, time: 1005, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const log = { kind: 'ds-bot/session-log', version: 1, sessionId: SESSION, segment: 0, closed: true, events, writing: null }
+  const { committed } = buildSessionRowParts(log, { roster, sessionId: SESSION, classic: false })
+  const summaries = committed.filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].toolSummary.total, 1)
+  assert.equal(summaries[0].toolSummary.live, false)
+  assert.ok(summaries.some(row => row.turn === 1))
+
+  const hiddenParts = buildSessionRowParts(log, { roster: { ...roster, exchangeTurns: { [SESSION]: [1] } }, sessionId: SESSION, classic: false })
+  assert.equal(hiddenParts.committed.some(row => row.toolSummary), false)
+})
+
+test('paginated orphan tool/result is counted and active writing without turn/start keeps summary live', () => {
+  const orphanEvents = [
+    { type: 'tool/result', seq: 50, time: 2000, data: { turn: 3, step: 2, callId: 'orphan-1', name: 'bash', message: { source: { callId: 'orphan-1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+    { type: 'assistant/message', seq: 51, time: 2001, data: { turn: 3, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: 'Halfway' }] } } },
+  ]
+  const base = { kind: 'ds-bot/session-log', version: 1, sessionId: SESSION, segment: 0, closed: false, writing: null }
+  const settledWindow = buildSessionRowParts({ ...base, events: orphanEvents }, { roster, sessionId: SESSION, classic: false })
+  const orphanSummaries = settledWindow.committed.filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(orphanSummaries.length, 1)
+  assert.equal(orphanSummaries[0].toolSummary.total, 1)
+  assert.equal(orphanSummaries[0].toolSummary.items[0].labelKey, 'Running shell commands')
+
+  const unnamedWindow = buildSessionRowParts({
+    ...base,
+    events: [
+      orphanEvents[0],
+      { ...orphanEvents[0], seq: 51, data: { ...orphanEvents[0].data, callId: 'orphan-2', name: undefined, message: { source: { callId: 'orphan-2' }, content: [] } } },
+    ],
+  }, { roster, sessionId: SESSION, classic: false })
+  const unnamedSummaries = unnamedWindow.committed.filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(unnamedSummaries.length, 1)
+  assert.equal(unnamedSummaries[0].toolSummary.total, 2, 'unnamed orphan results still count as generic tools')
+
+  let log = { ...base, events: orphanEvents }
+  log = applyFrame(log, {
+    type: 'snapshot',
+    header: { id: SESSION },
+    cursor: 51,
+    hasMore: true,
+    records: orphanEvents.map(event => ({ event })),
+    assistantStream: { revision: 0, activeAttempt: { attemptId: 'a3', turn: 3, step: 3, startedAfterSeq: 51, nextIndex: 0, stream: [] } },
+  }).log
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { revision: 1, type: 'chunk', attemptId: 'a3', index: 0, time: 2002, chunk: { type: 'text-delta', index: 0, text: 'still working' } },
+  }).log
+  const liveParts = buildSessionRowParts(log, { roster, sessionId: SESSION, classic: false })
+  const liveSummaries = [...liveParts.committed, ...liveParts.live].filter(row => row.kind === 'assistant' && row.toolSummary)
+  assert.equal(liveSummaries.length, 1)
+  assert.equal(liveSummaries[0].toolSummary.live, true, 'active writing keeps summary live even without turn/start in window')
+})

@@ -79592,8 +79592,9 @@ function walkCalls(root) {
   const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
   while (st2.length > 0) {
     const c = st2.pop();
-    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
-    seen.add(c.callId ?? c);
+    const key = typeof c?.callId === "string" && c.callId !== "" ? c.callId : c;
+    if (!c || typeof c !== "object" || seen.has(key)) continue;
+    seen.add(key);
     out.push(c);
     if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
   }
@@ -79992,13 +79993,14 @@ function clip4(text, max) {
 }
 function sanitizeRole(raw) {
   let text = String(raw ?? "").replaceAll("`", "").replace(/\s+/g, " ").trim();
-  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/.test(text) || detectSecrets(text).length) return "";
+  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return "";
   for (const [p, r] of SECRET_RES) {
     p.lastIndex = 0;
     text = text.replace(p, r);
   }
   text = text.replace(/\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/, "").replace(/\s+/g, " ").trim();
-  return !text || text === "[hidden]" ? "" : clip4(text, 48);
+  if (!text || text.includes("[hidden]") || !/^[\p{L}\p{N} _-]+$/u.test(text)) return "";
+  return clip4(text, 48);
 }
 function cliActivityCategory(line) {
   const text = String(line ?? "").replace(/^\s*▸\s*/, "").replaceAll("`", "").replace(/\s+/g, " ").trim();
@@ -80036,7 +80038,7 @@ function classifyCliActivity(raw) {
 }
 function sanitizeToolSummaryActivity(raw) {
   const cleaned = classifyCliActivity(raw);
-  if (cleaned === null) return null;
+  if (cleaned === null || cleaned.state === "waiting") return null;
   const text = cleaned.labelParams ? t(cleaned.labelKey, cleaned.labelParams) : t(cleaned.labelKey);
   return {
     text,
@@ -80074,12 +80076,24 @@ function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
   const rawDescs = [];
   for (const raw of activities) {
     const c = classifyCliActivity(raw);
-    if (!c) continue;
+    if (!c || c.state === "waiting") continue;
     if (c.failed) {
       let hit = -1;
       for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].source === "cli" && !items[i].failed && rawDescs[i] === c.rawDesc) {
         hit = i;
         break;
+      }
+      if (hit < 0) {
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          if (items[i].source !== "cli" || items[i].failed || items[i].labelKey !== c.labelKey) continue;
+          const prev = rawDescs[i];
+          const barePrev = !prev.includes(" ") && c.rawDesc.startsWith(`${prev} `);
+          const bareCur = !c.rawDesc.includes(" ") && prev.startsWith(`${c.rawDesc} `);
+          if (barePrev || bareCur) {
+            hit = i;
+            break;
+          }
+        }
       }
       if (hit >= 0) {
         items[hit].failed = true;

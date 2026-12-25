@@ -74,10 +74,13 @@ function clip(text, max) {
 
 function sanitizeRole(raw) {
   let text = String(raw ?? '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
-  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/.test(text) || detectSecrets(text).length) return ''
+  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return ''
   for (const [p, r] of SECRET_RES) { p.lastIndex = 0; text = text.replace(p, r) }
   text = text.replace(/\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/, '').replace(/\s+/g, ' ').trim()
-  return !text || text === '[hidden]' ? '' : clip(text, 48)
+  // Roles are short human labels; URLs, JSON, key=value pairs, or other punctuation
+  // fall back to the generic roleless label rather than being echoed.
+  if (!text || text.includes('[hidden]') || !/^[\p{L}\p{N} _-]+$/u.test(text)) return ''
+  return clip(text, 48)
 }
 
 // Shared CLI activity category table: cells.js `localActivityNote` maps live notes
@@ -132,7 +135,7 @@ function classifyCliActivity(raw) {
  */
 export function sanitizeToolSummaryActivity(raw) {
   const cleaned = classifyCliActivity(raw)
-  if (cleaned === null) return null
+  if (cleaned === null || cleaned.state === 'waiting') return null
   const text = cleaned.labelParams ? t(cleaned.labelKey, cleaned.labelParams) : t(cleaned.labelKey)
   return {
     text,
@@ -185,10 +188,22 @@ export function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
   const rawDescs = []
   for (const raw of activities) {
     const c = classifyCliActivity(raw)
-    if (!c) continue
+    // Transient subagent wait lines are live status only, never tool invocations.
+    if (!c || c.state === 'waiting') continue
     if (c.failed) {
       let hit = -1
       for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].source === 'cli' && !items[i].failed && rawDescs[i] === c.rawDesc) { hit = i; break }
+      if (hit < 0) {
+        // ACP can report a bare verb before its input arrives, then describe the
+        // failure with the fuller merged text (`Read` -> `Read src/a.js — failed`).
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          if (items[i].source !== 'cli' || items[i].failed || items[i].labelKey !== c.labelKey) continue
+          const prev = rawDescs[i]
+          const barePrev = !prev.includes(' ') && c.rawDesc.startsWith(`${prev} `)
+          const bareCur = !c.rawDesc.includes(' ') && prev.startsWith(`${c.rawDesc} `)
+          if (barePrev || bareCur) { hit = i; break }
+        }
+      }
       if (hit >= 0) { items[hit].failed = true; items[hit].running = false; continue }
     }
     rawDescs[items.length] = c.rawDesc

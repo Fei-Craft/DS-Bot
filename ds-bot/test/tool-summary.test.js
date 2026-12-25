@@ -7,6 +7,7 @@ import {
   toolSummaryTitle,
 } from '../src/client/tool-summary.js'
 import { CARD_TOOLS, EVENT_TOOLS } from '../src/client/transcript-compaction.js'
+import { collectTurnToolCalls } from '../src/client/turn-reasoning.js'
 
 const tool = (over = {}) => ({ callId: 'c1', name: 'read_file', settled: true, failed: false, order: 1, ...over })
 
@@ -306,4 +307,51 @@ test('toolSummaryTitle formats exact running, settled, and failure strings for s
   assert.equal(toolSummaryTitle({ total: 1, failed: 1, running: 1 }, { running: false }), '1 tool used · 1 failed')
   assert.equal(toolSummaryTitle(buildToolSummary({ activities: ['▸ Read a.js'] })), '1 tool used')
   assert.equal(toolSummaryTitle(buildToolSummary({ activities: ['▸ Read a.js', '▸ Read b.js'] })), '2 tools used')
+})
+
+test('walkCalls and collectTurnToolCalls keep distinct empty-callId calls and skip transient waiting summary items', () => {
+  const entries = [
+    { root: { callId: '', name: 'bash', phase: 'result' } },
+    { root: { callId: '', name: 'read_file', phase: 'result' } },
+    { root: { callId: 'dup', name: 'bash', phase: 'start', subCalls: [{ callId: 'sub-1', name: 'read_file', phase: 'result' }, { callId: 'sub-2', name: 'grep', phase: 'result' }] } },
+  ]
+  const records = collectTurnToolCalls(entries)
+  assert.deepEqual(records.map(r => r.name), ['bash', 'read_file', 'bash', 'read_file', 'grep'])
+
+  const summary = buildToolSummary({
+    activities: ['▸ Waiting on subagent', '▸ Waiting on subagent · researcher', '▸ Waiting on 3 subagents', '▸ Subagent (researcher · code): run'],
+    running: false,
+  })
+  assert.equal(summary.total, 1, 'waiting statuses are live-only, not counted tools')
+  assert.equal(summary.items[0].labelKey, 'Running subagent · {role}')
+  assert.equal(summary.items[0].labelParams.role, 'researcher')
+  assert.equal(sanitizeToolSummaryActivity('▸ Waiting on subagent'), null)
+})
+
+test('subagent role never echoes URLs, JSON, env assignments, or bare Bearer tokens', () => {
+  const webhook = 'https://hooks.slack.com/services/T123/B456/' + 'abcdefghijkl'
+  const summary = buildToolSummary({
+    activities: [
+      `Subagent (${webhook} · code): run`,
+      'Subagent ({"repo":"acme/internal","branch":"main"} · code): run',
+      `Subagent (AWS_SECRET_ACCESS_KEY=${secretLike('wJalrXUtnFEMI', 'K7MDENG/bPxRfiCYEXAMPLEKEY')} · code): deploy`,
+      `Waiting on subagent · Bearer ${secretLike('tok', '1234567890abcdef')}`,
+      'Subagent (研究员 · code): run',
+    ],
+    running: false,
+  })
+  assert.equal(summary.total, 4, 'transient waiting line excluded')
+  assert.equal(summary.items[0].labelParams, undefined)
+  assert.equal(summary.items[1].labelParams, undefined)
+  assert.equal(summary.items[2].labelParams, undefined)
+  assert.deepEqual(summary.items[3].labelParams, { role: '研究员' })
+  const serialized = JSON.stringify(summary)
+  for (const bad of ['hooks.slack.com', 'acme', 'AWS_SECRET_ACCESS_KEY', 'EXAMPLEKEY', 'Bearer']) assert.ok(!serialized.includes(bad), `leaked ${bad}: ${serialized}`)
+})
+
+test('ACP failure after partial input update folds onto the bare first description', () => {
+  const summary = buildToolSummary({ activities: ['Read', 'Read src/a.js — failed'], running: false })
+  assert.equal(summary.total, 1)
+  assert.equal(summary.failed, 1)
+  assert.equal(summary.items[0].failed, true)
 })

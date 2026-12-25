@@ -41,8 +41,9 @@ export function walkCalls(root) {
   const st = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
   while (st.length > 0) {
     const c = st.pop()
-    if (!c || typeof c !== 'object' || seen.has(c.callId ?? c)) continue
-    seen.add(c.callId ?? c)
+    const key = typeof c?.callId === 'string' && c.callId !== '' ? c.callId : c
+    if (!c || typeof c !== 'object' || seen.has(key)) continue
+    seen.add(key)
     out.push(c)
     if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st.push(c.subCalls[i])
   }
