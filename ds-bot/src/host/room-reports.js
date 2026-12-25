@@ -127,8 +127,6 @@ export function createRoomReports(rt, deps) {
       stopped: merged.stopped === true,
       neverStarted: merged.neverStarted === true,
       at: merged.at ?? work.createdAt ?? Date.now(),
-      ...(merged.duty === true || merged.forDuty === true ? { forDuty: true } : {}),
-      ...(merged.userWrote === true ? { userWrote: true } : {}),
       ...(merged.sub ? { sub: merged.sub } : {}),
       ...(merged.fromTaskId ? { fromTaskId: merged.fromTaskId } : {}),
       ...(merged.fromRoomId ? { fromRoomId: merged.fromRoomId } : {}),
@@ -423,11 +421,8 @@ export function createRoomReports(rt, deps) {
   const noteRoomUserOrigin = (room, incomingOrigin) => {
     if (room === undefined) return
     applyIncomingOrigin(room, incomingOrigin)
-    for (const report of listActiveReports(room.id)) if (report.forDuty) patchReport(report.id, { userWrote: true })
+    delete room.forDuty
   }
-
-  // Whether the group is at something a Bot asked for in its own time, and the user has not written there since.
-  const roomAskedByOwn = roomId => listActiveReports(roomId).some(report => report.status === 'tracking' && report.forDuty && !report.userWrote)
 
   const snapshotOriginState = (roomId) => {
     const priorRoom = roomOrigins.get(roomId)
@@ -1064,7 +1059,6 @@ export function createRoomReports(rt, deps) {
     roomReportImOrigin,
     taintRoomReportOrigins,
     noteRoomUserOrigin,
-    roomAskedByOwn,
     applyIncomingOrigin,
     snapshotOriginState,
     restoreOriginState,

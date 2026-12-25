@@ -446,6 +446,7 @@ export function install(rt) {
     shouldEnqueue,
     eventMeta,
     duty,
+    forDuty,
     byUser,
     onFlushSettled,
   }) {
@@ -526,6 +527,7 @@ export function install(rt) {
       ...((role === 'come-back' || role === 'own-time') && note && !retried ? { note } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(duty ? { duty: true } : {}),
+      ...(forDuty ? { forDuty: true } : {}),
       ...(byUser ? { byUser: true } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),

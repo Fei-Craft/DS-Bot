@@ -4784,6 +4784,13 @@ export function install(rt) {
     return seq
   }
 
+  // The last one who asked the group for something decides whom it works for: `forDuty` when that
+  // was a Bot in its own time. The user's word (`noteRoomUserOrigin`) always ends that.
+  const noteAsker = (room, post) => {
+    if (post.externalPost !== true || post.quiet === true) return
+    if (post.forDuty === true) room.forDuty = true
+    else delete room.forDuty
+  }
   const namedExternalPost = post => post.externalPost === true && isCallRoute(post.route) && (post.mentions?.ids?.length ?? 0) > 0
   const visibleInvitePost = (room, postSeq, posterId, botId, persisted = undefined) => {
     if (!Number.isInteger(postSeq) || isPrivateBot(rt.botOf(posterId))) return false
@@ -9108,6 +9115,7 @@ export function install(rt) {
       }
       const sender = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (sender !== undefined) {
+        noteAsker(room, post)
         const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
         let loggedSeq
         if (post.failed !== undefined) round.failed.push(sender.name)
@@ -9589,6 +9597,7 @@ export function install(rt) {
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0
+    for (const post of posts) noteAsker(room, post)
     if (hasUserPost) {
       const roomIm = rt.captureImOrigin?.(rt.sessionOfRoom(room))
       for (const post of userPosts) noteRoomUserOrigin(room, viaIsIm(post.via) ? roomIm : undefined)
@@ -10567,6 +10576,7 @@ export function install(rt) {
           }
           drawLine(room, record)
           loggedSeq = record.seq
+          noteAsker(room, postExtra)
           // The round can close while that write is awaited. `running` is the snapshot found
           // above, so a round that closed meanwhile still reads as open here: ask the live map.
           const live = runningRound(room.id)
@@ -12474,7 +12484,6 @@ export function install(rt) {
   rt.stopRoomWork = stopRoomWork
 
   Object.assign(rt, {
-    roomAskedByOwn: roomReports.roomAskedByOwn,
     workingInRoom: workingIn,
     roomBatchPending: roomId => hasActiveRoomCalls(roomId),
     openRoomCall,

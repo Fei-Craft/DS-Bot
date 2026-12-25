@@ -656,6 +656,8 @@ export interface HostRuntime {
   followEngine: any
   /** @owner src/host/parts.js */
   followFolder: any
+  /** @owner src/host/initiative.js */
+  forDuty: any
   /** @owner src/host/threads.js */
   foregroundAddress: any
   /** @owner src/host/permissions.js */
@@ -1618,8 +1620,6 @@ export interface HostRuntime {
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
   roomActive: any
-  /** @owner src/host/groups.js */
-  roomAskedByOwn: any
   /** @owner src/host/groups.js */
   roomBatchPending: any
   /** @owner src/host/roster.js */

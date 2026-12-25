@@ -724,36 +724,51 @@ test('in a turn of its own a Bot sets no scheduled task and changes none', async
 })
 
 test('a Bot does not have a teammate set in its place what it may not schedule in its own time', async (t) => {
-  for (const own of [true, false]) {
+  // Also when the user is to see the teammate's answer.
+  for (const [own, rest] of [[true, {}], [true, { deliver_to: 'user' }], [false, {}], [false, { deliver_to: 'user' }]]) {
     const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
     const { id: third } = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it' })
-    const refused = id => host.ctx.guards.map(check => check({ name: 'schedule_edit', arguments: { action: 'update', id: 't1' }, agent: { id } })).find(reason => reason !== undefined)
-    const given = async (from, to, id) => {
+    const refused = id => host.ctx.guards.map(check => check({ name: 'schedule_edit', arguments: { action: 'update', id: 't1' }, agent: { id } })).some(reason => /for the user to decide/.test(reason))
+    const next = async (what, id, act) => {
       const before = host.steps.length
-      assert.match(await host.call('delegate_work', { to, goal: 'Remind them every morning' }, from), /^Delegated work/)
-      return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), `the work for ${to}`)).message
+      await act()
+      return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), what)).message
     }
+    const given = (from, to, id) => next(`the work for ${to}`, id, async () => assert.match(await host.call('delegate_work', { to, goal: 'Remind them every morning', ...rest }, from), /^Delegated (work|to)/))
     if (own) await host.look()
     else host.open('b', host.userWrites('b', 'Have them remind me every morning'))
     const first = await given('b', 'Chief', 'a')
     host.end('b')
     host.open('a', first)
-    assert.equal(/for the user to decide/.test(refused('a')), own)
+    assert.equal(refused('a'), own)
+    // Nor in what comes back to the teammate for it, as it is tried again or comes back to it.
+    const job = host.runs('a')
+    host.say('a', UNFINISHED_CALL)
+    host.open('a', await next('its second try', 'a', () => host.end('a')))
+    assert.equal(refused('a'), own)
+    await host.comeBack({ in_minutes: 1, for: 'See whether it is set' }, 'a')
+    host.end('a')
+    host.open('a', job)
+    assert.equal(refused('a'), own)
     // Nor through one more.
     const second = await given('a', 'Tester', third)
     host.end('a')
     host.open(third, second)
-    assert.equal(/for the user to decide/.test(refused(third)), own)
+    assert.equal(refused(third), own)
     // The user can always have it done.
     host.joins(third, 'Yes, every morning')
-    assert.equal(refused(third), undefined)
+    assert.equal(refused(third), false)
     host.end(third)
+    host.rt.botOf('a').pace.next.at = Date.now()
+    host.open('a', (await host.until(() => host.started('come-back')[0], 'its return')).message)
+    assert.equal(refused('a'), own)
+    host.end('a')
   }
 })
 
 test('nor has it a group do that', async (t) => {
-  // From its own chat, and from that of a teammate it gave the work to.
-  for (const [own, from] of [[true, 'b'], [true, 'a'], [false, 'b']]) {
+  // From its own chat, and from that of a teammate it gave the work to. Also when it wants no report.
+  for (const [own, from, rest] of [[true, 'b'], [true, 'b', { report_back: false }], [true, 'a'], [false, 'b'], [false, 'b', { report_back: false }]]) {
     const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
     const refused = id => ['group_schedule_create', 'schedule_create'].map(name => host.ctx.guards
       .map(check => check({ name, arguments: {}, agent: { id } })).some(reason => /for the user to decide/.test(reason)))
@@ -766,7 +781,7 @@ test('nor has it a group do that', async (t) => {
       host.end('b')
       host.open('a', (await next('the work for Chief', step => step.sessionId === 'a')).message)
     }
-    await host.call('post_to_group', { group: 'g', message: `@${from === 'a' ? 'Writer' : 'Chief'} remind them every morning`, intent: 'request' }, from)
+    await host.call('post_to_group', { group: 'g', message: `@${from === 'a' ? 'Writer' : 'Chief'} remind them every morning`, intent: 'request', ...rest }, from)
     host.end(from)
     host.open('g', (await next('the post', step => step.sessionId === 'g')).message); relay()
     const { sessionId: member, message } = await next('the turn in the group', step => step.message.source.role === 'room')
@@ -776,6 +791,25 @@ test('nor has it a group do that', async (t) => {
     host.open('g', host.userWrites('g', 'Yes, every morning')); relay()
     await host.until(() => refused(member)[0] === false, 'the user heard')
   }
+})
+
+test('what a group does for the user stays theirs when a Bot asks it for something meanwhile', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  const refused = id => host.ctx.guards.map(check => check({ name: 'group_schedule_create', arguments: {}, agent: { id } })).some(reason => /for the user to decide/.test(reason))
+  const relay = () => { host.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: host.agentOf('g'), callId: `relay-${host.steps.length}`, signal: AbortSignal.timeout(60_000) }).catch(() => {}) }
+  const turns = () => host.steps.filter(step => step.message.source.role === 'room')
+  host.open('g', host.userWrites('g', '@Chief remind me every morning')); relay()
+  await host.until(() => turns().length === 1, 'the turn for the user')
+  const chief = turns()[0].sessionId
+  host.open(chief, turns()[0].message)
+  await host.look()
+  await host.call('post_to_group', { group: 'g', message: '@Chief remind them every morning', intent: 'request' })
+  host.end('b')
+  assert.equal(refused(chief), false)
+  host.say(chief, 'I will'); host.end(chief)
+  await host.until(() => turns().length === 2, 'the turn for the Bot')
+  host.open(chief, turns()[1].message)
+  assert.equal(refused(chief), true)
 })
 
 test('what a Bot takes care of stands in its own prompt, and only there', async (t) => {
@@ -1052,6 +1086,40 @@ test('what a page or a mail says, or a reminder is about, does not undo a return
     await host.comeBack({ in_minutes: 0 }); host.end('b')
     assert.equal(host.bot().pace.next, undefined)
   }
+})
+
+test('nor does anything that comes back for what a teammate asked', async (t) => {
+  const host = await start(t)
+  const { id: third } = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it' })
+  const next = async (what, id, act) => {
+    const before = host.steps.length
+    await act()
+    return (await host.until(() => host.steps.slice(before).find(step => step.sessionId === id), what)).message
+  }
+  const stands = async () => {
+    await assert.rejects(host.comeBack({ in_minutes: 0 }), /and that stands/)
+    await assert.rejects(host.comeBack({ in_minutes: 10, for: 'Ask Tester' }), /and that stands/)
+  }
+  host.open('b', host.userWrites('b', 'Tell me when the build is done'))
+  await host.comeBack({ in_minutes: 30, for: 'See the build' }); host.end('b')
+  const set = structuredClone(host.bot().pace.next)
+  host.open('a', host.userWrites('a', 'Have the links fixed'))
+  const asked = await next('the work', 'b', () => host.call('delegate_work', { to: 'Writer', goal: 'Fix the links' }, 'a'))
+  host.end('a')
+  host.open('b', asked)
+  await stands()
+  const job = host.runs()
+  const passed = await next('the rest of it', third, () => host.call('delegate_work', { to: 'Tester', goal: 'Check the links' }))
+  host.end('b')
+  host.open('b', job); await stands(); host.end('b')
+  host.open(third, passed); host.say(third, 'They work')
+  const answer = await next('the answer', 'b', () => host.end(third))
+  assert.equal(answer.source.role, 'reply')
+  host.open('b', answer); await stands()
+  assert.deepEqual(host.bot().pace.next, set)
+  // The user writes there: then it is about them.
+  host.joins('b', 'Forget the build')
+  assert.match(await host.comeBack({ in_minutes: 0 }), /Called off/); host.end('b')
 })
 
 test('switched off in the middle of a turn of its own, the Bot leaves nothing behind that wakes it', async (t) => {
