@@ -87,6 +87,7 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
   const busyRef = useRef(false)
   const [error, setError] = useState('')
   const allow = secret.kind === 'allow'
+  const replace = secret.kind === 'replace'
   const trimmedName = (secret.name ?? '').trim()
   const canAnswer = canCallEndpoint(allow ? 'secret-allow' : 'secret-set', Platform.OS)
   useSensitiveWipe(() => setValue(''))
@@ -122,10 +123,10 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
     <View>
       {trimmedName !== '' ? <DeepViewMetaChip label={trimmedName} p={p} /> : null}
       {secret.purpose ? <Text style={[type.small, { color: p.ink2, marginTop: 6 }]}>{secret.purpose}</Text> : null}
-      {allow && scope ? <Text style={[type.caption, { color: p.ink3, marginTop: 4 }]}>{scope}</Text> : null}
+      {(allow || replace) && scope ? <Text style={[type.caption, { color: p.ink3, marginTop: 4 }]}>{scope}</Text> : null}
       {!allow && canAnswer ? (
         <TextInput style={[styles.secretInput, { color: p.ink, borderColor: p.line }]} value={value} onChangeText={setValue}
-          placeholder={t('Value of {name}', { name: trimmedName })} placeholderTextColor={p.ink3}
+          placeholder={replace ? t('New value of {name}', { name: trimmedName }) : t('Value of {name}', { name: trimmedName })} placeholderTextColor={p.ink3}
           autoCapitalize="none" autoCorrect={false} secureTextEntry />
       ) : null}
       {!canAnswer ? (
@@ -140,7 +141,7 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
               accessibilityHint={trimmedName !== '' ? t('Let {bot} use {name}?', { bot: botName ?? t('the Bot'), name: trimmedName }) : undefined}
               onPress={() => void send('secret-allow', {})} p={p} />
           ) : (
-            <DeepViewButton label={busy ? t('Saving…') : t('Save')} variant="primary" disabled={busy || value.trim() === ''} onPress={save} p={p} />
+            <DeepViewButton label={replace ? (busy ? t('Updating…') : t('Update')) : (busy ? t('Saving…') : t('Save'))} variant="primary" disabled={busy || value.trim() === ''} onPress={save} p={p} />
           )
         ) : null}
       </View>
@@ -153,6 +154,9 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
 // key it would hand over; a fill names the Bot that asks.
 export function secretTitle(secret: SecretRequest, botName: string): string {
   const trimmedName = (secret.name ?? '').trim()
+  if (secret.kind === 'replace') {
+    return t('Update existing secret')
+  }
   if (secret.kind === 'allow') {
     return trimmedName !== ''
       ? t('Let {bot} use {name}?', { bot: botName, name: trimmedName })

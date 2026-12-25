@@ -84,6 +84,15 @@ test('i18n starts English-only and loads non-English locales dynamically on dema
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Start page'), `${loc} must include Start page translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Reload window?'), `${loc} must include Reload window? translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Unsent attachments will be removed.'), `${loc} must include Unsent attachments will be removed. translation`)
+    for (const key of [
+      'Update existing secret',
+      'Replaces saved key · {scope}',
+      'Updated {name}',
+      '{bot} asked to update {name}',
+      'Asks to update the secret {name}',
+    ]) {
+      assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `${loc} must include "${key}" translation`)
+    }
   }
 })
 

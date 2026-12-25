@@ -107,7 +107,7 @@ export interface InboxItem {
   tool?: string
   note?: string
   taskTitle?: string
-  need?: 'fill' | 'allow'
+  need?: 'fill' | 'allow' | 'replace'
   connectorId?: string
   to?: string
   surface?: 'browser' | 'computer'
@@ -137,8 +137,8 @@ export interface SecretRequest {
   id: string
   name?: string
   // fill: the vault has no value and the user types one; allow: a value exists and
-  // the user only approves the Bot's use of it (host secrets.js).
-  kind?: 'fill' | 'allow'
+  // the user only approves the Bot's use of it; replace: rotate an authorized secret (host secrets.js).
+  kind?: 'fill' | 'allow' | 'replace'
   purpose?: string
   roomId?: string
   sessionId?: string

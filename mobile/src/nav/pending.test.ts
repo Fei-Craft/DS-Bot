@@ -317,3 +317,20 @@ test('chatFocusKeyOf covers every tail card kind with session-namespaced questio
   assert.deepEqual(inboxHandoffs.map(row => chatTargetOf(row)?.focus), ['handoff:computer', 'handoff:browser'])
   assert.equal(chatFocusKeyOf({ kind: 'paused', group: 'fix', key: 'x', ref: 'w1', botId: 'b1', summary: '' }), undefined)
 })
+
+test('replace secret requests show update summary in both inbox and legacy fallback', () => {
+  setLang('en')
+  const fromInbox = pendingItemsOf(inboxTeam([
+    { id: 'secret:s-rot', kind: 'secret', group: 'decide', ref: 's-rot', at: 10, botId: 'b1', text: 'API_KEY', need: 'replace' },
+  ]))
+  assert.equal(fromInbox[0]?.summary, 'Asks to update the secret API_KEY')
+
+  const fromLegacy = pendingItemsOf({
+    ...baseTeam,
+    secretRequests: {
+      b1: [{ id: 's-rot', name: 'API_KEY', kind: 'replace', status: 'pending' }],
+    },
+  })
+  assert.equal(fromLegacy[0]?.summary, 'Asks to update the secret API_KEY')
+  setLang('system')
+})
