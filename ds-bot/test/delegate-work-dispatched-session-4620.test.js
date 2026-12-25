@@ -39,9 +39,11 @@ function team({ group = false } = {}) {
   }
 }
 
-async function start(seed) {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-4620-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+async function start(seed, { home: existingHome, keepHome = false } = {}) {
+  const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-4620-'))
+  if (existingHome === undefined) {
+    writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  }
   const ctx = fakeContext()
   const agents = new Map()
   const agentOf = (sessionId) => {
@@ -112,13 +114,18 @@ async function start(seed) {
       if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data, ...extra })
     }
   }
+  const emitToolsResult = (sessionId, exec, result) => {
+    for (const listener of ctx.listeners.get('tools/result') ?? []) {
+      listener({ ...exec, agent: { id: sessionId, session: { id: sessionId } } }, result)
+    }
+  }
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
-  const stop = async () => {
+  const stop = async ({ removeHome = !keepHome } = {}) => {
     await ctx.dispose()
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    if (removeHome) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
   await tool('list_bots', {}, 'a')
-  return { rt, ctx, agents, agentOf, emit, tool, stop }
+  return { rt, ctx, home, agents, agentOf, emit, emitToolsResult, tool, stop }
 }
 
 test('#4620: Bot-chat delegate_work refuses omitted or invalid deliver_to without opening tracked work or polluting request_id', async (t) => {
@@ -211,6 +218,7 @@ test('#4620: create_session holds tracked work in waiting until receipt arrives,
   })
   assert.equal(rt.hasDispatchedSessions('b', workId), false)
   assert.equal(rt.coordDb.getWork(workId).status, 'running')
+  assert.ok((rt.state.exchangeTurns?.b ?? []).includes(3), 'receipt-adopted private work turn must be marked hidden via exchangeTurns')
   emit('b', 'assistant/message', assistantText('审查通过，已落盘并通过全部测试，修复完成。'))
   emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
 
@@ -432,4 +440,292 @@ test('#4620: anti-hang recovery on child error, silent completion, timeout, and 
   assert.equal(rt.hasDispatchedSessions('b', w4Id), false)
   assert.equal(rt.coordDb.getWork(w4Id).status, 'stopped')
   assert.ok(agentOf('child-cancel').calls.some(([kind]) => kind === 'cancel'), 'running local child session should be cancelled')
+})
+
+test('#4620-R2: dual tools/result + tool/result deduplication and MCP structuredContent unwrapping', async (t) => {
+  const { rt, agents, emit, emitToolsResult, tool, stop } = await start(team())
+  t.after(stop)
+
+  await tool('delegate_work', { to: 'Writer', goal: 'Dual hook + MCP check', deliver_to: 'me' }, 'a')
+  const w1Msg = agents.get('b').calls[0][1]
+  const w1Id = w1Msg.source.coordWorkId
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+
+  // F1a: opt-out rejected on `tools/result` must NOT be re-registered by subsequent `session/event tool/result`.
+  emit('b', 'tool/call', { callId: 'dual-optout', name: 'create_session', arguments: '{"title":"bg","report_back":false}' })
+  emitToolsResult('b', { callId: 'dual-optout', name: 'create_session', arguments: '{"title":"bg","report_back":false}' }, {
+    value: { session_id: 's-dual-optout', status: 'running' },
+    content: [{ type: 'text', text: '{"session_id":"s-dual-optout"}' }],
+  })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'dual-optout',
+      source: { toolName: 'create_session' },
+      content: [{ type: 'text', text: '{"session_id":"s-dual-optout"}' }],
+    },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'opt-out rejected on tools/result must stay ignored')
+
+  // F1b: terminal status on `tools/result` must NOT be re-registered by subsequent `session/event tool/result` whose text omits status.
+  emit('b', 'tool/call', { callId: 'dual-term', name: 'create_session', arguments: '{"title":"sync"}' })
+  emitToolsResult('b', { callId: 'dual-term', name: 'create_session', arguments: '{"title":"sync"}' }, {
+    value: { structuredContent: { session_id: 's-dual-term', status: 'completed' } },
+    content: [{ type: 'text', text: 'Created s-dual-term' }],
+  })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'dual-term',
+      source: { toolName: 'create_session' },
+      content: [{ type: 'text', text: '{"session_id":"s-dual-term"}' }],
+    },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'terminal tools/result must stay ignored on second hook')
+
+  // F7: MCP `structuredContent` carries the concrete session_id even when text content omits it.
+  emit('b', 'tool/call', { callId: 'mcp-1', name: 'mcp__orch__create_session', arguments: '{"title":"mcp-rev"}' })
+  emitToolsResult('b', { callId: 'mcp-1', name: 'mcp__orch__create_session', arguments: '{"title":"mcp-rev"}' }, {
+    value: { structuredContent: { session_id: 'mcp-rev-1', status: 'running' } },
+    content: [{ type: 'text', text: 'Started review session.' }],
+  })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'mcp-1',
+      source: { toolName: 'mcp__orch__create_session' },
+      content: [{ type: 'text', text: 'Started review session.' }],
+    },
+  })
+  emit('b', 'assistant/message', assistantText('Waiting on MCP review.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true)
+  assert.equal(rt.dispatchedSessionsForWork('b', w1Id)[0], 'mcp-rev-1')
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // Receipt referencing `senderSessionId: 'mcp-rev-1'` (body does not repeat ID) matches and settles #W1.
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'MCP review passed.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'mcp-rev-1' },
+  })
+  emit('b', 'assistant/message', assistantText('MCP review complete and delivered.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+  await settled(() => (agents.get('a')?.calls.length ?? 0) >= 1)
+  assert.match(textOf(agents.get('a').calls[0][1].content), /MCP review complete and delivered/)
+})
+
+test('#4620-R2: concurrent turn receipt queues durable wake, early-receipt chaining binds workId, and unrelated kinds never hijack wait', async (t) => {
+  const { rt, agents, emit, tool, stop } = await start(team())
+  t.after(stop)
+
+  await tool('delegate_work', { to: 'Writer', goal: 'Parallel + concurrent check', deliver_to: 'me' }, 'a')
+  const w1Msg = agents.get('b').calls[0][1]
+  const w1Id = w1Msg.source.coordWorkId
+
+  // Turn 1 dispatches rev-1 and rev-2.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c1', name: 'create_session', arguments: '{"title":"rev-1"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c1', content: [{ type: 'text', text: '{"session_id":"rev-1"}' }] } })
+  emit('b', 'tool/call', { callId: 'c2', name: 'create_session', arguments: '{"title":"rev-2"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c2', content: [{ type: 'text', text: '{"session_id":"rev-2"}' }] } })
+  emit('b', 'assistant/message', assistantText('Dispatched rev-1 and rev-2.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // F4: unrelated schedule / tool-jobs / subagent-settled / user messages mentioning rev-1 must NOT clear rev-1.
+  for (const [turnNum, source] of [
+    [2, { kind: 'schedule', jobId: 'cron-1' }],
+    [3, { kind: 'tool-jobs', jobId: 'job-1' }],
+    [4, { kind: 'subagent-settled', senderSessionId: 'sub-unrelated' }],
+    [5, { kind: 'user', rpcId: 'human-mention' }],
+  ]) {
+    emit('b', 'turn/start', { turn: turnNum })
+    emit('b', 'user/message', { content: [{ type: 'text', text: 'Note mentioning rev-1 and rev-2' }], source })
+    emit('b', 'assistant/message', assistantText('Ack unrelated message.'))
+    emit('b', 'turn/end', { turn: turnNum, reason: { kind: 'completed' } })
+    assert.equal(rt.dispatchedSessionsForWork('b', w1Id).length, 2, `source kind ${source.kind} must not clear dispatched sessions`)
+    assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+  }
+
+  // F3: rev-1 receipt arrives while rev-2 is still open; Writer chains rev-3 during this receipt turn.
+  // Emit user/message BEFORE turn/start to verify pendingDispatchedWorkId carries across turn/start too.
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'rev-1 found an issue, needs rev-3' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'rev-1' },
+  })
+  emit('b', 'turn/start', { turn: 6 })
+  emit('b', 'tool/call', { callId: 'c3', name: 'create_session', arguments: '{"title":"rev-3"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c3', content: [{ type: 'text', text: '{"session_id":"rev-3"}' }] } })
+  emit('b', 'assistant/message', assistantText('Chained rev-3 while rev-2 still runs.'))
+  emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  assert.deepEqual(
+    rt.dispatchedSessionsForWork('b', w1Id).sort(),
+    ['rev-2', 'rev-3'],
+    'rev-3 chained during early receipt turn must bind to #W1',
+  )
+
+  // rev-2 arrives; rev-3 is still open so #W1 stays waiting.
+  emit('b', 'turn/start', { turn: 7 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'rev-2 passed' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'rev-2' },
+  })
+  emit('b', 'assistant/message', assistantText('Got rev-2, waiting on rev-3.'))
+  emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // F2: rev-3 receipt arrives DURING an active concurrent human user turn on Writer.
+  // The human turn must finish untouched, and #W1 must receive a waking revise message instead of stalling in waiting.
+  emit('b', 'turn/start', { turn: 8 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Quick human question' }],
+    source: { kind: 'user', rpcId: 'human-concurrent' },
+  })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'rev-3 approved all changes' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'rev-3' },
+  })
+  emit('b', 'assistant/message', assistantText('Human answer only.'))
+  emit('b', 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+
+  // #W1 must be woken and dispatched to Writer (not stuck in waiting, and not settled with "Human answer only.").
+  await settled(() => agents.get('b').calls.length >= 2)
+  assert.equal(agents.get('a')?.calls.length ?? 0, 0, 'human reply must never be sent as #W1 result')
+  const wakeMsg = agents.get('b').calls[1][1]
+  assert.match(textOf(wakeMsg.content), /rev-3 approved all changes/)
+  emit('b', 'turn/start', { turn: 9 })
+  emit('b', 'user/message', { content: wakeMsg.content, source: wakeMsg.source })
+  emit('b', 'assistant/message', assistantText('Final verified answer after rev-1/2/3.'))
+  emit('b', 'turn/end', { turn: 9, reason: { kind: 'completed' } })
+
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+  await settled(() => (agents.get('a')?.calls.length ?? 0) >= 1)
+  assert.match(textOf(agents.get('a').calls[0][1].content), /Final verified answer after rev-1\/2\/3/)
+})
+
+test('#4620-R2: early child error before parent turn ends prevents false done settlement; stopChat stops idle dispatched children', async (t) => {
+  const { rt, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+
+  // F6: Local child errors BEFORE parent Turn 1 ends -> Turn 1 must NOT settle #W1 as done with interim text.
+  await tool('delegate_work', { to: 'Writer', goal: 'Early child crash', deliver_to: 'me' }, 'a')
+  const w1Msg = agents.get('b').calls[0][1]
+  const w1Id = w1Msg.source.coordWorkId
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-early', name: 'create_session', arguments: '{"title":"fast-crash"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-early', content: [{ type: 'text', text: '{"session_id":"child-early-err"}' }] } })
+  // Child crashes before Turn 1 even ends!
+  emit('child-early-err', 'turn/start', { turn: 1 })
+  emit('child-early-err', 'turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'boom before parent ended' } } })
+  emit('b', 'assistant/message', assistantText('Dispatched fast-crash, waiting for its review...'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // Turn 1's interim text must NOT settle #W1 as done; #W1 must requeue with the error notice.
+  await settled(() => agents.get('b').calls.length >= 2)
+  assert.notEqual(rt.coordDb.getWork(w1Id).status, 'done', 'interim Turn 1 reply must not falsely settle #W1')
+  assert.equal(agents.get('a')?.calls.length ?? 0, 0)
+  const wakeMsg = agents.get('b').calls[1][1]
+  assert.match(textOf(wakeMsg.content), /child-early-err.*error/i)
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: wakeMsg.content, source: wakeMsg.source })
+  emit('b', 'assistant/message', assistantText('Caught fast-crash error and completed recovery.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+  await settled(() => (agents.get('a')?.calls.length ?? 0) >= 1)
+  assert.match(textOf(agents.get('a').calls[0][1].content), /Caught fast-crash error and completed recovery/)
+
+  // F8: stopChat when parent Bot is idle with only a running dispatched session must stop it and return true.
+  await tool('delegate_work', { to: 'Writer', goal: 'Stop while idle', deliver_to: 'me' }, 'a')
+  await settled(() => agents.get('b').calls.length >= 3)
+  const w2Msg = agents.get('b').calls[2][1]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-stop', name: 'create_session', arguments: '{"title":"idle-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-stop', content: [{ type: 'text', text: '{"session_id":"child-idle-stop"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on idle-child.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  agentOf('child-idle-stop').status = 'running'
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), true)
+
+  const stopped = await rt.stopChat('b')
+  assert.equal(stopped, true, 'stopChat must return true when stopping idle dispatched sessions')
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), false)
+  assert.ok(agentOf('child-idle-stop').calls.some(([kind]) => kind === 'cancel'), 'running dispatched child must be cancelled')
+})
+
+test('#4620-R2: dispatched session wait persists across host restart and recovers both live and expired waits', async (t) => {
+  // Host #1: dispatch rev-persist and yield #W1 to waiting.
+  const host1 = await start(team(), { keepHome: true })
+  const home = host1.home
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  await host1.tool('delegate_work', { to: 'Writer', goal: 'Survive host restart', deliver_to: 'me' }, 'a')
+  const w1Msg = host1.agents.get('b').calls[0][1]
+  const w1Id = w1Msg.source.coordWorkId
+
+  host1.emit('b', 'turn/start', { turn: 1 })
+  host1.emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  host1.emit('b', 'tool/call', { callId: 'c-persist', name: 'create_session', arguments: '{"title":"persist-review"}' })
+  host1.emit('b', 'tool/result', { message: { toolCallId: 'c-persist', content: [{ type: 'text', text: '{"session_id":"rev-persist"}' }] } })
+  host1.emit('b', 'assistant/message', assistantText('Waiting for persist-review across restart.'))
+  host1.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  const persistedBefore = host1.rt.coordDb.getWork(w1Id)
+  assert.equal(persistedBefore.status, 'waiting')
+  assert.equal(persistedBefore.meta?.dispatchedSessions?.length, 1)
+  assert.equal(persistedBefore.meta.dispatchedSessions[0].childSessionId, 'rev-persist')
+  await host1.stop({ removeHome: false })
+
+  // Host #2: fresh runtime on same home dir -> sweep must keep #W1 waiting; late receipt settles it.
+  const host2 = await start(null, { home, keepHome: true })
+  host2.rt.hydrateDispatchedSessions()
+  const sweepRes = host2.rt.coordDb.sweepStarvedWaitingWorks({ busySessionIds: new Set() })
+  assert.equal(sweepRes.swept, 0, 'persisted dispatchedSessions must prevent premature unstarve')
+  assert.equal(host2.rt.coordDb.getWork(w1Id).status, 'waiting')
+  assert.equal(host2.rt.hasDispatchedSessions('b', w1Id), true)
+
+  host2.emit('b', 'turn/start', { turn: 2 })
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'rev-persist approved after restart' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'rev-persist' },
+  })
+  host2.emit('b', 'assistant/message', assistantText('Settled cleanly after host restart.'))
+  host2.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  await settled(() => host2.rt.coordDb.getWork(w1Id).status === 'done')
+  await settled(() => (host2.agents.get('a')?.calls.length ?? 0) >= 1)
+  assert.match(textOf(host2.agents.get('a').calls[0][1].content), /Settled cleanly after host restart/)
+  assert.equal(host2.rt.coordDb.getWork(w1Id).meta?.dispatchedSessions, undefined)
+
+  // Expired wait across restart: create W2, backdate its deadlineAt in SQLite, restart into Host #3.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Expired across restart', deliver_to: 'me' }, 'a')
+  await settled(() => (host2.agents.get('b')?.calls.length ?? 0) >= 1)
+  const w2Msg = host2.agents.get('b').calls[0][1]
+  const w2Id = w2Msg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 3 })
+  host2.emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-exp', name: 'create_session', arguments: '{"title":"exp-review"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-exp', content: [{ type: 'text', text: '{"session_id":"rev-expired"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting for exp-review.'))
+  host2.emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  host2.rt.coordDb.updateWorkMeta(w2Id, meta => ({
+    ...meta,
+    dispatchedSessions: (meta?.dispatchedSessions ?? []).map(item => ({ ...item, deadlineAt: Date.now() - 1_000 })),
+  }))
+  await host2.stop({ removeHome: false })
+
+  const host3 = await start(null, { home, keepHome: true })
+  t.after(() => host3.stop({ removeHome: false }))
+  host3.rt.hydrateDispatchedSessions()
+  await settled(() => (host3.agents.get('b')?.calls.length ?? 0) >= 1)
+  const timeoutWake = host3.agents.get('b').calls[0][1]
+  assert.match(textOf(timeoutWake.content), /rev-expired.*timed out/i)
+  assert.equal(host3.rt.coordDb.getWork(w2Id).meta?.dispatchedSessions, undefined)
 })

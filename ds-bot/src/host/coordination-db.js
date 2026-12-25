@@ -3748,12 +3748,13 @@ export function openCoordinationDb({
         WHERE work_id = ?
       `).run(outcome, toSql(summary), toSql(effectiveResultRef), toJson(error), ts, ts, workId)
       const terminalMeta = fromJson(work.meta_json)
-      if (terminalMeta && (terminalMeta.pendingDirectContinuations !== undefined || terminalMeta.activeDirectContinuation !== undefined || terminalMeta.activeDelivery !== undefined || terminalMeta.requeuedClaim !== undefined)) {
+      if (terminalMeta && (terminalMeta.pendingDirectContinuations !== undefined || terminalMeta.activeDirectContinuation !== undefined || terminalMeta.activeDelivery !== undefined || terminalMeta.requeuedClaim !== undefined || terminalMeta.dispatchedSessions !== undefined)) {
         const cleanedMeta = { ...terminalMeta }
         delete cleanedMeta.pendingDirectContinuations
         delete cleanedMeta.activeDirectContinuation
         delete cleanedMeta.activeDelivery
         delete cleanedMeta.requeuedClaim
+        delete cleanedMeta.dispatchedSessions
         db.prepare('UPDATE works SET meta_json = ? WHERE work_id = ?').run(toJson(cleanedMeta), workId)
       }
       stmt.deleteReady.run(workId)
@@ -4547,6 +4548,10 @@ export function openCoordinationDb({
     if (openRequired > 0) {
       return { action: 'untouched', reason: 'still_waiting', work: mapWork(work) }
     }
+    const workMeta = fromJson(work.meta_json)
+    if (Array.isArray(workMeta?.dispatchedSessions) && workMeta.dispatchedSessions.length > 0) {
+      return { action: 'untouched', reason: 'still_waiting', work: mapWork(work) }
+    }
     const unreadWaking = stmt.hasUnreadWakingAfter.get(work.work_id, 0)
     if (unreadWaking !== undefined || work.kind !== 'foreground') {
       db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
@@ -4695,6 +4700,11 @@ export function openCoordinationDb({
                 THEN json_array_length(w.meta_json, '$.pendingDirectContinuations')
                 ELSE 0
               END = 0
+              AND CASE
+                WHEN json_type(w.meta_json, '$.dispatchedSessions') = 'array'
+                THEN json_array_length(w.meta_json, '$.dispatchedSessions')
+                ELSE 0
+              END = 0
             )
           )
           AND EXISTS (SELECT 1 FROM calls c WHERE c.child_work_id = w.work_id AND c.status = 'open')
@@ -4768,6 +4778,14 @@ export function openCoordinationDb({
           AND COALESCE(w.origin_kind, '') <> 'request_dedup'
           ${pendingBindClause}
           AND NOT EXISTS (SELECT 1 FROM waits WHERE waits.work_id = w.work_id AND waits.status = 'open' AND waits.required = 1)
+          AND (
+            w.meta_json IS NULL
+            OR CASE
+              WHEN json_type(w.meta_json, '$.dispatchedSessions') = 'array'
+              THEN json_array_length(w.meta_json, '$.dispatchedSessions')
+              ELSE 0
+            END = 0
+          )
       `).all()
       for (const work of starved) {
         if (busySessions !== undefined && work.session_id && busySessions.has(work.session_id)) continue

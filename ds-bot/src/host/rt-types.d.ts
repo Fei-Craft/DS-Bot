@@ -840,6 +840,8 @@ export interface HostRuntime {
   home: any
   /** @owner src/host/models.js */
   hostClosing: any
+  /** @owner src/host/turns.js */
+  hydrateDispatchedSessions: any
   /** @owner src/host/images.js */
   imagesForGroup: any
   /** @owner src/host/im/index.js */

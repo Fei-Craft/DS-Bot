@@ -3495,7 +3495,7 @@ export function install(rt) {
     return claimRecord
   }
 
-  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label } = {}) => {
+  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label, onlyWhenWaiting = false, receiptText } = {}) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || coordDb.readonly) return
@@ -3505,20 +3505,36 @@ export function install(rt) {
     }
     if (rt.hasDispatchedSessions?.(sessionId, workId) === true) return
     const work = coordDb.getWork(workId)
-    if (!work || work.status !== 'waiting' || work.kind === 'foreground') {
+    if (!work || work.kind === 'foreground') {
+      void kickScheduler({ workId })
+      return
+    }
+    const eligibleStatus = onlyWhenWaiting
+      ? work.status === 'waiting'
+      : (work.status === 'waiting' || work.status === 'running')
+    if (!eligibleStatus) {
       void kickScheduler({ workId })
       return
     }
     const idLabel = childSessionId ?? childKey ?? 'dispatched session'
     const tag = label ? `${idLabel} (${label})` : idLabel
-    const outcomeText = outcome === 'timeout'
-      ? `Dispatched session ${tag} timed out without returning a receipt.`
-      : outcome === 'error'
-        ? `Dispatched session ${tag} ended with an error without returning a receipt.`
-        : outcome === 'aborted'
-          ? `Dispatched session ${tag} was aborted without returning a receipt.`
-          : `Dispatched session ${tag} finished without sending a receipt.`
-    const renderedText = `[${outcomeText} Check its result if needed, or finish and report on this work.]`
+    const cleanReceipt = typeof receiptText === 'string' && receiptText.trim() !== ''
+      ? headOf(receiptText.trim(), 1_200)
+      : ''
+    const outcomeText = outcome === 'receipt'
+      ? (cleanReceipt !== ''
+          ? `Dispatched session ${tag} returned a receipt while you were busy:\n${cleanReceipt}`
+          : `Dispatched session ${tag} returned a receipt while you were busy.`)
+      : outcome === 'timeout'
+        ? `Dispatched session ${tag} timed out without returning a receipt.`
+        : outcome === 'error'
+          ? `Dispatched session ${tag} ended with an error without returning a receipt.`
+          : outcome === 'aborted'
+            ? `Dispatched session ${tag} was aborted without returning a receipt.`
+            : `Dispatched session ${tag} finished without sending a receipt.`
+    const renderedText = outcome === 'receipt'
+      ? `[${outcomeText}]\nContinue and finish this work.`
+      : `[${outcomeText} Check its result if needed, or finish and report on this work.]`
     try {
       coordDb.receiveMessage({
         workId,
