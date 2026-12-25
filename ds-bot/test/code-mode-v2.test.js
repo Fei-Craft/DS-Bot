@@ -666,8 +666,12 @@ test('hot-switching between non-off code modes preserves active background scrip
 
 test('run_code and wait_for_script yield foreground wait immediately on user steer and keep running in background', async (t) => {
   const bgNotices = []
+  const bgNoticeReady = Promise.withResolvers()
   const { ctx, agent, executor, register, run } = await bootV2(t, { mode: 'hybrid', foregroundWaitMs: 60_000 }, {
-    onBackgroundComplete: payload => { bgNotices.push(payload) },
+    onBackgroundComplete: payload => {
+      bgNotices.push(payload)
+      bgNoticeReady.resolve(payload)
+    },
   })
   let releaseSlow
   const slowStarted = Promise.withResolvers()
@@ -719,7 +723,18 @@ test('run_code and wait_for_script yield foreground wait immediately on user ste
 
   // Now finish the slow tool and confirm the background completion callback fires with output.
   releaseSlow()
-  await new Promise(r => setTimeout(r, 100))
+  let noticeTimer
+  try {
+    await Promise.race([
+      bgNoticeReady.promise,
+      new Promise((_, reject) => {
+        noticeTimer = setTimeout(() => reject(new Error('timed out waiting for background completion notice')), 5_000)
+      }),
+    ])
+  } finally {
+    clearTimeout(noticeTimer)
+  }
+  await new Promise(r => setTimeout(r, 20))
   assert.equal(bgNotices.length, 1, 'background completion notice should fire once')
   assert.equal(bgNotices[0].status, 'completed')
   assert.ok(bgNotices[0].blocks.some(b => /script-finished-in-bg/.test(b.text ?? '')))

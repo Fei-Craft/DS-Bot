@@ -51,7 +51,6 @@ const EMPTY_CATALOG = Object.freeze({
   models: [],
 })
 
-const DEVICE_SETTLE_MS = 150
 let intentRulesCss = null
 
 function ensureIntentStyles() {
@@ -99,6 +98,8 @@ const sameFlat = (prev, next) => {
   return keys.length === Object.keys(prev).length && keys.every(key => prev[key] === next[key])
 }
 
+const sameDeps = (a, b) => a !== null && b !== null && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+
 // A value that lives outside the team's settings, kept as saved. The page below has its own
 // copy, so it is read again each time the user turns to the input.
 function useHeld(read, epoch, deps, equals = Object.is) {
@@ -108,7 +109,7 @@ function useHeld(read, epoch, deps, equals = Object.is) {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const stateRef = useRef({ value: null, pending: null, startedEpoch: 0, seq: 0 })
+  const stateRef = useRef({ value: null, pending: null, startedEpoch: 0, startedDeps: null, seq: 0 })
   const commit = useCallback((next) => {
     stateRef.current.value = next
     setValue(prev => (equals(prev, next) ? prev : next))
@@ -117,37 +118,24 @@ function useHeld(read, epoch, deps, equals = Object.is) {
     stateRef.current.seq += 1
     commit(next)
   }, [commit])
-  useEffect(() => {
-    if (epoch === 0) return undefined
-    let live = true
+  const start = useCallback(() => {
+    if (epoch === 0) return Promise.resolve(stateRef.current.value)
+    if (stateRef.current.startedEpoch === epoch && sameDeps(stateRef.current.startedDeps, deps)) {
+      return stateRef.current.pending ?? Promise.resolve(stateRef.current.value)
+    }
     const mySeq = ++stateRef.current.seq
     stateRef.current.startedEpoch = epoch
-    const req = Promise.resolve().then(read).then((next) => {
-      if (live && mountedRef.current && next && stateRef.current.seq === mySeq) {
-        commit(next)
-      }
-      return stateRef.current.value
-    }, () => {
-      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0
-      return stateRef.current.value
-    })
-    stateRef.current.pending = req
-    void req.finally(() => {
-      if (stateRef.current.pending === req) stateRef.current.pending = null
-    })
-    return () => { live = false }
-  }, [epoch, commit, ...deps])
-  const kick = useCallback(() => {
-    if (stateRef.current.pending) return stateRef.current.pending
-    if (stateRef.current.value !== null || stateRef.current.startedEpoch > 0) return Promise.resolve(stateRef.current.value)
-    const mySeq = ++stateRef.current.seq
+    stateRef.current.startedDeps = deps
     const req = Promise.resolve().then(read).then((next) => {
       if (mountedRef.current && next && stateRef.current.seq === mySeq) {
         commit(next)
       }
       return stateRef.current.value
     }, () => {
-      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0
+      if (stateRef.current.seq === mySeq) {
+        stateRef.current.startedEpoch = 0
+        stateRef.current.startedDeps = null
+      }
       return stateRef.current.value
     })
     stateRef.current.pending = req
@@ -155,26 +143,26 @@ function useHeld(read, epoch, deps, equals = Object.is) {
       if (stateRef.current.pending === req) stateRef.current.pending = null
     })
     return req
-  }, [commit, ...deps])
-  return [value, setTracked, stateRef, kick]
+  }, [epoch, commit, ...deps])
+  useEffect(() => {
+    if (epoch === 0) return undefined
+    void start()
+    return undefined
+  }, [epoch, start])
+  return [value, setTracked, stateRef, start]
 }
 
-const raceWith = (promise, signal, timeoutMs = 0) => {
+const raceWith = (promise, signal) => {
   if (!promise) return Promise.resolve()
-  const racers = [promise]
-  let timer = 0
-  if (timeoutMs > 0) racers.push(new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs) }))
+  if (!signal) return promise
+  if (signal.aborted) return Promise.resolve()
   let onAbort = null
-  if (signal) {
-    if (signal.aborted) { clearTimeout(timer); return Promise.resolve() }
-    racers.push(new Promise((resolve) => {
-      onAbort = resolve
-      signal.addEventListener('abort', onAbort, { once: true })
-    }))
-  }
-  return Promise.race(racers).finally(() => {
-    clearTimeout(timer)
-    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  const aborted = new Promise((resolve) => {
+    onAbort = resolve
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
   })
 }
 
@@ -182,19 +170,29 @@ const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'sy
 /**
  * The computer's proxy and notifications, the app's updates, what it may report, and the
  * plugins there are.
- * `asking` is whether the input holds words; `onSaved` tells the page below to read again.
+ * `askEpoch` increments each time typing begins from empty; `onSaved` tells the page below to read again.
  */
-function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   const bridge = globalThis.dsBotApp
-  const askState = useRef({ was: false, count: 0 })
-  if (asking && !askState.current.was) askState.current.count += 1
-  askState.current.was = asking
-  const askEpoch = askState.current.count
   // Read proxy & telemetry immediately on mount and refresh monotonically each time typing begins.
   const deviceEpoch = 1 + askEpoch
-  const [proxy, setProxy, proxyRef] = useHeld(() => bridge?.proxy?.get().then(proxyOf), deviceEpoch, [bridge], sameFlat)
-  const [telemetry, setTelemetry, telemetryRef] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat)
-  const [plugins, , pluginsRef, kickPlugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList])
+  const [proxy, setProxy, proxyRef, kickProxy] = useHeld(
+    () => bridge?.proxy?.get().then(proxyOf),
+    bridge?.proxy?.get ? deviceEpoch : 0,
+    [bridge],
+    sameFlat,
+  )
+  const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
+    () => actions.telemetryStatus?.(),
+    typeof actions.telemetryStatus === 'function' ? deviceEpoch : 0,
+    [actions.telemetryStatus],
+    sameFlat,
+  )
+  const [plugins, , pluginsRef, kickPlugins] = useHeld(
+    () => actions.pluginsList?.(false),
+    typeof actions.pluginsList === 'function' ? askEpoch : 0,
+    [actions.pluginsList],
+  )
   const notify = useNotifyPrefs()
   const update = useUpdate?.(value => value)
   const buildDevice = useCallback((p, tel, plg) => ({
@@ -218,16 +216,13 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   ), [])
   const settle = useCallback(async (signal) => {
     const waits = []
-    if (proxyRef.current.pending) waits.push(proxyRef.current.pending)
-    if (telemetryRef.current.pending) waits.push(telemetryRef.current.pending)
-    if (typeof actions.pluginsList === 'function') {
-      const pReq = pluginsRef.current.pending ?? (pluginsRef.current.value === null ? kickPlugins() : null)
-      if (pReq) waits.push(pReq)
-    }
-    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS)
+    if (bridge?.proxy?.get) waits.push(kickProxy())
+    if (typeof actions.telemetryStatus === 'function') waits.push(kickTelemetry())
+    if (typeof actions.pluginsList === 'function') waits.push(kickPlugins())
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal)
     if (signal?.aborted) return null
     return readDevice()
-  }, [actions.pluginsList, kickPlugins, readDevice])
+  }, [bridge, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice])
   const device = useMemo(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins])
   return { device, readDevice, settle }
 }
@@ -326,6 +321,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const readOnly = Boolean(roster.readOnly)
   const dark = useDarkMode()
   const [text, setText] = useState('')
+  const [askEpoch, setAskEpoch] = useState(0)
   const [deviceSaves, setDeviceSaves] = useState(0)
   const onDeviceSaved = useCallback(() => setDeviceSaves(count => count + 1), [])
   const [entry] = useState(paged ? 'pages' : 'input')
@@ -338,7 +334,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // Pages the user opened or closed by hand among the rows, by row.
   const [folds, setFolds] = useState({})
   const catalogNeeded = !paged || text !== '' || phase !== 'idle' || rows.length > 0
-  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
+  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, askEpoch, onSaved: onDeviceSaved })
   const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
   const catalog = useMemo(() => (catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG), [catalogNeeded, context])
   const screen = useWindowSize()
@@ -443,6 +439,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const ask = async () => {
     const wish = text.trim()
     if (wish === '' || phase === 'thinking' || phase === 'saving') return
+    if (asked.current.settling && asked.current.text === wish && !asked.current.abort?.signal.aborted) return
     asked.current.abort?.abort()
     const abort = new AbortController()
     asked.current = { text: wish, at: Infinity, abort, settling: true }
@@ -578,6 +575,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const type = (value) => {
     asked.current.abort?.abort()
     asked.current.settling = false
+    if (latest.current.text === '' && value !== '') setAskEpoch(count => count + 1)
     setText(value)
     if (phase === 'done') { setDone(null); show('idle') }
     // What was proposed is off the table; the rows stay until the new words are looked up.

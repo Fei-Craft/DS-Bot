@@ -3175,13 +3175,17 @@ test('applyEngineSettingsPlugin returns a disposer that clears registeredEngineL
   const stop = mod.registerEngineSettingsPlugin(runtime)
   const entries = slots.list(mod.SETTINGS_SECTION_SLOT)
   assert.ok(entries.length > 0)
-  let stalePreloads = 0
+  let preloadCalls = 0
   for (const entry of entries) {
-    entry.component.preload = () => { stalePreloads += 1; return Promise.resolve(null) }
+    entry.component.preload = () => { preloadCalls += 1; return Promise.resolve(null) }
   }
+  // Positive control: before dispose, preloadEngineSettingsChunk invokes registered lazy preloads.
+  await mod.preloadEngineSettingsChunk()
+  assert.equal(preloadCalls, entries.length, 'active registered lazy wrappers are invoked before dispose')
+  preloadCalls = 0
   // Disposing the plugin unregisters slots and clears preloadable lazy references cleanly.
   stop()
   assert.equal(slots.list(mod.SETTINGS_SECTION_SLOT).length, 0)
   await mod.preloadEngineSettingsChunk()
-  assert.equal(stalePreloads, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
+  assert.equal(preloadCalls, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
 })

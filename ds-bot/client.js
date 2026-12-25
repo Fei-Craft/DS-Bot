@@ -111716,7 +111716,6 @@ var EMPTY_CATALOG = Object.freeze({
   searchIndex: null,
   models: []
 });
-var DEVICE_SETTLE_MS = 150;
 var intentRulesCss = null;
 function ensureIntentStyles() {
   intentRulesCss ??= LIQUID_RULES_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
@@ -111750,6 +111749,7 @@ var sameFlat = (prev, next) => {
   const keys = Object.keys(next);
   return keys.length === Object.keys(prev).length && keys.every((key) => prev[key] === next[key]);
 };
+var sameDeps = (a, b2) => a !== null && b2 !== null && a.length === b2.length && a.every((v, i) => Object.is(v, b2[i]));
 function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = (0, import_react115.useState)(null);
   const mountedRef = (0, import_react115.useRef)(true);
@@ -111759,7 +111759,7 @@ function useHeld(read, epoch, deps, equals = Object.is) {
       mountedRef.current = false;
     };
   }, []);
-  const stateRef = (0, import_react115.useRef)({ value: null, pending: null, startedEpoch: 0, seq: 0 });
+  const stateRef = (0, import_react115.useRef)({ value: null, pending: null, startedEpoch: 0, startedDeps: null, seq: 0 });
   const commit = (0, import_react115.useCallback)((next) => {
     stateRef.current.value = next;
     setValue((prev) => equals(prev, next) ? prev : next);
@@ -111768,39 +111768,24 @@ function useHeld(read, epoch, deps, equals = Object.is) {
     stateRef.current.seq += 1;
     commit(next);
   }, [commit]);
-  (0, import_react115.useEffect)(() => {
-    if (epoch === 0) return void 0;
-    let live2 = true;
+  const start = (0, import_react115.useCallback)(() => {
+    if (epoch === 0) return Promise.resolve(stateRef.current.value);
+    if (stateRef.current.startedEpoch === epoch && sameDeps(stateRef.current.startedDeps, deps)) {
+      return stateRef.current.pending ?? Promise.resolve(stateRef.current.value);
+    }
     const mySeq = ++stateRef.current.seq;
     stateRef.current.startedEpoch = epoch;
-    const req = Promise.resolve().then(read).then((next) => {
-      if (live2 && mountedRef.current && next && stateRef.current.seq === mySeq) {
-        commit(next);
-      }
-      return stateRef.current.value;
-    }, () => {
-      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0;
-      return stateRef.current.value;
-    });
-    stateRef.current.pending = req;
-    void req.finally(() => {
-      if (stateRef.current.pending === req) stateRef.current.pending = null;
-    });
-    return () => {
-      live2 = false;
-    };
-  }, [epoch, commit, ...deps]);
-  const kick2 = (0, import_react115.useCallback)(() => {
-    if (stateRef.current.pending) return stateRef.current.pending;
-    if (stateRef.current.value !== null || stateRef.current.startedEpoch > 0) return Promise.resolve(stateRef.current.value);
-    const mySeq = ++stateRef.current.seq;
+    stateRef.current.startedDeps = deps;
     const req = Promise.resolve().then(read).then((next) => {
       if (mountedRef.current && next && stateRef.current.seq === mySeq) {
         commit(next);
       }
       return stateRef.current.value;
     }, () => {
-      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0;
+      if (stateRef.current.seq === mySeq) {
+        stateRef.current.startedEpoch = 0;
+        stateRef.current.startedDeps = null;
+      }
       return stateRef.current.value;
     });
     stateRef.current.pending = req;
@@ -111808,43 +111793,48 @@ function useHeld(read, epoch, deps, equals = Object.is) {
       if (stateRef.current.pending === req) stateRef.current.pending = null;
     });
     return req;
-  }, [commit, ...deps]);
-  return [value, setTracked, stateRef, kick2];
+  }, [epoch, commit, ...deps]);
+  (0, import_react115.useEffect)(() => {
+    if (epoch === 0) return void 0;
+    void start();
+    return void 0;
+  }, [epoch, start]);
+  return [value, setTracked, stateRef, start];
 }
-var raceWith = (promise, signal, timeoutMs = 0) => {
+var raceWith = (promise, signal) => {
   if (!promise) return Promise.resolve();
-  const racers = [promise];
-  let timer3 = 0;
-  if (timeoutMs > 0) racers.push(new Promise((resolve2) => {
-    timer3 = setTimeout(resolve2, timeoutMs);
-  }));
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve();
   let onAbort = null;
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timer3);
-      return Promise.resolve();
-    }
-    racers.push(new Promise((resolve2) => {
-      onAbort = resolve2;
-      signal.addEventListener("abort", onAbort, { once: true });
-    }));
-  }
-  return Promise.race(racers).finally(() => {
-    clearTimeout(timer3);
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  const aborted = new Promise((resolve2) => {
+    onAbort = resolve2;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   });
 };
 var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "system", url: info?.url ?? before.url ?? "", bypass: info?.bypass ?? before.bypass ?? "" });
-function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
-  const askState = (0, import_react115.useRef)({ was: false, count: 0 });
-  if (asking && !askState.current.was) askState.current.count += 1;
-  askState.current.was = asking;
-  const askEpoch = askState.current.count;
   const deviceEpoch = 1 + askEpoch;
-  const [proxy, setProxy, proxyRef] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), deviceEpoch, [bridge3], sameFlat);
-  const [telemetry, setTelemetry, telemetryRef] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat);
-  const [plugins, , pluginsRef, kickPlugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList]);
+  const [proxy, setProxy, proxyRef, kickProxy] = useHeld(
+    () => bridge3?.proxy?.get().then(proxyOf),
+    bridge3?.proxy?.get ? deviceEpoch : 0,
+    [bridge3],
+    sameFlat
+  );
+  const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
+    () => actions.telemetryStatus?.(),
+    typeof actions.telemetryStatus === "function" ? deviceEpoch : 0,
+    [actions.telemetryStatus],
+    sameFlat
+  );
+  const [plugins, , pluginsRef, kickPlugins] = useHeld(
+    () => actions.pluginsList?.(false),
+    typeof actions.pluginsList === "function" ? askEpoch : 0,
+    [actions.pluginsList]
+  );
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
   const buildDevice = (0, import_react115.useCallback)((p, tel, plg) => ({
@@ -111870,16 +111860,13 @@ function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   ), []);
   const settle = (0, import_react115.useCallback)(async (signal) => {
     const waits = [];
-    if (proxyRef.current.pending) waits.push(proxyRef.current.pending);
-    if (telemetryRef.current.pending) waits.push(telemetryRef.current.pending);
-    if (typeof actions.pluginsList === "function") {
-      const pReq = pluginsRef.current.pending ?? (pluginsRef.current.value === null ? kickPlugins() : null);
-      if (pReq) waits.push(pReq);
-    }
-    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_MS);
+    if (bridge3?.proxy?.get) waits.push(kickProxy());
+    if (typeof actions.telemetryStatus === "function") waits.push(kickTelemetry());
+    if (typeof actions.pluginsList === "function") waits.push(kickPlugins());
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal);
     if (signal?.aborted) return null;
     return readDevice();
-  }, [actions.pluginsList, kickPlugins, readDevice]);
+  }, [bridge3, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice]);
   const device = (0, import_react115.useMemo)(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins]);
   return { device, readDevice, settle };
 }
@@ -111973,6 +111960,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const readOnly = Boolean(roster.readOnly);
   const dark = useDarkMode();
   const [text, setText] = (0, import_react115.useState)("");
+  const [askEpoch, setAskEpoch] = (0, import_react115.useState)(0);
   const [deviceSaves, setDeviceSaves] = (0, import_react115.useState)(0);
   const onDeviceSaved = (0, import_react115.useCallback)(() => setDeviceSaves((count) => count + 1), []);
   const [entry] = (0, import_react115.useState)(paged ? "pages" : "input");
@@ -111983,7 +111971,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [done, setDone] = (0, import_react115.useState)(null);
   const [folds, setFolds] = (0, import_react115.useState)({});
   const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
-  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
+  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, askEpoch, onSaved: onDeviceSaved });
   const context = (0, import_react115.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
   const catalog = (0, import_react115.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
   const screen = useWindowSize();
@@ -112089,6 +112077,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const ask = async () => {
     const wish = text.trim();
     if (wish === "" || phase === "thinking" || phase === "saving") return;
+    if (asked.current.settling && asked.current.text === wish && !asked.current.abort?.signal.aborted) return;
     asked.current.abort?.abort();
     const abort = new AbortController();
     asked.current = { text: wish, at: Infinity, abort, settling: true };
@@ -112231,6 +112220,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const type = (value) => {
     asked.current.abort?.abort();
     asked.current.settling = false;
+    if (latest.current.text === "" && value !== "") setAskEpoch((count) => count + 1);
     setText(value);
     if (phase === "done") {
       setDone(null);

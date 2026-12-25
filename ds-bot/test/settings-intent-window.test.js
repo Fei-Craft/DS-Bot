@@ -703,19 +703,67 @@ test('full settings keeps a fixed console height across pages and never uses SVG
     assert.equal(ui.$('.bt-intent-aura'), null, 'no hidden blurred aura layer in full settings mode')
     const initialHeight = sheet.style.height
     assert.equal(initialHeight, '820px')
-    // Switching across multiple sidebar pages never changes the console frame height.
+    assert.equal(pane.style.width, '1100px')
+    assert.equal(pane.style.height, '820px')
+    assert.equal(pane.style.top, '40px')
+    // Switching across multiple sidebar pages never changes the console frame or LiquidSurface geometry.
     for (const label of ['General', 'Models', 'Appearance']) {
       const btn = [...window.document.querySelectorAll('.bt-settings-rail button')].find(b => b.textContent.includes(label))
       assert.ok(btn, `rail button for ${label} exists`)
       await act(async () => { btn.click() })
-      assert.equal(sheet.style.height, initialHeight, `height stays fixed at ${initialHeight} on ${label}`)
+      assert.equal(sheet.style.height, initialHeight, `sheet height stays fixed at ${initialHeight} on ${label}`)
+      assert.equal(pane.style.width, '1100px', `pane width stays fixed on ${label}`)
+      assert.equal(pane.style.height, '820px', `pane height stays fixed on ${label}`)
+      assert.equal(pane.style.top, '40px', `pane top stays fixed on ${label}`)
     }
-    // Typing and clearing in full settings never changes the console frame height.
+    // Typing and clearing in full settings never changes the console frame or pane geometry.
     await ui.type('show thinking')
     await ui.wait(220)
     assert.equal(sheet.style.height, initialHeight)
+    assert.equal(pane.style.width, '1100px')
+    assert.equal(pane.style.height, '820px')
+    assert.equal(pane.style.top, '40px')
     await ui.escape()
     assert.equal(sheet.style.height, initialHeight)
+    assert.equal(pane.style.width, '1100px')
+    assert.equal(pane.style.height, '820px')
+    assert.equal(pane.style.top, '40px')
+    // Resizing the viewport updates both LiquidSurface geometry and sheet height to match pagesBox().
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 700 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    assert.equal(pane.style.width, '952px')
+    assert.equal(pane.style.height, '636px')
+    assert.equal(pane.style.top, '32px')
+    assert.equal(sheet.style.height, '636px')
+    // Short desktop viewport clamps height to 120px and keeps top offset non-negative.
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    assert.equal(pane.style.width, '952px')
+    assert.equal(pane.style.height, '120px')
+    assert.equal(pane.style.top, '15px')
+    assert.equal(sheet.style.height, '120px')
+    // Phone-width viewport fills the viewport cleanly from top 0.
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
+    assert.equal(pane.style.width, '390px')
+    assert.equal(pane.style.height, '844px')
+    assert.equal(pane.style.top, '0px')
+    assert.equal(sheet.style.height, '844px')
+    // Restore desktop viewport for subsequent reopen check.
+    await act(async () => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+      window.dispatchEvent(new window.Event('resize'))
+    })
     // Stylesheet is installed once in document.head synchronously before child layout effects
     // measure DOM, carries ds-bot ownership, stays after lazy page sheets and before
     // user-stylesheet, refreshes on upgrade, and cleans up via disposeManagedStyles.
@@ -997,4 +1045,39 @@ test('settingsExpanded pref opens Settings directly in full mode and is toggleab
   await search.type('传统模式')
   await search.wait(220)
   assert.ok(search.$('.bt-intent-found [role="switch"]'), 'intent search finds settings-expanded switch')
+})
+
+test('pre-effect paste + Enter reuses kicked pluginsList without duplicate RPC and waits past 150ms for slow plugins', async () => {
+  let pluginCalls = 0
+  let resolvePlugins
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => {
+        pluginCalls += 1
+        return new Promise((resolve) => {
+          resolvePlugins = () => resolve({ plugins: [{ id: 'acme-sync', name: 'Acme Sync', state: 'on', enabled: true, installed: true }] })
+        })
+      },
+    },
+  })
+  assert.equal(pluginCalls, 0, 'full Settings defers pluginsList until typing starts')
+  // Commit input change synchronously via flushSync and submit Enter BEFORE passive useEffect runs.
+  await act(async () => {
+    ReactDOM.flushSync(() => {
+      const input = ui.$('.bt-intent-input')
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Acme Sync')
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    // Submit immediately before passive effects flush; kickPlugins() starts the request and records startedEpoch.
+    ui.$('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  // Wait past the old 150ms cutoff while passive effects have flushed; must still have only 1 RPC.
+  await ui.wait(200)
+  assert.equal(pluginCalls, 1, 'passive useEffect reuses kicked pluginsList request without duplicate RPC')
+  // Resolving after >150ms still completes the pending settle and matches the plugin by name.
+  await act(async () => { resolvePlugins?.() })
+  await ui.wait(30)
+  assert.equal(ui.phase(), 'preview')
+  assert.ok(ui.$('.bt-intent-cover .bt-intent-item'), 'late-resolving plugin matches namedRows without 150ms cutoff')
 })
