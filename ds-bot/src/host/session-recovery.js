@@ -231,7 +231,7 @@ export function install(rt) {
     const controller = serviceOf(ctx, 'sessionController')
     if (typeof controller?.events === 'function') {
       try {
-        await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 })
+        await controller.events({ address: { kind: 'session', sessionId }, maxMessages: 1 }, AbortSignal.timeout(4000))
         if (!disposed && generationOf(sessionId) === gen) clearCorruptSession(sessionId)
         return undefined
       } catch (probeError) {
