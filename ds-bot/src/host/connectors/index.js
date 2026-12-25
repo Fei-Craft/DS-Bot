@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { CATALOG, RETIRED_OAUTH_CATALOG, RETIRED_UNCONNECTABLE_IDS, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
+import { CATALOG, RETIRED_OAUTH_CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import * as oauth from './oauth.js'
 import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
@@ -87,28 +87,39 @@ export function install(rt) {
     return { name: spec.name, url: spec.url, headers: {}, oauth: true }
   }
   const entries = () => {
-    const list = [...CATALOG.filter(entry => entry.id !== 'github' || options !== null)]
+    const customIds = new Set()
+    const customs = []
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
       const custom = saved?.custom ?? legacyCustomFor(id, saved)
       if (custom !== undefined) {
         CONNECTOR_IDS.add(id)
-        list.push(customEntry(id, custom))
+        customIds.add(id)
+        customs.push(customEntry(id, custom))
       }
     }
+    // Existing user-defined custom connectors always win over newly introduced
+    // catalog entries with the same ID so credentials for a private server can
+    // never be redirected to a public catalog endpoint after an upgrade.
+    const list = CATALOG.filter(entry => (entry.id !== 'github' || options !== null) && !customIds.has(entry.id))
+    list.push(...customs)
     return list
   }
   const entryFor = (id) => {
+    const saved = state.connectors?.[id]
+    if (saved?.custom !== undefined) {
+      CONNECTOR_IDS.add(id)
+      return customEntry(id, saved.custom)
+    }
     const catalog = entryOf(id)
     // rt.config.github keeps its url/api overrides from the old single connector.
     if (catalog !== undefined && id === 'github' && options?.url !== undefined) {
       return { ...catalog, remote: { url: options.url } }
     }
     if (catalog !== undefined) return catalog
-    const saved = state.connectors?.[id]
-    const custom = saved?.custom ?? legacyCustomFor(id, saved)
-    if (custom !== undefined) {
+    const legacy = legacyCustomFor(id, saved)
+    if (legacy !== undefined) {
       CONNECTOR_IDS.add(id)
-      return customEntry(id, custom)
+      return customEntry(id, legacy)
     }
     return undefined
   }
@@ -381,22 +392,26 @@ export function install(rt) {
   }
 
   // Migrates legacy state left by retired catalog entries before mounting so
-  // users with active Slack/Asana/Box/HubSpot connections keep working under
-  // the same ID and tool prefix, while orphaned shells and unconnectable Figma
-  // leftovers are cleaned up without blocking future Custom IDs.
+  // users with active Slack/Asana/Box/HubSpot/Figma connections keep working
+  // under the same ID and tool prefix, unconnected shells are cleaned up to
+  // free their IDs, and dead-end pending requests for removed built-ins settle.
   let retiredMigration = null
   const migrateRetiredCatalog = () => {
     if (retiredMigration !== null) return retiredMigration
     const run = (async () => {
       if (stopped || rt.readOnly?.() !== undefined) return
       const snapshot = state.connectors
-      if (!snapshot || typeof snapshot !== 'object') return
-      const candidates = Object.entries(snapshot).filter(([id, saved]) =>
-        entryOf(id) === undefined
-        && saved?.custom === undefined
-        && (Object.hasOwn(RETIRED_OAUTH_CATALOG, id) || RETIRED_UNCONNECTABLE_IDS.has(id)),
+      const candidates = snapshot && typeof snapshot === 'object'
+        ? Object.entries(snapshot).filter(([id, saved]) =>
+          entryOf(id) === undefined
+          && saved?.custom === undefined
+          && Object.hasOwn(RETIRED_OAUTH_CATALOG, id),
+        )
+        : []
+      const hasPendingRetiredRequests = Object.values(state.connectorRequests ?? {}).some(list =>
+        Array.isArray(list) && list.some(req => req?.status === 'pending' && Object.hasOwn(RETIRED_OAUTH_CATALOG, req.connectorId)),
       )
-      if (candidates.length === 0) return
+      if (candidates.length === 0 && !hasPendingRetiredRequests) return
       await rt.loadSecrets()
       if (stopped || rt.readOnly?.() !== undefined) return
       const vaultUnavailable = rt.groupVaultUnavailable?.() === true
@@ -406,28 +421,49 @@ export function install(rt) {
           if (stopped || rt.readOnly?.() !== undefined) return
           const current = state.connectors?.[id]
           if (current !== saved || current?.custom !== undefined) return
-          if (Object.hasOwn(RETIRED_OAUTH_CATALOG, id)) {
-            const migrated = legacyCustomFor(id, current)
-            if (migrated !== undefined) {
-              state.connectors = { ...(state.connectors ?? {}), [id]: { ...current, custom: migrated } }
-              CONNECTOR_IDS.add(id)
-              await rt.save()
-            } else if (!vaultUnavailable) {
-              const next = { ...(state.connectors ?? {}) }
-              delete next[id]
-              state.connectors = next
-              await rt.save()
-            }
-          } else if (RETIRED_UNCONNECTABLE_IDS.has(id) && !vaultUnavailable) {
-            await dropSecrets(id)
-            if (stopped || rt.readOnly?.() !== undefined) return
-            if (state.connectors?.[id] !== saved || state.connectors?.[id]?.custom !== undefined) return
+          const migrated = legacyCustomFor(id, current)
+          if (migrated !== undefined) {
+            state.connectors = { ...(state.connectors ?? {}), [id]: { ...current, custom: migrated } }
+            CONNECTOR_IDS.add(id)
+            await rt.save()
+          } else if (!vaultUnavailable) {
             const next = { ...(state.connectors ?? {}) }
             delete next[id]
             state.connectors = next
             await rt.save()
           }
         })
+      }
+      if (stopped || rt.readOnly?.() !== undefined) return
+      // Settle dead-end pending connectorRequests pointing at retired built-ins
+      // that have no active or migrated connector entry, and notify their Bots.
+      const settled = []
+      const now = Date.now()
+      for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
+        if (!Array.isArray(list)) continue
+        for (const request of list) {
+          if (request?.status !== 'pending') continue
+          const cid = request.connectorId
+          if (!Object.hasOwn(RETIRED_OAUTH_CATALOG, cid)) continue
+          if (entryFor(cid) !== undefined) continue
+          if (vaultUnavailable && state.connectors?.[cid] !== undefined) continue
+          request.status = 'canceled'
+          request.settledAt = now
+          settled.push({ botId, request })
+        }
+      }
+      if (settled.length > 0) {
+        await rt.save()
+        for (const { botId, request } of settled) {
+          const label = request.name ?? RETIRED_OAUTH_CATALOG[request.connectorId]?.name ?? request.connectorId
+          await rt.deliver({
+            toId: botId,
+            role: 'connector',
+            text: `The ${label} built-in connector is no longer available. Carry on without it, or ask the user to add a custom MCP server if needed.`,
+            ...(request.callId ? { callId: request.callId } : {}),
+            ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
+          }).catch(() => {})
+        }
       }
     })().finally(() => {
       if (retiredMigration === run) retiredMigration = null
