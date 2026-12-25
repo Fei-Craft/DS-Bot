@@ -30867,7 +30867,7 @@ function bodyOf(def, paint, flat = false) {
     return "";
   }
 }
-var eyeMarkup = ([cx, cy, w, h134, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h134 / 2}" width="${w}" height="${h134}" rx="${w / 2}"/></g>`;
+var eyeMarkup = ([cx, cy, w, h135, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h135 / 2}" width="${w}" height="${h135}" rx="${w / 2}"/></g>`;
 var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
 var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
 var MASK_ID = "%MASK%";
@@ -34544,9 +34544,9 @@ var mirror = (made, s) => {
 };
 var at = (keys, k) => keys.map(([t2, v, e]) => [t2 * k, v, e]);
 var HOP = 0.84;
-function hopTracks(h134, pace = 1) {
+function hopTracks(h135, pace = 1) {
   return {
-    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h134, "out"], [0.36, -h134, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
+    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h135, "out"], [0.36, -h135, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
     sq: at([[0, 0], [0.1, 0.09, "out"], [0.2, -0.09, "out"], [0.36, 0, "inOut"], [0.54, 0, "linear"], [0.6, 0.12, "out"], [0.72, -0.035, "inOut"], [0.84, 0, "inOut"]], pace),
     pitch: at([[0, 0], [0.1, 3], [0.3, -4], [0.56, 2.5], [0.76, 0]], pace)
   };
@@ -34939,13 +34939,13 @@ function capsule(W2, H2) {
 }
 var LID_ROUND = 0.6;
 var EYE_POINTS = 56;
-function liddedEye(w, h134, top, bottom) {
+function liddedEye(w, h135, top, bottom) {
   const r = w / 2;
-  const a = Math.max(0, h134 / 2 - r);
-  const ry2 = Math.min(r, h134 / 2);
+  const a = Math.max(0, h135 / 2 - r);
+  const ry2 = Math.min(r, h135 / 2);
   const deepest = (lid) => [-r, 0, r].map((x) => lid.at(x));
-  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h134 / 2)) : 0;
-  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h134 / 2 - Math.min(...deepest(bottom)))) : 0;
+  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h135 / 2)) : 0;
+  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h135 / 2 - Math.min(...deepest(bottom)))) : 0;
   const body = (x, y) => a > 0 ? Math.hypot(x, Math.max(Math.abs(y) - a, 0)) - r : (Math.hypot(x / r, y / ry2) - 1) * ry2;
   const inside = (x, y) => {
     let d = body(x, y);
@@ -34953,10 +34953,10 @@ function liddedEye(w, h134, top, bottom) {
     if (bottom) d = smoothMax(d, bottom.distance(x, y, -1), kBottom);
     return d;
   };
-  const upper = top ? Math.max(-h134 / 2, top.at(0)) : -h134 / 2;
-  const lower = bottom ? Math.min(h134 / 2, bottom.at(0)) : h134 / 2;
+  const upper = top ? Math.max(-h135 / 2, top.at(0)) : -h135 / 2;
+  const lower = bottom ? Math.min(h135 / 2, bottom.at(0)) : h135 / 2;
   const cy = (upper + lower) / 2;
-  const reach = Math.hypot(w, h134);
+  const reach = Math.hypot(w, h135);
   const points = [];
   for (let i = 0; i < EYE_POINTS; i += 1) {
     const angle = Math.PI + 2 * Math.PI * i / EYE_POINTS;
@@ -35004,8 +35004,8 @@ function lidOf(y0, slope, bow, width) {
 }
 function smoothMax(a, b2, k) {
   if (k <= 0) return Math.max(a, b2);
-  const h134 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.max(a, b2) + h134 * h134 * k / 4;
+  const h135 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.max(a, b2) + h135 * h135 * k / 4;
 }
 function stroke(centerline, width, out) {
   const n = centerline.length / 2;
@@ -35052,11 +35052,11 @@ function eyePolygons(shape, W2, H2, side2, closed = 0) {
   const out = [];
   if (shape.kind === "capsule") {
     const w = W2 * shape.w;
-    const h134 = H2 * shape.h;
+    const h135 = H2 * shape.h;
     const inner = -side2;
-    const top = shape.top > 0 ? lidOf(-h134 / 2 + shape.top * h134, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
-    const bottom = shape.bottom > 0 ? lidOf(h134 / 2 - shape.bottom * h134, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h134, w) : null;
-    const points = top || bottom ? liddedEye(w, h134, top, bottom) : capsule(w, h134);
+    const top = shape.top > 0 ? lidOf(-h135 / 2 + shape.top * h135, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
+    const bottom = shape.bottom > 0 ? lidOf(h135 / 2 - shape.bottom * h135, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h135, w) : null;
+    const points = top || bottom ? liddedEye(w, h135, top, bottom) : capsule(w, h135);
     for (let i = 0; i < points.length; i += 2) {
       points[i] += shape.dx * W2;
       points[i + 1] += shape.dy * H2;
@@ -35415,11 +35415,11 @@ var Avatar = class {
       const w = w0 * settle;
       let rest = dt2;
       while (rest > 0) {
-        const h134 = Math.min(rest, 1 / 240);
+        const h135 = Math.min(rest, 1 / 240);
         const a = w * w * (spring2.target - spring2.x) - 2 * zeta * w * spring2.v;
-        spring2.v += a * h134;
-        spring2.x += spring2.v * h134;
-        rest -= h134;
+        spring2.v += a * h135;
+        spring2.x += spring2.v * h135;
+        rest -= h135;
       }
       if (Math.abs(spring2.target - spring2.x) > 1e-3 || Math.abs(spring2.v) > 1e-3) moving = true;
       else {
@@ -35757,8 +35757,8 @@ function capsule2(a, b2, r) {
   const ba = sub(b2, a);
   return (p) => {
     const pa = sub(p, a);
-    const h134 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
-    return len(sub(pa, ba.map((v) => v * h134))) - r;
+    const h135 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
+    return len(sub(pa, ba.map((v) => v * h135))) - r;
   };
 }
 function roundCone(a, b2, r1, r2) {
@@ -35798,8 +35798,8 @@ var box2 = (cx, cy, hx, hy) => (x, y) => {
 };
 var circle2 = (cx, cy, r) => (x, y) => Math.hypot(x - cx, y - cy) - r;
 var smin = (k, ...parts) => (p) => parts.map((f) => f(p)).reduce((a, b2) => {
-  const h134 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.min(a, b2) - h134 * h134 * k / 4;
+  const h135 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.min(a, b2) - h135 * h135 * k / 4;
 });
 var clipBelow = (f, y) => (p) => Math.max(f(p), y - p[1]);
 function flatten(d) {
@@ -35940,8 +35940,8 @@ function polygonDistance(loops, x, y) {
       const [x2, y2] = loop2[a];
       const dx = x2 - x1;
       const dy = y2 - y1;
-      const h134 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
-      best = Math.min(best, Math.hypot(x - x1 - dx * h134, y - y1 - dy * h134));
+      const h135 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
+      best = Math.min(best, Math.hypot(x - x1 - dx * h135, y - y1 - dy * h135));
       if (y1 > y !== y2 > y && x < x1 + (y - y1) * dx / dy) inside = !inside;
     }
   }
@@ -36066,8 +36066,8 @@ function createModels({ grid = 260 } = {}) {
         const outer = circle2(0.06, 0, 0.88)(x, y);
         const inner = circle2(-0.52, 0.24, 0.69)(x, y);
         const k = 0.14;
-        const h134 = Math.max(k - Math.abs(outer + inner), 0) / k;
-        return Math.max(outer, -inner) + h134 * h134 * k / 4;
+        const h135 = Math.max(k - Math.abs(outer + inner), 0) / k;
+        return Math.max(outer, -inner) + h135 * h135 * k / 4;
       }, 0.14, 0.22),
       eyes: [[0.14, -0.1], [0.48, -0.1]],
       eye: 0.82
@@ -43018,14 +43018,14 @@ var hslOf = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h134 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h134 < 0 ? h134 + 360 : h134, s, l];
+  const h135 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h135 < 0 ? h135 + 360 : h135, s, l];
 };
-var hexOfHsl = (h134, s, l) => {
+var hexOfHsl = (h135, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h134 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h135 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h134 < 60 ? [c, x, 0] : h134 < 120 ? [x, c, 0] : h134 < 180 ? [0, c, x] : h134 < 240 ? [0, x, c] : h134 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h135 < 60 ? [c, x, 0] : h135 < 120 ? [x, c, 0] : h135 < 180 ? [0, c, x] : h135 < 240 ? [0, x, c] : h135 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex(rgb.map((value) => (value + m) * 255));
 };
 var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
@@ -44340,12 +44340,12 @@ function liveSprings(apply2) {
     fresh = false;
     last = stamp;
     const steps = Math.ceil(dt2 * 240);
-    const h134 = dt2 / steps;
+    const h135 = dt2 / steps;
     let moving = false;
     for (const [key, value] of values) {
       for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h134;
-        value.x += value.v * h134;
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h135;
+        value.x += value.v * h135;
       }
       if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
         value.x = value.to;
@@ -57420,15 +57420,15 @@ function Me(e, n, t2, r) {
 }
 function Xn(e, n, t2, r) {
   let o = {}, i, s = 0, a = e.nodes(), l = function(c) {
-    let f = o[c.v], h134 = o[c.w];
-    if (!f || !h134) return;
+    let f = o[c.v], h135 = o[c.w];
+    if (!f || !h135) return;
     let g = t2(c);
-    f.distance + g < h134.distance && (o[c.w] = { distance: f.distance + g, predecessor: c.v }, i = true);
+    f.distance + g < h135.distance && (o[c.w] = { distance: f.distance + g, predecessor: c.v }, i = true);
   }, u = function() {
     a.forEach(function(c) {
       r(c).forEach(function(f) {
-        let h134 = f.v === c ? f.v : f.w, g = h134 === f.v ? f.w : f.v;
-        l({ v: h134, w: g });
+        let h135 = f.v === c ? f.v : f.w, g = h135 === f.v ? f.w : f.v;
+        l({ v: h135, w: g });
       });
     });
   };
@@ -57517,9 +57517,9 @@ function qn(e, n, t2, r) {
   let o = {}, i = new Pe(), s, a, l = function(u) {
     let d = u.v !== s ? u.v : u.w, c = o[d];
     if (!c) return;
-    let f = t2(u), h134 = a.distance + f;
+    let f = t2(u), h135 = a.distance + f;
     if (f < 0) throw new Error("dijkstra does not allow negative edge weights. Bad edge: " + u + " Weight: " + f);
-    h134 < c.distance && (c.distance = h134, c.predecessor = s, i.decrease(d, h134));
+    h135 < c.distance && (c.distance = h135, c.predecessor = s, i.decrease(d, h135));
   };
   for (e.nodes().forEach(function(u) {
     let d = u === n ? 0 : Number.POSITIVE_INFINITY;
@@ -57596,8 +57596,8 @@ function Qn(e, n, t2) {
       l && o.forEach(function(u) {
         let d = l[i], c = s[u], f = l[u];
         if (d && c && f) {
-          let h134 = d.distance + c.distance;
-          h134 < f.distance && (f.distance = h134, f.predecessor = c.predecessor);
+          let h135 = d.distance + c.distance;
+          h135 < f.distance && (f.distance = h135, f.predecessor = c.predecessor);
         }
       });
     });
@@ -57660,8 +57660,8 @@ function rt(e, n) {
   function a(d) {
     let c = d.v === s ? d.w : d.v, f = i.priority(c);
     if (f !== void 0) {
-      let h134 = n(d);
-      h134 < f && (o[c] = s, i.decrease(c, h134));
+      let h135 = n(d);
+      h135 < f && (o[c] = s, i.decrease(c, h135));
     }
   }
   if (e.nodeCount() === 0) return r;
@@ -57829,7 +57829,7 @@ function He(e, n) {
 }
 var V = "\0";
 function ee(e, n, t2) {
-  var u, d, c, f, h134, g;
+  var u, d, c, f, h135, g;
   if (!(e && n && t2 && n.dummy === "edge" && t2.dummy === "edge" && n.edgeObj && t2.edgeObj && e[n.edgeObj.v] && e[t2.edgeObj.v] && e[n.edgeObj.w] && e[t2.edgeObj.w])) return 0;
   let r = true;
   n.edgeObj.w === t2.edgeObj.w && (r = false);
@@ -57841,7 +57841,7 @@ function ee(e, n, t2) {
     return ((L = m[1].edgeObj) == null ? void 0 : L.v) === t2.edgeObj.v && ((y = m[1].edgeObj) == null ? void 0 : y.w) === t2.edgeObj.w && m[1].rank === o;
   });
   if (!i || !s) return 0;
-  let a = (h134 = i[1].order) != null ? h134 : NaN, l = (g = s[1].order) != null ? g : NaN;
+  let a = (h135 = i[1].order) != null ? h135 : NaN, l = (g = s[1].order) != null ? g : NaN;
   return isNaN(a - l) ? 0 : a - l;
 }
 var ue = "3.1.4";
@@ -58061,11 +58061,11 @@ function nn(e, n, t2) {
   s || (i = false, s = n.edge(o, t2)), a = s.weight;
   let l = n.inEdges(t2) || [], u = n.outEdges(t2) || [], d = l.length, c = d + u.length;
   for (let f = 0; f < c; f++) {
-    let h134 = f < d ? l[f] : u[f - d], g = h134.v === t2;
-    if (f >= d && h134.w === t2) continue;
-    let m = g ? h134.w : h134.v;
+    let h135 = f < d ? l[f] : u[f - d], g = h135.v === t2;
+    if (f >= d && h135.w === t2) continue;
+    let m = g ? h135.w : h135.v;
     if (m !== o) {
-      let L = g === i, y = n.edge(h134).weight;
+      let L = g === i, y = n.edge(h135).weight;
       a += L ? y : -y;
       let b2 = e.edge(t2, m);
       if (b2) {
@@ -58195,7 +58195,7 @@ function cn(e, n, t2, r, o, i, s) {
   e.setParent(l, s), d.borderTop = l, e.setParent(u, s), d.borderBottom = u, a.forEach((f) => {
     var b2;
     cn(e, n, t2, r, o, i, f);
-    let h134 = e.node(f), g = h134.borderTop ? h134.borderTop : f, m = h134.borderBottom ? h134.borderBottom : f, L = h134.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
+    let h135 = e.node(f), g = h135.borderTop ? h135.borderTop : f, m = h135.borderBottom ? h135.borderBottom : f, L = h135.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
     e.setEdge(l, g, { weight: L, minlen: y, nestingEdge: true }), e.setEdge(m, u, { weight: L, minlen: y, nestingEdge: true });
   }), e.parent(s) || e.setEdge(n, l, { weight: 0, minlen: o + ((c = i[s]) != null ? c : 0) });
 }
@@ -58281,8 +58281,8 @@ function Le(e, n = null) {
   }
   r.sort((d, c) => e.node(d).rank - e.node(c).rank).forEach(a);
   function u(d, c) {
-    let f = e.node(d), h134 = e.node(c);
-    return ee(n, f, h134);
+    let f = e.node(d), h135 = e.node(c);
+    return ee(n, f, h135);
   }
   return s;
 }
@@ -58358,17 +58358,17 @@ function Yt(e, n) {
 function Ge(e, n, t2, r, o) {
   let i = {}, s = null, a = null, l = o;
   typeof n == "boolean" ? (l = n, i = {}) : n && (i = n, s = t2 != null ? t2 : null, a = r != null ? r : null);
-  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h134 = 0, g = 0, m = 0;
+  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h135 = 0, g = 0, m = 0;
   d.sort(Bt(a, s, !!l));
   for (let [y, b2] of Object.entries(i)) {
     let p = d.findIndex((E) => E.vs[0] === y);
     d.splice(p + 1, 0, b2);
   }
   m = Ln(f, c, m), d.forEach((y) => {
-    m += y.vs.length, f.push(y.vs), h134 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
+    m += y.vs.length, f.push(y.vs), h135 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
   });
   let L = { vs: f.flat(1) };
-  return g && (L.barycenter = h134 / g, L.weight = g), L;
+  return g && (L.barycenter = h135 / g, L.weight = g), L;
 }
 function Ln(e, n, t2) {
   let r;
@@ -58399,18 +58399,18 @@ function te(e, n, t2, r, o) {
       c[v.v] = x, Object.hasOwn(x, "barycenter") && Xt(v, x);
     }
   });
-  let h134 = Ne(f, t2);
-  Wt(h134, c);
+  let h135 = Ne(f, t2);
+  Wt(h135, c);
   let g = {}, m = false;
-  for (let v = 0; v < h134.length; v++) for (let x = v + 1; x < h134.length; x++) if (!(!h134[v] || !h134[x] || !((y = h134[v]) != null && y.barycenter) || !((b2 = h134[x]) != null && b2.barycenter)) && ((p = h134[v]) == null ? void 0 : p.barycenter) === h134[x].barycenter) {
-    let G = (w = (E = h134[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h134[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
+  for (let v = 0; v < h135.length; v++) for (let x = v + 1; x < h135.length; x++) if (!(!h135[v] || !h135[x] || !((y = h135[v]) != null && y.barycenter) || !((b2 = h135[x]) != null && b2.barycenter)) && ((p = h135[v]) == null ? void 0 : p.barycenter) === h135[x].barycenter) {
+    let G = (w = (E = h135[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h135[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
     if (C.dummy === "edge" && B.dummy === "edge" && ((O = C.edgeObj) == null ? void 0 : O.v) === ((j = B.edgeObj) == null ? void 0 : j.v) && ((R = C.edgeObj) == null ? void 0 : R.w) === ((I = B.edgeObj) == null ? void 0 : I.w)) if (C.edgeLabel.reversed) {
-      g[N] = h134[v], h134.splice(v, 1), v--;
+      g[N] = h135[v], h135.splice(v, 1), v--;
       break;
-    } else g[G] || (g[G] = h134[x], h134.splice(x, 1), x--);
+    } else g[G] || (g[G] = h135[x], h135.splice(x, 1), x--);
     else m = true;
   }
-  let L = Ge(h134, g, i, e, s);
+  let L = Ge(h135, g, i, e, s);
   if (u && d) {
     L.vs = [u, L.vs, d].flat(1);
     let v = e.predecessors(u);
@@ -58438,8 +58438,8 @@ function ve(e, n, t2, r) {
       i.setNode(s), i.setParent(s, l || o);
       let u = e[t2](s);
       u && u.forEach((d) => {
-        let c = d.v === s ? d.w : d.v, f = i.edge(c, s), h134 = f !== void 0 ? f.weight : 0;
-        i.setEdge(c, s, { weight: e.edge(d).weight + h134 });
+        let c = d.v === s ? d.w : d.v, f = i.edge(c, s), h135 = f !== void 0 ? f.weight : 0;
+        i.setEdge(c, s, { weight: e.edge(d).weight + h135 });
       }), Object.hasOwn(a, "minRank") && i.setNode(s, { borderLeft: a.borderLeft[n], borderRight: a.borderRight[n] });
     }
   }), i;
@@ -58505,14 +58505,14 @@ function qt(e, n) {
   function r(o, i) {
     let s = 0, a = 0, l = o.length, u = i[i.length - 1];
     return i.forEach((d, c) => {
-      let f = Ut(e, d), h134 = f ? e.node(f).order : l;
+      let f = Ut(e, d), h135 = f ? e.node(f).order : l;
       (f || d === u) && (i.slice(a, c + 1).forEach((g) => {
         let m = e.predecessors(g);
         m && m.forEach((L) => {
           let y = e.node(L), b2 = y.order;
-          (b2 < s || h134 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
+          (b2 < s || h135 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
         });
-      }), a = c + 1, s = h134);
+      }), a = c + 1, s = h135);
     }), i;
   }
   return n.length && n.reduce(r), t2;
@@ -58526,26 +58526,26 @@ function $t(e, n) {
   if (!e.nodes().some(r)) return t2;
   function i(a, l, u, d, c) {
     D(l, u).forEach((f) => {
-      let h134 = a[f];
-      if (h134 !== void 0 && e.node(h134).dummy) {
-        let g = e.predecessors(h134);
+      let h135 = a[f];
+      if (h135 !== void 0 && e.node(h135).dummy) {
+        let g = e.predecessors(h135);
         g && g.forEach((m) => {
           if (m === void 0) return;
           let L = e.node(m);
-          L.dummy && (L.order < d || L.order > c) && Gn(t2, m, h134);
+          L.dummy && (L.order < d || L.order > c) && Gn(t2, m, h135);
         });
       }
     });
   }
   function s(a, l) {
     let u = -1, d = -1, c = 0;
-    return l.forEach((f, h134) => {
+    return l.forEach((f, h135) => {
       if (r(f)) {
         let g = e.predecessors(f);
         if (g && g.length) {
           let m = g[0];
           if (m === void 0) return;
-          d = e.node(m).order, i(l, c, h134, u, d), c = h134, u = d;
+          d = e.node(m).order, i(l, c, h135, u, d), c = h135, u = d;
         }
       }
       i(l, c, l.length, d, a.length);
@@ -58582,8 +58582,8 @@ function Kt(e, n, t2, r, o) {
       i[u] = u, s[u] = u, a[u] = d;
     });
   }), n.forEach((l) => {
-    let u = -1, d = -1, c = false, f = l, h134 = l.findIndex((g) => (o == null ? void 0 : o.includes(g)) || Nn(g, e, o));
-    h134 > 0 && (f = [l[h134], ...l.slice(0, h134), ...l.slice(h134 + 1)], c = true), f.forEach((g) => {
+    let u = -1, d = -1, c = false, f = l, h135 = l.findIndex((g) => (o == null ? void 0 : o.includes(g)) || Nn(g, e, o));
+    h135 > 0 && (f = [l[h135], ...l.slice(0, h135), ...l.slice(h135 + 1)], c = true), f.forEach((g) => {
       var L;
       let m = r(g);
       if (m && m.length) {
@@ -58607,10 +58607,10 @@ function Kt(e, n, t2, r, o) {
 }
 function Qt(e, n, t2, r, o = false) {
   let i = {}, s = Zt(e, n, t2, o), a = o ? "borderLeft" : "borderRight";
-  function l(h134, g) {
+  function l(h135, g) {
     let m = s.nodes().slice(), L = {}, y = m.pop();
     for (; y; ) {
-      if (L[y]) h134(y);
+      if (L[y]) h135(y);
       else {
         L[y] = true, m.push(y);
         for (let b2 of g(y)) m.push(b2);
@@ -58618,33 +58618,33 @@ function Qt(e, n, t2, r, o = false) {
       y = m.pop();
     }
   }
-  function u(h134) {
-    let g = s.inEdges(h134);
-    g ? i[h134] = g.reduce((m, L) => {
+  function u(h135) {
+    let g = s.inEdges(h135);
+    g ? i[h135] = g.reduce((m, L) => {
       var p;
       let y = (p = i[L.v]) != null ? p : 0, b2 = s.edge(L);
       return Math.max(m, y + (b2 !== void 0 ? b2 : 0));
-    }, 0) : i[h134] = 0;
+    }, 0) : i[h135] = 0;
   }
-  function d(h134) {
-    let g = s.outEdges(h134), m = Number.POSITIVE_INFINITY;
+  function d(h135) {
+    let g = s.outEdges(h135), m = Number.POSITIVE_INFINITY;
     g && (m = g.reduce((y, b2) => {
       let p = i[b2.w], E = s.edge(b2);
       return Math.min(y, (p !== void 0 ? p : 0) - (E !== void 0 ? E : 0));
     }, Number.POSITIVE_INFINITY));
-    let L = e.node(h134);
-    m !== Number.POSITIVE_INFINITY && L.borderType !== a && (i[h134] = Math.max(i[h134] !== void 0 ? i[h134] : 0, m));
+    let L = e.node(h135);
+    m !== Number.POSITIVE_INFINITY && L.borderType !== a && (i[h135] = Math.max(i[h135] !== void 0 ? i[h135] : 0, m));
   }
-  function c(h134) {
-    return s.predecessors(h134) || [];
+  function c(h135) {
+    return s.predecessors(h135) || [];
   }
-  function f(h134) {
-    return s.successors(h134) || [];
+  function f(h135) {
+    return s.successors(h135) || [];
   }
-  return l(u, c), l(d, f), Object.keys(r).forEach((h134) => {
+  return l(u, c), l(d, f), Object.keys(r).forEach((h135) => {
     var m;
-    let g = t2[h134];
-    g !== void 0 && (i[h134] = (m = i[g]) != null ? m : 0);
+    let g = t2[h135];
+    g !== void 0 && (i[h135] = (m = i[g]) != null ? m : 0);
   }), i;
 }
 function Zt(e, n, t2, r) {
@@ -58836,15 +58836,15 @@ function In(e, n, t2) {
   e.edges().forEach((b2) => {
     (d.has(b2.v) || d.has(b2.w)) && f.push({ edge: b2, label: e.edge(b2) });
   });
-  let h134 = /* @__PURE__ */ new Map();
+  let h135 = /* @__PURE__ */ new Map();
   d.forEach((b2) => {
     let p = e.parent(b2);
-    h134.set(b2, typeof p == "string" ? p : void 0);
+    h135.set(b2, typeof p == "string" ? p : void 0);
   }), u.forEach((b2, p) => {
     let E = e.node(p), w = [];
     b2.forEach((O) => {
       let j = e.node(O);
-      j && (w.push({ id: O, node: j, parent: h134.get(O) }), e.removeNode(O));
+      j && (w.push({ id: O, node: j, parent: h135.get(O) }), e.removeNode(O));
     });
     let k = f.filter(({ edge: O }) => b2.includes(O.v) || b2.includes(O.w)), _ = o[p];
     E && (i.push({ clusterId: p, subgraph: E._dagreClusterSubgraph, bounds: _, children: b2, removedNodes: w, removedEdges: k }), E.width = _.width, E.height = _.height);
@@ -58963,8 +58963,8 @@ function pr(e) {
 function mr(e) {
   let n = Number.POSITIVE_INFINITY, t2 = 0, r = Number.POSITIVE_INFINITY, o = 0, i = e.graph(), s = i.marginx || 0, a = i.marginy || 0;
   function l(u) {
-    let d = u.x, c = u.y, f = u.width, h134 = u.height;
-    n = Math.min(n, d - f / 2), t2 = Math.max(t2, d + f / 2), r = Math.min(r, c - h134 / 2), o = Math.max(o, c + h134 / 2);
+    let d = u.x, c = u.y, f = u.width, h135 = u.height;
+    n = Math.min(n, d - f / 2), t2 = Math.max(t2, d + f / 2), r = Math.min(r, c - h135 / 2), o = Math.max(o, c + h135 / 2);
   }
   e.nodes().forEach((u) => l(e.node(u))), e.edges().forEach((u) => {
     let d = e.edge(u);
@@ -59038,8 +59038,8 @@ function vr(e) {
   e.nodes().forEach((n) => {
     let t2 = e.node(n), r = (o) => typeof o == "number" && isFinite(o);
     if (t2.dummy === "selfedge") {
-      let o = t2, i = e.node(o.e.v), s = r(i == null ? void 0 : i.x) ? i.x : 0, a = r(i == null ? void 0 : i.y) ? i.y : 0, l = r(i == null ? void 0 : i.width) ? i.width : 0, u = r(i == null ? void 0 : i.height) ? i.height : 0, d = r(t2.x) ? t2.x : s, c = r(t2.y) ? t2.y : a, f = l / 2, h134 = u / 2;
-      o.edgeLabel.points = [{ x: d + f, y: c - h134 }, { x: d + f, y: c - h134 }, { x: d, y: c }, { x: d - f, y: c + h134 }, { x: d - f, y: c + h134 }, { x: d, y: c }, { x: d, y: c }], o.edgeLabel.x = d, o.edgeLabel.y = c, e.setEdge(o.e, o.edgeLabel), e.removeNode(n);
+      let o = t2, i = e.node(o.e.v), s = r(i == null ? void 0 : i.x) ? i.x : 0, a = r(i == null ? void 0 : i.y) ? i.y : 0, l = r(i == null ? void 0 : i.width) ? i.width : 0, u = r(i == null ? void 0 : i.height) ? i.height : 0, d = r(t2.x) ? t2.x : s, c = r(t2.y) ? t2.y : a, f = l / 2, h135 = u / 2;
+      o.edgeLabel.points = [{ x: d + f, y: c - h135 }, { x: d + f, y: c - h135 }, { x: d, y: c }, { x: d - f, y: c + h135 }, { x: d - f, y: c + h135 }, { x: d, y: c }, { x: d, y: c }], o.edgeLabel.x = d, o.edgeLabel.y = c, e.setEdge(o.e, o.edgeLabel), e.removeNode(n);
     } else t2 && Array.isArray(t2.selfEdges) && t2.selfEdges.forEach((o) => {
       if (!Array.isArray(o.label.points) || o.label.points.length !== 7) {
         let i = r(t2.x) ? t2.x : 0, s = r(t2.y) ? t2.y : 0, a = r(t2.width) ? t2.width : 0, l = r(t2.height) ? t2.height : 0, u = a / 2, d = l / 2;
@@ -76254,14 +76254,14 @@ var hslOf2 = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h134 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h134 < 0 ? h134 + 360 : h134, s, l];
+  const h135 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h135 < 0 ? h135 + 360 : h135, s, l];
 };
-var hexOfHsl2 = (h134, s, l) => {
+var hexOfHsl2 = (h135, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h134 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h135 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h134 < 60 ? [c, x, 0] : h134 < 120 ? [x, c, 0] : h134 < 180 ? [0, c, x] : h134 < 240 ? [0, x, c] : h134 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h135 < 60 ? [c, x, 0] : h135 < 120 ? [x, c, 0] : h135 < 180 ? [0, c, x] : h135 < 240 ? [0, x, c] : h135 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex2(rgb.map((value) => (value + m) * 255));
 };
 var MAP = {
@@ -76342,8 +76342,8 @@ function parseVscodeTheme(text, fallbackLabel = "VS Code theme") {
     else if (textReplaced && contrast(mode.text, mode[key]) < READABLE) mode[key] = canvas;
   }
   const flipped = hexOfHsl2(...(() => {
-    const [h134, s, l] = hslOf2(canvas);
-    return [h134, s, 1 - l];
+    const [h135, s, l] = hslOf2(canvas);
+    return [h135, s, 1 - l];
   })());
   const other = deriveThemeMode(flipped, mode.accent, dark ? "light" : "dark");
   const label = typeof parsed.name === "string" && parsed.name.trim() !== "" ? parsed.name.trim() : fallbackLabel;
@@ -91576,11 +91576,11 @@ var FileIcon2 = icon(["M6 3.5h5.2a1 1 0 0 1 .7.3l2.3 2.3a1 1 0 0 1 .3.7V15a1.5 1
 var PasteIcon = icon(["M7.5 3.75h5a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1z", "M6.5 5.25H6A1.5 1.5 0 0 0 4.5 6.75v8A1.5 1.5 0 0 0 6 16.25h8a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 14 5.25h-.5"]);
 function siteMatchesHost(site, host) {
   const s = String(site ?? "").replace(/^\.+/, "").toLowerCase();
-  const h134 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
-  if (!s || !h134) return false;
-  if (s === h134) return true;
-  if (s.includes(".") && h134.endsWith(`.${s}`)) return true;
-  if (h134.includes(".") && s.endsWith(`.${h134}`)) return true;
+  const h135 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
+  if (!s || !h135) return false;
+  if (s === h135) return true;
+  if (s.includes(".") && h135.endsWith(`.${s}`)) return true;
+  if (h135.includes(".") && s.endsWith(`.${h135}`)) return true;
   return false;
 }
 var hostOfUrl = (url) => {
@@ -111440,10 +111440,10 @@ function rasterizeToPng(img, { circular = false, side: side2 = 32, inset = 2 } =
     ctx.closePath();
     ctx.clip();
     const w = img.naturalWidth || img.width || side2;
-    const h134 = img.naturalHeight || img.height || side2;
-    const crop = Math.min(w, h134);
+    const h135 = img.naturalHeight || img.height || side2;
+    const crop = Math.min(w, h135);
     const draw = side2 - inset * 2;
-    ctx.drawImage(img, (w - crop) / 2, (h134 - crop) / 2, crop, crop, inset, inset, draw, draw);
+    ctx.drawImage(img, (w - crop) / 2, (h135 - crop) / 2, crop, crop, inset, inset, draw, draw);
     ctx.restore();
   } else {
     const draw = side2 - inset * 2;
