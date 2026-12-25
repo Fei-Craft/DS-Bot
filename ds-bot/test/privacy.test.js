@@ -5085,9 +5085,9 @@ test('PR #4632 R3 #5: terminal_send cd with backslashes preserves cwd tracking a
   const readSecrets = await runTerm('terminal_send', { sessionId: 'pty-r3-5-ws', text: 'type ..\\secrets.json' }, agent)
   assert.equal(readSecrets.ran, false, 'expected type ..\\secrets.json after cd .\\<relHome>\\workspace to be blocked')
 
-  // Untracked terminal with uncertain cwd must accept absolute Windows `cd C:\Users\x`.
-  const recoverRes = await runTerm('terminal_send', { sessionId: 'pty-untracked', text: 'cd C:\\Users\\x' }, agent)
-  assert.equal(recoverRes.ran, true, `expected cd C:\\Users\\x to recover uncertain cwd without false block: ${JSON.stringify(recoverRes)}`)
+  // Untracked terminal with uncertain cwd must accept absolute Windows `cd C:\Work\x`.
+  const recoverRes = await runTerm('terminal_send', { sessionId: 'pty-untracked', text: 'cd C:\\Work\\x' }, agent)
+  assert.equal(recoverRes.ran, true, `expected cd C:\\Work\\x to recover uncertain cwd without false block: ${JSON.stringify(recoverRes)}`)
 })
 
 test('PR #4632 R3 #6: cmd /c and cmd /k preserve inner quotes for nested bash -c brace expansion', async (t) => {
