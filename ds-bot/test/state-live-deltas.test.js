@@ -580,6 +580,21 @@ test('DAG propagates upstream invalidations to all transitive dependents', () =>
   const beforeComputer = rt.liveVersions.versionOf('inbox')
   rt.bumpLive('computerLive')
   assert.equal(rt.liveVersions.versionOf('inbox'), beforeComputer + 1, 'computerLive bump must propagate to inbox')
+
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.secretStore.includes('work'))
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.secretStore.includes('memoryNews'))
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.secrets.includes('work'))
+  assert.ok(LIVE_DOMAIN_DEPENDENTS.secrets.includes('memoryNews'))
+  const beforeSecretStore = Object.fromEntries(LIVE_DOMAINS.map(d => [d, rt.liveVersions.versionOf(d)]))
+  rt.bumpLive('secretStore')
+  for (const d of ['secretStore', 'secrets', 'work', 'memoryNews', 'inbox']) {
+    assert.equal(rt.liveVersions.versionOf(d), beforeSecretStore[d] + 1, `secretStore bump must propagate to ${d}`)
+  }
+  const beforeSecrets = Object.fromEntries(LIVE_DOMAINS.map(d => [d, rt.liveVersions.versionOf(d)]))
+  rt.bumpLive('secrets')
+  for (const d of ['secrets', 'work', 'memoryNews', 'inbox']) {
+    assert.equal(rt.liveVersions.versionOf(d), beforeSecrets[d] + 1, `secrets bump must propagate to ${d}`)
+  }
 })
 
 function startRealHost(initialState) {
@@ -1129,6 +1144,108 @@ test('writable host ignores non-projection coordDb writes and bumps secrets on e
   const refreshRes = await call('secret-refresh-external', {})
   assert.equal(refreshRes.ok, true)
   assert.ok(rt.liveVersions.versionOf('secrets') > secretsBefore, 'secret-refresh-external must bump secrets domain')
+
+  // State save must also invalidate memoryNews (STATE_DERIVED_LIVE_DOMAINS).
+  const memoryNewsBeforeSave = rt.liveVersions.versionOf('memoryNews')
+  await rt.save()
+  assert.ok(rt.liveVersions.versionOf('memoryNews') > memoryNewsBeforeSave, 'rt.save() must bump memoryNews domain')
+})
+
+test('resolveExternalForBot bumps secrets, work, and memoryNews on external status/value changes', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-ext-secret-delta-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['bot-a'],
+    bots: {
+      'bot-a': { id: 'bot-a', name: 'Alice', color: 'blue', model: 'm1', createdAt: 1 },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+  }))
+  const modeFile = join(home, 'op-mode.txt')
+  writeFileSync(modeFile, 'ok:val-1')
+  const opScript = join(home, 'fake-op.mjs')
+  writeFileSync(opScript, [
+    "import { readFileSync } from 'node:fs'",
+    `const mode = readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim()`,
+    "if (mode.startsWith('ok:')) { process.stdout.write(mode.slice(3)); process.exit(0) }",
+    "process.stderr.write(mode.slice(4) || 'op failed'); process.exit(1)",
+  ].join('\n'))
+
+  const ctx = fakeContext()
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, {
+    home,
+    secretProviders: { onepassword: { bin: process.execPath, binArgs: [opScript], tempDir: home } },
+  })
+  t.after(async () => {
+    try { await ctx.dispose() } catch {}
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const call = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
+
+  let liveVersions = {}
+  let revision = -1
+  let modelsKey = ''
+  const poll = async () => {
+    const res = await call('state', { since: revision, models: modelsKey, liveVersions })
+    assert.equal(res.ok, true)
+    const val = res.value
+    if (val.revision !== undefined) revision = val.revision
+    if (val.modelsKey !== undefined) modelsKey = val.modelsKey
+    if (val.liveVersions) liveVersions = { ...liveVersions, ...val.liveVersions }
+    return val
+  }
+
+  await poll()
+  const setRes = await call('secret-set', {
+    name: 'EXT_DELTA_KEY',
+    kind: 'external',
+    reference: 'op://vault/item/field',
+    purpose: 'delta test',
+    scope: 'all',
+  })
+  assert.equal(setRes.ok, true)
+  const afterSet = await poll()
+  assert.equal(afterSet.secrets.find(s => s.name === 'EXT_DELTA_KEY')?.externalStatus, 'pending')
+
+  // Resolving pending -> ready must bump secrets (and transitively work & memoryNews).
+  const workBefore = rt.liveVersions.versionOf('work')
+  const memBefore = rt.liveVersions.versionOf('memoryNews')
+  const resolved = await rt.resolveExternalForBot('bot-a')
+  assert.equal(resolved.resolved, 1)
+  assert.ok(rt.liveVersions.versionOf('work') > workBefore, 'resolveExternalForBot must propagate to work')
+  assert.ok(rt.liveVersions.versionOf('memoryNews') > memBefore, 'resolveExternalForBot must propagate to memoryNews')
+  const afterResolve = await poll()
+  assert.equal(afterResolve.liveDelta, true)
+  assert.equal(afterResolve.secrets.find(s => s.name === 'EXT_DELTA_KEY')?.externalStatus, 'ready')
+
+  // Re-resolving with identical cached value must not emit a spurious delta.
+  const unchangedResolve = await rt.resolveExternalForBot('bot-a')
+  assert.equal(unchangedResolve.resolved, 1)
+  const afterNoopResolve = await poll()
+  assert.equal(afterNoopResolve.liveDelta, undefined, 'unchanged external resolution must not bump secrets')
+
+  // Invalidating + failing resolution must surface externalStatus: 'error'.
+  writeFileSync(modeFile, 'err:provider down')
+  const refreshRes = await call('secret-refresh-external', { resolve: true })
+  assert.equal(refreshRes.ok, true)
+  const afterFail = await poll()
+  assert.equal(afterFail.liveDelta, true)
+  assert.equal(afterFail.secrets.find(s => s.name === 'EXT_DELTA_KEY')?.externalStatus, 'error')
 })
 
 

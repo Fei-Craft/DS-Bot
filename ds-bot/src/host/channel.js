@@ -688,7 +688,7 @@ export function install(rt) {
 
   // State-derived live domains that may change when `state.json` saves or adopts.
   const STATE_DERIVED_LIVE_DOMAINS = [
-    'inbox', 'botTails', 'releaseNotes', 'work', 'activity',
+    'inbox', 'botTails', 'releaseNotes', 'work', 'activity', 'memoryNews',
     'secrets', 'secretStore', 'connectors', 'capabilityStatuses',
     'phone', 'imStatus', 'imVia', 'plugins', 'learning', 'learningSettled',
     'api', 'apiVia', 'computerLive',

@@ -55,6 +55,8 @@ export const REMOTE_EXCLUDED_LIVE_DOMAINS = new Set([
 // `phone`, `work`, `activity`) can never drift out of sync.
 export const LIVE_DOMAIN_DEPENDENTS = Object.freeze({
   readOnly: Object.freeze(['work', 'activity', 'api', 'phone', 'inbox']),
+  secretStore: Object.freeze(['secrets', 'work', 'memoryNews']),
+  secrets: Object.freeze(['work', 'memoryNews']),
   work: Object.freeze(['inbox']),
   computerLive: Object.freeze(['inbox']),
   browserHolds: Object.freeze(['inbox']),

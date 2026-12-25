@@ -1639,6 +1639,7 @@ export function install(rt) {
     let failed = 0
     let changedAny = false
     let valueChanged = false
+    let viewChanged = false
     const errors = {}
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
@@ -1649,6 +1650,7 @@ export function install(rt) {
         if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) {
           changedAny = true
           valueChanged = true
+          viewChanged = true
         }
       } else {
         failed += 1
@@ -1656,8 +1658,12 @@ export function install(rt) {
         if (hadBefore[i]?.ok) {
           changedAny = true
           valueChanged = true
+          viewChanged = true
         } else if (hadBefore[i] === undefined) {
           changedAny = true
+          viewChanged = true
+        } else if (hadBefore[i].error?.message !== res?.error?.message) {
+          viewChanged = true
         }
       }
     }
@@ -1665,6 +1671,7 @@ export function install(rt) {
       rebuildRedactor()
       scheduleRefreshEnv()
     }
+    if (viewChanged) rt.bumpLive?.('secrets')
     if (valueChanged) rt.secretsChanged?.()
     return { resolved, failed, errors }
   }
