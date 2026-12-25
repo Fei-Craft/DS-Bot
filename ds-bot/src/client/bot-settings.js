@@ -26,6 +26,7 @@ import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { BotConnectors } from './bot-connectors.js'
 import { InlineText, SettingCard as Card, SettingRow, Switch, SwitchRow } from './ui/controls.js'
+import { BotTemplatePicker } from './bot-templates.js'
 
 export { Card, InlineText, Switch, SwitchRow }
 
@@ -266,6 +267,11 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
       h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
     h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
+    actions.botTemplates ? h(Card, { title: t('Bot template') },
+      h(BotTemplatePicker, { key: bot.id, actions, botId: bot.id, current: bot.botTemplate, disabled: readOnly,
+        onConfirm: templateChoice => actions.updateBot(bot.id, { templateChoice }),
+        onClear: () => actions.updateBot(bot.id, { templateChoice: null }),
+      })) : null,
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },

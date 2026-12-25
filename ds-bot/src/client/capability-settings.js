@@ -124,8 +124,8 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
       h('span', { className: 'bt-connector-actions' },
         item.kind === 'mcp' && item.transport === 'stdio' && !item.approved
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onApprove }, t('Allow')) : null,
-        item.builtin ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onEdit }, t('Edit')),
-        item.builtin ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onDelete }, confirming ? t('Click again to delete.') : t('Delete')))))
+        item.builtin || item.managed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onEdit }, t('Edit')),
+        item.builtin || item.managed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onDelete }, confirming ? t('Click again to delete.') : t('Delete')))))
 }
 
 export function CapabilitiesPage({ roster, actions, run }) {

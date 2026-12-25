@@ -9,6 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { assertBotTemplate, confirmBotTemplate, modelPresetOf } from './bot-templates.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -443,7 +444,8 @@ export function install(rt) {
   // false when the pick is gone, broken, or incompatible, so a part is never made on it.
   async function botPresetOf(bot) {
     if (rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true) return undefined
-    const wanted = typeof bot?.agentPreset === 'string' && bot.agentPreset !== '' ? bot.agentPreset : undefined
+    const pick = modelPresetOf(bot)
+    const wanted = typeof pick === 'string' && pick !== '' ? pick : undefined
     const resolved = wanted !== undefined
       ? await presetUsability(wanted, await agentPresetRows())
       : await effectivePreset(undefined)
@@ -464,6 +466,10 @@ export function install(rt) {
     // default, exactly as `createSession` passes no configured pick for one.
     const local = rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true
     const wanted = !local && bot !== undefined && typeof bot.agentPreset === 'string' && bot.agentPreset !== '' ? bot.agentPreset : undefined
+    if (bot?.botTemplate?.agentPreset !== undefined && !local) {
+      const required = await checkedPreset(bot.botTemplate.agentPreset)
+      return required === presetId ? undefined : required
+    }
     const effective = await effectivePreset(wanted)
     if (effective?.usable !== true || effective.id === presetId) return undefined
     const defaultId = ctx.get?.('agentPresets')?.defaultId
@@ -510,7 +516,10 @@ export function install(rt) {
     // Checked before anything is made, so a pick that is gone or broken leaves no
     // workspace, folder, or Session behind.
     const local = rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true
-    const preset = await sessionPreset(local ? undefined : agentPreset !== undefined ? agentPreset : bot?.agentPreset)
+    await assertBotTemplate(rt, bot)
+    const required = local ? undefined : bot?.botTemplate?.agentPreset
+    const preset = required !== undefined ? { agentPreset: await checkedPreset(required) }
+      : await sessionPreset(local ? undefined : agentPreset !== undefined ? agentPreset : bot?.agentPreset)
     const usable = dir !== undefined && await rt.isFolder(dir)
     if (dir !== undefined && !usable) rt.warn('ds-bot: the working folder %s is gone; %s starts in the team workspace', dir, title)
     const known = usable ? await ctx.workspaceRegistry.resolveByPath(dir) : undefined
@@ -645,7 +654,7 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels, botTemplate }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
@@ -691,8 +700,9 @@ export function install(rt) {
       const sessionPresetId = presetId !== undefined && !inherited && rt.isLocalAgentRef?.(modelRef) !== true
         ? await checkedPreset(presetId)
         : presetId
-      id = await createSession(cleanName, { dir, bot: { model: modelRef }, agentPreset: sessionPresetId })
+      id = await createSession(cleanName, { dir, bot: { model: modelRef, workDir: dir, botTemplate }, agentPreset: sessionPresetId })
       ;(await prepareFolderRecheck())()
+      await assertBotTemplate(rt, { model: modelRef, workDir: dir, botTemplate })
       // The record enters the state only after the folder recheck: every privacy
       // census during the build must not count a Bot that does not exist yet, and a
       // creation that fails on the way cleans up instead of half-registering.
@@ -705,6 +715,7 @@ export function install(rt) {
         ...(isColor(currentColor(color)) ? { color: currentColor(color) } : {}),
         ...(cleanAvatarValue ? { avatar: cleanAvatarValue } : {}),
         ...(presetId !== undefined ? { agentPreset: presetId } : {}),
+        ...(botTemplate !== undefined ? { botTemplate } : {}),
         ...(modelRef ? { model: modelRef } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
@@ -867,7 +878,10 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (bot.private === true) throw new Error(`${bot.name} is private, so it cannot be copied`)
+    await assertBotTemplate(rt, bot)
+    if (bot.botTemplate?.requires?.length) throw new Error('This Bot cannot be copied: required template capabilities are not copied.')
     const served = (await rt.catalog()).some(entry => entry.ref === bot.model)
+    if (bot.botTemplate?.model !== undefined && !served) throw new Error('The required Bot template model is unavailable')
     const model = served ? bot.model : undefined
     // A folder that went away since leaves the copy in the team workspace.
     const workDir = bot.workDir !== undefined && await rt.isFolder(bot.workDir) ? bot.workDir : undefined
@@ -897,6 +911,7 @@ export function install(rt) {
       workDir,
       extraDirs,
       sectionId: bot.sectionId,
+      botTemplate: bot.botTemplate,
       copyOf: bot.id,
     })
   }
@@ -907,6 +922,18 @@ export function install(rt) {
     const checkAccess = () => {
       if (actorId === API_ACTOR) assertApiAccess()
       else rt.checkBotSettingsAccess?.(bot, actorId)
+    }
+    const templateChoice = patch.templateChoice
+    const checkTemplate = () => confirmBotTemplate(rt, templateChoice, { bot })
+    let template
+    if (templateChoice !== undefined) {
+      if (actorId !== undefined) throw new Error('Only the user can apply a Bot template')
+      checkAccess()
+      template = templateChoice === null ? null : await checkTemplate()
+      patch = template ?? {}
+    } else if ((bot.botTemplate?.model !== undefined && patch.model !== undefined && patch.model !== bot.model) ||
+      (bot.botTemplate?.agentPreset !== undefined && patch.agentPreset !== undefined && patch.agentPreset !== bot.agentPreset)) {
+      throw new Error('Change or remove the Bot template before replacing its required model or Agent preset.')
     }
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
     if (patch.autoApprove !== undefined) throw new Error('Choose the review permission mode instead of autoApprove')
@@ -1019,6 +1046,7 @@ export function install(rt) {
       do {
         if (permission !== undefined) await permission.refresh()
         const verifyPrivacy = moving || extraDirs !== undefined || flag !== undefined ? await checkPrivacy(true) : undefined
+        if (template) await checkTemplate()
         if (liveBot(id) !== bot) throw new Error('Unknown Bot')
         checkAccess()
         checkName()
@@ -1050,6 +1078,8 @@ export function install(rt) {
     }
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
+    if (template === null) delete bot.botTemplate
+    else if (template) bot.botTemplate = template.botTemplate
     let modelChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color

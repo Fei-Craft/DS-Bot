@@ -202,7 +202,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, beforeForward, onUnauthorized, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -373,6 +373,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
     try { target = new URL(String(entry.url)) } catch { target = null }
     if (target === null || !allowedUrl(target)) throw new ConnectorUrlError()
     const { request } = await loadUndici()
+    if (beforeForward) await beforeForward(entry.url, path)
     const suffix = new URL(path, 'http://x')
     if (suffix.pathname !== '/') {
       target.pathname = `${target.pathname.replace(/\/$/, '')}/${suffix.pathname.replace(/^\//, '')}`

@@ -11,6 +11,7 @@ import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as 
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
+import { BotTemplatePicker } from './bot-templates.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
@@ -115,6 +116,10 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           wide: true, disabled: readOnly,
         }),
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
+      actions.defaultBotTemplate ? h(SetRow, { label: t('Default Bot template') },
+        h(BotTemplatePicker, { actions, settings: true, disabled: readOnly, defaultKey: prefs.defaultBotTemplate,
+          onConfirm: actions.defaultBotTemplate, onClear: () => actions.defaultBotTemplate(null),
+        })) : null,
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,

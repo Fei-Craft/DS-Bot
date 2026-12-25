@@ -13,11 +13,12 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 // The Create Bot form, bundled once and rendered with the minimal React stand-in of
 // connectors-page.test.js: hooks are numbered by expansion order, effects never run.
 const { outputFiles } = await build({
-  stdin: { contents: "export { CreateBot } from './src/client/create-bot.js'", resolveDir: PLUGIN },
+  stdin: { contents: "export { CreateBot } from './src/client/create-bot.js'; export { BotTemplatePicker } from './src/client/bot-templates.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
-const slots = []
+let slots = []
+let previewSlots = []
 let idx = 0
 let concrete = null
 let props = {}
@@ -25,22 +26,33 @@ const expand = (node) => {
   if (node === null || node === undefined || node === false || node === true) return node
   if (Array.isArray(node)) return node.map(expand)
   if (typeof node !== 'object') return node
+  // Opening a preview must not reuse the hooks of the form controls below it.
+  if (node.type?.name === 'TemplatePreview') {
+    const parent = slots
+    const index = idx
+    slots = previewSlots
+    idx = 0
+    try { return expand(node.type(node.props)) } finally { slots = parent; idx = index }
+  }
   if (typeof node.type === 'function') return expand(node.type(node.props))
   return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
 }
-const rerender = () => { idx = 0; concrete = expand(module.exports.CreateBot(props)) }
+let component = 'CreateBot'
+const rerender = () => { idx = 0; concrete = expand(module.exports[component](props)) }
 // The props of the last ModelMenu and CliList elements the form created, caught at
 // element creation time: expand() inlines function components, so the elements
 // themselves never survive into the tree a test can search. Their callbacks close
 // over the render that made them, so a test must use the props of the latest render
 // — in local mode without a picked CLI the menu does not render at all, and stale
 // props would act on the wrong mode.
+let templatePickerProps = null
 let modelMenuProps = null
 let presetMenuProps = null
 let folderMenuProps = null
 let cliListProps = null
 const react = {
   createElement: (type, p, ...children) => {
+    if (typeof type === 'function' && type.name === 'BotTemplatePicker') templatePickerProps = p
     if (typeof type === 'function' && type.name === 'ModelMenu') modelMenuProps = p
     if (typeof type === 'function' && type.name === 'AgentPresetMenu') presetMenuProps = p
     if (typeof type === 'function' && type.name === 'FolderMenu') folderMenuProps = p
@@ -48,6 +60,7 @@ const react = {
     return { type, props: { ...p, children } }
   },
   Fragment: 'fragment',
+  useId: () => 'preview',
   useCallback: fn => fn,
   useMemo: make => make(),
   useEffect() {}, useLayoutEffect() {},
@@ -91,8 +104,10 @@ const collect = (match) => {
   return out
 }
 const button = text => collect(n => n.type === 'button' && flatten(n).join('') === text)[0]
-const render = (roster, extra = {}) => {
+const render = (roster, extra = {}, name = 'CreateBot') => {
+  component = name
   slots.length = 0
+  previewSlots = []
   props = { roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions: {}, onBack() {}, onCreated() {}, ...extra }
   rerender()
 }
@@ -107,6 +122,89 @@ test('the form opens on Model API and can create at once', () => {
   assert.equal(button('Model API').props['aria-pressed'], true)
   assert.equal(button('Local agent').props['aria-pressed'], false)
   assert.equal(button('Create').props.disabled, false)
+})
+
+test('a creation surface without template actions explicitly skips the configured default', async () => {
+  const roster = { models: MODELS, prefs: { defaultBotTemplate: 'reviewer' } }
+  let payload
+  render(roster, { actions: { createBot: async value => { payload = value } } })
+  assert.equal(button('Create').props.disabled, false)
+  button('Create').props.onClick()
+  assert.equal(payload.templateChoice, null)
+
+  render(roster, { actions: { botTemplates: async () => ({ items: [] }) } })
+  assert.equal(button('Create').props.disabled, true)
+  assert.ok(button('Continue without template'))
+})
+
+const reviewer = { key: 'reviewer', title: 'Reviewer', diff: [], recommendations: [], problems: [] }
+
+test('Create shows a changed model override and waits for confirmation', async () => {
+  const created = []
+  render({ models: MODELS, prefs: { defaultBotTemplate: reviewer.key } }, { actions: {
+    botTemplates: async () => ({ items: [] }),
+    previewBotTemplate: async ({ form }) => ({ ...reviewer, model: 'ds/flash', modelBefore: form.model, review: form.model }),
+    createBot: async value => { created.push(value) },
+  } })
+  await button('Browse templates').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  await button('Apply template').props.onClick()
+  modelMenuProps.onPick('ds/pro')
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 0)
+  assert.ok(flatten(concrete).includes('ds/pro → ds/flash'))
+  await button('Cancel').props.onClick()
+  assert.equal(created.length, 0)
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 0)
+  assert.ok(flatten(concrete).includes('ds/pro → ds/flash'))
+  assert.equal(button('Create').props.disabled, true)
+  await button('Apply template').props.onClick()
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 1)
+  assert.equal(created[0].templateChoice.review, 'ds/pro')
+})
+
+test('Create refreshes the template review after edits and preserves replacement choices', async () => {
+  let payload
+  render({ models: MODELS }, { actions: {
+    botTemplates: async () => ({ items: [] }),
+    previewBotTemplate: async ({ key, form }) => ({ ...reviewer, review: `${key}/${form.model}/${form.role}` }),
+    createBot: async value => { payload = value },
+  } })
+  templatePickerProps.onConfirm({ key: 'reviewer', review: 'old', replace: ['instructions'] }, 'Reviewer', reviewer)
+  collect(n => n.type === 'input' && n.props['aria-label'] === 'Label')[0].props.onChange({ target: { value: ' Lead ' } })
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(payload.templateChoice.key, 'reviewer')
+  assert.equal(payload.templateChoice.review, 'reviewer/ds/flash/Lead')
+  assert.deepEqual(payload.templateChoice.replace, ['instructions'])
+})
+
+test('the template picker does not let Cancel unlock an in-flight clear', async () => {
+  const { promise: cleared, resolve } = Promise.withResolvers()
+  const { promise: preview, reject } = Promise.withResolvers()
+  render({}, {
+    defaultKey: 'reviewer',
+    settings: true,
+    actions: { botTemplates: async () => ({ items: [] }), previewBotTemplate: () => preview },
+    onClear: () => cleared,
+  }, 'BotTemplatePicker')
+  await button('Browse templates').props.onClick()
+  assert.equal(button('Cancel').props.disabled, false)
+  assert.equal(button('Continue without template').props.disabled, true)
+  reject(new Error('Template unavailable'))
+  await Promise.resolve()
+  const pending = button('Continue without template').props.onClick()
+  assert.equal(button('Cancel').props.disabled, true)
+  assert.equal(button('Continue without template').props.disabled, true)
+  resolve()
+  await pending
+  assert.equal(button('Cancel'), undefined)
+  assert.equal(button('Browse templates').props.disabled, false)
 })
 
 test('the full-column form owns all picker portals but the inline form leaves them to Settings', () => {

@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { botTemplateRoutes, confirmBotTemplate } from './bot-templates.js'
 import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
@@ -120,7 +121,10 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     domain: 'plugins',
     prefix: 'plugins-',
     names: Object.freeze([
-      'list', 'catalog-refresh', 'install', 'toggle', 'remove', 'update',
+      'list', 'catalog-refresh', 'preview', 'install-managed',
+      'describe-managed', 'grant-managed', 'revoke-managed', 'disable-managed',
+      'preview-change-managed', 'update-managed', 'uninstall-managed', 'restore-managed', 'retry-cleanup-managed',
+      'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
       'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
@@ -820,6 +824,7 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('bot-templates', botTemplateRoutes(rt))
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
@@ -1077,6 +1082,12 @@ export function install(rt) {
       if (endpoint === 'set-prefs') {
         for (const key of Object.keys(modelRequests)) if (body[key] !== undefined) requests[key] = ++modelRequests[key]
       }
+      // A live grant must stop before the first asynchronous channel refresh.
+      if (['plugins-revoke-managed', 'plugins-disable-managed', 'plugins-update-managed',
+        'plugins-uninstall-managed', 'plugins-restore-managed', 'plugins-retry-cleanup-managed'].includes(endpoint)) {
+        if (remote) return fail('Plugin changes require the local window', 'bot/refused')
+        return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
+      }
       await rt.refresh()
       const registered = registry.get(endpoint)
       const readOnly = rt.readOnly()
@@ -1314,10 +1325,17 @@ export function install(rt) {
         }
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          if (remote && body.templateChoice != null) return fail('Bot templates require the local window', 'bot/refused')
+          const form = { role: body.role, instructions: body.instructions, model: body.model, agentPreset: body.agentPreset, workDir: body.workDir,
+            ...(body.private === undefined ? {} : { private: body.private }) }
+          const choice = remote ? null : body.templateChoice
+          if (choice === undefined && state.prefs.defaultBotTemplate) return fail('Review the default Bot template or continue without it.', 'bot/refused')
+          const template = choice == null ? {} : await confirmBotTemplate(rt, choice, { form, signal })
+          const bot = await rt.createBot({ ...form, name: body.name, color: body.color, brief: body.brief, avatar: body.avatar, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, section: body.section, sectionId: body.sectionId, ...template })
           return ok(bot)
         }
         case 'update-bot':
+          if (remote && body.templateChoice !== undefined) return fail('Bot templates require the local window', 'bot/refused')
           await rt.load()
           return ok(await rt.updateBot(body.id, body))
         // Give up one wait for a hand-off that will not come back: only that sub-work
@@ -2275,6 +2293,8 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (remote && endpoint.endsWith('-managed')) return fail('Plugin changes require the local window', 'bot/refused')
+            if (remote && endpoint === 'plugins-preview') return fail('Preview requires a local directory', 'bot/refused')
             if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
           }

@@ -434,11 +434,12 @@ export function install(rt) {
   // knobs; delegated subagents carry creation-time pinned knobs (`approval: 'never'`),
   // so they must resolve back to a live Full-access owner/root and fail closed if the
   // parent chain is unresolvable or offline.
-  function isFullAccessSession(agent) {
+  function isFullAccessSession(agent, { mountingSkill = false } = {}) {
     if (rt.inScheduledCheck?.()) return false
     const session = agent?.session
     if (session === undefined) return false
-    if (!hasOpenTurn(session)) return false
+    // Skill registration precedes the first prompt. Reading its body still requires a turn.
+    if (!mountingSkill && !hasOpenTurn(session)) return false
     if (!sessionHasFullAccessKnobs(session)) return false
 
     const sid = session.id ?? agent?.id

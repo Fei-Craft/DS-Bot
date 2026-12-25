@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { format } from 'node:util'
 import { createRuntime } from '../index.js'
+import { resolveTemplate } from '../src/host/bot-templates.js'
 import { fakeContext } from './fake-ctx.js'
 
 // A Bot may run its own DSH Agent preset: the pick is stored on the Bot, every Session
@@ -184,6 +185,215 @@ const until = async (check, ms = 3000) => {
   }
 }
 const text = message => (message.content ?? []).map(block => block.text ?? '').join('\n')
+
+test('installed Bot template variants preview, preserve later edits and block runs after removal', async t => {
+  const host = start({ presets: [...ROSTER, { id: 'writer', name: 'Writer' }] })
+  t.after(host.stop)
+  const model = 'test/model'
+  Object.assign(host.ctx.llm, {
+    listProviders: () => [{ id: 'test', name: 'Test' }],
+    listModels: async () => [{ id: 'model' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'low', name: 'Low' }] } }),
+  })
+  const namespace = 'com.github.fei-craft.ds-bot'
+  const root = join(host.home, 'variant-source')
+  mkdirSync(join(root, namespace, 'presets'), { recursive: true })
+  const definitions = {
+    preset_only: { agentPreset: 'research' },
+    base: { role: 'Reviewer', instructions: 'Check changes.', agentPreset: 'research' },
+    concise: { extends: 'base', instructions: 'Keep it short.', capabilities: [{ type: 'skill', id: 'notes' }] },
+    detailed: { extends: 'base', instructions: 'Explain the findings.' },
+    required: { model, capabilities: [{ type: 'skill', id: 'notes', required: true }] },
+    required_backend: { capabilities: [{ type: 'skill', id: 'notes', required: true }] },
+    required_mcp: { model, capabilities: [{ type: 'mcp', id: 'demo', required: true }] },
+    missing_skill: { capabilities: [{ type: 'skill', id: 'gone', required: true }] },
+    cycle: { extends: 'cycle' },
+    missing: { extends: 'absent' },
+    unsafe: { private: false, permission: 'full-access' },
+  }
+  const manifest = keys => writeFileSync(join(root, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json', name: 'reviewers',
+    extensions: { [namespace]: { presets: keys.map(id => namespace + '/presets/' + id + '.json') } },
+  }))
+  const fixture = (id, data) => writeFileSync(join(root, namespace, 'presets', id + '.json'), JSON.stringify(data))
+  for (const [id, data] of Object.entries(definitions)) fixture(id, data)
+  const skill = join(root, 'skills', 'notes')
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nNotes.')
+  writeFileSync(join(root, 'mcp.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+    mcpServers: { demo: { type: 'streamable-http', url: 'https://example.org/rpc' } },
+  }))
+  manifest(Object.keys(definitions))
+  const ok = async (endpoint, payload) => {
+    const result = await host.call(endpoint, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return result.value
+  }
+  const failure = async (endpoint, payload) => {
+    const result = await host.call(endpoint, payload)
+    assert.equal(result.ok, false, JSON.stringify(result))
+    return JSON.stringify(result)
+  }
+  const { preview } = await ok('plugins-preview', { path: root })
+  for (const bad of ['cycle', 'missing', 'unsafe']) {
+    assert.equal(preview.components.some(c => c.type === 'preset' && c.id === bad), false)
+    assert.ok(preview.diagnostics.includes('Skipped invalid plugin preset (' + bad + ')'))
+  }
+  const defsMap = new Map(Object.entries(definitions))
+  for (const [id, reason] of [['cycle', /cycle/], ['missing', /Missing Bot template base/], ['unsafe', /Invalid Bot template fields/]]) {
+    assert.throws(() => resolveTemplate(defsMap, id), reason)
+  }
+  const { managed: [initial] } = await ok('plugins-install-managed', { path: root, fingerprint: preview.fingerprint })
+  let record = initial
+  const keyOf = id => initial.components.find(c => c.type === 'preset' && c.id === id).key
+  const key = keyOf('concise')
+  const inspect = (id = 'concise', botId, form) => ok('preview-bot-template', { key: keyOf(id), botId, form })
+  // New private Bot form must mark required managed MCP as incompatible in preview and confirm.
+  const privateMcpPreview = await inspect('required_mcp', undefined, { model, private: true })
+  assert.equal(privateMcpPreview.recommendations[0].status, 'incompatible')
+  assert.match(privateMcpPreview.problems[0], /unavailable: demo/)
+  assert.match(await failure('create-bot', {
+    name: 'Private MCP Bot', model, private: true, templateChoice: { key: privateMcpPreview.key, review: privateMcpPreview.review },
+  }), /required Bot template capability is unavailable: demo/)
+  await t.test('refreshing unchanged source records preserves the review', async t => {
+    const before = await inspect('detailed')
+    const managed = host.rt.plugins.managed
+    const records = managed.records
+    t.mock.method(managed, 'records', () => records().map(record => ({ ...record })))
+    assert.equal((await inspect('detailed')).review, before.review)
+  })
+  const first = await inspect('concise', 'chief')
+  assert.equal(first.recommendations[0].status, 'not-authorized')
+  assert.equal((await inspect('detailed', 'chief')).diff[1].candidate, 'Explain the findings.')
+  assert.equal(host.rt.botOf('chief').instructions, '')
+  const choice = view => ({ key: view.key, review: view.review })
+  await ok('update-bot', { id: 'chief', templateChoice: choice(first), private: true, permission: 'full-access' })
+  const chief = host.rt.botOf('chief')
+  assert.equal(chief.role, 'Lead')
+  assert.equal(chief.instructions, 'Keep it short.')
+  assert.equal(chief.private, undefined)
+  assert.equal(chief.permission, undefined)
+  assert.deepEqual(host.rt.state.mainBotIds, ['chief'])
+  assert.equal(chief.agentPreset, 'research')
+  assert.equal(chief.capabilities?.length ?? 0, 0)
+  await ok('update-bot', { id: 'chief', instructions: 'My later instructions.' })
+  assert.match(await failure('update-bot', { id: 'chief', templateChoice: choice(first) }), /changed/)
+  const change = async action => {
+    const scope = { sourceId: record.sourceId, expectedGeneration: record.generation }
+    const { token } = await ok('plugins-preview-change-managed', { ...scope, change: action })
+    const { managed: [saved] } = await ok('plugins-' + action, { ...scope, token })
+    record = saved
+  }
+  manifest(Object.keys(definitions).reverse())
+  fixture('concise', { ...definitions.concise, instructions: 'New template instructions.' })
+  await change('update-managed')
+  const updated = await inspect('concise', 'chief')
+  assert.equal(updated.key, key)
+  assert.deepEqual(updated.diff[1], { field: 'instructions', base: 'Keep it short.', current: 'My later instructions.', candidate: 'New template instructions.', keep: true })
+  await ok('update-bot', { id: 'chief', templateChoice: choice(updated) })
+  assert.equal(chief.instructions, 'My later instructions.')
+  await ok('default-bot-template', { choice: choice(await inspect('detailed')) })
+  assert.equal((await ok('bot-templates')).defaultKey, keyOf('detailed'))
+  assert.match(await failure('create-bot', { name: 'Writer' }), /Review the default Bot template/)
+  const writer = await ok('create-bot', { name: 'Writer', templateChoice: choice(await inspect('detailed')) })
+  assert.equal(writer.agentPreset, 'research')
+  assert.equal(writer.instructions, 'Explain the findings.')
+  const plain = await ok('create-bot', { name: 'Plain', templateChoice: null })
+  assert.equal(plain.botTemplate, undefined)
+  await t.test('a local agent keeps a preset-only template without setting its own preset', async () => {
+    const bot = host.rt.botOf(plain.id)
+    bot.model = 'local-codex-cli/default'
+    const view = await inspect('preset_only', plain.id)
+    assert.equal(view.preset, 'research')
+    await ok('update-bot', { id: plain.id, templateChoice: choice(view) })
+    assert.equal(bot.botTemplate.agentPreset, 'research')
+    assert.equal(bot.agentPreset, undefined)
+    bot.model = model
+    assert.equal(await host.rt.applyBotPreset(bot), true)
+    await until(() => host.chatOf(bot.id) !== plain.id)
+    assert.equal(host.headers.get(host.chatOf(bot.id)), 'research')
+  })
+  await t.test('a template overrides a saved local pick once the Bot returns to a model', async () => {
+    const saved = await ok('create-bot', { name: 'Author', agentPreset: 'writer', templateChoice: null })
+    const bot = host.rt.botOf(saved.id)
+    bot.model = 'local-codex-cli/default'
+    await ok('update-bot', { id: bot.id, templateChoice: choice(await inspect('preset_only', bot.id)) })
+    assert.equal(bot.agentPreset, 'writer')
+    assert.equal(await host.rt.applyBotPreset(bot), false)
+    bot.model = model
+    assert.equal(await host.rt.applyBotPreset(bot), true)
+    await until(() => host.chatOf(bot.id) !== saved.id)
+    const current = host.chatOf(bot.id)
+    assert.equal(host.headers.get(current), 'research')
+    assert.equal(await host.rt.applyBotPreset(bot), false)
+    assert.equal(host.chatOf(bot.id), current)
+  })
+  const copied = await ok('duplicate-bot', { id: 'chief' })
+  assert.equal(copied.instructions, 'My later instructions.')
+  assert.equal(copied.botTemplate.key, key)
+  assert.equal(copied.capabilities?.length ?? 0, 0)
+  await change('uninstall-managed')
+  assert.match(await failure('preview-bot-template', { key, botId: 'chief' }), /unavailable/)
+  assert.match(await failure('duplicate-bot', { id: 'chief' }), /unavailable/)
+  await assert.rejects(host.step(host.chatOf('chief')), /selected Bot template is unavailable/)
+  assert.equal(chief.botTemplate.key, key)
+  await change('restore-managed')
+  assert.equal((await inspect('concise', 'chief')).key, key)
+  assert.equal(chief.instructions, 'My later instructions.')
+  const replacement = await inspect('concise', 'chief')
+  await ok('update-bot', { id: 'chief', templateChoice: { ...choice(replacement), replace: ['instructions'] } })
+  assert.equal(chief.instructions, 'New template instructions.')
+  await ok('update-bot', { id: 'chief', templateChoice: null })
+  assert.equal(chief.botTemplate, undefined)
+  assert.equal(chief.instructions, 'New template instructions.')
+
+  assert.match((await inspect('missing_skill')).problems[0], /unavailable: gone/)
+  const local = await inspect('required_backend', undefined, { model: 'local-codex-cli/default' })
+  assert.equal(local.recommendations[0].status, 'incompatible')
+  assert.match(await failure('create-bot', {
+    name: 'Local reviewer', model: 'local-codex-cli/default', templateChoice: choice(local),
+  }), /required Bot template capability is unavailable: notes/)
+  const required = await inspect('required')
+  assert.deepEqual(required.problems, [])
+  assert.equal(required.recommendations[0].status, 'available')
+  await ok('default-bot-template', { choice: choice(required) })
+  const reviewer = await ok('create-bot', {
+    name: 'Pack reviewer', model, effort: 'low', templateChoice: choice(await inspect('required', undefined, { model })),
+  })
+  assert.equal(reviewer.effort, 'low')
+  assert.equal((await inspect('required', reviewer.id)).recommendations[0].status, 'not-authorized')
+  await assert.rejects(host.step(host.chatOf(reviewer.id)), /required Bot template capability is unavailable: notes/)
+  const skillComponent = record.components.find(c => c.type === 'skill' && c.id === 'notes')
+  const scope = { sourceId: record.sourceId, expectedGeneration: record.generation, botId: reviewer.id, component: skillComponent.key }
+  const { target } = await ok('plugins-describe-managed', scope)
+  await ok('plugins-grant-managed', { ...scope, target })
+  const reviewerBot = host.rt.botOf(reviewer.id)
+  const items = host.rt.state.capabilities.items
+  items.research = { name: 'research', kind: 'pack', items: ['unavailable-other-skill', skillComponent.shortName] }
+  reviewerBot.packs = ['research']
+  assert.equal((await inspect('required', reviewer.id)).recommendations[0].status, 'not-selected')
+  items.research.items.shift()
+  const withPack = await inspect('required', reviewer.id)
+  assert.equal(withPack.recommendations[0].status, 'selected')
+  await ok('update-bot', { id: reviewer.id, templateChoice: choice(withPack) })
+  assert.equal(reviewerBot.effort, 'low')
+  await host.step(host.chatOf(reviewer.id))
+  const sessionCount = host.created.length
+  assert.match(await failure('duplicate-bot', { id: reviewer.id }), /required template capabilities are not copied/)
+  assert.equal(host.created.length, sessionCount)
+
+  const pinned = await inspect('required_backend', reviewer.id)
+  assert.equal(pinned.recommendations[0].status, 'selected')
+  await ok('update-bot', { id: reviewer.id, templateChoice: choice(pinned) })
+  reviewerBot.appliedModel = 'local-codex-cli/default'
+  assert.equal((await inspect('required_backend', reviewer.id)).recommendations[0].status, 'selected')
+  delete reviewerBot.model
+  const fallback = await inspect('required_backend', reviewer.id)
+  assert.equal(fallback.recommendations[0].status, 'incompatible')
+  assert.match(await failure('update-bot', { id: reviewer.id, templateChoice: choice(fallback) }), /required Bot template capability is unavailable: notes/)
+  await assert.rejects(host.step(host.chatOf(reviewer.id)), /required Bot template capability is unavailable: notes/)
+})
 
 const completedTurnEvents = () => [
   { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },

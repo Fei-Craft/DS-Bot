@@ -49,9 +49,10 @@ test('BotBrowserGuests.forget drops partition from configured set so deleted Bot
 
 test('MarkdownText is memoized and hastCache is enlarged with byte budget', () => {
   const src = readFileSync(join(appDir, 'ui', 'src', 'primitives.js'), 'utf8')
+  const renderer = readFileSync(join(appDir, 'ui', 'src', 'markdown-renderer.js'), 'utf8')
   assert.match(src, /export const MarkdownText = memo\(/)
-  assert.match(src, /const MAX_HAST_CACHE = 1024/)
-  assert.match(src, /const MAX_HAST_CACHE_CHARS = /)
+  assert.match(renderer, /const MAX_HAST_CACHE = 1024/)
+  assert.match(renderer, /const MAX_HAST_CACHE_CHARS = /)
 })
 
 test('SessionTranscript wires 1:1 dsb-vrow virtualization, docTop anchoring, and fast-path SlotOutlet check', () => {

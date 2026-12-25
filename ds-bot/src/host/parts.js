@@ -31,6 +31,7 @@ import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMess
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
+import { assertBotTemplate, modelPresetOf } from './bot-templates.js'
 import { isImageUrlRejection } from './overload.js'
 import {
   assessPruneCacheImpact,
@@ -6362,7 +6363,16 @@ export function install(rt) {
     if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
       return { kind: 'reject' }
     }
-    const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
+    const owner = rt.botOf(rt.selfOf(agent.id))
+    if (owner?.botTemplate && rt.isBotSession(agent.id)) {
+      try {
+        await assertBotTemplate(rt, owner, payload.signal)
+      } catch (error) {
+        payload.signal?.throwIfAborted()
+        throw new LlmError(error.message, 'BOT_TEMPLATE_UNAVAILABLE')
+      }
+    }
+    const local = rt.localAgentOf?.(owner)
     const route = splitRef(local)?.provider
     if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
       throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')
@@ -9308,13 +9318,13 @@ export function install(rt) {
   async function presetMismatch(agent, botId) {
     const bot = rt.botOf(botId)
     if (bot === undefined) return undefined
-    const explicit = typeof bot.agentPreset === 'string' && bot.agentPreset !== ''
+    const pick = modelPresetOf(bot)
+    const explicit = typeof pick === 'string' && pick !== ''
     if (!explicit && bot.agentPresetDefault !== true) return undefined
-    const pick = bot.agentPreset
     const cleared = bot.agentPresetDefault
     const pending = bot.agentPresetDefaultPending
     const wanted = await rt.botPresetOf?.(bot)
-    if (rt.botOf(botId) !== bot || bot.agentPreset !== pick || bot.agentPresetDefault !== cleared
+    if (rt.botOf(botId) !== bot || modelPresetOf(bot) !== pick || bot.agentPresetDefault !== cleared
       || bot.agentPresetDefaultPending !== pending) return undefined
     // A clear still needs a default-composed part when DSH cannot name that default.
     // Background threads are own chats too, so a live one recorded at the clear qualifies.
