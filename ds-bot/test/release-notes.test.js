@@ -2048,4 +2048,21 @@ test('createUpdateController.setOwnAppUpdateChannel updates local ownApp immedia
   assert.equal(next.channel, 'alpha')
   assert.equal(update.getSnapshot().ownApp.channel, 'alpha')
   assert.equal(update.getSnapshot().ownApp.phase, 'checking')
+
+  // Rejects when own-app updater is missing or returns null so callers roll back optimistic UI.
+  const unavailable = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => null,
+  })
+  await assert.rejects(() => unavailable.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
+
+  const nullReturning = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({ setChannel: async () => null }),
+  })
+  await assert.rejects(() => nullReturning.actions.setOwnAppUpdateChannel('stable'), /unavailable/i)
 })

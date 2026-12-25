@@ -993,7 +993,10 @@ export function createUpdateController({
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
     setOwnAppUpdateChannel: async (channel) => {
-      const next = await getOwnAppUpdates()?.setChannel?.(channel)
+      const own = getOwnAppUpdates()
+      if (typeof own?.setChannel !== 'function') throw new Error('Update channel unavailable')
+      const next = await own.setChannel(channel)
+      if (next === null) throw new Error('Update channel unavailable')
       if (next && typeof next === 'object') {
         update.set(previous => ({ ...previous, ownApp: next }))
       }
