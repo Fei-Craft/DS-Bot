@@ -1694,8 +1694,7 @@ export function install(rt) {
       // https nor loopback is skipped and reported instead of being connected to.
       const skipped = []
       for (const { name, spec } of picked) {
-        await migrateRetiredCatalog()
-      const taken = new Set(Object.keys(state.connectors ?? {}))
+        const taken = new Set(Object.keys(state.connectors ?? {}))
         const id = customId(name, taken)
         const custom = { name }
         const address = importUrl(spec)
