@@ -1092,8 +1092,12 @@ export function install(rt) {
       if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && entry.roomId === undefined)) entry.cancelReview()
     }
   }
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ sessionId }) => {
+    if (sessionId !== undefined) cancelApprovals(sessionId)
+  }, { after: true })
   ctx.effect?.(() => () => {
     shuttingDown = true
+    offRoomMemberDropped?.()
     for (const entry of Array.from(pending.values())) entry.cancel?.()
     pending.clear()
     approvalListeners.clear()

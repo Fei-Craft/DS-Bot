@@ -933,7 +933,9 @@ export function install(rt) {
     }
     adoptedEngines.add(engine)
   }
+  let offSessionForgotten
   ctx.effect(() => () => {
+    offSessionForgotten?.()
     for (const engine of adoptedEngines) {
       for (const [key, method] of Object.entries(engine[ORIGINAL_COMPACT] ?? {})) {
         delete engine[key]
@@ -9647,6 +9649,9 @@ export function install(rt) {
     return cliClose
   }
   const forgetSessionParts = forgetSessionPartsPermanently
+  offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    forgetSessionParts(sessionId)
+  })
   ctx.on?.('agent/disposed', ({ agent }) => {
     const id = agent?.id
     if (id !== undefined && !rt.isBotSession?.(id) && rt.roomOf?.(id) === undefined) forgetSessionPartsPermanently(id)
