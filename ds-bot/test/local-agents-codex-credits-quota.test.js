@@ -713,3 +713,149 @@ test('creditsAvailable: true lifts stale LOCAL_AGENT_QUOTA bot.blocked via live 
   assert.equal(afterLive.detected.find(e => e.route === ROUTE)?.cooldown?.source, 'runtime')
   assert.equal(runtimeCase.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'bot.blocked must not be lifted while runtime cooldown active')
 })
+
+test('#3754 Margo 1: stale readRouteQuota with old creditsAvailable: true does not lift LOCAL_AGENT_QUOTA bot.blocked, while fresh live creditsAvailable: true still does', async (t) => {
+  let clock = BASE_NOW_MS
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-codex-stale-unblock-'))
+  const effects = []
+  let registeredAdapter
+  const rt = {
+    home,
+    ctx: {
+      get: name => (name === 'llm'
+        ? {
+            listProviders: () => [],
+            registerAdapter: (_routes, adapter) => {
+              registeredAdapter = adapter
+              return Object.assign(() => {}, { replace: () => {} })
+            },
+          }
+        : undefined),
+      effect: fn => effects.push(fn()),
+    },
+    state: {
+      bots: {
+        b1: { id: 'b1', name: 'Writer', model: ROUTE },
+      },
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    save: async () => {},
+    load: async () => {},
+    warn() {},
+    releaseKickoff: async () => {},
+  }
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => true,
+    refreshSearchDirs: async () => {},
+    now: () => clock,
+  })
+  t.after(async () => {
+    for (const dispose of effects) await dispose?.()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const engine = registeredAdapter.deps.spawnEngine('codex', ROUTE, ENGINES[ROUTE])
+
+  // Seed lastGood with creditsAvailable: true and 100% depleted subscription window.
+  const origProbe = ENGINES[ROUTE].quota.probe
+  ENGINES[ROUTE].quota.probe = async () => ({ status: 'error', error: 'timeout' })
+  t.after(() => { ENGINES[ROUTE].quota.probe = origProbe })
+  engine.onNotice('account/rateLimits/updated', codexPayload({
+    usedPercent: 100,
+    credits: { hasCredits: true, unlimited: false, balance: '10.00' },
+    spendControlReached: false,
+  }))
+  // Runtime exhaustion + failing probe leaves cache stale with old creditsAvailable: true.
+  clock += 10_000
+  rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: ROUTE }
+  registeredAdapter.deps.onQuotaExhausted(ROUTE, { error: { message: 'Usage limit reached.', status: 429 } })
+  const staleView = await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE, refresh: true })
+  assert.equal(staleView.stale, true)
+  assert.equal(staleView.creditsAvailable, true)
+  // After the 5m runtime backoff expires, polling stale cached view must NOT clear bot.blocked.
+  clock += 10 * 60_000
+  const polled = await rt.localAgentsEndpoint('local-agent-quota', { route: ROUTE, refresh: false })
+  assert.equal(polled.stale, true)
+  assert.equal(rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'stale creditsAvailable: true must not unblock bot')
+
+  // A genuine live creditsAvailable: true notification lifts the block even while windows remain stale.
+  engine.onNotice('account/rateLimits/updated', {
+    rateLimits: {
+      limitId: 'codex',
+      planType: 'plus',
+      primary: null,
+      secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '15.00' },
+      spendControlReached: false,
+    },
+  })
+  assert.equal(rt.state.bots.b1.blocked, undefined, 'fresh live creditsAvailable: true lifts passive LOCAL_AGENT_QUOTA block')
+})
+
+test('#3754 Margo 2: windowless ingestLive preserves stale flag, staleError, source, and retryAt on reused failed-refresh windows', async () => {
+  let clock = 1_000_000
+  const probes = new QuotaProbes(() => clock)
+  const initial = await probes.read(ROUTE, {
+    probe: async () => parseCodexRateLimits(
+      codexPayload({ usedPercent: 100, resetsAtSec: 4_600, credits: { hasCredits: false, unlimited: false, balance: '0' } }),
+      { source: 'rpc' },
+    ),
+  })
+  assert.equal(initial.stale, undefined)
+  assert.equal(initial.source, 'rpc')
+
+  clock = 1_070_000
+  const stale = await probes.read(ROUTE, { refresh: true, probe: async () => ({ status: 'error', error: 'timeout' }) })
+  assert.equal(stale.stale, true)
+  assert.equal(stale.staleError, 'timeout')
+
+  clock = 1_071_000
+  const merged = probes.ingestLive(ROUTE, [], { creditsAvailable: false })
+  assert.equal(merged.stale, true, 'windowless credits update must preserve stale flag on reused windows')
+  assert.equal(merged.staleError, 'timeout')
+  assert.equal(merged.source, 'rpc', 'windowless update must preserve original window source')
+  assert.equal(merged.fetchedAt, 1_000_000)
+  assert.equal(merged.creditsAvailable, false)
+
+  const pool = new QuotaFailoverPool(() => clock)
+  assert.equal(pool.cooldownOf(ROUTE, { quotaView: merged }), null, 'stale reused windows must not arm passive cooldown')
+
+  // Real windows arriving later clear stale and update source/fetchedAt.
+  clock = 1_072_000
+  const refreshed = probes.ingestLive(
+    ROUTE,
+    parseCodexRateLimits(codexPayload({ usedPercent: 100, credits: { hasCredits: false, unlimited: false, balance: '0' } }), { source: 'live' }).groups[0].windows,
+    { creditsAvailable: false },
+  )
+  assert.equal(refreshed.stale, undefined)
+  assert.equal(refreshed.source, 'live')
+  assert.equal(refreshed.fetchedAt, 1_072_000)
+})
+
+test('#3754 Margo 3: an older in-flight RPC probe resolving after ingestLive never overwrites newer creditsAvailable or fetchedAt', async () => {
+  let clock = 1_000_000
+  const probes = new QuotaProbes(() => clock)
+  const deferred = Promise.withResolvers()
+  const reading = probes.read(ROUTE, { refresh: true, probe: () => deferred.promise })
+
+  clock = 1_000_100
+  const live = probes.ingestLive(ROUTE, [], { creditsAvailable: false })
+  assert.equal(live.creditsAvailable, false)
+  assert.equal(probes.peek(ROUTE).creditsAvailable, false)
+
+  clock = 1_005_000
+  deferred.resolve(parseCodexRateLimits(
+    codexPayload({ usedPercent: 20, credits: { hasCredits: true, unlimited: false, balance: '20.00' } }),
+    { source: 'rpc' },
+  ))
+  const resolved = await reading
+  assert.equal(resolved.creditsAvailable, false, 'late probe return value must not revert newer live state')
+  assert.equal(probes.peek(ROUTE).creditsAvailable, false, 'cache must keep newer live creditsAvailable: false')
+  assert.equal(probes.peek(ROUTE).fetchedAt, 1_000_100, 'late probe must not restamp fetchedAt')
+
+  const cached = await probes.read(ROUTE, { refresh: false, probe: async () => { throw new Error('must serve newer cached view') } })
+  assert.equal(cached.creditsAvailable, false)
+})

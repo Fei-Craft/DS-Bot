@@ -872,6 +872,13 @@ export class QuotaProbes {
     this.lastGood = new Map()   // route -> { fetchedAt, groups, planType, source }
     this.failureStreak = new Map()
     this.inFlight = new Map()
+    this.writeGen = new Map()
+  }
+
+  bumpWriteGen(route) {
+    const next = (this.writeGen.get(route) ?? 0) + 1
+    this.writeGen.set(route, next)
+    return next
   }
 
   // Returns the latest cached snapshot without starting a probe.
@@ -887,6 +894,7 @@ export class QuotaProbes {
     if (!route || (incomingWindows.length === 0 && !hasCreditsSignal)) return null
     const checkedAt = this.now()
     const prev = this.lastGood.get(route)
+    const prevCached = this.cache.get(route)
     const mergedWindows = [...(prev?.groups?.[0]?.windows ?? [])]
     for (const incoming of incomingWindows) {
       const idx = mergedWindows.findIndex(w => w.window === incoming.window && (w.label ?? null) === (incoming.label ?? null))
@@ -897,19 +905,29 @@ export class QuotaProbes {
     const resolvedPlan = planType ?? prev?.planType ?? null
     const resolvedCredits = hasCreditsSignal ? creditsAvailable : prev?.creditsAvailable
     // Credits-only updates refresh credits freshness (TTL via checkedAt) without restamping
-    // the window timestamp, so stale cached windows cannot prove post-exhaustion recovery.
+    // the window timestamp or erasing a failed refresh's stale flag on reused windows.
     const windowFetchedAt = incomingWindows.length === 0 && prev?.fetchedAt != null ? prev.fetchedAt : checkedAt
+    const keepStaleWindows = incomingWindows.length === 0 && prevCached?.view?.stale === true && mergedWindows.length > 0
+    const resolvedSource = incomingWindows.length === 0 && prev?.source ? prev.source : 'live'
     const good = {
       fetchedAt: windowFetchedAt,
       groups,
       planType: resolvedPlan,
-      source: 'live',
+      source: resolvedSource,
       ...(typeof resolvedCredits === 'boolean' ? { creditsAvailable: resolvedCredits } : {}),
     }
+    this.bumpWriteGen(route)
     this.lastGood.set(route, good)
-    this.failureStreak.delete(route)
-    const view = quotaView(goodQuotaResult(good), good.fetchedAt)
-    this.cache.set(route, { checkedAt, retryAt: checkedAt + QUOTA_TTL_MS, view })
+    if (!keepStaleWindows) this.failureStreak.delete(route)
+    const view = quotaView(
+      goodQuotaResult(good),
+      good.fetchedAt,
+      keepStaleWindows ? { stale: true, staleError: prevCached.view.staleError ?? null } : {},
+    )
+    const retryAt = keepStaleWindows
+      ? (prevCached.retryAt ?? checkedAt)
+      : checkedAt + QUOTA_TTL_MS
+    this.cache.set(route, { checkedAt, retryAt, view })
     return view
   }
 
@@ -924,6 +942,7 @@ export class QuotaProbes {
 
     const controller = new AbortController()
     const { signal } = controller
+    const startedGen = this.writeGen.get(route) ?? 0
     const promise = Promise.resolve()
       .then(() => probe(signal))
       .catch(() => ({ status: 'error', error: 'probe-failed' }))
@@ -934,8 +953,19 @@ export class QuotaProbes {
             ? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
         }
+        // A live update or invalidation landed after this probe started; never let
+        // the older snapshot overwrite newer quota state or restamp fetchedAt.
+        if ((this.writeGen.get(route) ?? 0) !== startedGen) {
+          const newer = this.cache.get(route)?.view
+          if (newer !== undefined) return newer
+          const good = this.lastGood.get(route)
+          return good
+            ? quotaView(goodQuotaResult(good), good.fetchedAt, { stale: true, staleError: 'probe-failed' })
+            : quotaView(result, null)
+        }
         const checkedAt = this.now()
         if (result.status === 'ok') {
+          this.bumpWriteGen(route)
           this.failureStreak.delete(route)
           const good = {
             fetchedAt: checkedAt,
@@ -950,6 +980,7 @@ export class QuotaProbes {
           return view
         }
         if (result.status === 'unsupported') {
+          this.bumpWriteGen(route)
           this.failureStreak.delete(route)
           const ttl = result.unsupportedReason === 'version' || result.unsupportedReason === 'api-key'
             ? UNSUPPORTED_TTL_MS
@@ -991,6 +1022,7 @@ export class QuotaProbes {
   }
 
   invalidate(route, { dropLastGood = true } = {}) {
+    this.bumpWriteGen(route)
     this.cache.delete(route)
     this.failureStreak.delete(route)
     if (dropLastGood) this.lastGood.delete(route)
@@ -1005,6 +1037,7 @@ export class QuotaProbes {
     this.cache.clear()
     this.lastGood.clear()
     this.failureStreak.clear()
+    this.writeGen.clear()
     const pending = [...this.inFlight.values()]
     this.inFlight.clear()
     for (const { controller } of pending) controller.abort()
