@@ -5,7 +5,7 @@
 import { accessSync, constants as fsConstants, lstatSync, opendirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { VAULT_SHELL_TOOL } from './constants.js'
+import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
 import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
 import { unquote } from './text.js'
@@ -24,6 +24,7 @@ const SEARCH_TOOLS = ['glob', 'grep']
 const CODE_EXEC_TOOLS = new Set(['run_code', 'cua_run_code'])
 const isCodeExecTool = name => CODE_EXEC_TOOLS.has(name)
 const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', 'cua_run_code', VAULT_SHELL_TOOL]
+const SECRET_FILE_ENV_RE = new RegExp([SECRET_FILE_ENV_PREFIX, ...GROUP_SECRET_REF_PREFIXES.file].join('|'), 'i')
 const SHELL_EXEC_FIELDS = {
   bash: ['command', 'cmd', 'script', 'args'],
   pwsh: ['command', 'cmd', 'script', 'args'],
@@ -6940,7 +6941,7 @@ export function install(rt) {
           }
         }
       }
-      if (/dsh_secret_file_/i.test(flat)
+      if (SECRET_FILE_ENV_RE.test(flat)
         && (/\bdirname\b/i.test(flat) || /(?:^|[/\\])\.\.(?:$|[/\\\s"'`;|&)])/.test(flat))) {
         throw closedSecret()
       }
@@ -7020,7 +7021,7 @@ export function install(rt) {
         return !/[/\\]|\.\.|[*?[]/.test(val)
       }
       const segments = cache.getShellSegments(rawText)
-      if (/dsh_secret_file_/i.test(flat) && /\bsplit-path\b/i.test(flat)) {
+      if (SECRET_FILE_ENV_RE.test(flat) && /\bsplit-path\b/i.test(flat)) {
         for (const segment of segments) {
           const hasSplitPath = segment.some(tok => !tok.redir && /\bsplit-path\b/i.test(tok.value))
           if (hasSplitPath && !isSafeSplitPathLeaf(segment)) {
