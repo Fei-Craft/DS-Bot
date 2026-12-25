@@ -162,7 +162,7 @@ export interface EventPayload<TData = unknown> {
 }
 
 export interface TransportStats {
-  mode: 'Relay' | 'Disconnected'
+  mode: 'Direct' | 'Relay' | 'Disconnected'
   connected: boolean
   bytesSent: number
   bytesReceived: number

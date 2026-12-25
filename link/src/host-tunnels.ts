@@ -104,10 +104,10 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     return [...new Set([...this.readyTunnels.values()].map(tunnel => tunnel.deviceId))]
   }
 
-  /** Ends every link of a device, for example when the user removes it. */
-  disconnect(deviceId: string): void {
+  /** Ends every link of a device, for example when the user removes it or replaces its transport. */
+  disconnect(deviceId: string, code = 'DEVICE_REVOKED'): void {
     for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
-      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, 'DEVICE_REVOKED')
+      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, code)
     }
   }
 

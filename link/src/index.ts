@@ -1,6 +1,7 @@
 export * from './frames.ts'
 export * from './host.ts'
 export * from './keys.ts'
+export * from './lan.ts'
 export * from './noise.ts'
 export * from './pairing.ts'
 export * from './push.ts'

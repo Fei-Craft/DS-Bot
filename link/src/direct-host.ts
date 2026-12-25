@@ -66,6 +66,8 @@ export interface DirectHostLinkOptions {
   upgradeRejectTimeoutMs?: number
   onStatus?: (status: HostLinkStatus) => void
   onReadyCount?: (count: number) => void
+  /** Fired right after a device proves its Noise IK identity and becomes ready. */
+  onDeviceReady?: (deviceId: string, connectionId: string) => void
 }
 
 interface DirectTunnel extends HostTunnel {
@@ -311,8 +313,8 @@ export class DirectHostLink {
     return this.tunnels.connectedDevices()
   }
 
-  disconnect(deviceId: string): void {
-    this.tunnels.disconnect(deviceId)
+  disconnect(deviceId: string, code?: string): void {
+    this.tunnels.disconnect(deviceId, code)
   }
 
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
@@ -767,6 +769,7 @@ export class DirectHostLink {
         data: toBase64Url(reply),
       } satisfies SecureHandshakePayload)
       for (const existing of replacing) this.dropTunnel(existing, 'CONNECTION_REPLACED')
+      try { this.options.onDeviceReady?.(tunnel.deviceId, tunnel.connectionId) } catch {}
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof DirectError ? error.code : 'HANDSHAKE_FAILED')
     }

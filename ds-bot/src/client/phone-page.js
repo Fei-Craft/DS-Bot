@@ -5,6 +5,7 @@ import { dateLocale, hostText, t } from './i18n.js'
 import { browserPairingUrl } from './phone-browser.js'
 
 const OFFICIAL_RELAY = 'wss://relay.dsbot.app/v1/link'
+const DEFAULT_LAN = { enabled: false, port: 8791, status: 'off', listening: [] }
 const DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' }
 const DEFAULT_SSH = {
   managed: false,
@@ -27,6 +28,7 @@ const OFF = {
   on: false,
   status: 'off',
   webSupported: true,
+  lanDirect: DEFAULT_LAN,
   tailscale: DEFAULT_TS,
   ssh: DEFAULT_SSH,
   phones: [],
@@ -56,11 +58,27 @@ function statusText(phone, mode) {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
   }
   if (phone.status === 'offline') {
+    if ((mode === 'official' || mode === 'custom-relay') && phone.lanDirect?.enabled && phone.lanDirect?.status === 'online') {
+      return (phone.phones ?? []).some(entry => entry.connected)
+        ? t('Phone online (LAN)')
+        : t('Relay offline · LAN direct ready')
+    }
     if (mode === 'tailscale') return t('Tailscale is not ready')
     if (mode === 'ssh') return phone.ssh?.managed ? t('SSH tunnel offline. Trying again…') : t('Local listener offline. Trying again…')
     return t('Cannot reach the Server. Trying again…')
   }
   return t('Connecting…')
+}
+
+function lanHint(phone, lan) {
+  if (!lan.enabled) return t('Connect paired Android phones directly on the same trusted Wi-Fi or LAN')
+  if (!phone.on) return t('Turns on with phone access')
+  if (lan.error) return hostText(lan.error)
+  if (lan.status === 'online') {
+    const addresses = (lan.listening ?? []).map(entry => `${entry.host}:${entry.port}`).join(', ')
+    return addresses ? t('Listening on {addresses}', { addresses }) : t('Ready')
+  }
+  return t('Starting…')
 }
 
 function serverHost(value) {
@@ -115,6 +133,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
   const mode = effectiveMode(phone)
+  const lan = { ...DEFAULT_LAN, ...phone.lanDirect }
   const ts = { ...DEFAULT_TS, ...(phone.tailscale ?? {}) }
   const ssh = { ...DEFAULT_SSH, ...(phone.ssh ?? {}), commands: { ...DEFAULT_SSH.commands, ...(phone.ssh?.commands ?? {}) } }
   const cloudAuth = roster.cloudAuth ?? null
@@ -383,6 +402,23 @@ export function PhonePage({ roster, actions, Section, Row }) {
       mode === 'official'
         ? h(Row, { label: t('Server'), hint: serverHost(OFFICIAL_RELAY) })
         : null,
+
+      // Trusted LAN direct coexistence (Relay modes only)
+      mode === 'official' || mode === 'custom-relay' ? h(Row, {
+        label: t('Trusted LAN direct'),
+        settingId: 'phone-lan-direct',
+        hint: lanHint(phone, lan),
+        className: lan.enabled && phone.on && lan.status === 'offline' ? 'bt-phone-warn' : '',
+      },
+      h(Switch, {
+        on: lan.enabled,
+        label: t('Trusted LAN direct'),
+        disabled: busy || readOnly,
+        onChange: (enabled) => {
+          if (readOnly) return
+          void run(actions.phoneSet({ lanDirect: { enabled } }))
+        },
+      })) : null,
 
       // Custom relay details
       mode === 'custom-relay' ? h('div', { className: 'bt-set-row bt-phone-server' },
@@ -702,6 +738,8 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : phone.phones.map(entry => h(Row, {
         key: entry.id,
         label: entry.kind === 'browser' ? t('Web browser') : entry.name || t('Phone'),
-        hint: entry.connected ? t('Connected') : t('Paired on {date}', { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: 'medium' }) }),
+        hint: entry.connected
+          ? (entry.via === 'lan' ? t('Connected (LAN)') : t('Connected'))
+          : t('Paired on {date}', { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: 'medium' }) }),
       }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => { if (!readOnly) void run(actions.phoneRemove(entry.id)) } }, t('Remove'))))))
 }

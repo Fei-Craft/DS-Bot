@@ -170,6 +170,14 @@ export class DeviceRegistry {
     return this.pairing !== undefined
   }
 
+  /** Whether a device is already paired (never accepts pairing codes or unpaired devices). */
+  isPaired(deviceId: string, identityKey: string, options?: { kind?: 'phone' | 'browser' }): boolean {
+    const device = this.devices.get(deviceId)
+    if (device === undefined || !sameText(device.identityKey, identityKey)) return false
+    if (options?.kind !== undefined && device.kind !== options.kind) return false
+    return true
+  }
+
   /** Whether a device may start a handshake: it is paired, or a pairing code is open. */
   admits(deviceId: string, identityKey: string): boolean {
     return this.matches(deviceId, identityKey) || this.pairingOpen()
