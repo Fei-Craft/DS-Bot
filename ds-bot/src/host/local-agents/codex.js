@@ -74,6 +74,7 @@ export class CodexEngine {
         lastTotal: undefined,
         awaitingFirstPrompt: false,
         activeTools: new Map(),
+        completedMessages: new Set(),
         anonymousTools: 0,
         cancelledTurns: new Set(),
         pendingInterrupt: undefined,
@@ -265,7 +266,19 @@ export class CodexEngine {
           break
         }
         if (item.type === 'agentMessage' || item.type === 'agent_message') {
-          if ((item.text ?? '') !== '') thread.push({ type: 'text', text: item.text, turnId })
+          // The start snapshot can contain partial or even complete text.
+          // Only the completion is authoritative. Deduplicate replays by
+          // identity, never by content, across a bounded window of late notices.
+          if (method !== 'item/completed' || !item.text) break
+          const owner = turnId ?? thread.turnId
+          if (owner !== undefined && typeof item.id === 'string' && item.id !== '') {
+            const key = JSON.stringify([owner, item.id])
+            const seen = thread.completedMessages
+            if (seen.has(key)) break
+            seen.add(key)
+            if (seen.size > 256) seen.delete(seen.values().next().value)
+          }
+          thread.push({ type: 'text', text: item.text, turnId })
         } else if (item.type === 'reasoning') {
           const thought = (item.content ?? []).join('') || item.text || ''
           if (thought !== '') thread.push({ type: 'thought', text: thought, turnId })
