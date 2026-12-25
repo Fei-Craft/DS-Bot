@@ -6289,6 +6289,7 @@ export function install(rt) {
     })
     return disposePromise
   }
+  rt.onBeforeLockRelease?.(() => stopIm())
   ctx.effect(() => {
     interval = setInterval(() => {
       if (Object.keys(connections()).length === 0 && runners.size === 0 && hasWriteLease()) return
@@ -6305,7 +6306,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }

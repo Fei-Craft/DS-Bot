@@ -2445,11 +2445,11 @@ export function install(rt) {
       void scheduleReconcile()
     }
   })
-  rt.capabilitiesStateSaved = () => {
+  const offSaved = rt.onSaved?.(() => {
     const fingerprint = capabilityFingerprint()
     if (fingerprint === lastReconcileFingerprint) return
     void scheduleReconcile()
-  }
+  })
   const catalogBudgetTokens = () => {
     const raw = rt.config?.featurePacksCatalogBudgetTokens
     return Number.isInteger(raw) && raw >= 120 ? raw : DEFAULT_CATALOG_BUDGET_TOKENS
@@ -3041,6 +3041,7 @@ export function install(rt) {
         queued.delete(agent)
         notifyAgentReleased(agent)
       }
+      offSaved?.()
       offSecretsChanged?.()
       capabilityDeleteHooks.clear()
       mounts.clear()
