@@ -474,6 +474,21 @@ test('delete_bot asks the user first and refuses a private Bot', async (t) => {
   assert.equal(rt.findBot('Writer') !== undefined, true)
 })
 
+test('the privacy guard refuses a private Bot target with the deletion copy before the tool runs', async (t) => {
+  const { ctx, rt, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  const guard = ctx.listeners.get('tools/execute')[0]
+  let ran = false
+  const error = await guard(
+    { name: 'delete_bot', arguments: { bot: 'Writer' }, agent: { id: 'a' }, callId: 'c1' },
+    async () => { ran = true },
+  ).then(() => null, e => e)
+  assert.match(error.message, /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.equal(ran, false, 'the guard refuses before the tool executes')
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
 test('delete_bot changes nothing when the team write lease is lost', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)
@@ -542,6 +557,21 @@ test('create_bot surfaces delete_bot in the same turn when it creates the first 
   const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
   assert.match(out, /^Created Painter/)
   assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the same turn can delete the Bot it just created')
+  emit('a', 'turn/end', { turn: 1 })
+})
+
+test('create_bot refreshes a frozen no-deletable scope when a deletable Bot appeared mid-turn', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  emit('a', 'turn/start', { turn: 1 })
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), true, 'the frozen turn scope hides delete_bot with no deletable Bot')
+  // A deletable Bot appears mid-turn through the GUI or another Main Bot: the live team
+  // has one before create_bot runs, so a live-state check alone would skip the refresh.
+  rt.state.bots.b.private = false
+  const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
+  assert.match(out, /^Created Painter/)
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the frozen scope must not keep hiding delete_bot after create_bot')
   emit('a', 'turn/end', { turn: 1 })
 })
 

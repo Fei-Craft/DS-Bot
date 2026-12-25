@@ -686,6 +686,16 @@ test('delete_bot folds only on the exact success sentence and previews the outco
   assert.equal(okSummary.preview, 'Deleted Coder')
   assert.deepEqual([...okSummary.bots].map(bot => bot.name), ['Coder'])
 
+  // The sentence's captured name survives even when the roster no longer lists the Bot.
+  const ghostBlock = {
+    kind: 'tool-result',
+    callId: 'd5',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Ghost' }),
+    content: [{ type: 'text', text: 'Deleted Ghost. Its open work was stopped and its memory and history are archived.' }],
+  }
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'd:5', block: ghostBlock }], { roster, sessionId: 'self' }).preview, 'Deleted Ghost')
+
   const refusedRows = compactSessionRows(
     [
       { kind: 'tool', key: 'd:1', time: 1000, block: refusedBlock },

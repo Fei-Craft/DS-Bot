@@ -198,13 +198,14 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
           }
           case 'delete_bot': {
             homogeneous = false
-            const target = findRosterBot(roster, arg('bot'))
-            if (DELETE_BOT_OK.test(res) && target) {
-              addBot(target)
-              preview = joinLabel(t('Deleted'), target.name)
-            } else {
-              preview = DELETE_BOT_OK.test(res) ? t('Deleted Bot') : t("Couldn't delete the Bot")
+            const deletedName = (res.match(DELETE_BOT_OK) ?? [])[1]
+            if (deletedName === undefined) {
+              preview = t("Couldn't delete the Bot")
+              break
             }
+            const target = findRosterBot(roster, deletedName)
+            if (target) addBot(target)
+            preview = joinLabel(t('Deleted'), target?.name ?? deletedName)
             break
           }
           case 'create_group':
