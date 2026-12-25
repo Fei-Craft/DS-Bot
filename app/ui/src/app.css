@@ -322,8 +322,12 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .md-code:hover :is(.md-copy,.md-wrap),.md-copy:focus-visible,.md-wrap:focus-visible{opacity:1}
 @media (hover:none){.md-copy,.md-wrap{opacity:1;min-height:32px;padding:4px 10px}}
 .dsb-json-block{margin-top:6px;border-radius:8px;background:color-mix(in srgb,currentColor 6%,transparent);padding:4px 8px}
-.dsb-json-toggle{padding:2px 0;border:0;background:none;color:inherit;font:inherit;font-size:12px;line-height:18px;cursor:pointer;opacity:.85}
-.dsb-json-toggle:hover{opacity:1}
+.dsb-json-toggle{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 4px 2px 2px;border:0;border-radius:6px;background:none;color:inherit;font:inherit;font-size:12px;line-height:18px;cursor:pointer;opacity:.85;transition:opacity .12s ease,background-color .12s ease}
+.dsb-json-toggle:hover{opacity:1;background:var(--bt-hover)}
+.dsb-json-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.dsb-json-chev{flex:none;display:inline-flex;align-items:center;transition:transform var(--bt-spring-slide,.22s ease)}
+.dsb-json-chev svg{width:12px;height:12px}
+.dsb-json-block[data-open] .dsb-json-chev{transform:rotate(90deg)}
 .dsb-json-body{margin:4px 0 2px;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--bt-main) 88%,transparent);color:var(--bt-ink);font-family:var(--bt-mono);font-size:11.5px;line-height:17px;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* Accessible portal Modal (`primitives.js` `Modal`). */
@@ -350,7 +354,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .dsb-turn-status-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .dsb-turn-status.is-warn .dsb-turn-status-dot{background:var(--bt-warn)}
 .dsb-retry-row{max-width:min(680px,100%);border-radius:10px;background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-warn) 28%,var(--bt-line));font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow:hidden}
-.dsb-retry-summary{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;list-style:none}
+.dsb-retry-summary{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;transition:background-color .12s ease}
+.dsb-retry-summary:hover{background:var(--bt-hover)}
+.dsb-retry-summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .dsb-retry-summary::-webkit-details-marker{display:none}
 .dsb-retry-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-warn)}
 .dsb-retry-row[data-active] .dsb-retry-dot{animation:dsb-tool-pulse 1.3s ease-in-out infinite}
@@ -360,7 +366,9 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .dsb-retry-label{flex:none;color:var(--bt-ink-3);font-weight:500}
 .dsb-trigger-compact{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:12px;line-height:18px;align-self:flex-start}
 .dsb-trigger-row{max-width:min(680px,100%);border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow:hidden}
-.dsb-trigger-head{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;list-style:none}
+.dsb-trigger-head{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;transition:background-color .12s ease}
+.dsb-trigger-head:hover{background:var(--bt-hover)}
+.dsb-trigger-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .dsb-trigger-head::-webkit-details-marker,summary.dsb-ctx-head::-webkit-details-marker{display:none}
 .dsb-trigger-title{font-weight:500;color:var(--bt-ink)}
 /* Scoped to details/summary so composer-classic.css's context-gauge popover (.dsb-ctx-row/.dsb-ctx-head/.dsb-ctx-title) cannot collide. */
@@ -379,9 +387,10 @@ details.dsb-ctx-row .dsb-ctx-title{flex:none;font-weight:400;color:inherit;white
 .dsb-ctx-sep{flex:none;width:2px;height:2px;margin:0 8px;border-radius:50%;background:var(--bt-ink-3);opacity:.65}
 .dsb-ctx-source{flex:0 1 auto;min-width:0;color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsb-trigger-time{margin-left:auto;font-size:11.5px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
-.dsb-trigger-chev{display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
+.dsb-trigger-chev{display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform var(--bt-spring-slide,.22s ease),color .12s ease}
 .dsb-trigger-chev svg{width:12px;height:12px}
-:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)[open] .dsb-trigger-chev{transform:rotate(90deg)}
+:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)[open] .dsb-trigger-chev{transform:rotate(90deg);color:var(--bt-ink-2)}
+@supports selector(::details-content){:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row){interpolate-size:allow-keywords}:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)::details-content{overflow:hidden;block-size:0;opacity:0;transition:block-size var(--bt-spring-slide,.22s ease),opacity .15s ease,content-visibility var(--bt-spring-slide,.22s ease) allow-discrete}:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)[open]::details-content{block-size:auto;opacity:1}}
 .dsb-trigger-body{padding:8px 12px;border-top:.5px solid var(--bt-line);white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:12px;line-height:18px}
 .dsb-ctx-body{box-sizing:border-box;width:calc(100% - 22px);max-height:141px;margin:4px 0 0 22px;padding:10px 14px 12px 12px;border-radius:8px;background:var(--dsb-dsh-code-bg,color-mix(in srgb,var(--bt-ink) 4.5%,transparent));color:var(--bt-ink-3);font-family:var(--bt-mono);font-size:11px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto}
 
@@ -409,13 +418,16 @@ details.dsb-ctx-row .dsb-ctx-title{flex:none;font-weight:400;color:inherit;white
 .dsb-turn-proc-head{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:100%;min-width:0;height:33px;padding:0 0 8px;border:0;border-bottom:.5px solid var(--bt-line);border-radius:0;background:none;color:var(--bt-ink-3);font:inherit;font-size:var(--bt-content-fs,14px);line-height:24px;text-align:left;cursor:pointer;transition:color .1s ease}
 .dsb-turn-proc-head:hover{color:var(--bt-ink-2)}
 .dsb-turn-proc-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
-.dsb-turn-proc-chev{flex:none;display:inline-flex;align-items:center;margin-left:0;color:inherit;transition:transform .1s ease}
+.dsb-turn-proc-chev{flex:none;display:inline-flex;align-items:center;margin-left:0;color:inherit;transition:transform var(--bt-spring-slide,.22s ease)}
 .dsb-turn-proc-chev svg{width:14px;height:14px}
 .dsb-turn-proc[data-open] .dsb-turn-proc-chev{transform:rotate(180deg)}
 .dsb-turn-proc-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-accent);animation:bt-pulse 1.4s ease-in-out infinite}
 .dsb-turn-proc-label{font-weight:400;white-space:nowrap}
 .dsb-turn-proc-time{font-family:var(--bt-mono);font-size:calc(var(--bt-content-fs,14px) - 1px);color:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dsb-turn-proc-body{display:flex;flex-direction:column;gap:4px;max-height:min(400px,44vh);overflow-y:auto;overscroll-behavior-y:auto;scrollbar-gutter:stable;padding:4px 0 6px}
+.dsb-turn-proc-body[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+.dsb-turn-proc-body[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+.dsb-turn-proc-body[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .dsb-turn-proc-body::-webkit-scrollbar{width:5px}
 .dsb-turn-proc-body::-webkit-scrollbar-thumb{border:0;border-radius:999px;background:var(--bt-line-2)}
 .dsb-turn-proc-body .dsb-dsh-asst[data-in-process]{gap:4px;padding:4px 0;font-size:calc(var(--bt-content-fs,14px) - 1px);line-height:21px;color:var(--bt-ink-2)}
@@ -570,9 +582,9 @@ button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-of
 .dsb-compaction-pill:hover:not([data-static]){background:var(--bt-active);color:var(--bt-ink)}
 .dsb-compaction-pill:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .dsb-compaction-pill[data-static]{cursor:default}
-.dsb-compaction-chev{display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
+.dsb-compaction-chev{display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform var(--bt-spring-slide,.22s ease),color .12s ease}
 .dsb-compaction-chev svg{width:12px;height:12px}
-.dsb-compaction[data-open] .dsb-compaction-chev{transform:rotate(90deg)}
+.dsb-compaction[data-open] .dsb-compaction-chev{transform:rotate(90deg);color:var(--bt-ink-2)}
 .dsb-compaction-summary{--bt-q-py:10px;--bt-q-px:12px;margin:0 auto;max-width:min(680px,100%)}
 .dsb-compaction-summary-text{color:var(--bt-ink-2);font-size:13px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
 
@@ -1223,7 +1235,7 @@ body:has(.dsb-classic-conversation[inert])>.bt-reading{display:none}
 .dsb-classic-stat-dl dd{margin:0;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;text-align:right}
 /* Official DSH borderless 24px tool rows & bounded 150px IN/OUT sections inside Classic Agent. */
 .dsb-classic-chat .dsb-tool{max-width:100%;margin:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible}
-.dsb-classic-chat .dsb-tool[data-error]{box-shadow:none}
+.dsb-classic-chat .dsb-tool[data-open]:not([data-error]),.dsb-classic-chat .dsb-tool[data-error]{box-shadow:none}
 .dsb-classic-chat .dsb-tool-head{min-height:24px;padding:0;gap:6px;font-size:calc(var(--bt-content-fs,14px) - 1px);line-height:24px;color:var(--bt-ink-3);transition:color .1s ease}
 .dsb-classic-chat .dsb-tool-head:hover:not(:disabled){background:transparent;color:var(--bt-ink-2)}
 .dsb-classic-chat .dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
@@ -1392,7 +1404,7 @@ button.dsb-plug-row:hover .dsb-plug-chev{color:var(--bt-ink-2)}
 
 /* Collapsible Engine diagnostics section under Settings → Plugins → Advanced. */
 .dsb-diag-section{margin-top:8px}
-.dsb-diag-body{display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);min-width:0}
+.dsb-diag-body{display:flex;flex-direction:column;min-width:0}
 .dsb-diag-body>.bt-error,.dsb-diag-body>.dsb-engine-notice{margin:10px 16px 0}
 .dsb-diag-body>.dsb-engine-loading,.dsb-diag-body>.dsb-engine-empty{padding:14px 16px}
 .dsb-diag-item{display:flex;flex-direction:column;min-width:0}
@@ -1420,6 +1432,8 @@ button.dsb-plug-row:hover .dsb-plug-chev{color:var(--bt-ink-2)}
 .dsb-inv-group-toggle:hover{background:var(--bt-hover)}
 .dsb-inv-group-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .dsb-inv-group-toggle svg{width:13px;height:13px;color:var(--bt-ink-3);flex:none}
+.dsb-inv-group-chev{display:inline-flex;align-items:center;transition:transform var(--bt-spring-slide,.22s ease)}
+.dsb-inv-group-chev[data-open]{transform:rotate(90deg)}
 .dsb-inv-group-count{padding:1px 6px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:15px;font-weight:500;font-variant-numeric:tabular-nums}
 .dsb-inv-preset-picker{min-width:150px;max-width:240px}
 .dsb-inv-group-body{display:flex;flex-direction:column;border-top:.5px solid var(--bt-line)}
@@ -1505,7 +1519,8 @@ body[data-bt-effects=off] .bt-ui-dialog-mask[data-leaving]>.dsb-signin-dialog{an
 .dsb-signin-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 
 body[data-bt-effects=off] :is(.dsb-tool-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin){animation:none}
-body[data-bt-effects=off] :is(.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn),body[data-bt-effects=off] .dsb-preset-card::after{transition:none}
+body[data-bt-effects=off] :is(.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-json-chev,.dsb-trigger-chev,.dsb-inv-group-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn),body[data-bt-effects=off] .dsb-preset-card::after{transition:none}
+@supports selector(::details-content){body[data-bt-effects=off] :is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)::details-content{transition:none}}
 
 .dsb-mobile-menu,.dsb-drawer-scrim{display:none}
 .dsb-frame{height:100vh;height:100dvh}
@@ -1548,4 +1563,5 @@ body[data-bt-classic-island="2"] .dsb-main[data-classic] .dsb-scroll{padding-top
   .dsb-composer-input textarea{font-size:16px}
   .dsb-mobile-menu,.dsb-send,.dsb-stop{min-width:40px;min-height:40px}
 }
-@media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-turn-proc-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin{animation:none}}
+@media (prefers-reduced-motion:reduce){.dsb-side,.dsb-tool-head,.dsb-classic-chat .dsb-tool-head,.dsb-tool-action,.dsb-job-stop,.dsb-sub-back,.dsb-timg-btn,.dsb-tool-chev,.dsb-compaction-chev,.dsb-json-chev,.dsb-trigger-chev,.dsb-inv-group-chev,.dsb-send,.dsb-stop,.dsb-attach-x,.dsb-cmenu-row,.dsb-ft-chev,.dsb-ft-row,.dsb-ft-more,.dsb-term-tab-x,.dsb-term-act-btn,.dsb-term-act-ico,.dsb-classic-row,.dsb-classic-new,.dsb-classic-acts,.dsb-classic-time,.dsb-classic-bar-more,.dsb-classic-session-bar [role=tab],.dsb-classic-stat-pill,details.dsb-ctx-row>summary.dsb-ctx-head,.dsb-ctx-ico,.dsb-ctx-lead .dsb-trigger-chev,.dsb-turn-proc-head,.dsb-turn-proc-chev,.dsb-dsh-user-actions,.dsb-dsh-act-btn,.dsb-agent-hero-folder,.dsb-agent-hero-folder-ico,.dsb-preset-card,.dsb-preset-card::after,.dsb-preset-state-btn,.dsb-preset-creator,button.dsb-plug-row,.dsb-plug-back,.dsb-plug-more-btn{transition:none}.dsb-tool-dot,.dsb-turn-proc-dot,.dsb-agent-hero-fish,.dsb-pending-dot,.dsb-send-spin{animation:none}}
+@supports selector(::details-content){@media (prefers-reduced-motion:reduce){:is(.dsb-trigger-row,.dsb-ctx-row,.dsb-retry-row)::details-content{transition:none}}}
