@@ -11600,3 +11600,29 @@ test('when the cold inbox cannot be read, the receipt does not claim the room is
   assert.match(String(shown), /Session inbox/i, 'and names what was unreadable')
   assert.doesNotMatch(String(shown), /nothing is running/, 'an unread inbox is not called empty')
 })
+
+// deleteRoom's dropGroupLines also deletes `laterPosts`; the delete preview only read
+// roomInbox, so posts held for the next round were dropped without being listed.
+test('delete_group lists posts held in laterPosts and binds them', async (t) => {
+  const host = await start(t)
+  await host.tool('group_goal', {
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'a')
+  const realResolve = rt.resolveAgent
+  rt.resolveAgent = undefined
+  t.after(() => { rt.resolveAgent = realResolve })
+  await rt.holdRoomPostsForNextRound(rt.roomOf('r1'), [
+    { botId: 'b', exchangeId: 'ex-held-1', text: 'one' },
+    { botId: 'c', exchangeId: 'ex-held-2', text: 'two' },
+  ])
+  const shown = await host.tool('delete_group', { group: 'Ops' }, 'a')
+  assert.match(String(shown), /drops 2 queued group posts/, 'posts held in laterPosts are listed')
+  assert.doesNotMatch(String(shown), /nothing is running/)
+  const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  await rt.holdRoomPostsForNextRound(rt.roomOf('r1'), [{ botId: 'b', exchangeId: 'ex-held-3', text: 'three' }])
+  const refused = await host.tool('delete_group', { group: 'Ops', confirm: receipt }, 'a')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new held post voids the delete receipt')
+  assert.ok(rt.roomOf('r1'), 'the group still exists')
+})

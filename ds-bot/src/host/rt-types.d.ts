@@ -842,6 +842,8 @@ export interface HostRuntime {
   holdImOrigin: any
   /** @owner src/host/roster.js */
   holdKickoffAgain: any
+  /** @owner src/host/groups.js */
+  holdRoomPostsForNextRound: any
   /** @owner src/host/handoffs.js */
   holdWork: any
   /** @owner index.js */

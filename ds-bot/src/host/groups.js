@@ -11652,6 +11652,9 @@ export function install(rt) {
     }
   }
   rt.roomStopPreview = roomStopPreview
+  // Queue room posts for the next round (the same path `postToRoom` uses when it
+  // cannot admit a line to the running round).
+  rt.holdRoomPostsForNextRound = holdForNextRound
   // The stop preview, completed for a cold room Session: when the synchronous preview
   // could not read the room agent's inbox, read it through the durable inbox projection
   // and merge the cancellable messages with the same rules the synchronous path uses.
@@ -11718,11 +11721,13 @@ export function install(rt) {
       inboxUnknown: false,
     }
   }
-  // The keys of the bot posts currently queued in the room inbox, for the delete preview.
+  // The keys of the bot posts currently queued for the room, for the delete preview:
+  // both `roomInbox` and the posts held for the next round (`laterPosts`), which
+  // `dropGroupLines` deletes with the room.
   rt.roomQueuedPostKeys = (roomId) => {
     const digestCounts = new Map()
     const keys = []
-    for (const post of rt.roomInbox?.get(roomId) ?? []) {
+    for (const post of [...(rt.roomInbox?.get(roomId) ?? []), ...(laterPosts.get(roomId) ?? [])]) {
       if (!isBotPendingPost(post)) continue
       let key = postIdentityOf(post)
       if (key === undefined) {
