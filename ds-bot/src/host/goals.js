@@ -42,6 +42,7 @@ export const TASK_LABEL = { pending: 'not started', working: 'working', reported
 // pause so a transient failure still recovers without the user doing anything.
 const GOAL_FAILURE_HOLD_MS = 60_000
 const GOAL_FAILURE_HOLD_MAX_MS = 10 * 60_000
+const GOAL_FAILURE_MAX_COUNT = 8
 // Two signals report one failed turn (the turn's own end and the round it closes),
 // seconds apart: they must count once. Separate failures land further apart.
 const GOAL_FAILURE_MERGE_MS = 5_000
@@ -63,6 +64,7 @@ export function touchGoal(goal, event, now = Date.now(), { keepNudges = false } 
 export function archiveGoal(room) {
   const goal = room.goal
   if (goal === undefined) return
+  delete goal.failureHold
   room.pastGoals = [...(room.pastGoals ?? []), goal].slice(-PAST_MAX)
   delete room.goal
 }
@@ -220,6 +222,7 @@ export function startGoal(room, input, by, memberOf, memberNames, now = Date.now
   delete next.evidence
   delete next.reason
   delete next.pausedBy
+  delete next.failureHold
   touchGoal(next, { kind: 'start', by }, now)
   return { goal: next, reply: { event: 'start', title: next.title, stage: 1, count: next.stages.length, next: next.stages[0].title } }
 }
@@ -378,6 +381,7 @@ export function completeGoal(room, input, by, now = Date.now()) {
   goal.summary = summary
   goal.evidence = evidence
   goal.endedAt = now
+  delete goal.failureHold
   touchGoal(goal, { kind: 'complete', by }, now)
   return { goal, reply: { event: 'complete', title: goal.title, count: goal.stages.length, text: summary } }
 }
@@ -388,6 +392,7 @@ export function pauseGoal(room, by, now = Date.now(), reason) {
   if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
   goal.status = 'paused'
   goal.pausedBy = by
+  delete goal.failureHold
   const text = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined
   touchGoal(goal, { kind: 'pause', by, ...(text ? { text: headOf(text, EVENT_TEXT_MAX) } : {}) }, now)
   return { goal, reply: { event: 'pause', title: goal.title, count: goal.stages.length, ...(text ? { text } : {}) } }
@@ -403,6 +408,7 @@ export function resumeGoal(room, by, now = Date.now()) {
   goal.status = 'active'
   delete goal.pausedBy
   delete goal.pauseCause
+  delete goal.failureHold
   const stage = goal.stages[goal.current]
   if (stage !== undefined) stage.reworksSinceResume = 0
   touchGoal(goal, { kind: 'resume', by }, now)
@@ -421,6 +427,7 @@ export function stopGoal(room, reason, by, now = Date.now()) {
   goal.status = 'stopped'
   goal.reason = text
   goal.endedAt = now
+  delete goal.failureHold
   touchGoal(goal, { kind: 'stop', by, text: headOf(text, EVENT_TEXT_MAX) }, now)
   return { goal, reply: { event: 'stop', title: goal.title, count: goal.stages.length, text } }
 }
@@ -721,9 +728,11 @@ export function install(rt) {
   }
 
   // Failed turns of the admin, per room: the goal, the admin and the admin's session they
-  // belong to, how many arrived in a row, when the last one landed, and the timer that
-  // ends the pause. Kept in memory: a restart only loses the pause, never the goal.
-  /** @type {Map<string, {goalId:string, adminId:string, sessionId:string|undefined, count:number, at:number, failureId?:string, timer?:any}>} */
+  // belong to, how many arrived in a row, when the last one landed, when it expires, and
+  // the in-memory timer that ends the pause. Minimal state is persisted on
+  // `room.goal.failureHold` so a restart or hot reload re-arms unexpired pauses and runs
+  // one durable goal check for expired pauses instead of leaving an active goal stranded.
+  /** @type {Map<string, {goalId:string, adminId:string, sessionId:string|undefined, count:number, at:number, dueAt:number, failureId?:string, woke?:boolean, wakePending?:boolean, timer?:any}>} */
   const goalFailures = new Map()
   let goalsDisposed = false
 
@@ -735,31 +744,123 @@ export function install(rt) {
 
   const failureHoldOf = (entry) => Math.min(GOAL_FAILURE_HOLD_MS * 2 ** (entry.count - 1), GOAL_FAILURE_HOLD_MAX_MS)
 
+  const serializeFailureHold = (entry) => ({
+    goalId: entry.goalId,
+    adminId: entry.adminId,
+    ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
+    count: entry.count,
+    at: entry.at,
+    dueAt: entry.dueAt,
+    ...(entry.failureId === undefined ? {} : { failureId: entry.failureId }),
+    ...(entry.woke === true ? { woke: true } : {}),
+  })
+
+  const persistFailureState = (roomName = 'room') => {
+    if (goalsDisposed || rt.readOnly?.() !== undefined || typeof rt.save !== 'function') return
+    try {
+      const pending = rt.save()
+      pending?.catch?.(error => rt.warn?.('ds-bot: saving goal failure state in %s failed: %s', roomName, error))
+    } catch (error) {
+      rt.warn?.('ds-bot: saving goal failure state in %s failed: %s', roomName, error)
+    }
+  }
+
+  const isCurrentFailureHold = (room, goal, entry) => (
+    room !== undefined && goal !== undefined
+    && goal.id === entry.goalId
+    && goal.status === 'active'
+    && goal.idle !== true
+    && room.admin === entry.adminId
+    && adminSessionIdOf(room) === entry.sessionId
+  )
+
+  const readPersistedFailureHold = (room, goal) => {
+    const raw = goal?.failureHold
+    if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    if (goal.status !== 'active' || goal.idle === true) return undefined
+    if (typeof raw.goalId !== 'string' || raw.goalId !== goal.id) return undefined
+    if (typeof raw.adminId !== 'string' || raw.adminId !== room.admin) return undefined
+    const adminSession = adminSessionIdOf(room)
+    if ((raw.sessionId !== undefined && typeof raw.sessionId !== 'string') || raw.sessionId !== adminSession) return undefined
+    if (!Number.isInteger(raw.count) || raw.count < 1) return undefined
+    if (typeof raw.at !== 'number' || !Number.isFinite(raw.at)) return undefined
+    const count = Math.min(raw.count, GOAL_FAILURE_MAX_COUNT)
+    const holdMs = failureHoldOf({ count })
+    const dueAt = typeof raw.dueAt === 'number' && Number.isFinite(raw.dueAt)
+      ? Math.min(raw.dueAt, raw.at + holdMs)
+      : raw.at + holdMs
+    return {
+      goalId: goal.id,
+      adminId: room.admin,
+      sessionId: adminSession,
+      count,
+      at: raw.at,
+      dueAt,
+      ...(typeof raw.failureId === 'string' ? { failureId: raw.failureId } : {}),
+      ...(raw.woke === true ? { woke: true } : {}),
+    }
+  }
+
+  const sameHold = (a, b) => (
+    a !== undefined && b !== undefined
+    && a.goalId === b.goalId
+    && a.adminId === b.adminId
+    && a.sessionId === b.sessionId
+    && a.count === b.count
+    && a.at === b.at
+    && a.dueAt === b.dueAt
+    && a.failureId === b.failureId
+    && (a.woke === true) === (b.woke === true)
+  )
+
   const stopFailureTimer = (entry) => {
     if (entry?.timer === undefined) return
     clearTimeout(entry.timer)
     entry.timer = undefined
   }
 
+  const scheduleExpiredWake = (room, entry) => {
+    if (goalsDisposed || rt.readOnly?.() !== undefined || entry.woke === true || entry.wakePending === true) return
+    entry.wakePending = true
+    queueMicrotask(() => {
+      if (goalFailures.get(room.id) !== entry) return
+      if (goalsDisposed || rt.readOnly?.() !== undefined) {
+        entry.wakePending = false
+        return
+      }
+      const current = rt.roomOf(room.id)
+      if (!isCurrentFailureHold(current, current?.goal, entry)) {
+        entry.wakePending = false
+        if (current === undefined) goalFailures.delete(room.id)
+        else clearGoalTurnFailures(room.id)
+        return
+      }
+      // Keep wakePending true until goalSettled settles so onAdopted/onLoad/onRefresh
+      // firing back to back cannot schedule a duplicate check while rt.save() awaits.
+      void goalSettled(current)
+        .catch(error => rt.warn('ds-bot: goal failure wake in %s failed: %s', current.name, error))
+        .finally(() => {
+          if (goalFailures.get(room.id) === entry) entry.wakePending = false
+        })
+    })
+  }
+
   // The pause ends on its own: the same goal, admin and session get one more check, so a
   // transient failure recovers without the user and a persistent one keeps failing its
   // way down to the idle park below. One timer per room, never left behind.
   const armGoalFailureTimer = (room, entry) => {
-    if (goalsDisposed || entry.timer !== undefined) return
-    const remaining = Math.max(0, failureHoldOf(entry) - (Date.now() - entry.at))
+    if (goalsDisposed || rt.readOnly?.() !== undefined || entry.woke === true || entry.timer !== undefined) return
+    const remaining = Math.min(failureHoldOf(entry), Math.max(0, entry.dueAt - Date.now()))
     const timer = setTimeout(() => {
       if (goalFailures.get(room.id) !== entry) return
       entry.timer = undefined
-      if (goalsDisposed) return
+      if (goalsDisposed || rt.readOnly?.() !== undefined) return
       const current = rt.roomOf(room.id)
-      const goal = current?.goal
       // The room, the goal, the admin or the admin's part moved on while the pause ran:
       // the entry can never hold anything again, so it goes with the timer.
-      const stale = current === undefined || goal === undefined
-        || goal.id !== entry.goalId || goal.status !== 'active' || goal.idle === true
-        || current.admin !== entry.adminId || adminSessionIdOf(current) !== entry.sessionId
-      if (stale) {
-        goalFailures.delete(room.id)
+      if (!isCurrentFailureHold(current, current?.goal, entry)) {
+        if (current === undefined) goalFailures.delete(room.id)
+        else clearGoalTurnFailures(room.id)
         return
       }
       void goalSettled(current).catch(error => rt.warn('ds-bot: goal failure wake in %s failed: %s', current.name, error))
@@ -790,7 +891,7 @@ export function install(rt) {
   const noteGoalTurnFailure = (roomId, { by, sessionId, failureId } = {}) => {
     const room = rt.roomOf(roomId)
     const goal = room?.goal
-    if (room === undefined || goal === undefined || goal.status !== 'active') return
+    if (room === undefined || goal === undefined || goal.status !== 'active' || goal.idle === true) return
     if (by !== undefined && by !== room.admin) return
     const now = Date.now()
     const adminId = room.admin
@@ -798,21 +899,31 @@ export function install(rt) {
     // A turn of an archived part is not the admin's current turn: ignoring it keeps the
     // entry, its count and its timer bound to the part that is actually serving the room.
     if (sessionId !== undefined && sessionId !== adminSession) return
-    const prev = goalFailures.get(roomId)
+    const prev = goalFailures.get(roomId) ?? readPersistedFailureHold(room, goal)
     const same = prev !== undefined && prev.goalId === goal.id
       && prev.adminId === adminId && prev.sessionId === adminSession
     // Two signals report one failed turn (the turn's own end and the round it closes).
     // With an identity they match however far apart they land; the 5s window is only the
     // fallback for callers that carry no identity. Separate turns still count.
     const sameTurn = same && failureId !== undefined && prev.failureId === failureId
-    const sameWindow = same && failureId === undefined && prev.failureId === undefined
+    const sameWindow = same && prev.woke !== true && failureId === undefined && prev.failureId === undefined
       && now - prev.at < GOAL_FAILURE_MERGE_MS
     const count = same
-      ? (sameTurn || sameWindow ? prev.count : Math.min(prev.count + 1, 8))
+      ? (sameTurn || sameWindow ? prev.count : Math.min(prev.count + 1, GOAL_FAILURE_MAX_COUNT))
       : 1
     if (prev !== undefined) stopFailureTimer(prev)
-    const entry = { goalId: goal.id, adminId, sessionId: adminSession, count, at: now, ...(failureId === undefined ? {} : { failureId }) }
+    const entry = {
+      goalId: goal.id,
+      adminId,
+      sessionId: adminSession,
+      count,
+      at: now,
+      dueAt: now + failureHoldOf({ count }),
+      ...(failureId === undefined ? {} : { failureId }),
+    }
     goalFailures.set(roomId, entry)
+    goal.failureHold = serializeFailureHold(entry)
+    persistFailureState(room.name)
     armGoalFailureTimer(room, entry)
   }
 
@@ -821,31 +932,101 @@ export function install(rt) {
   // the room's admin or not the admin's current part, so an archived part cannot wipe the
   // pause the active one earned.
   const clearGoalTurnFailures = (roomId, { by, sessionId } = {}) => {
+    const current = rt.roomOf(roomId)
     if (by !== undefined || sessionId !== undefined) {
-      const current = rt.roomOf(roomId)
       if (current === undefined) return
       if (by !== undefined && by !== current.admin) return
       if (sessionId !== undefined && sessionId !== adminSessionIdOf(current)) return
     }
     const entry = goalFailures.get(roomId)
-    if (entry === undefined) return
-    stopFailureTimer(entry)
-    goalFailures.delete(roomId)
+    const hadPersisted = current?.goal?.failureHold !== undefined
+    if (entry === undefined && !hadPersisted) return
+    if (entry !== undefined) {
+      stopFailureTimer(entry)
+      goalFailures.delete(roomId)
+    }
+    if (hadPersisted && rt.readOnly?.() === undefined) {
+      delete current.goal.failureHold
+      persistFailureState(current.name)
+    }
+  }
+
+  // Reconcile persisted `room.goal.failureHold` entries on load/adopt/reload: drop stale
+  // or corrupt entries, re-arm unexpired timers, and issue one durable check for expired
+  // holds that have not already woken the room. Read-only hosts never wake or mutate.
+  const hydrateGoalFailures = () => {
+    if (goalsDisposed || rt.readOnly?.() !== undefined) return
+    const rooms = rt.state?.rooms
+    if (rooms === null || typeof rooms !== 'object') return
+    const seenIds = new Set()
+    let dirty = false
+    for (const room of Object.values(rooms)) {
+      if (room === null || typeof room !== 'object' || typeof room.id !== 'string') continue
+      seenIds.add(room.id)
+      const goal = room.goal
+      if (goal === undefined || goal.failureHold === undefined) {
+        const existing = goalFailures.get(room.id)
+        if (existing !== undefined) {
+          stopFailureTimer(existing)
+          goalFailures.delete(room.id)
+        }
+        continue
+      }
+      const parsed = readPersistedFailureHold(room, goal)
+      if (parsed === undefined) {
+        const existing = goalFailures.get(room.id)
+        if (existing !== undefined) {
+          stopFailureTimer(existing)
+          goalFailures.delete(room.id)
+        }
+        delete goal.failureHold
+        dirty = true
+        continue
+      }
+      const existing = goalFailures.get(room.id)
+      if (sameHold(existing, parsed)) {
+        if (existing.woke !== true) {
+          if (Date.now() >= existing.dueAt) scheduleExpiredWake(room, existing)
+          else if (existing.timer === undefined) armGoalFailureTimer(room, existing)
+        }
+        continue
+      }
+      if (existing !== undefined) stopFailureTimer(existing)
+      goalFailures.set(room.id, parsed)
+      if (parsed.woke !== true) {
+        if (Date.now() >= parsed.dueAt) scheduleExpiredWake(room, parsed)
+        else armGoalFailureTimer(room, parsed)
+      }
+    }
+    for (const [roomId, entry] of [...goalFailures.entries()]) {
+      if (!seenIds.has(roomId)) {
+        stopFailureTimer(entry)
+        goalFailures.delete(roomId)
+      }
+    }
+    if (dirty) persistFailureState('hydration')
   }
 
   // Held while a failed turn is recent, for a pause that doubles per repeated failure
   // up to a ceiling, so a broken admin is not hammered and a transient one recovers.
   // A pause earned by another goal, another admin or another admin part is dropped.
   const goalFailureHeld = (room) => {
-    const entry = goalFailures.get(room.id)
     const goal = room.goal
+    let entry = goalFailures.get(room.id)
+    if (entry === undefined && goal?.failureHold !== undefined) {
+      entry = readPersistedFailureHold(room, goal)
+      if (entry === undefined) {
+        clearGoalTurnFailures(room.id)
+        return false
+      }
+      goalFailures.set(room.id, entry)
+    }
     if (entry === undefined) return false
-    if (goal === undefined || entry.goalId !== goal.id
-      || entry.adminId !== room.admin || entry.sessionId !== adminSessionIdOf(room)) {
+    if (!isCurrentFailureHold(room, goal, entry)) {
       clearGoalTurnFailures(room.id)
       return false
     }
-    if (Date.now() - entry.at >= failureHoldOf(entry)) return false
+    if (entry.woke === true || Date.now() >= entry.dueAt) return false
     armGoalFailureTimer(room, entry)
     return true
   }
@@ -914,11 +1095,25 @@ export function install(rt) {
     await rt.save()
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
+      const activeEntry = goalFailures.get(room.id)
+      if (activeEntry !== undefined
+        && isCurrentFailureHold(room, goal, activeEntry)
+        && activeEntry.woke !== true
+        && Date.now() >= activeEntry.dueAt) {
+        activeEntry.woke = true
+        if (goal.failureHold !== undefined
+          && goal.failureHold.at === activeEntry.at
+          && goal.failureHold.count === activeEntry.count) {
+          goal.failureHold = serializeFailureHold(activeEntry)
+          persistFailureState(room.name)
+        }
+      }
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
+      clearGoalTurnFailures(room.id)
       await rt.save().catch(() => {})
       void rt.settleRoomReports?.(room.id).catch(() => {})
     }
@@ -1223,10 +1418,18 @@ export function install(rt) {
     goalTaskReset: (roomId, botId, note, options) => mark(roomId, botId, 'working', 'pending', note, options),
   })
 
+  const offLoad = rt.onLoad?.(() => { hydrateGoalFailures() })
+  const offAdopted = rt.onAdopted?.(() => { hydrateGoalFailures() })
+  const offRefresh = rt.onRefresh?.(() => { hydrateGoalFailures() })
+  if (rt.hasLoaded?.() === true) hydrateGoalFailures()
+
   // A timer outliving the host would wake a room nothing serves any more.
   if (typeof rt.ctx?.effect === 'function') {
     rt.ctx.effect(() => () => {
       goalsDisposed = true
+      offLoad?.()
+      offAdopted?.()
+      offRefresh?.()
       for (const entry of goalFailures.values()) stopFailureTimer(entry)
       goalFailures.clear()
     }, 'ds-bot: goal failure timers')

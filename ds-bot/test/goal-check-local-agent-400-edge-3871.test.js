@@ -9,7 +9,7 @@
 // error. The local-agent diagnostic is one privacy-safe line per failed turn, however
 // many retries re-throw it, and nothing at all for a turn the user stopped.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -759,4 +759,315 @@ test('#3871 a late max-tokens truncation with real output clears the admin pause
   turnOf(host, 'ga', 2, 'Truncated but real work output.', { kind: 'max-tokens' })
   await settle(() => host.goalChecks().length >= 1, 3_000)
   assert.equal(host.rt.roomOf('r1').goal.nudges, 1)
+})
+
+// ---------------------------------------------------------------------------
+// R4: persisted failure holds survive restarts and hot reloads (#3871 / PR #3894).
+// ---------------------------------------------------------------------------
+
+function readSavedRoom(home, roomId = 'r1') {
+  return JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[roomId]
+}
+
+// Poll real async I/O (rt.save / flush) using performance.now() so fake Date timers do not freeze it.
+async function waitReal(check, message = 'condition not reached', ms = 5_000) {
+  const until = performance.now() + ms
+  while (!check() && performance.now() < until) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(check(), message)
+}
+
+async function openPersistedHost(t, home) {
+  const ctx = fakeContext({ services: {} })
+  const agents = new Map()
+  const flushedSessions = []
+  const agentOf = (sessionId) => {
+    if (!agents.has(sessionId)) {
+      const calls = []
+      const inbox = { nextStep: [], nextTurn: [], remove: () => false }
+      const keep = list => message => { list.push(message) }
+      agents.set(sessionId, { session: { id: sessionId }, calls, inbox, followup: keep(calls), steer: keep(inbox.nextStep), cancel() {} })
+    }
+    return agents.get(sessionId)
+  }
+  Object.assign(ctx, {
+    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
+    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }), selectModel: async () => {} },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async session => { if (session?.id) flushedSessions.push(session.id) } },
+  })
+  const rt = createRuntime(ctx, { home })
+  let disposed = false
+  const dispose = async () => {
+    if (disposed) return
+    disposed = true
+    await ctx.dispose()
+  }
+  t.after(dispose)
+  let seq = 0
+  const emit = (id, type, data) => {
+    for (const listener of ctx.listeners.get('session/event') ?? []) {
+      if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data })
+    }
+  }
+  const tool = (name, args, sessionId) => (rt.teamTools.find(d => d.name === name) ?? ctx.registeredTools.get(name)).execute(args, { agent: { id: sessionId } })
+  const goalChecks = () => agentOf('r1').calls.filter(call => call.source?.role === 'goal')
+  await tool('list_bots', {}, 'a')
+  return { home, ctx, rt, agentOf, emit, tool, goalChecks, flushedSessions, dispose }
+}
+
+test('#3871 unexpired failure hold survives restart, re-arms timer, and keeps backoff count', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 200_000_000 })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-3871-restart-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed()))
+
+  const host1 = await openPersistedHost(t, home)
+  await startRuntimeGoal(host1)
+  turnOf(host1, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await flush(30)
+  await host1.rt.save()
+
+  const saved1 = readSavedRoom(home).goal.failureHold
+  assert.ok(saved1 !== undefined, 'failureHold must be persisted in state.json')
+  assert.equal(saved1.goalId, host1.rt.roomOf('r1').goal.id)
+  assert.equal(saved1.adminId, 'a')
+  assert.equal(saved1.sessionId, 'ga')
+  assert.equal(saved1.count, 1)
+  assert.equal(saved1.at, 200_000_000)
+  assert.equal(saved1.dueAt, 200_060_000)
+  await host1.dispose()
+
+  // Restart 30s into the 60s pause: 30s must still remain.
+  t.mock.timers.tick(30_000)
+  const host2 = await openPersistedHost(t, home)
+  await flush(20)
+  assert.deepEqual(host2.goalChecks(), [], 'must not wake immediately after restart while hold is unexpired')
+
+  t.mock.timers.tick(29_000)
+  await flush(20)
+  assert.deepEqual(host2.goalChecks(), [], 'still paused one second before persisted dueAt')
+
+  t.mock.timers.tick(2_000)
+  await waitReal(() => host2.goalChecks().length === 1, 're-armed timer wakes the room on expiry')
+  assert.ok(host2.flushedSessions.includes('r1'), 'wake relay is flushed durably to the room session')
+  assert.equal(host2.rt.roomOf('r1').goal.nudges, 1)
+
+  // A second failure after restart must double backoff from count=1 to count=2 (120s).
+  turnOf(host2, 'ga', 2, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await flush(30)
+  await host2.rt.save()
+  const saved2 = readSavedRoom(home).goal.failureHold
+  assert.equal(saved2.count, 2, 'backoff count survives restart')
+  assert.equal(saved2.woke, undefined, 'new failure clears woke flag')
+  await host2.dispose()
+
+  const host3 = await openPersistedHost(t, home)
+  await flush(20)
+  t.mock.timers.tick(119_000)
+  await flush(20)
+  assert.deepEqual(host3.goalChecks(), [], 'doubled 120s pause still holds after second restart')
+  t.mock.timers.tick(2_000)
+  await waitReal(() => host3.goalChecks().length === 1 && host3.rt.roomOf('r1').goal.failureHold?.woke === true, 're-armed 120s timer wakes the room once')
+  assert.equal(host3.rt.roomOf('r1').goal.nudges, 2)
+  await host3.rt.save()
+})
+
+test('#3871 expired failure hold triggers one durable goal check on load without duplicating across restart', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 300_000_000 })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-3871-expired-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed()))
+
+  const host1 = await openPersistedHost(t, home)
+  await startRuntimeGoal(host1)
+  turnOf(host1, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await flush(30)
+  await host1.rt.save()
+  assert.equal(readSavedRoom(home).goal.failureHold?.count, 1)
+  await host1.dispose()
+
+  // Advance past expiry before the host starts again.
+  t.mock.timers.tick(90_000)
+  const host2 = await openPersistedHost(t, home)
+  await waitReal(() => host2.goalChecks().length === 1 && host2.rt.roomOf('r1').goal.failureHold?.woke === true, 'expired hold triggers one durable goal check immediately on load')
+  await flush(30)
+  await host2.rt.save()
+  assert.equal(host2.goalChecks().length, 1, 'expired hold sends only one goal check even across onAdopted + onLoad')
+  assert.ok(host2.flushedSessions.includes('r1'), 'durable goal check is flushed to the room session')
+  assert.equal(host2.rt.roomOf('r1').goal.nudges, 1)
+  assert.equal(readSavedRoom(home).goal.failureHold?.woke, true, 'woke marker persisted after durable check')
+  assert.equal(readSavedRoom(home).goal.failureHold?.count, 1, 'count stays intact until admin recovers')
+  await host2.dispose()
+
+  // Restarting again before the admin answers must not send a second [Goal check],
+  // while still keeping count=1 so a subsequent failure backs off to 120s.
+  const host3 = await openPersistedHost(t, home)
+  await flush(30)
+  assert.deepEqual(host3.goalChecks(), [], 'already-woken hold must not duplicate [Goal check] on second restart')
+  assert.equal(host3.rt.roomOf('r1').goal.nudges, 1)
+  turnOf(host3, 'ga', 2, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await flush(30)
+  await host3.rt.save()
+  assert.equal(readSavedRoom(home).goal.failureHold?.count, 2, 'post-wake failure still doubles backoff')
+})
+
+test('#3871 recovery, user message, goal actions, and room archival clear persisted failureHold', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 400_000_000 })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-3871-clear-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed()))
+
+  const host = await openPersistedHost(t, home)
+  await startRuntimeGoal(host)
+
+  // Real admin reply clears persisted hold.
+  turnOf(host, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await flush(30)
+  await host.rt.save()
+  assert.ok(readSavedRoom(home).goal.failureHold !== undefined)
+  turnOf(host, 'ga', 2, 'Recovered with real output.', { kind: 'completed' })
+  await flush(30)
+  await host.rt.save()
+  assert.equal(readSavedRoom(home).goal.failureHold, undefined, 'admin recovery clears persisted failureHold')
+
+  // User message clears persisted hold even when nudges is still 0.
+  host.rt.roomOf('r1').goal.nudges = 0
+  host.rt.noteGoalTurnFailure('r1', { by: 'a', sessionId: 'ga', failureId: 'ex-u1' })
+  await flush(20)
+  await host.rt.save()
+  assert.ok(readSavedRoom(home).goal.failureHold !== undefined)
+  host.rt.goalUserMessage('r1')
+  await flush(20)
+  await host.rt.save()
+  assert.equal(readSavedRoom(home).goal.failureHold, undefined, 'user message clears persisted failureHold')
+
+  // group_goal stop & clear leave no failureHold on room.goal or pastGoals.
+  host.rt.noteGoalTurnFailure('r1', { by: 'a', sessionId: 'ga', failureId: 'ex-s1' })
+  await flush(20)
+  await host.rt.save()
+  assert.ok(readSavedRoom(home).goal.failureHold !== undefined)
+  const stopped = await host.tool('group_goal', { action: 'stop', reason: 'done' }, 'ga')
+  assert.doesNotMatch(String(stopped), /error|required/i)
+  assert.equal(readSavedRoom(home).goal.failureHold, undefined, 'stop clears persisted failureHold')
+  const goalId = host.rt.roomOf('r1').goal.id
+  await host.rt.goalControl('r1', { goalId, action: 'clear' })
+  assert.equal(readSavedRoom(home).goal, undefined)
+  assert.equal(readSavedRoom(home).pastGoals?.[0]?.failureHold, undefined, 'archived goal carries no failureHold')
+})
+
+test('#3871 corrupt, stale, read-only, and disposed hydration paths stay safe', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 500_000_000 })
+  const badCases = [
+    ['string', 'corrupt'],
+    ['wrong-goal', { goalId: 'other', adminId: 'a', sessionId: 'ga', count: 1, at: 499_990_000, dueAt: 500_050_000 }],
+    ['wrong-admin', { goalId: 'goal-1', adminId: 'b', sessionId: 'gb', count: 1, at: 499_990_000, dueAt: 500_050_000 }],
+    ['wrong-session', { goalId: 'goal-1', adminId: 'a', sessionId: 'ga-old', count: 1, at: 499_990_000, dueAt: 500_050_000 }],
+    ['zero-count', { goalId: 'goal-1', adminId: 'a', sessionId: 'ga', count: 0, at: 499_990_000, dueAt: 500_050_000 }],
+    ['idle-goal', { goalId: 'goal-1', adminId: 'a', sessionId: 'ga', count: 1, at: 499_990_000, dueAt: 500_050_000 }, { idle: true }],
+  ]
+  for (const [label, failureHold, extra] of badCases) {
+    const home = mkdtempSync(join(tmpdir(), `ds-bot-3871-bad-${label}-`))
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+    const data = seed({
+      goal: {
+        id: 'goal-1', status: 'active', title: 'G', objective: 'O', acceptance: 'A', constraints: [],
+        stages: [{ id: 's1', title: 'S', acceptance: 'A', status: 'active', reworks: 0, tasks: [{ id: 't1', botId: 'b', task: 'T', status: 'pending' }] }],
+        current: 0, nudges: 0, revision: 1, createdAt: 1, updatedAt: 1, events: [], counter: { stage: 1, task: 1 },
+        failureHold, ...extra,
+      },
+    })
+    writeFileSync(join(home, 'state.json'), JSON.stringify(data))
+    const host = await openPersistedHost(t, home)
+    await flush(20)
+    await host.rt.save()
+    assert.equal(host.rt.roomOf('r1').goal.failureHold, undefined, `${label}: invalid/stale hold is dropped`)
+    assert.deepEqual(host.goalChecks(), [], `${label}: invalid/stale hold triggers no wake`)
+    t.mock.timers.tick(120_000)
+    await flush(20)
+    assert.deepEqual(host.goalChecks(), [], `${label}: no timer armed for invalid/stale hold`)
+    await host.dispose()
+  }
+
+  // Far-future dueAt must be clamped to at + holdMs (60s), never stranding the goal.
+  const clampHome = mkdtempSync(join(tmpdir(), 'ds-bot-3871-clamp-'))
+  t.after(() => rmSync(clampHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(clampHome, 'state.json'), JSON.stringify(seed({
+    goal: {
+      id: 'goal-clamp', status: 'active', title: 'G', objective: 'O', acceptance: 'A', constraints: [],
+      stages: [{ id: 's1', title: 'S', acceptance: 'A', status: 'active', reworks: 0, tasks: [{ id: 't1', botId: 'b', task: 'T', status: 'pending' }] }],
+      current: 0, nudges: 0, revision: 1, createdAt: 1, updatedAt: 1, events: [], counter: { stage: 1, task: 1 },
+      failureHold: { goalId: 'goal-clamp', adminId: 'a', sessionId: 'ga', count: 1, at: Date.now(), dueAt: 9e15 },
+    },
+  })))
+  const clampHost = await openPersistedHost(t, clampHome)
+  await flush(20)
+  t.mock.timers.tick(61_000)
+  await waitReal(() => clampHost.goalChecks().length === 1 && clampHost.rt.roomOf('r1').goal.failureHold?.woke === true, 'corrupt far-future dueAt is clamped to failureHoldOf(entry)')
+  await clampHost.rt.save()
+  await clampHost.dispose()
+
+  // Read-only reload must not arm timers, wake rooms, or mutate persisted failureHold.
+  const roChecks = []
+  let loadHook
+  const bots = new Map([['a', { id: 'a', name: 'Chief' }], ['b', { id: 'b', name: 'Writer' }]])
+  const roRoom = {
+    id: 'r1', name: 'Ops', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'ga', b: 'gb' },
+    goal: {
+      id: 'goal-ro', status: 'active', title: 'RO', objective: 'O', acceptance: 'A', constraints: [],
+      stages: [{ id: 's1', title: 'S', acceptance: 'A', status: 'active', reworks: 0, tasks: [{ id: 't1', botId: 'b', task: 'T', status: 'pending' }] }],
+      current: 0, nudges: 0, revision: 1, createdAt: 1, updatedAt: 1, events: [], counter: { stage: 1, task: 1 },
+      failureHold: { goalId: 'goal-ro', adminId: 'a', sessionId: 'ga', count: 1, at: 400_000_000, dueAt: 400_060_000 },
+    },
+  }
+  const roRt = {
+    ctx: { sessions: { flush: async () => {} } },
+    teamTools: [], state: { mainBotIds: ['a'], rooms: { r1: roRoom }, works: {}, exchanges: {} },
+    roomProgress: new Map(), roomInbox: new Map(), warn: () => {},
+    botOf: id => bots.get(id), findBot: ref => bots.get(ref),
+    isAdminOf: (r, id) => r.admin === id, isMain: id => id === 'a',
+    roomOf: id => (id === 'r1' ? roRoom : undefined),
+    sessionOfRoom: r => r.sessions[r.admin],
+    resolveAgent: async () => ({ session: { id: 'ga' }, followup: m => { roChecks.push(m) } }),
+    logRoom: () => {}, save: async () => { throw new Error('read-only must not save') },
+    readOnly: () => 'held by another host',
+    onLoad: fn => { loadHook = fn; return () => {} },
+    roomStopGenOf: () => 0, noteRoomRelayQueued: () => {}, roomRelayTaken: () => {},
+    workingInRoom: () => [], roomBatchPending: () => false,
+    deliver: async () => {}, settleRoomReports: async () => {}, stopRoomWork: async () => {}, clearRoomIdleStreak: () => {},
+  }
+  installGoals(roRt)
+  loadHook()
+  await flush(20)
+  t.mock.timers.tick(120_000)
+  await flush(20)
+  assert.deepEqual(roChecks, [], 'read-only host must not wake rooms')
+  assert.equal(roRoom.goal.failureHold?.count, 1, 'read-only host must not mutate persisted failureHold')
+
+  // Disposing right after loading an expired hold cancels the pending microtask wake.
+  const dispHome = mkdtempSync(join(tmpdir(), 'ds-bot-3871-disp-exp-'))
+  t.after(() => rmSync(dispHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(dispHome, 'state.json'), JSON.stringify(seed({
+    goal: {
+      id: 'goal-disp', status: 'active', title: 'D', objective: 'O', acceptance: 'A', constraints: [],
+      stages: [{ id: 's1', title: 'S', acceptance: 'A', status: 'active', reworks: 0, tasks: [{ id: 't1', botId: 'b', task: 'T', status: 'pending' }] }],
+      current: 0, nudges: 0, revision: 1, createdAt: 1, updatedAt: 1, events: [], counter: { stage: 1, task: 1 },
+      failureHold: { goalId: 'goal-disp', adminId: 'a', sessionId: 'ga', count: 1, at: Date.now() - 90_000, dueAt: Date.now() - 30_000 },
+    },
+  })))
+  const dispCtx = fakeContext({ services: {} })
+  const dispCalls = []
+  Object.assign(dispCtx, {
+    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
+    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async id => ({ agent: { session: { id }, inbox: { nextStep: [], nextTurn: [], remove: () => false }, followup: m => { dispCalls.push(m) }, steer() {}, cancel() {} } }), selectModel: async () => {} },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const dispRt = createRuntime(dispCtx, { home: dispHome })
+  const loadPending = dispRt.load()
+  await dispCtx.dispose()
+  await loadPending
+  await flush(20)
+  assert.deepEqual(dispCalls.filter(m => m.source?.role === 'goal'), [], 'disposed host cancels pending expired wake')
 })
