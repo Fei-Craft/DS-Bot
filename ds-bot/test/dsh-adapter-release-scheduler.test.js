@@ -905,7 +905,8 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
       source: { idempotencyKey: 'dk-task-live' },
     })
 
-    // Also attach a held adoption on the same session: it MUST be cleared immediately on archive.
+    // Also attach a held adoption on the same session: it MUST be cleared immediately on archive
+    // and reconciled cleanly (never left stranded in running) once the deferred release finalizes.
     const { work: wHeld } = createStrandedRunningWork(rt.coordDb, {
       botId: 'bot-task-held',
       sessionId: 'sess-task-live',
@@ -927,6 +928,11 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     assert.equal(rt.coordDb.getWork(wLive.workId).status, 'stopped')
     assert.equal(rt.hasActiveSessionClaim('sess-task-live'), false, 'activeClaims must be completely cleared after abort')
     assert.equal(rt.hasActiveWorkClaim(wLive.workId), false, 'activeWorkClaims must be completely cleared after abort')
+    // Wait for deferred-release eviction reconciliation microtask to settle wHeld out of `running`.
+    await new Promise(resolve => setTimeout(resolve, 25))
+    const settledHeld = rt.coordDb.getWork(wHeld.workId)
+    assert.equal(settledHeld.status, 'needs_verification', 'evicted held work must fail closed out of running once deferred release finalizes')
+    assert.equal(settledHeld.pauseReason, 'session_released_while_held')
     assert.equal(
       await probeHasOpenEvidence('sess-task-live', 'dk-task-live', 4, agentLive),
       false,
@@ -1893,5 +1899,643 @@ describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () 
     assert.deepEqual(delivered, ['pe-3'], 'third pair exchange must still be marked delivered')
     assert.ok(warnings.some(msg => msg.includes('sync pair failure')), `missing sync warning: ${JSON.stringify(warnings)}`)
     assert.ok(warnings.some(msg => msg.includes('async pair failure')), `missing async warning: ${JSON.stringify(warnings)}`)
+  })
+})
+
+describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
+  it('P1-1: marks adopted live running claims admitted across all branches and preserves reused occupying claim on catch rollback', async () => {
+    const agentPreCommit = makeFakeAgent('sess-p11-precommit', { status: 'running' })
+    const agentHydrateRun = makeFakeAgent('sess-p11-hydrate-run', { status: 'running' })
+    const agentAdoptLive = makeFakeAgent('sess-p11-adopt-live', { status: 'idle' })
+    const agentReuse = makeFakeAgent('sess-p11-reuse', { status: 'running' })
+    const agents = new Map([
+      ['sess-p11-precommit', agentPreCommit],
+      ['sess-p11-hydrate-run', agentHydrateRun],
+      ['sess-p11-adopt-live', agentAdoptLive],
+      ['sess-p11-reuse', agentReuse],
+    ])
+
+    let rejectReuseResolve
+    let reuseResolveEnteredResolve
+    const reuseResolveEntered = new Promise(resolve => { reuseResolveEnteredResolve = resolve })
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        resolveAgent(sid) {
+          if (sid === 'sess-p11-reuse') {
+            reuseResolveEnteredResolve()
+            return new Promise((_, reject) => { rejectReuseResolve = reject })
+          }
+          return Promise.resolve(agents.get(sid))
+        },
+      },
+    })
+
+    // 1. Pre-commit running delivery ({ status: 'running', consumed: false }) — no turnDeliveryEvidence yet.
+    const { work: wPre } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p11-pre',
+      sessionId: 'sess-p11-precommit',
+      deliveryKey: 'dk-p11-pre',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wPre, 'sess-p11-precommit', { status: 'running', consumed: false })).adopted, true)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p11-precommit' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-precommit'), true, 'adopted pre-commit running claim must survive archive')
+    assert.equal(rt.hasActiveWorkClaim(wPre.workId), true)
+
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p11-precommit',
+      turn: 2,
+      source: { idempotencyKey: 'dk-p11-pre' },
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p11-precommit',
+      turn: 2,
+      reasonKind: 'completed',
+      text: 'pre-commit done',
+    })
+    assert.equal(rt.coordDb.getWork(wPre.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-precommit'), false)
+
+    // 2. Queued adoption whose agent is already running after hydration (foreground work excluded from fallback).
+    const { work: fgHyd } = rt.coordDb.createWork({
+      botId: 'b-p11-fg',
+      kind: 'foreground',
+      sessionId: 'sess-p11-hydrate-run',
+    })
+    rt.coordDb.receiveMessage({ workId: fgHyd.workId, kind: 'request', bodyPreview: 'fg req', payload: { text: 'fg req' }, wake: true })
+    const fgClaim = rt.coordDb.claimReady({ workId: fgHyd.workId })
+    rt.coordDb.beginDeliveryAttempt({
+      workId: fgHyd.workId,
+      claimToken: fgClaim.claimToken,
+      idempotencyKey: 'dk-p11-hyd',
+      sessionId: 'sess-p11-hydrate-run',
+    })
+    const fgRunning = rt.coordDb.getWork(fgHyd.workId)
+    assert.equal((await rt.adoptActiveDelivery(fgRunning, 'sess-p11-hydrate-run', { status: 'queued', consumed: false })).adopted, true)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p11-hydrate-run' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-hydrate-run'), true, 'queued->running hydrated claim must stay admitted across archive')
+    assert.equal(rt.hasActiveWorkClaim(fgHyd.workId), true)
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p11-hydrate-run',
+      turn: 3,
+      source: { idempotencyKey: 'dk-p11-hyd' },
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p11-hydrate-run',
+      turn: 3,
+      reasonKind: 'completed',
+      text: 'fg settled',
+    })
+    assert.equal(rt.coordDb.getWork(fgHyd.workId).status, 'idle')
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-hydrate-run'), false)
+
+    // 3. Message left inbox between cold read & hydration -> D2 recheck returns adopt_live (running, consumed: false).
+    ctx.sessionController.deliveryStatus = async ({ sessionId }) => (
+      sessionId === 'sess-p11-adopt-live'
+        ? { status: 'running', consumed: false, turn: 4 }
+        : { status: 'not_found', consumed: false }
+    )
+    const { work: wRec } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p11-rec',
+      sessionId: 'sess-p11-adopt-live',
+      deliveryKey: 'dk-p11-rec',
+      withUnreadFollowUp: false,
+    })
+    const recAdopt = await rt.adoptActiveDelivery(wRec, 'sess-p11-adopt-live', { status: 'queued', consumed: false })
+    assert.equal(recAdopt.adopted, true)
+    agentAdoptLive.status = 'running'
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p11-adopt-live' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-adopt-live'), true, 'reconciled adopt_live claim must stay admitted across archive')
+    assert.equal(rt.hasActiveWorkClaim(wRec.workId), true)
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p11-adopt-live',
+      turn: 4,
+      source: { idempotencyKey: 'dk-p11-rec' },
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p11-adopt-live',
+      turn: 4,
+      reasonKind: 'completed',
+      text: 'adopt_live done',
+    })
+    assert.equal(rt.coordDb.getWork(wRec.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-adopt-live'), false)
+
+    // 4. Path B: Reused occupying claim must NEVER be mutated or wiped if resolveAgent rejects after permanent release.
+    const { work: wReuse } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p11-reuse',
+      sessionId: 'sess-p11-reuse',
+      deliveryKey: 'dk-p11-reuse',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wReuse, 'sess-p11-reuse', { status: 'running', consumed: true, turn: 5 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p11-reuse', turn: 5 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p11-reuse',
+      turn: 5,
+      source: { idempotencyKey: 'dk-p11-reuse' },
+    })
+
+    // Start a queued adoption of the exact same live claim (reuses occupying), archive while awaiting resolveAgent, then reject.
+    const reuseAdoptPromise = rt.adoptActiveDelivery(rt.coordDb.getWork(wReuse.workId), 'sess-p11-reuse', { status: 'queued', consumed: false })
+    await reuseResolveEntered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p11-reuse' })
+    rejectReuseResolve(new Error('hydration aborted after archive'))
+    const reuseRes = await reuseAdoptPromise
+    assert.equal(reuseRes.adopted, false)
+
+    // Retained occupying claim & cancel authority MUST remain completely intact!
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-reuse'), true, 'catch rollback must never wipe a reused occupying claim')
+    assert.equal(rt.hasActiveWorkClaim(wReuse.workId), true)
+    await rt.abortWorkExecution(wReuse.workId, { reason: 'cancel retained reused claim' })
+    assert.equal(agentReuse.cancelled.length, 1, 'abortWorkExecution must retain cancel authority on reused claim')
+    assert.equal(rt.coordDb.getWork(wReuse.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-p11-reuse'), false)
+  })
+
+  it('P1-2: preserves ownership and reconciles explicitly when permanent release races with post-send D2 verification', async () => {
+    const agentLiveRun = makeFakeAgent('sess-p12-d2-run', { status: 'idle' })
+    const agentLiveQueued = makeFakeAgent('sess-p12-d2-queued', { status: 'idle', queueInInbox: true })
+    const agentDeadUncertain = makeFakeAgent('sess-p12-d2-dead', { status: 'idle' })
+    const agentNotFound = makeFakeAgent('sess-p12-d2-notfound', { status: 'idle' })
+    const agents = new Map([
+      ['sess-p12-d2-run', agentLiveRun],
+      ['sess-p12-d2-queued', agentLiveQueued],
+      ['sess-p12-d2-dead', agentDeadUncertain],
+      ['sess-p12-d2-notfound', agentNotFound],
+    ])
+
+    // All four agents throw during followup after varying levels of DSH side effects.
+    agentLiveRun.followup = () => {
+      agentLiveRun.status = 'running'
+      throw new Error('post-admit transport error')
+    }
+    agentLiveQueued.followup = (msg) => {
+      agentLiveQueued.inbox.nextTurn.push({ id: 'queued-after-throw', content: msg.content, source: msg.source })
+      throw new Error('post-enqueue transport error')
+    }
+    agentDeadUncertain.followup = () => {
+      throw new Error('uncertain send error on disposed agent')
+    }
+    agentNotFound.followup = () => {
+      throw new Error('rejected before inbox enqueue')
+    }
+
+    const d2Resolvers = new Map()
+    const d2Entered = new Map()
+    const makeD2Wait = (sid) => {
+      let resolveEntered
+      const entered = new Promise(resolve => { resolveEntered = resolve })
+      d2Entered.set(sid, { entered, mark: resolveEntered })
+    }
+    for (const sid of agents.keys()) makeD2Wait(sid)
+
+    const { ctx, rt } = makeHarness({ agents })
+    ctx.sessionController.deliveryStatus = ({ sessionId }) => new Promise((resolve) => {
+      d2Resolvers.set(sessionId, resolve)
+      d2Entered.get(sessionId)?.mark()
+    })
+
+    const enqueueTask = (botId, sessionId, text) => {
+      const { work } = rt.coordDb.createWork({ botId, kind: 'task', sessionId, priority: 'interactive' })
+      rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: text, payload: { text }, wake: true })
+      return work
+    }
+
+    // 1. Archive during D2 -> D2 returns running + consumed on live running Agent -> retains deferred ownership & cancel authority!
+    const wRun = enqueueTask('b-d2-run', 'sess-p12-d2-run', 'run race')
+    const pRun = rt.kickScheduler({ workId: wRun.workId })
+    await d2Entered.get('sess-p12-d2-run').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-d2-run' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-run'), true, 'pending D2 verification must retain claim across archive')
+    d2Resolvers.get('sess-p12-d2-run')({ status: 'running', consumed: true, turn: 7 })
+    await pRun
+
+    assert.equal(rt.coordDb.getWork(wRun.workId).status, 'running')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-run'), true, 'D2 running on live agent must preserve deferred ownership')
+    assert.equal(rt.hasActiveWorkClaim(wRun.workId), true)
+    await rt.abortWorkExecution(wRun.workId, { reason: 'cancel uncertain live turn' })
+    assert.equal(agentLiveRun.cancelled.length, 1, 'abortWorkExecution must cancel D2-verified live turn after archive')
+    assert.equal(rt.coordDb.getWork(wRun.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-run'), false)
+
+    // 2. Archive during D2 -> D2 returns queued with message still in liveAgent.inbox -> retains deferred ownership until Turn settles!
+    const wQueued = enqueueTask('b-d2-queued', 'sess-p12-d2-queued', 'queued race')
+    const pQueued = rt.kickScheduler({ workId: wQueued.workId })
+    await d2Entered.get('sess-p12-d2-queued').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-d2-queued' })
+    d2Resolvers.get('sess-p12-d2-queued')({ status: 'queued', consumed: false })
+    await pQueued
+
+    assert.equal(rt.coordDb.getWork(wQueued.workId).status, 'running')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-queued'), true, 'D2 queued in live inbox must preserve deferred ownership')
+    const queuedMsg = agentLiveQueued.inbox.nextTurn[0]
+    agentLiveQueued.inbox.remove(queuedMsg.id)
+    agentLiveQueued.status = 'running'
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p12-d2-queued', turn: 1 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-p12-d2-queued', turn: 1, source: queuedMsg.source })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p12-d2-queued', turn: 1, reasonKind: 'completed', text: 'queued settled' })
+    assert.equal(rt.coordDb.getWork(wQueued.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-queued'), false)
+
+    // 3. Archive + agent disposed during D2 -> D2 returns running/queued with no live agent -> fail closed to needs_verification!
+    const wDead = enqueueTask('b-d2-dead', 'sess-p12-d2-dead', 'dead race')
+    const pDead = rt.kickScheduler({ workId: wDead.workId })
+    await d2Entered.get('sess-p12-d2-dead').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-d2-dead' })
+    ctx.emit('agent/disposed', { agent: agentDeadUncertain })
+    agents.delete('sess-p12-d2-dead')
+    d2Resolvers.get('sess-p12-d2-dead')({ status: 'running', consumed: true, turn: 2 })
+    await pDead
+
+    const afterDead = rt.coordDb.getWork(wDead.workId)
+    assert.equal(afterDead.status, 'needs_verification', 'unrecoverable D2 running/queued after release must fail closed to needs_verification, never stay running')
+    assert.equal(afterDead.pauseReason, 'released_session_delivery_uncertain')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-dead'), false)
+    assert.equal(rt.hasActiveWorkClaim(wDead.workId), false)
+
+    // 4. Archive during D2 -> D2 proves not_found -> cleanly requeues SQLite work and finalizes deferred release!
+    const wNotFound = enqueueTask('b-d2-notfound', 'sess-p12-d2-notfound', 'notfound race')
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p12-d2-notfound', turn: 9 })
+    const pNotFound = rt.kickScheduler({ workId: wNotFound.workId })
+    await d2Entered.get('sess-p12-d2-notfound').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-d2-notfound' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-notfound'), true)
+    d2Resolvers.get('sess-p12-d2-notfound')({ status: 'not_found', consumed: false })
+    await pNotFound
+
+    const afterNotFound = rt.coordDb.getWork(wNotFound.workId)
+    assert.equal(afterNotFound.status, 'queued', 'D2 not_found after archive must reconcile SQLite back to queued')
+    assert.equal(afterNotFound.claimToken, null)
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-d2-notfound'), false)
+    assert.equal(rt.hasActiveWorkClaim(wNotFound.workId), false)
+    const nfLive = { turn: -1 }
+    rt.live = new Map([['sess-p12-d2-notfound', nfLive]])
+    rt.seedAdoptedLiveTurnEvidence('sess-p12-d2-notfound', 'dk-after-nf', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(nfLive.turn, 2, 'D2 not_found must finalize deferred release and wipe latestObservedTurn')
+    rt.live = undefined
+
+    // 5. Symmetric protection on pumpDirectContinuation & adoptActiveDeliveryInner when followup throws and archive races during D2.
+    const agentContLive = makeFakeAgent('sess-p12-cont-live', { status: 'idle' })
+    const agentContDead = makeFakeAgent('sess-p12-cont-dead', { status: 'idle' })
+    const agentAdoptDead = makeFakeAgent('sess-p12-adopt-dead', { status: 'idle' })
+    agents.set('sess-p12-cont-live', agentContLive)
+    agents.set('sess-p12-cont-dead', agentContDead)
+    agents.set('sess-p12-adopt-dead', agentAdoptDead)
+    for (const sid of ['sess-p12-cont-live', 'sess-p12-cont-dead', 'sess-p12-adopt-dead']) makeD2Wait(sid)
+
+    agentContLive.followup = () => {
+      agentContLive.status = 'running'
+      throw new Error('continuation post-admit throw')
+    }
+    agentContDead.followup = () => {
+      throw new Error('continuation dead throw')
+    }
+    agentAdoptDead.followup = () => {
+      throw new Error('adopt wake dead throw')
+    }
+
+    const { work: wContLive } = rt.coordDb.createWork({ botId: 'b-cont-live', kind: 'task', sessionId: 'sess-p12-cont-live' })
+    rt.coordDb.parkWaiting(wContLive.workId)
+    const pContLive = rt.sendDirectContinuation({
+      sessionId: 'sess-p12-cont-live',
+      workId: wContLive.workId,
+      content: [{ type: 'text', text: 'card yes' }],
+      source: {},
+      idempotencyKey: 'dk-cont-live',
+    })
+    await d2Entered.get('sess-p12-cont-live').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-cont-live' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-cont-live'), true, 'pumpDirectContinuation pending D2 must survive archive')
+    d2Resolvers.get('sess-p12-cont-live')({ status: 'running', consumed: true, turn: 4 })
+    await pContLive
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-cont-live'), true)
+    await rt.abortWorkExecution(wContLive.workId, { reason: 'cancel continuation live turn' })
+    assert.equal(agentContLive.cancelled.length, 1, 'abortWorkExecution must cancel D2-verified continuation turn after archive')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-cont-live'), false)
+
+    const { work: wContDead } = rt.coordDb.createWork({ botId: 'b-cont-dead', kind: 'task', sessionId: 'sess-p12-cont-dead' })
+    rt.coordDb.parkWaiting(wContDead.workId)
+    const pContDead = rt.sendDirectContinuation({
+      sessionId: 'sess-p12-cont-dead',
+      workId: wContDead.workId,
+      content: [{ type: 'text', text: 'card no' }],
+      source: {},
+      idempotencyKey: 'dk-cont-dead',
+    })
+    await d2Entered.get('sess-p12-cont-dead').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-cont-dead' })
+    ctx.emit('agent/disposed', { agent: agentContDead })
+    agents.delete('sess-p12-cont-dead')
+    d2Resolvers.get('sess-p12-cont-dead')({ status: 'running', consumed: true, turn: 2 })
+    await pContDead
+    assert.equal(rt.coordDb.getWork(wContDead.workId).status, 'needs_verification')
+    assert.equal(rt.coordDb.getWork(wContDead.workId).pauseReason, 'released_session_delivery_uncertain')
+
+    const { work: wAdoptDead } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-adopt-dead',
+      sessionId: 'sess-p12-adopt-dead',
+      deliveryKey: 'dk-adopt-dead',
+      withUnreadFollowUp: false,
+    })
+    agentAdoptDead.inbox.nextTurn.push({
+      id: 'parked-adopt-dead',
+      content: [{ type: 'text', text: 'parked wake' }],
+      source: { kind: SOURCE_KIND, coordWorkId: wAdoptDead.workId, idempotencyKey: 'dk-adopt-dead', coordClaimToken: wAdoptDead.claimToken, coordDeliveryKey: 'dk-adopt-dead' },
+    })
+    const pAdoptDead = rt.adoptActiveDelivery(wAdoptDead, 'sess-p12-adopt-dead', { status: 'queued', consumed: false })
+    await d2Entered.get('sess-p12-adopt-dead').entered
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-adopt-dead' })
+    ctx.emit('agent/disposed', { agent: agentAdoptDead })
+    agents.delete('sess-p12-adopt-dead')
+    d2Resolvers.get('sess-p12-adopt-dead')({ status: 'running', consumed: true, turn: 1 })
+    await pAdoptDead
+    assert.equal(rt.coordDb.getWork(wAdoptDead.workId).status, 'needs_verification')
+    assert.equal(rt.coordDb.getWork(wAdoptDead.workId).pauseReason, 'released_session_delivery_uncertain')
+  })
+
+  it('P1-3 & P2-4: recovers held queued adoptions on unarchive (before or after active turn ends) and reconciles orphaned D2=queued works', async () => {
+    // Scenario A: Archive while A runs and B is held (parked in inbox, D2=queued) -> unarchive while A still runs -> A ends -> B wakes & settles done!
+    const agentA = makeFakeAgent('sess-p13-unarch-early', { status: 'running', queueInInbox: true })
+    // Scenario B: Archive while A runs and B is held -> A ends while archived (B fails closed to needs_verification) -> later unarchive -> B resumes & dispatches cleanly without duplicates!
+    const agentB = makeFakeAgent('sess-p13-unarch-late', { status: 'running', queueInInbox: true })
+    // Scenario C: Orphaned running work with D2=queued on an idle live agent (no activeClaims / no heldAdoptions) -> recoverStrandedRunningWorkAsync wakes it instead of spinning!
+    const agentC = makeFakeAgent('sess-p13-orphan-queued', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-p13-unarch-early', agentA],
+      ['sess-p13-unarch-late', agentB],
+      ['sess-p13-orphan-queued', agentC],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+    ctx.sessionController.deliveryStatus = async ({ sessionId, idempotencyKey }) => {
+      const ag = agents.get(sessionId)
+      const inInbox = ag && [...ag.inbox.nextStep, ...ag.inbox.nextTurn].some(m => m?.source?.idempotencyKey === idempotencyKey)
+      return inInbox ? { status: 'queued', consumed: false } : { status: 'not_found', consumed: false }
+    }
+
+    // --- Scenario A ---
+    const { work: wA1 } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p13-a1',
+      sessionId: 'sess-p13-unarch-early',
+      deliveryKey: 'dk-p13-a1',
+      withUnreadFollowUp: false,
+    })
+    const { work: wB1 } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p13-b1',
+      sessionId: 'sess-p13-unarch-early',
+      deliveryKey: 'dk-p13-b1',
+      withUnreadFollowUp: false,
+    })
+    agentA.inbox.nextTurn.push({
+      id: 'parked-b1',
+      content: [{ type: 'text', text: 'held work B1' }],
+      source: { kind: SOURCE_KIND, coordWorkId: wB1.workId, idempotencyKey: 'dk-p13-b1', coordClaimToken: wB1.claimToken, coordDeliveryKey: 'dk-p13-b1' },
+    })
+    assert.equal((await rt.adoptActiveDelivery(wA1, 'sess-p13-unarch-early', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wB1, 'sess-p13-unarch-early', { status: 'queued', consumed: false })).held, true)
+
+    // Archive evicts heldAdoptions, then unarchive happens while A1 is still running.
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-unarch-early' })
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p13-unarch-early' })
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    // Now A1 finishes -> agent flips idle -> retryHeldAdoptions must wake B1 cleanly!
+    agentA.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p13-unarch-early', turn: 1, reasonKind: 'completed', text: 'A1 done' })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(rt.coordDb.getWork(wA1.workId).status, 'done')
+    assert.equal(agentA.followups.length, 1, 'unarchiving before A1 ended must restore held adoption so B1 wakes on A1 turn/ended')
+    assert.equal(rt.hasActiveWorkClaim(wB1.workId), true)
+    const wokenB1Source = agentA.followups[0].msg.source
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p13-unarch-early', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-p13-unarch-early', turn: 2, source: wokenB1Source })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p13-unarch-early', turn: 2, reasonKind: 'completed', text: 'B1 done' })
+    assert.equal(rt.coordDb.getWork(wB1.workId).status, 'done', 'B1 must settle end-to-end after unarchive recovery')
+
+    // --- Scenario B ---
+    const { work: wA2 } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p13-a2',
+      sessionId: 'sess-p13-unarch-late',
+      deliveryKey: 'dk-p13-a2',
+      withUnreadFollowUp: false,
+    })
+    const { work: wB2 } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p13-b2',
+      sessionId: 'sess-p13-unarch-late',
+      deliveryKey: 'dk-p13-b2',
+      withUnreadFollowUp: false,
+    })
+    agentB.inbox.nextTurn.push({
+      id: 'parked-b2',
+      content: [{ type: 'text', text: 'held work B2' }],
+      source: { kind: SOURCE_KIND, coordWorkId: wB2.workId, idempotencyKey: 'dk-p13-b2', coordClaimToken: wB2.claimToken, coordDeliveryKey: 'dk-p13-b2' },
+    })
+    assert.equal((await rt.adoptActiveDelivery(wA2, 'sess-p13-unarch-late', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wB2, 'sess-p13-unarch-late', { status: 'queued', consumed: false })).held, true)
+
+    // Archive, then A2 finishes while session is STILL archived -> B2 fails closed out of running.
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-unarch-late' })
+    agentB.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p13-unarch-late', turn: 1, reasonKind: 'completed', text: 'A2 done' })
+    await new Promise(resolve => setTimeout(resolve, 35))
+
+    assert.equal(rt.coordDb.getWork(wA2.workId).status, 'done')
+    assert.equal(rt.coordDb.getWork(wB2.workId).status, 'needs_verification', 'held work B2 must not stay stranded in running after deferred release finalizes')
+    assert.equal(rt.coordDb.getWork(wB2.workId).pauseReason, 'session_released_while_held')
+
+    // Later unarchive -> removes stale parked copy from inbox, resumes B2, and dispatches exactly once!
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p13-unarch-late' })
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    assert.equal(agentB.followups.length, 1, 'late unarchive must resume and dispatch B2 cleanly')
+    assert.equal(agentB.inbox.nextTurn.length, 1, 'stale parked copy must be removed before re-dispatch so inbox has zero duplicates')
+    assert.equal(rt.coordDb.getWork(wB2.workId).status, 'running')
+    const dispatchedB2Source = agentB.followups[0].msg.source
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p13-unarch-late', turn: 2 })
+    rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-p13-unarch-late', turn: 2, source: dispatchedB2Source })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p13-unarch-late', turn: 2, reasonKind: 'completed', text: 'B2 done' })
+    assert.equal(rt.coordDb.getWork(wB2.workId).status, 'done')
+
+    // --- Scenario C ---
+    const { work: wOrphan } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p13-orphan',
+      sessionId: 'sess-p13-orphan-queued',
+      deliveryKey: 'dk-p13-orphan',
+      withUnreadFollowUp: false,
+    })
+    agentC.inbox.nextTurn.push({
+      id: 'parked-orphan',
+      content: [{ type: 'text', text: 'orphaned queued work' }],
+      source: { kind: SOURCE_KIND, coordWorkId: wOrphan.workId, idempotencyKey: 'dk-p13-orphan', coordClaimToken: wOrphan.claimToken, coordDeliveryKey: 'dk-p13-orphan' },
+    })
+    const syncOrphan = rt.recoverStrandedRunningWork(wOrphan.workId)
+    assert.equal(syncOrphan.reason, 'delivery_unverified', 'unowned parked delivery on idle live agent must not spin in session_active')
+    const asyncOrphan = await rt.recoverStrandedRunningWorkAsync(wOrphan.workId, { reason: 'periodic_reconcile', kick: true })
+    assert.equal(asyncOrphan.woken, true, 'recoverStrandedRunningWorkAsync must wake orphaned D2=queued work on idle live agent')
+    assert.equal(agentC.followups.length, 1)
+    assert.equal(rt.hasActiveWorkClaim(wOrphan.workId), true)
+  })
+
+  it('P2-1: onDispatchedSessionEnded isolates scheduler pump failures via kickSchedulerSafe with zero unhandled rejections', async () => {
+    const unhandled = []
+    const onUnhandled = (err) => { unhandled.push(err) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const { rt, warnings } = makeHarness()
+      rt.coordDb.claimReady = () => {
+        throw new Error('corrupted scheduler claim query')
+      }
+
+      const { work: fgWork } = rt.coordDb.createWork({ botId: 'b-fg', kind: 'foreground', sessionId: 'sess-disp-err' })
+      const { work: doneWork } = rt.coordDb.createWork({ botId: 'b-done', kind: 'task', sessionId: 'sess-disp-err' })
+      rt.coordDb.settleWork({ workId: doneWork.workId, outcome: 'done', force: true, summary: 'done' })
+      const { work: waitWork } = rt.coordDb.createWork({ botId: 'b-wait', kind: 'task', sessionId: 'sess-disp-err' })
+      rt.coordDb.parkWaiting(waitWork.workId)
+
+      // Exercise all 4 kick branches in onDispatchedSessionEnded.
+      rt.onDispatchedSessionEnded('sess-disp-err', { kick: true })
+      rt.onDispatchedSessionEnded('sess-disp-err', { workId: fgWork.workId, kick: true })
+      rt.onDispatchedSessionEnded('sess-disp-err', { workId: doneWork.workId, kick: true })
+      rt.onDispatchedSessionEnded('sess-disp-err', { workId: waitWork.workId, childSessionId: 'child-1', outcome: 'receipt', receiptText: 'ok', kick: true })
+
+      await new Promise(resolve => setTimeout(resolve, 40))
+      assert.equal(unhandled.length, 0, `expected zero unhandled promise rejections, got: ${unhandled.map(e => e?.message)}`)
+      assert.ok(
+        warnings.some(msg => msg.includes('corrupted scheduler claim query')),
+        `expected logged scheduler warning, got: ${JSON.stringify(warnings)}`,
+      )
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('P2-2: movePartDeliveryClaim finalizes archived source session on commit and preserves it on rollback', async () => {
+    const agentOldCommit = makeFakeAgent('sess-p22-old-commit', { status: 'idle', queueInInbox: true })
+    const agentNewCommit = makeFakeAgent('sess-p22-new-commit', { status: 'idle', queueInInbox: true })
+    const agentOldRoll = makeFakeAgent('sess-p22-old-roll', { status: 'idle', queueInInbox: true })
+    const agentNewRoll = makeFakeAgent('sess-p22-new-roll', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-p22-old-commit', agentOldCommit],
+      ['sess-p22-new-commit', agentNewCommit],
+      ['sess-p22-old-roll', agentOldRoll],
+      ['sess-p22-new-roll', agentNewRoll],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    const setupArchivedParked = async (botId, oldSid) => {
+      const { work } = rt.coordDb.createWork({ botId, kind: 'task', sessionId: oldSid, priority: 'interactive' })
+      rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'part move', payload: { text: 'part move' }, wake: true })
+      await rt.kickScheduler({ workId: work.workId })
+      const msg = agents.get(oldSid).inbox.nextTurn[0]
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: oldSid, turn: 8 })
+      rt.yieldToolTurn({ sessionId: oldSid }, 'ask_back')
+      ctx.emit('workspace/session-archived', { sessionId: oldSid })
+      assert.equal(rt.hasActiveSessionClaim(oldSid), true)
+      return { work: rt.coordDb.getWork(work.workId), msg }
+    }
+
+    // 1. Committed movePartDeliveryClaim finalizes archived source session after commit microtask.
+    const { work: wCommit, msg: msgCommit } = await setupArchivedParked('b-p22-commit', 'sess-p22-old-commit')
+    const restoreCommit = rt.movePartDeliveryClaim(msgCommit, 'sess-p22-new-commit')
+    assert.equal(typeof restoreCommit, 'function')
+    assert.equal(rt.hasActiveSessionClaim('sess-p22-new-commit'), true)
+    assert.equal(rt.hasActiveSessionClaim('sess-p22-old-commit'), false)
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(rt.wasFallbackYielded('sess-p22-old-commit', 8), false, 'committed movePartDeliveryClaim must finalize archived source auxiliary maps')
+    const commitLive = { turn: -1 }
+    rt.live = new Map([['sess-p22-old-commit', commitLive]])
+    rt.seedAdoptedLiveTurnEvidence('sess-p22-old-commit', 'dk-after-move', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(commitLive.turn, 2, 'committed movePartDeliveryClaim must clear archived source latestObservedTurn')
+    rt.live = undefined
+    assert.equal(rt.hasActiveSessionClaim('sess-p22-new-commit'), true)
+    assert.equal(rt.hasActiveWorkClaim(wCommit.workId), true)
+
+    // 2. Rolled-back movePartDeliveryClaim must NOT finalize archived source session!
+    const { work: wRoll, msg: msgRoll } = await setupArchivedParked('b-p22-roll', 'sess-p22-old-roll')
+    const restoreRoll = rt.movePartDeliveryClaim(msgRoll, 'sess-p22-new-roll')
+    restoreRoll()
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(rt.hasActiveSessionClaim('sess-p22-old-roll'), true, 'rolled-back move must restore claim on archived source')
+    assert.equal(rt.hasActiveWorkClaim(wRoll.workId), true)
+    assert.equal(rt.wasFallbackYielded('sess-p22-old-roll', 8), true, 'rolled-back move must preserve archived source auxiliary maps')
+    const rollLive = { turn: -1 }
+    rt.live = new Map([['sess-p22-old-roll', rollLive]])
+    rt.seedAdoptedLiveTurnEvidence('sess-p22-old-roll', 'dk-after-roll', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(rollLive.turn, -1, 'rolled-back move must preserve archived source latestObservedTurn')
+    rt.live = undefined
+  })
+
+  it('P2-3: collectBusySessions isolates non-busy per-session errors during reconcileScheduler while still propagating write-lease loss', async () => {
+    const agentBad = makeFakeAgent('sess-p23-bad', { status: 'running' })
+    const agentGood = makeFakeAgent('sess-p23-good', { status: 'running' })
+    const agents = new Map([
+      ['sess-p23-bad', agentBad],
+      ['sess-p23-good', agentGood],
+    ])
+    const { rt, warnings } = makeHarness({ agents })
+
+    const { work: wBad } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p23-bad',
+      sessionId: 'sess-p23-bad',
+      deliveryKey: 'dk-p23-bad',
+      withUnreadFollowUp: false,
+    })
+    const { work: wGood } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p23-good',
+      sessionId: 'sess-p23-good',
+      deliveryKey: 'dk-p23-good',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wBad, 'sess-p23-bad', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wGood, 'sess-p23-good', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+
+    const origGetWork = rt.coordDb.getWork.bind(rt.coordDb)
+    rt.coordDb.getWork = (id) => {
+      if (id === wBad.workId) throw new Error('corrupted active claim row')
+      return origGetWork(id)
+    }
+
+    let observedBusy = null
+    rt.coordDb.reconcileRuntimeInvariants = ({ busySessionIds }) => {
+      observedBusy = new Set(busySessionIds)
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
+
+    rt.reconcileScheduler({ reason: 'test_p23_busy_isolation', kick: false })
+    assert.equal(observedBusy?.has('sess-p23-bad'), true, 'broken active claim check must conservatively mark session busy')
+    assert.equal(observedBusy?.has('sess-p23-good'), true, 'healthy active claims after broken session must still be scanned')
+    assert.ok(
+      warnings.some(msg => msg.includes('sess-p23-bad') && msg.includes('corrupted active claim row')),
+      `expected warning for broken active claim check, got: ${JSON.stringify(warnings)}`,
+    )
+
+    // Write-lease loss must still abort reconcileScheduler before reconcileRuntimeInvariants.
+    warnings.length = 0
+    let invariantsOnLeaseLoss = 0
+    rt.coordDb.getWork = (id) => {
+      if (id === wBad.workId) throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+      return origGetWork(id)
+    }
+    rt.coordDb.reconcileRuntimeInvariants = () => {
+      invariantsOnLeaseLoss += 1
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
+    const leaseRes = rt.reconcileScheduler({ reason: 'test_p23_lease_loss', kick: false })
+    rt.coordDb.getWork = origGetWork
+    assert.deepEqual(leaseRes, { swept: 0, kicked: false })
+    assert.equal(invariantsOnLeaseLoss, 0)
+    assert.equal(warnings.length, 0)
   })
 })
