@@ -119325,7 +119325,7 @@ function createCascadeLiveSession({
         silencedMessageSeq = msgSeq;
         return;
       }
-      if (!belongsToCurrent && retiredAttempts.size > 0) {
+      if (!belongsToCurrent && itemAttemptId === null && retiredAttempts.size > 0) {
         for (const [retiredId, retired] of retiredAttempts) {
           const retiredTurnMatch = msgTurn !== null && retired.turn !== null && msgTurn === retired.turn && (lastUserMessageTurn !== null && msgTurn < lastUserMessageTurn || msgStep !== null && retired.step !== null && msgStep === retired.step);
           if (retiredTurnMatch || cleanPreview && matchesRetiredCover(retired.cover, cleanPreview)) {
@@ -119387,35 +119387,50 @@ function createCascadeLiveSession({
       clearZeroTextSilence();
       streamInFlight = false;
       lastStreamRaw = "";
+      const matchesSilencedAttempt = itemAttemptId === null || itemAttemptId === silencedAttemptId;
       if (awaitingNewAttempt) {
+        if (matchesSilencedAttempt) {
+          awaitingNewAttempt = false;
+          replySilenced = false;
+          if (msgSeq !== null) silencedMessageSeq = msgSeq;
+          silencedCoverText = "";
+          activeAttemptId = null;
+          activeReplyTurn = false;
+          streamedCoverText = "";
+          splitter.reset();
+          return;
+        }
         awaitingNewAttempt = false;
         replySilenced = false;
-        if (msgSeq !== null) silencedMessageSeq = msgSeq;
+        silencedAttemptId = null;
         silencedCoverText = "";
-        activeAttemptId = null;
-        activeReplyTurn = false;
-        streamedCoverText = "";
-        splitter.reset();
-        return;
       }
       if (replySilenced) {
+        if (matchesSilencedAttempt) {
+          replySilenced = false;
+          if (msgSeq !== null) silencedMessageSeq = msgSeq;
+          silencedCoverText = "";
+          activeAttemptId = null;
+          activeReplyTurn = false;
+          streamedCoverText = "";
+          splitter.reset();
+          if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
+          return;
+        }
         replySilenced = false;
-        if (msgSeq !== null) silencedMessageSeq = msgSeq;
+        silencedAttemptId = null;
         silencedCoverText = "";
-        activeAttemptId = null;
-        activeReplyTurn = false;
-        streamedCoverText = "";
-        splitter.reset();
-        if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
-        return;
       }
       if (turnTtsFailed) {
+        const sameFailedAttempt = itemAttemptId === null || activeAttemptId === null || itemAttemptId === activeAttemptId;
         turnTtsFailed = false;
-        activeAttemptId = null;
-        activeReplyTurn = false;
-        splitter.reset();
-        if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
-        return;
+        if (sameFailedAttempt) {
+          activeAttemptId = null;
+          activeReplyTurn = false;
+          splitter.reset();
+          if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
+          return;
+        }
       }
       if (muted || suspendedByReadAloud || recordingUtterance) {
         activeAttemptId = null;
@@ -119432,7 +119447,7 @@ function createCascadeLiveSession({
       }
       const cleanBlock = plainSpeakableText(text);
       const canonicalBlock = canonicalSpoken(cleanBlock);
-      if (silencedCoverText && cleanBlock && matchesRetiredCover(silencedCoverText, cleanBlock)) {
+      if (silencedCoverText && (itemAttemptId === null || itemAttemptId === silencedAttemptId) && cleanBlock && matchesRetiredCover(silencedCoverText, cleanBlock)) {
         if (msgSeq !== null) silencedMessageSeq = msgSeq;
         silencedCoverText = "";
         splitter.reset();

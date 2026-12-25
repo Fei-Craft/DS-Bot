@@ -5332,3 +5332,117 @@ test('R7 P2: Cascade start() idempotent restart resets sawSteerUserMessage and p
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
   }
 })
+
+test('R8 P1: retiredAttempts and silencedCoverText heuristics never swallow explicitly attributed non-retired attempts', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognitionR8 {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognitionR8 }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-r8-attr',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => true,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+
+    // (a1) Attempt 'a1' on (turn: 1, step: 0) is retired and aborts without settling ->
+    //      non-streamed retry attempt 'a2' on the SAME (turn: 1, step: 0) with explicit attemptId: 'a2'
+    //      delivers multi-block assistant/message -> ALL blocks MUST be spoken!
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a1', phase: 'start', turn: 1, step: 0 })
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a1', text: 'Aborted draft on turn one.' })
+    session.interrupt()
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a1', phase: 'end', turn: 1, step: 0 })
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'bot', seq: 10, block: 0, turn: 1, step: 0, attemptId: 'a2', text: 'Retry block zero.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Retry block zero.', 'explicit non-retired attemptId a2 on same (turn, step) must not be swallowed by retired a1')
+    FakeAudio.all.at(-1).end()
+    await tick()
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'bot', seq: 10, block: 1, turn: 1, step: 0, attemptId: 'a2', text: 'Retry block one.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Retry block one.', 'block 1 of explicit non-retired attemptId a2 must also be spoken')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // (a2) Attempt 'a3' on (turn: 2, step: 0) is retired -> retry attempt 'a4' on SAME (turn: 2, step: 0)
+    //      streams block 0 and then commits block 0 (draining streamedCoverText) + unstreamed block 1 ->
+    //      block 1 with explicit attemptId: 'a4' MUST NOT be dropped by retired 'a3' on (turn: 2, step: 0)!
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a3', phase: 'start', turn: 2, step: 0 })
+    recognizers.at(-1).onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Retry cleanly' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a3', phase: 'end', turn: 2, step: 0 })
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a4', phase: 'start', turn: 2, step: 0 })
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a4', text: 'Streamed block zero.' })
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a4', phase: 'end', turn: 2, step: 0 })
+    await tick()
+    assert.equal(spoken.at(-1), 'Streamed block zero.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+    // Block 0 drains streamedCoverText.
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'bot', seq: 20, block: 0, turn: 2, step: 0, attemptId: 'a4', text: 'Streamed block zero.' } })
+    await tick()
+    // Block 1 was unstreamed and arrives with explicit attemptId: 'a4' (streamedCoverText is now empty!).
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'bot', seq: 20, block: 1, turn: 2, step: 0, attemptId: 'a4', text: 'Unstreamed block one.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Unstreamed block one.', 'block 1 of streamed attempt a4 must not be dropped by retired a3 heuristic')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // (b) Later turn with explicit non-retired attemptId 'a6' repeating >=12 chars of an earlier
+    //     retired attempt 'a5' (and active silencedCoverText from 'a5') MUST speak and NOT be suppressed,
+    //     while an UNATTRIBUTED (attemptId: undefined) duplicate of 'a5' IS still suppressed!
+    const repeatedText = 'The deployment completed with zero errors on staging.'
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a5', phase: 'start', turn: 3, step: 0 })
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a5', text: repeatedText })
+    await tick()
+    FakeAudio.all.at(-1)?.end()
+    await tick()
+    session.interrupt()
+    emit('stream', { sessionId: 'b-r8-attr', attemptId: 'a5', phase: 'end', turn: 3, step: 0 })
+    // User asks again -> non-streamed reply from NEW attempt 'a6' repeats the exact same text!
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'user', seq: 30, text: 'Repeat that' } })
+    const countBeforeA6 = spoken.length
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'bot', seq: 31, turn: 4, step: 0, attemptId: 'a6', text: repeatedText } })
+    await tick()
+    assert.equal(spoken.length, countBeforeA6 + 1, 'explicit non-retired attemptId a6 repeating retired text must speak')
+    assert.equal(spoken.at(-1), repeatedText)
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Control: unattributed (no attemptId) stale reply matching retired 'a5' IS still swallowed!
+    const countBeforeUnattr = spoken.length
+    emit('message', { sessionId: 'b-r8-attr', item: { kind: 'bot', seq: 32, turn: 3, step: 0, text: repeatedText } })
+    await tick()
+    assert.equal(spoken.length, countBeforeUnattr, 'unattributed stale reply matching retired a5 must still be swallowed')
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
