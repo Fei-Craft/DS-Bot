@@ -90,7 +90,11 @@ export function readXtermTheme() {
       const dswTerminalFamily = bodyStyle.getPropertyValue('--dsw-font-terminal-family').trim()
       const mono = dswTerminalFamily || bodyStyle.getPropertyValue('--bt-mono').trim()
       if (mono) fontFamily = mono
-      const dswTerminalPx = parsePxVar(bodyStyle.getPropertyValue('--dsw-font-terminal-size'))
+      const inlineDswTerminalPx = parsePxVar(document.body.style?.getPropertyValue?.('--dsw-font-terminal-size') ?? '')
+      const computedDswTerminalPx = parsePxVar(bodyStyle.getPropertyValue('--dsw-font-terminal-size'))
+      const dswTerminalPx = Number.isFinite(inlineDswTerminalPx)
+        ? inlineDswTerminalPx
+        : (Number.isFinite(computedDswTerminalPx) && computedDswTerminalPx !== DEFAULT_TERMINAL_FONT_SIZE ? computedDswTerminalPx : Number.NaN)
       const explicitPx = Number.isFinite(dswTerminalPx)
         ? dswTerminalPx
         : (parsePxVar(bodyStyle.getPropertyValue('--bt-terminal-font-size'))

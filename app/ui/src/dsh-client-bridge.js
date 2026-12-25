@@ -34,7 +34,6 @@ html body {
   --dsw-font-markdown-base-strong: 600;
   --dsw-font-markdown-code: ${THEME_FONT_SPECS.code.default}px;
   --dsw-font-markdown-code-block: ${THEME_FONT_SPECS.code.default}px;
-  --dsw-font-terminal-size: ${THEME_FONT_SPECS.terminal.default}px;
   --dsw-font-markdown-h1: 20px;
   --dsw-font-markdown-h2: 17px;
   --dsw-font-markdown-h3: 15px;
@@ -141,6 +140,9 @@ html body[data-ds-dark-theme] {
   --dsw-alias-bg-mask-1: rgba(0, 0, 0, .56);
   --dsw-elevation-soft: 0 2px 10px rgba(0, 0, 0, .32);
 }
+html body .dsb-dsh-plugin-surface {
+  --dsw-font-terminal-size: ${THEME_FONT_SPECS.terminal.default}px;
+}
 `
 
 export function stripClientSuffix(spec) {
@@ -164,7 +166,7 @@ function untaggedStyles(doc = typeof document !== 'undefined' ? document : null)
 function claimStyles(ownerId, before, doc = typeof document !== 'undefined' ? document : null) {
   if (!doc) return
   for (const el of untaggedStyles(doc)) {
-    if (!before.has(el) && !el.hasAttribute('data-dsb-dsh-tokens')) {
+    if (!before.has(el) && !el.hasAttribute('data-dsb-dsh-tokens') && !el.hasAttribute('data-dsb-dsh-theme-overrides')) {
       el.setAttribute('data-plugin', ownerId)
     }
   }
@@ -597,6 +599,9 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
   /** @type {Map<string, {owner: object, value: string}[]>} */
   const fontFamilyLayers = new Map(Object.keys(THEME_FONT_SPECS).map(role => [role, []]))
   const managedDomVars = new Set()
+  const managedSurfaceVars = new Set()
+  let overrideStyleEl = null
+  let lastSurfaceCss = ''
   let overrideSeq = 0
   let revision = 0
   let snapshot = null
@@ -629,31 +634,82 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
     }
     return Object.freeze(tokens)
   }
-  // Merge active folded tokens with non-default font overrides into one desired map and
-  // diff once against managedDomVars so resetting a font role restores any active token on
-  // the same --dsw-font-* variable instead of removing it.
+  // Scope theme tokens and non-terminal fonts to `.dsb-dsh-plugin-surface` via a managed
+  // stylesheet so opposite-scheme palettes and text font families never leak into Deep View
+  // cards or desktop `--bt-font`. Only non-default terminal font overrides write to `body.style`
+  // so `readXtermTheme()` can consume them without locking appearance font sizes to 13px.
+  const clearSurfaceOverrides = () => {
+    const el = overrideStyleEl ?? doc?.head?.querySelector?.('style[data-dsb-dsh-theme-overrides]') ?? null
+    el?.remove?.()
+    overrideStyleEl = null
+    managedSurfaceVars.clear()
+    lastSurfaceCss = ''
+  }
+  const applySurfaceOverrides = (desiredSurface) => {
+    if (!doc?.head) return
+    if (desiredSurface.size === 0) {
+      clearSurfaceOverrides()
+      return
+    }
+    const declarations = []
+    for (const [name, value] of desiredSurface) {
+      if (!DSW_TOKEN_NAME.test(name) || /[;{}\r\n]/.test(value)) continue
+      declarations.push(`  ${name}: ${value};`)
+    }
+    if (declarations.length === 0) {
+      clearSurfaceOverrides()
+      return
+    }
+    if (desiredSurface.has('--dsw-alias-label-primary')) {
+      declarations.push('  color: var(--dsw-alias-label-primary, var(--bt-ink));')
+    }
+    if (desiredSurface.has('--dsw-font-family')) {
+      declarations.push('  font-family: var(--dsw-font-family);')
+    }
+    const css = `html body .dsb-dsh-plugin-surface {\n${declarations.join('\n')}\n}\n`
+    if (css === lastSurfaceCss && overrideStyleEl) return
+    let el = overrideStyleEl ?? doc.head.querySelector?.('style[data-dsb-dsh-theme-overrides]') ?? null
+    if (!el) {
+      el = doc.createElement('style')
+      el.setAttribute('data-dsb-dsh-theme-overrides', '1')
+      doc.head.append(el)
+    }
+    el.textContent = css
+    overrideStyleEl = el
+    lastSurfaceCss = css
+    managedSurfaceVars.clear()
+    for (const name of desiredSurface.keys()) managedSurfaceVars.add(name)
+  }
   const applyDomVars = (tokens) => {
-    const style = doc?.body?.style
-    if (style === undefined || style === null || typeof style.setProperty !== 'function') return
-    const desired = new Map()
+    const desiredSurface = new Map()
+    const desiredBody = new Map()
     for (const [name, value] of Object.entries(tokens)) {
-      desired.set(name, String(value))
+      desiredSurface.set(name, String(value))
     }
     for (const [role, spec] of Object.entries(THEME_FONT_SPECS)) {
       const size = fonts.sizes[role]
       if (size !== spec.default) {
         const px = `${size}px`
-        for (const name of spec.sizeVars) desired.set(name, px)
+        for (const name of spec.sizeVars) {
+          desiredSurface.set(name, px)
+          if (role === 'terminal') desiredBody.set(name, px)
+        }
       }
       const family = fonts.families[role]
-      if (family !== '') desired.set(spec.familyVar, family)
+      if (family !== '') {
+        desiredSurface.set(spec.familyVar, family)
+        if (role === 'terminal') desiredBody.set(spec.familyVar, family)
+      }
     }
+    applySurfaceOverrides(desiredSurface)
+    const style = doc?.body?.style
+    if (style === undefined || style === null || typeof style.setProperty !== 'function') return
     for (const name of [...managedDomVars]) {
-      if (desired.has(name)) continue
+      if (desiredBody.has(name)) continue
       style.removeProperty?.(name)
       managedDomVars.delete(name)
     }
-    for (const [name, value] of desired) {
+    for (const [name, value] of desiredBody) {
       // Writing the same value again would wake every observer of body[style] for nothing.
       if (typeof style.getPropertyValue === 'function' && style.getPropertyValue(name) === value) continue
       style.setProperty(name, value)
@@ -771,13 +827,14 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
     if (id !== 'system' && !THEME_COLOR_SCHEMES.includes(id) && themeById(id) === undefined) {
       throw new Error(`theme.setTheme: "${id}" is not a registered theme`)
     }
-    // Setting the already-active value must not steal ownership from another active plugin.
-    if (preference === id) return
+    // Record the caller's layer even when the value already matches so unloading the prior
+    // owner preserves this still-active plugin's setting without emitting a duplicate publish.
     if (owner !== undefined) {
       const idx = preferenceLayers.findIndex(layer => layer.owner === owner)
       if (idx >= 0) preferenceLayers.splice(idx, 1)
       preferenceLayers.push({ owner, id })
     }
+    if (preference === id) return
     preference = id
     publish()
   }
@@ -803,13 +860,13 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
   // and would otherwise pass the role check.
   const hasFontRole = role => typeof role === 'string' && Object.hasOwn(THEME_FONT_SPECS, role)
   const setFontLayer = (layersByRole, role, value, owner, target) => {
-    if (target[role] === value) return false
     if (owner !== undefined) {
       const stack = layersByRole.get(role)
       const idx = stack.findIndex(layer => layer.owner === owner)
       if (idx >= 0) stack.splice(idx, 1)
       stack.push({ owner, value })
     }
+    if (target[role] === value) return false
     target[role] = value
     return true
   }
@@ -1031,6 +1088,7 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
         for (const name of [...managedDomVars]) style.removeProperty(name)
       }
       managedDomVars.clear()
+      clearSurfaceOverrides()
       preferenceLayers.length = 0
       for (const stack of fontSizeLayers.values()) stack.length = 0
       for (const stack of fontFamilyLayers.values()) stack.length = 0

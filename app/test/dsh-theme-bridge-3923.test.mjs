@@ -111,7 +111,11 @@ function makeFakeDocument() {
   const head = {
     append: (el) => { if (el.tagName === 'STYLE') styles.push(el) },
     appendChild: (el) => { if (el.tagName === 'STYLE') styles.push(el); return el },
-    querySelector: selector => (selector === 'style[data-dsb-dsh-tokens]' ? styles.find(el => el.hasAttribute('data-dsb-dsh-tokens')) ?? null : null),
+    querySelector: (selector) => {
+      if (selector === 'style[data-dsb-dsh-tokens]') return styles.find(el => el.hasAttribute('data-dsb-dsh-tokens')) ?? null
+      if (selector === 'style[data-dsb-dsh-theme-overrides]') return styles.find(el => el.hasAttribute('data-dsb-dsh-theme-overrides')) ?? null
+      return null
+    },
   }
   return {
     documentElement: {
@@ -135,7 +139,11 @@ function makeFakeDocument() {
     attrs,
     inlineStyle,
     createElement: makeEl,
-    querySelectorAll: selector => (selector === 'style[data-dsb-dsh-tokens]' ? styles.filter(el => el.hasAttribute('data-dsb-dsh-tokens')) : []),
+    querySelectorAll: (selector) => {
+      if (selector === 'style[data-dsb-dsh-tokens]') return styles.filter(el => el.hasAttribute('data-dsb-dsh-tokens'))
+      if (selector === 'style[data-dsb-dsh-theme-overrides]') return styles.filter(el => el.hasAttribute('data-dsb-dsh-theme-overrides'))
+      return []
+    },
     getComputedStyle: () => ({
       getPropertyValue: prop => inlineStyle.get(prop) ?? '',
       color: '#141414',
@@ -194,6 +202,13 @@ const waitFor = async (check, ms = 4000) => {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   return check()
+}
+
+function surfaceToken(fakeDoc, name) {
+  const text = fakeDoc.styles.find(el => el.hasAttribute('data-dsb-dsh-theme-overrides'))?.textContent ?? ''
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`(?:^|[\\s{;])${escaped}\\s*:\\s*([^;\\n}]+)`).exec(text)
+  return match ? match[1].trim() : undefined
 }
 
 // The default third-party plugin: the one from the report, reading the theme through
@@ -442,7 +457,8 @@ test('#3923 unloading a plugin reclaims its themes, layers and listeners only', 
   assert.ok(!after.themes.some(entry => entry.id === 'leaving'), 'the unloaded plugin\'s theme is gone')
   assert.equal(after.active.tokens['--dsw-alias-brand-primary'], '#aaaaaa', 'the unloaded plugin\'s layer is gone, the kept one stays')
   assert.equal(after.active.tokens['--dsw-alias-label-primary'], undefined)
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-brand-primary'), '#aaaaaa', 'the DOM keeps only live layers')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-brand-primary'), undefined, 'plugin token must not pollute body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-brand-primary'), '#aaaaaa', 'the plugin surface stylesheet keeps only live layers')
 
   // A palette switch no longer reaches the unloaded plugin.
   const before = leavingSeen.events.length
@@ -508,13 +524,14 @@ test('#3923 picking the other scheme paints readable base tokens and undoes them
 
   theme.setTheme('dark')
   assert.equal(theme.getTheme().active.colorScheme, 'dark')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), '#141414', 'the dark base matches DS Bot DeepSeek dark')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-label-primary'), '#f2f2f2')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-label-dimmed'), 'rgba(242,242,242,0.36)')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-menu-icon'), 'rgba(242,242,242,0.6)')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-state-warn-primary'), '#f0b84a')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-state-error-primary'), '#ff6b72')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-specific-sidebar-fill'), '#1b1b1b')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'opposite-scheme base stays off body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-bg-base'), '#141414', 'the dark base matches DS Bot DeepSeek dark')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-primary'), '#f2f2f2')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-dimmed'), 'rgba(242,242,242,0.36)')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-menu-icon'), 'rgba(242,242,242,0.6)')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-warn-primary'), '#f0b84a')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-error-primary'), '#ff6b72')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-specific-sidebar-fill'), '#1b1b1b')
 
   // Unloading the plugin hands the preference back to the host and drops its base.
   await mod.syncExternalUiPlugins(runtime, {
@@ -528,7 +545,7 @@ test('#3923 picking the other scheme paints readable base tokens and undoes them
   await waitFor(() => runtime.getSnapshot().every(plugin => plugin.id !== 'dsh:dsh-guizang-design'))
   assert.equal(theme.getTheme().preference, 'system', 'the host preference comes back')
   assert.equal(theme.getTheme().active.colorScheme, 'light')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'the plugin base is gone with the plugin')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-bg-base'), undefined, 'the plugin base is gone with the plugin')
   assert.equal(fakeDoc.inlineStyle.get('--bt-msg-w'), undefined, 'host inline tokens were never written')
 })
 
@@ -554,8 +571,10 @@ test('#3923 font roles write the alias variables, reject prototype keys and roll
 
   theme.setFontSize('text', 16)
   theme.setFontFamily('code', 'JetBrains Mono')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '16px')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), 'JetBrains Mono')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined, 'text font stays off body.style')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), undefined, 'code font stays off body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), '16px')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code-font-family'), 'JetBrains Mono')
   assert.equal(theme.getTheme().fontSizes.text, 16)
 
   // The plugin's own writes go back to the defaults when it unloads.
@@ -570,8 +589,8 @@ test('#3923 font roles write the alias variables, reject prototype keys and roll
   await waitFor(() => runtime.getSnapshot().every(plugin => plugin.id !== 'dsh:dsh-font-design'))
   assert.equal(theme.getTheme().fontSizes.text, 14, 'the snapshot is back to the default size')
   assert.equal(theme.getTheme().fontFamilies.code, '', 'and to the default family')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined, 'the DOM variable is removed')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), undefined)
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), undefined, 'the scoped surface variable is removed')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code-font-family'), undefined)
 })
 
 test('#3923 the bridge writes a token once and refuses the host tokens', async t => {
@@ -581,8 +600,12 @@ test('#3923 the bridge writes a token once and refuses the host tokens', async t
   theme.setTheme('light')
   theme.setTheme('light')
   theme.setFontSize('code', 12)
+  theme.setFontSize('terminal', 15)
+  theme.setFontSize('terminal', 15)
   const writes = fakeDoc.styleWrites.slice(before)
-  assert.equal(writes.filter(name => name === '--dsw-font-markdown-code').length, 1, 'the same value is not written twice')
+  assert.equal(writes.filter(name => name === '--dsw-font-markdown-code').length, 0, 'code font stays off body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code'), '12px')
+  assert.equal(writes.filter(name => name === '--dsw-font-terminal-size').length, 1, 'the same terminal value is not written twice')
 
   const hostToken = '--bt-msg-w'
   fakeDoc.body.style.setProperty(hostToken, '777px')
@@ -599,12 +622,13 @@ test('#3923 disposing the loader removes the font variables it wrote', async t =
   const theme = states.get('dsh-font-dispose').theme
   theme.setFontSize('text', 17)
   theme.setFontFamily('terminal', 'Fira Code')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '17px')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined, 'text size stays off body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), '17px')
   assert.equal(fakeDoc.inlineStyle.get('--dsw-font-terminal-family'), 'Fira Code')
 
   // The loader itself goes away: the variables it wrote must not outlive it.
   loader.dispose()
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined, 'the size alias is removed')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), undefined, 'the size alias is removed')
   assert.equal(fakeDoc.inlineStyle.get('--dsw-font-terminal-family'), undefined, 'the family alias is removed')
 })
 
@@ -669,7 +693,8 @@ test('#3923 released facade is revoked on unload and reload with the same packag
   newTheme.setTheme('fresh-theme')
   assert.throws(() => oldTheme.setTheme('light'), /released/)
   assert.equal(newTheme.getTheme().active.id, 'fresh-theme')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), '#121316')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'fresh theme stays off body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-bg-base'), '#121316')
 })
 
 test('#3923 subscribe and mode.subscribe release on plugin unload and loader dispose', async t => {
@@ -733,12 +758,13 @@ test('#3923 font reset restores active --dsw-font-* token from override layer or
 
   // Cross-plugin: B overrides --dsw-font-markdown-base to 18px; A sets text font size to 16px, then resets to 14.
   tokenB.overrideTokens('dsh-token-b', { '--dsw-font-markdown-base': { light: '18px', dark: '18px' } })
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '18px')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined)
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), '18px')
   fontA.setFontSize('text', 16)
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '16px', 'font setter takes precedence while active')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), '16px', 'font setter takes precedence while active')
   fontA.setFontSize('text', 14)
   assert.equal(tokenB.getTheme().active.tokens['--dsw-font-markdown-base'], '18px')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '18px', 'resetting font must restore B token instead of deleting it')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), '18px', 'resetting font must restore B token instead of deleting it')
 
   // Same-plugin: registered theme sets --dsw-font-markdown-code to 12px; code font size 14 -> reset 11 restores 12px.
   const disposeTheme = tokenB.register({
@@ -747,11 +773,11 @@ test('#3923 font reset restores active --dsw-font-* token from override layer or
     tokens: { '--dsw-font-markdown-code': '12px' },
   })
   tokenB.setTheme('code-12')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code'), '12px')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code'), '12px')
   tokenB.setFontSize('code', 14)
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code'), '14px')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code'), '14px')
   tokenB.setFontSize('code', 11)
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code'), '12px', 'resetting code font to default restores registered theme token')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code'), '12px', 'resetting code font to default restores registered theme token')
   disposeTheme()
 })
 
@@ -825,7 +851,7 @@ test('#3923 stacked preference and font layers fall back to still-active plugin 
   a.setTheme('dark')
   b.setTheme('light')
   a.setFontSize('text', 16)
-  b.setFontSize('text', 16) // identical value must not steal ownership
+  b.setFontSize('text', 16) // identical value records B's layer without disturbing A on unload
   a.setFontFamily('code', 'JetBrains Mono')
   b.setFontFamily('code', 'Fira Code')
 
@@ -860,8 +886,10 @@ test('#3923 stacked preference and font layers fall back to still-active plugin 
   assert.equal(a.getTheme().preference, 'dark', 'unloading B restores A preference')
   assert.equal(a.getTheme().fontSizes.text, 16, 'B re-setting 16 must not clear A ownership')
   assert.equal(a.getTheme().fontFamilies.code, 'JetBrains Mono', 'unloading B restores A font family')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '16px')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), 'JetBrains Mono')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined)
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), undefined)
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-base'), '16px')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-font-markdown-code-font-family'), 'JetBrains Mono')
 
   // Unload A: reverts cleanly to host declared preference and defaults.
   await mod.syncExternalUiPlugins(runtime, {
@@ -948,11 +976,162 @@ test('#3923 opposite-scheme light base on dark host covers text, border, surface
 
   const theme = states.get('dsh-light-on-dark').theme
   theme.setTheme('light')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), '#fcfcfc')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-label-primary'), '#141414')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-label-dimmed'), 'rgba(20,20,20,0.36)')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-menu-icon'), 'rgba(20,20,20,0.6)')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-state-warn-primary'), '#8a5a00')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-state-error-primary'), '#E02135')
-  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-border-l1'), 'rgba(20,20,20,0.08)')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'opposite-scheme light base stays off body.style')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-bg-base'), '#fcfcfc')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-primary'), '#141414')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-dimmed'), 'rgba(20,20,20,0.36)')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-menu-icon'), 'rgba(20,20,20,0.6)')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-warn-primary'), '#8a5a00')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-error-primary'), '#E02135')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-border-l1'), 'rgba(20,20,20,0.08)')
+})
+
+test('#3923 plugin theme and text font overrides stay scoped to plugin surfaces without polluting body or Deep View', async t => {
+  const { mod, fakeDoc, states, runtime, loader } = await mountPlugins(t, [{
+    id: 'dsh-scoped-surface',
+    apply: (ctx, seen) => { seen.theme = ctx.theme },
+  }])
+  const theme = states.get('dsh-scoped-surface').theme
+  theme.setTheme('dark')
+  theme.setFontFamily('text', 'Comic Sans MS')
+  theme.setFontSize('text', 16)
+
+  // Deep View cards and desktop --bt-font read body; plugin theme and text font must not pollute body inline styles.
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined)
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-label-primary'), undefined)
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-family'), undefined)
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined)
+
+  const overrideCss = fakeDoc.styles.find(el => el.hasAttribute('data-dsb-dsh-theme-overrides'))?.textContent ?? ''
+  assert.match(overrideCss, /\.dsb-dsh-plugin-surface\s*\{/)
+  assert.match(overrideCss, /--dsw-alias-bg-base:\s*#141414/)
+  assert.match(overrideCss, /--dsw-alias-label-primary:\s*#f2f2f2/)
+  assert.match(overrideCss, /--dsw-font-family:\s*Comic Sans MS/)
+  assert.match(overrideCss, /--dsw-font-markdown-base:\s*16px/)
+  assert.match(overrideCss, /font-family:\s*var\(--dsw-font-family\)/)
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader: loader,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ uiPluginsDir: '/tmp/ui-plugins', plugins: [] }) }),
+  })
+  await waitFor(() => runtime.getSnapshot().every(p => p.id !== 'dsh:dsh-scoped-surface'))
+  assert.equal(fakeDoc.styles.some(el => el.hasAttribute('data-dsb-dsh-theme-overrides')), false)
+})
+
+test('#3923 unloading the first plugin preserves same-value theme and font settings of an online second plugin', async t => {
+  const { mod, fakeDoc, states, runtime, loader } = await mountPlugins(t, [
+    { id: 'dsh-same-a', apply: (ctx, seen) => { seen.theme = ctx.theme } },
+    { id: 'dsh-same-b', apply: (ctx, seen) => { seen.theme = ctx.theme } },
+  ])
+  const a = states.get('dsh-same-a').theme
+  const b = states.get('dsh-same-b').theme
+  const bEvents = states.get('dsh-same-b').events
+
+  a.setTheme('dark')
+  a.setFontSize('text', 16)
+  a.setFontFamily('code', 'JetBrains Mono')
+  const revAfterA = b.getTheme().revision
+  const eventsAfterA = bEvents.length
+
+  // Plugin B sets the exact same values: it must still record ownership without emitting duplicate updates.
+  b.setTheme('dark')
+  b.setFontSize('text', 16)
+  b.setFontFamily('code', 'JetBrains Mono')
+  assert.equal(b.getTheme().revision, revAfterA, 'same-value writes must not bump revision')
+  assert.equal(bEvents.length, eventsAfterA, 'same-value writes must not emit duplicate theme/change')
+
+  // Unload A while B stays online: B's theme and font settings must remain active.
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader: loader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        uiPluginsDir: '/tmp/ui-plugins',
+        plugins: [{
+          id: 'dsh:dsh-same-b',
+          name: 'dsh-same-b',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'dsh-same-b',
+          url: '/api/ui-plugins/files/dsh%3Adsh-same-b/dist/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Adsh-same-b/',
+          clientDir: 'dist',
+          pages: [],
+          inject: [],
+        }],
+      }),
+    }),
+  })
+  await waitFor(() => runtime.getSnapshot().every(p => p.id !== 'dsh:dsh-same-a'))
+  assert.equal(b.getTheme().preference, 'dark', 'online B keeps dark preference after A unloads')
+  assert.equal(b.getTheme().fontSizes.text, 16, 'online B keeps 16px text size after A unloads')
+  assert.equal(b.getTheme().fontFamilies.code, 'JetBrains Mono', 'online B keeps code font family after A unloads')
+  const overrideCss = fakeDoc.styles.find(el => el.hasAttribute('data-dsb-dsh-theme-overrides'))?.textContent ?? ''
+  assert.match(overrideCss, /--dsw-font-markdown-base:\s*16px/)
+  assert.match(overrideCss, /--dsw-font-markdown-code-font-family:\s*JetBrains Mono/)
+
+  // Unload B: everything returns to host defaults cleanly.
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader: loader,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ uiPluginsDir: '/tmp/ui-plugins', plugins: [] }) }),
+  })
+  await waitFor(() => runtime.getSnapshot().every(p => p.id !== 'dsh:dsh-same-b'))
+  assert.equal(b.getTheme().preference, 'system')
+  assert.equal(b.getTheme().fontSizes.text, 14)
+  assert.equal(b.getTheme().fontFamilies.code, '')
+})
+
+test('#3923 loading a DSH plugin does not lock workspace terminal font size to 13px when appearance font size is set', async t => {
+  const { mod, sandbox, fakeDoc, states, runtime, loader } = await mountPlugins(t, [{
+    id: 'dsh-term-appearance',
+    apply: (ctx, seen) => { seen.theme = ctx.theme },
+  }])
+  const theme = states.get('dsh-term-appearance').theme
+
+  // Emulate real getComputedStyle: evaluate `html body { --var: val }` rules from injected <style> tags beneath inline styles.
+  const prevComputed = sandbox.getComputedStyle
+  const computedWithSheets = () => ({
+    getPropertyValue: (prop) => {
+      if (fakeDoc.inlineStyle.has(prop)) return fakeDoc.inlineStyle.get(prop)
+      let found = ''
+      for (const el of fakeDoc.styles) {
+        const text = String(el.textContent ?? '')
+        const blockRe = /html\s+body\s*\{([^}]*)\}/g
+        let block
+        while ((block = blockRe.exec(text)) !== null) {
+          const declRe = new RegExp(`${prop.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*([^;]+)`, 'g')
+          let decl
+          while ((decl = declRe.exec(block[1])) !== null) found = decl[1].trim()
+        }
+      }
+      return found
+    },
+    color: '#141414',
+  })
+  sandbox.getComputedStyle = computedWithSheets
+  fakeDoc.getComputedStyle = computedWithSheets
+  try {
+    fakeDoc.body.style.setProperty('--bt-content-fs', '16px')
+    assert.equal(mod.readXtermTheme().fontSize, 15, 'appearance --bt-content-fs 16px scales terminal to 15px even with a plugin loaded')
+
+    theme.setFontSize('terminal', 16)
+    assert.equal(mod.readXtermTheme().fontSize, 16, 'explicit plugin terminal size 16px overrides appearance font size')
+
+    await mod.syncExternalUiPlugins(runtime, {
+      dshLoader: loader,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ uiPluginsDir: '/tmp/ui-plugins', plugins: [] }) }),
+    })
+    await waitFor(() => runtime.getSnapshot().every(p => p.id !== 'dsh:dsh-term-appearance'))
+    assert.equal(mod.readXtermTheme().fontSize, 15, 'unloading the plugin restores appearance terminal font size')
+
+    // Even if an external stylesheet puts a default 13px rule on html body, appearance font size must win.
+    const extStyle = fakeDoc.createElement('style')
+    extStyle.textContent = 'html body { --dsw-font-terminal-size: 13px; }'
+    fakeDoc.head.append(extStyle)
+    assert.equal(mod.readXtermTheme().fontSize, 15, 'stylesheet default 13px must not mask appearance --bt-content-fs')
+  } finally {
+    sandbox.getComputedStyle = prevComputed
+    fakeDoc.getComputedStyle = prevComputed
+  }
 })
