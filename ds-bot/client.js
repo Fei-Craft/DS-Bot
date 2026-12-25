@@ -89006,11 +89006,12 @@ var SETTINGS_GROUPS = [
     pages: [["bots", "Bots"], ["groups", "Group chats"], ["schedules", "Scheduled tasks"]],
     section: "main"
   },
+  { id: "plugins", label: "Extensions", icon: "plugins", pages: [["plugins", "Plugins"], ["connectors", "Connectors"]], section: "main" },
   {
     id: "connect",
     label: "Connect",
     icon: "connectors",
-    pages: [["connectors", "Connectors"], ["im", "IM"], ["phone", "Phone"], ["api", "API"]],
+    pages: [["im", "IM"], ["phone", "Phone"], ["api", "API"]],
     section: "main"
   },
   {
@@ -89020,7 +89021,6 @@ var SETTINGS_GROUPS = [
     pages: [["computer", "Computer use"], ["browser", "Browser"], ["web-search", "Web search"], ["capabilities", "Capabilities"], ["secrets", "Secrets"]],
     section: "main"
   },
-  { id: "plugins", label: "Plugins and MCP", icon: "plugins", pages: [["plugins", "Plugins and MCP"]], section: "main" },
   { id: "usage", label: "Usage", icon: "usage", pages: [["usage", "Usage"]], section: "main" },
   {
     id: "about",
@@ -89030,7 +89030,7 @@ var SETTINGS_GROUPS = [
     section: "last"
   }
 ];
-var GROUP_ALIASES = { team: "bots", connect: "connectors", tools: "computer", guide: "overview" };
+var GROUP_ALIASES = { team: "bots", extensions: "plugins", connect: "im", tools: "computer", guide: "overview" };
 var CANONICAL_SETTINGS = {
   "default-model": { page: "model-defaults", scope: "Team" },
   "approval-model": { page: "model-defaults", scope: "Team" },

@@ -105,11 +105,12 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
         }
       }
     }
-    for (const { slot, entry: item } of itemEntries) {
+    for (const { slot, entry: item, address } of itemEntries) {
       // Some contributions intentionally override native rows with a null view.
       if (item.id === 'font-size' && sectionEntries.some(section => section.id === 'font' && section.pluginId === item.pluginId)) continue
       const page = ['appearance', 'font-size'].includes(item.id) ? 'appearance' : 'general'
-      const destination = item.id === 'session-log-deepseek' ? { page: 'privacy' } : { page, id: item.id, anchor: item.id }
+      const anchorId = address ?? item.id
+      const destination = item.id === 'session-log-deepseek' ? { page: 'privacy' } : { page, id: anchorId, anchor: anchorId }
       add(item, slot, 'general', destination)
     }
     for (const bundle of bundleEntries) add(bundle, PLUGINS_BUNDLE_CONFIG_SLOT, 'bundle')
@@ -213,12 +214,18 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
     }
-    const itemsById = new Map()
+    // `settings.general.item` leads `ALL_GENERAL_SLOTS` so built-in rows keep their plain
+    // ids and can never be shadowed by grouped slots. Later cross-slot id collisions get a
+    // qualified `id@slot` address so sibling group items are not dropped either.
+    const itemByAddress = new Map()
     for (const [slot, list] of visibleGeneralLists) {
-      for (const entry of list) itemsById.set(entry.id, { slot, entry })
+      for (const entry of list) {
+        const address = itemByAddress.has(entry.id) ? `${entry.id}@${slot}` : entry.id
+        if (!itemByAddress.has(address)) itemByAddress.set(address, { slot, entry, address })
+      }
     }
-    const itemEntries = [...itemsById.values()]
-    const items = itemEntries.map(({ slot, entry }) => ({ id: entry.id, slot }))
+    const itemEntries = [...itemByAddress.values()]
+    const items = itemEntries.map(({ address, slot }) => ({ id: address, slot }))
 
     const directory = createExtensionSettingsDirectory({
       registry, sectionEntries: visibleSectionEntries, itemEntries, bundleEntries, plugins, readOnly,
@@ -248,7 +255,9 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
         const list = byName[name] ?? []
         const { only, fallback = null } = options
         if (only !== undefined) {
-          const match = list.find(entry => entry.id === only)
+          let match = list.find(entry => entry.id === only)
+          const byAddress = itemByAddress.get(only)
+          if (!match && byAddress?.slot === name && list.includes(byAddress.entry)) match = byAddress.entry
           if (!match) {
             if (name === SETTINGS_SECTION_SLOT && only === 'plugins' && failedEnginePlugin) {
               return h('div', { className: 'dsb-slot-error', role: 'alert' },

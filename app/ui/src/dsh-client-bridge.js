@@ -841,8 +841,37 @@ export function createDshClientLoader({
         return registry.register({ ...spec, pluginId: undefined, runtime: undefined, onRetry: undefined }, component)
       },
       inject(name, callback) {
-        if (!registry.isSettingsSlot(name)) return () => {}
-        return registry.inject(name, callback)
+        if (registry.isSettingsSlot(name)) return registry.inject(name, callback)
+        if (typeof name !== 'string' || name === '' || typeof registry.subscribeSettings !== 'function') return () => {}
+        // Dynamic settings child slots belong to their parent section, which may mount
+        // after this injection. Ownership re-checks on settings notifications run after
+        // the parent entry is indexed, then `registry.inject` tracks child declaration.
+        let active = false
+        let disposed = false
+        let stop = null
+        const sync = () => {
+          if (disposed) return
+          if (registry.isSettingsSlot(name)) {
+            if (active) return
+            active = true
+            stop = registry.inject(name, () => (disposed || !registry.isSettingsSlot(name) ? undefined : callback()))
+          } else if (active) {
+            active = false
+            const off = stop
+            stop = null
+            off?.()
+          }
+        }
+        const unsubscribe = registry.subscribeSettings(sync)
+        sync()
+        return () => {
+          disposed = true
+          unsubscribe()
+          active = false
+          const off = stop
+          stop = null
+          off?.()
+        }
       },
     })
     const rpc = createDshConnectionRpc(fetchImpl)

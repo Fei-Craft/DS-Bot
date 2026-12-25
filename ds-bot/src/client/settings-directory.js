@@ -20,11 +20,12 @@ export const SETTINGS_GROUPS = [
     pages: [['bots', 'Bots'], ['groups', 'Group chats'], ['schedules', 'Scheduled tasks']],
     section: 'main',
   },
+  { id: 'plugins', label: 'Extensions', icon: 'plugins', pages: [['plugins', 'Plugins'], ['connectors', 'Connectors']], section: 'main' },
   {
     id: 'connect',
     label: 'Connect',
     icon: 'connectors',
-    pages: [['connectors', 'Connectors'], ['im', 'IM'], ['phone', 'Phone'], ['api', 'API']],
+    pages: [['im', 'IM'], ['phone', 'Phone'], ['api', 'API']],
     section: 'main',
   },
   {
@@ -34,7 +35,6 @@ export const SETTINGS_GROUPS = [
     pages: [['computer', 'Computer use'], ['browser', 'Browser'], ['web-search', 'Web search'], ['capabilities', 'Capabilities'], ['secrets', 'Secrets']],
     section: 'main',
   },
-  { id: 'plugins', label: 'Plugins and MCP', icon: 'plugins', pages: [['plugins', 'Plugins and MCP']], section: 'main' },
   { id: 'usage', label: 'Usage', icon: 'usage', pages: [['usage', 'Usage']], section: 'main' },
   {
     id: 'about',
@@ -45,8 +45,9 @@ export const SETTINGS_GROUPS = [
   },
 ]
 
+// Domain aliases resolve to their first page, matching `ALIASES` in settings-part.js;
 // `guide` was the landing page before Overview.
-const GROUP_ALIASES = { team: 'bots', connect: 'connectors', tools: 'computer', guide: 'overview' }
+const GROUP_ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'computer', guide: 'overview' }
 
 // Canonical destinations for settings that can be reached from more than one surface.
 const CANONICAL_SETTINGS = {

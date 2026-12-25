@@ -1137,6 +1137,162 @@ test('grouped General slots support root seats and list plugin-owned extension s
   assert.equal(registry.list(slot).length, 0)
 })
 
+test('grouped General items keep built-in rows addressable and preserve cross-slot id collisions', async () => {
+  const { mod } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const base = 'settings.general.item'
+  const display = 'settings.general.group.display.item'
+  const interaction = 'settings.general.group.interaction.item'
+  const notificationsSlot = 'settings.general.group.notifications.item'
+  const dataSlot = 'settings.general.group.data.item'
+  const offBuiltins = runtime.use({ id: 'ds-bot.engine-settings', name: 'Engine settings' }, (ctx) => {
+    ctx.slots.register({ name: base, id: 'language' }, () => h('p', null, 'Builtin language'))
+    ctx.slots.register({ name: base, id: 'notifications' }, () => h('p', null, 'Builtin notifications'))
+    ctx.slots.register({ name: base, id: 'permission' }, () => h('p', null, 'Builtin permission'))
+  })
+  const offShadow = runtime.use({ id: '@third/shadow', packageName: '@third/shadow' }, (ctx) => {
+    ctx.slots.register({ name: notificationsSlot, id: 'notifications' }, () => h('p', null, 'Shadow notifications'))
+    ctx.slots.register({ name: display, id: 'language' }, () => h('p', null, 'Shadow language'))
+    ctx.slots.register({ name: interaction, id: 'permission' }, () => h('p', null, 'Shadow permission'))
+    ctx.slots.register({ name: display, id: 'shared-group-setting' }, () => h('p', null, 'First shared group body'))
+  })
+  const offSibling = runtime.use({ id: '@third/sibling', packageName: '@third/sibling' }, (ctx) => {
+    ctx.slots.register({ name: interaction, id: 'shared-group-setting' }, () => h('p', null, 'Second shared group body'))
+    ctx.slots.register({ name: dataSlot, id: 'shared-group-setting' }, () => h('p', null, 'Third shared group body'))
+  })
+  let bridge
+  let shadowEntries
+  let siblingEntries
+  const renderItem = (id) => mod.renderToStaticMarkup(h(function RenderItem() {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime })
+    const row = dsh.items.find(item => item.id === id)
+    assert.ok(row, `item ${id} must stay in dsh.items`)
+    return dsh.renderSlot(row.slot, {}, { only: row.id })
+  }))
+  try {
+    mod.renderToStaticMarkup(h(function Page() {
+      bridge = mod.useDshSettingsBridge(registry, { runtime })
+      shadowEntries = bridge.extensionSettings({ packageName: '@third/shadow' })
+      siblingEntries = bridge.extensionSettings({ packageName: '@third/sibling' })
+      return null
+    }))
+    const rowOf = id => bridge.items.find(row => row.id === id)
+    for (const id of ['language', 'notifications', 'permission']) {
+      assert.equal(rowOf(id)?.slot, base, `built-in ${id} must keep the flat General slot`)
+    }
+    assert.equal(bridge.items.filter(row => row.id === 'notifications').length, 1)
+    assert.equal(new Set(bridge.items.map(row => row.id)).size, bridge.items.length, 'item addresses stay unique')
+    assert.equal(rowOf(`notifications@${notificationsSlot}`)?.slot, notificationsSlot)
+    assert.equal(rowOf(`language@${display}`)?.slot, display)
+    assert.equal(rowOf(`permission@${interaction}`)?.slot, interaction)
+    assert.equal(rowOf('shared-group-setting')?.slot, display, 'the first grouped item keeps the plain id')
+    assert.equal(rowOf(`shared-group-setting@${interaction}`)?.slot, interaction)
+    assert.equal(rowOf(`shared-group-setting@${dataSlot}`)?.slot, dataSlot)
+
+    assert.match(renderItem('language'), /Builtin language/)
+    assert.match(renderItem('notifications'), /Builtin notifications/)
+    assert.match(renderItem('permission'), /Builtin permission/)
+    assert.match(renderItem(`notifications@${notificationsSlot}`), /Shadow notifications/)
+    assert.match(renderItem(`language@${display}`), /Shadow language/)
+    assert.match(renderItem(`permission@${interaction}`), /Shadow permission/)
+    assert.match(renderItem('shared-group-setting'), /First shared group body/)
+    assert.match(renderItem(`shared-group-setting@${interaction}`), /Second shared group body/)
+    assert.match(renderItem(`shared-group-setting@${dataSlot}`), /Third shared group body/)
+
+    // Direct slot addressing with the raw entry id keeps working for a group's own list.
+    const direct = mod.renderToStaticMarkup(h(function Direct() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime })
+      return dsh.renderSlot(interaction, {}, { only: 'shared-group-setting' })
+    }))
+    assert.match(direct, /Second shared group body/)
+
+    // Every grouped row stays listed under its owner with a desktop anchor matching its own item row.
+    const shadowAnchors = shadowEntries.filter(entry => entry.kind === 'general').map(entry => entry.destination.anchor)
+    assert.equal(shadowAnchors.length, 4)
+    assert.equal(new Set(shadowAnchors).size, 4)
+    assert.ok(shadowAnchors.includes(`language@${display}`))
+    assert.ok(shadowAnchors.includes('shared-group-setting'))
+    const siblingAnchors = siblingEntries.filter(entry => entry.kind === 'general').map(entry => entry.destination.anchor).sort()
+    assert.deepEqual(Array.from(siblingAnchors), [`shared-group-setting@${dataSlot}`, `shared-group-setting@${interaction}`].sort())
+    for (const anchor of [...shadowAnchors, ...siblingAnchors]) assert.ok(bridge.items.some(row => row.id === anchor))
+  } finally {
+    offSibling()
+    offShadow()
+    offBuiltins()
+  }
+})
+
+test('root.slots.inject defers dynamic settings child slots until their parent section mounts', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const h = mod.React.createElement
+  const childSlot = 'fixture.dynamic.early.item'
+  let nonSettingsRuns = 0
+  const factories = new Map()
+  const defineEarly = (packageName) => factories.set(packageName, () => ({
+    apply(ctx) {
+      const stopChild = ctx.root.slots.inject(childSlot, () => ctx.root.slots.register(
+        { name: childSlot, id: 'early-root-row', label: 'Early root row' }, () => h('p', null, 'Early root body'),
+      ))
+      ctx.root.slots.inject('sidebar.panellist', () => { nonSettingsRuns += 1 })
+      return stopChild
+    },
+  }))
+  const defineParent = (packageName) => factories.set(packageName, () => ({
+    apply(ctx) {
+      return ctx.root.slots.register({
+        name: 'settings.section', id: 'early-parent', label: 'Early parent',
+        children: { [childSlot]: { kind: 'list', scope: 'root' } },
+      }, ({ renderSlot }) => renderSlot(childSlot, {}))
+    },
+  }))
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async url => {
+      const slug = url.replace(/^\//, '').replace(/\.js$/, '')
+      const name = [...factories.keys()].find(packageName => packageName.endsWith(`/${slug}`))
+      sandbox.__ModuleLoader__.load({ id: name, factory: factories.get(name) })
+    },
+  })
+  const add = async (id, packageName, url) => runtime.use(
+    { id, packageName },
+    await loader.loadDshClientPlugin({ packageName }, { url, runtime }),
+  )
+
+  // Disposing the pending injection before any parent section exists never activates it.
+  defineEarly('@settings/early-root-1')
+  defineParent('@settings/late-parent-1')
+  const disposeEarly = await add('early-1', '@settings/early-root-1', '/early-root-1.js')
+  assert.equal(registry.list(childSlot).length, 0, 'dynamic child slot is not owned by settings yet')
+  assert.equal(nonSettingsRuns, 0, 'root.slots.inject keeps refusing non-settings slots')
+  disposeEarly()
+  const disposeParent = await add('parent-1', '@settings/late-parent-1', '/late-parent-1.js')
+  try {
+    assert.equal(registry.list(childSlot).length, 0, 'a disposed root injection never activates')
+  } finally {
+    disposeParent()
+  }
+
+  // Injecting before the parent section mounts waits for the parent, then activates and tears down with it.
+  defineEarly('@settings/early-root-2')
+  defineParent('@settings/late-parent-2')
+  const disposeEarly2 = await add('early-2', '@settings/early-root-2', '/early-root-2.js')
+  assert.equal(registry.list(childSlot).length, 0)
+  const disposeParent2 = await add('parent-2', '@settings/late-parent-2', '/late-parent-2.js')
+  try {
+    assert.ok(registry.list(childSlot).some(entry => entry.id === 'early-root-row'), 'deferred root injection activates once the parent section owns the child slot')
+    assert.equal(nonSettingsRuns, 0)
+    disposeParent2()
+    assert.equal(registry.list(childSlot).length, 0, 'root-injected rows tear down with their parent section')
+  } finally {
+    try { disposeParent2() } catch { /* already disposed */ }
+    disposeEarly2()
+  }
+})
+
 test('session-log-deepseek routes to Privacy page and general items cannot mount inline', async () => {
   const { mod } = loadBundleModule()
   const h = mod.React.createElement
