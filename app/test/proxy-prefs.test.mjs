@@ -116,10 +116,31 @@ test('isLoopbackHost and matchesBypass cover loopback, wildcards, suffixes, port
     'fe80::1',
     'fe80:0000::1%en0',
     'febf::1',
+    '64:ff9b::a9fe:a9fe',
+    '64:ff9b::169.254.169.254',
+    '0064:ff9b:0:0:0:0:a9fe:a9fe',
+    '64:ff9b::6464:64c8',
+    '64:ff9b::a83f:8110',
+    '64:ff9b:1::a9fe:a9fe',
+    '64:ff9b:1::169.254.169.254',
+    '64:ff9b:1::6464:64c8',
+    '64:ff9b:1::a83f:8110',
   ]) {
     assert.equal(isMetadataHost(metaHost), true, `expected metadata block for ${metaHost}`)
   }
-  for (const safeHost of ['93.184.216.34', 'fec0::1', 'fd00:ec2::255', '::ffff:0:93.184.216.34', 'example.com']) {
+  for (const safeHost of [
+    '93.184.216.34',
+    'fec0::1',
+    'fd00:ec2::255',
+    '::ffff:0:93.184.216.34',
+    '64:ff9b::0808:0808',
+    '64:ff9b::8.8.8.8',
+    '64:ff9b:1::0808:0808',
+    '64:ff9b:1::10.0.0.1',
+    '64:ff9b:2::a9fe:a9fe',
+    '64:ff9b::1:a9fe:a9fe',
+    'example.com',
+  ]) {
     assert.equal(isMetadataHost(safeHost), false, `expected safe host for ${safeHost}`)
   }
   assert.deepEqual(parseAuthority('127.1:8080'), { host: '127.0.0.1', port: 8080 })

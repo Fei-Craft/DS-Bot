@@ -149,7 +149,7 @@ test('buildBrowserWorkerEnv allowlists browser/OS/proxy env and strips all host 
   assert.equal(env.RANDOM_HOST_VAR, undefined)
 })
 
-test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, and uncompressed IPv6 cloud metadata addresses', () => {
+test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, NAT64, and uncompressed IPv6 cloud metadata addresses', () => {
   for (const blocked of [
     '169.254.169.254',
     '169.254.170.2',
@@ -171,6 +171,15 @@ test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, and
     'fe80::1',
     'fe80:0000::1%en0',
     'febf::1',
+    '64:ff9b::a9fe:a9fe',
+    '64:ff9b::169.254.169.254',
+    '0064:ff9b:0:0:0:0:a9fe:a9fe',
+    '64:ff9b::6464:64c8',
+    '64:ff9b::a83f:8110',
+    '64:ff9b:1::a9fe:a9fe',
+    '64:ff9b:1::169.254.169.254',
+    '64:ff9b:1::6464:64c8',
+    '64:ff9b:1::a83f:8110',
   ]) {
     assert.equal(isMetadataBrowserHost(blocked), true, `expected metadata block for ${blocked}`)
   }
@@ -180,6 +189,12 @@ test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, and
     'fec0::1',
     'fd00:ec2::255',
     '::ffff:0:93.184.216.34',
+    '64:ff9b::0808:0808',
+    '64:ff9b::8.8.8.8',
+    '64:ff9b:1::0808:0808',
+    '64:ff9b:1::10.0.0.1',
+    '64:ff9b:2::a9fe:a9fe',
+    '64:ff9b::1:a9fe:a9fe',
     'example.com',
   ]) {
     assert.equal(isMetadataBrowserHost(allowed), false, `expected non-metadata host for ${allowed}`)
@@ -188,11 +203,21 @@ test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, and
   assert.equal(safeOpenBrowserUrl('http://[::ffff:0:169.254.169.254]/latest/meta-data/'), null)
   assert.equal(safeOpenBrowserUrl('http://[0::ffff:169.254.169.254]/latest/meta-data/'), null)
   assert.equal(safeOpenBrowserUrl('http://[fd00:0ec2:0:0:0:0:0:254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::a9fe:a9fe]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::169.254.169.254]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::6464:64c8]/latest/meta-data/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::a83f:8110]/'), null)
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b:1::a9fe:a9fe]/latest/meta-data/'), null)
   assert.equal(safeBrowserRequestUrl('http://[::169.254.169.254]/'), false)
   assert.equal(safeBrowserRequestUrl('ws://[::ffff:0:169.254.169.254]/ws'), false)
   assert.equal(safeBrowserRequestUrl('http://[fd00:0ec2:0:0:0:0:0:254]/'), false)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b::a9fe:a9fe]/'), false)
+  assert.equal(safeBrowserRequestUrl('ws://[64:ff9b:1::a9fe:a9fe]/ws'), false)
   assert.equal(safeOpenBrowserUrl('http://[fec0::1]/'), 'http://[fec0::1]/')
+  assert.equal(safeOpenBrowserUrl('http://[64:ff9b::0808:0808]/'), 'http://[64:ff9b::808:808]/')
   assert.equal(safeBrowserRequestUrl('http://[fd00:ec2::255]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b::0808:0808]/'), true)
+  assert.equal(safeBrowserRequestUrl('http://[64:ff9b:1::0808:0808]/'), true)
 })
 
 test('redactBrowserDiagnosticUrl strips credentials, query strings, fragments, and non-http payloads', () => {

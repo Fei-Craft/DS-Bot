@@ -29,7 +29,7 @@ function closeServer(server) {
 }
 
 /** Real HTTP forward + CONNECT proxy server for contract tests. */
-async function createMockHttpProxy({ expectedAuth = null, resolveHost = host => host } = {}) {
+async function createMockHttpProxy({ expectedAuth = null } = {}) {
   const seen = { http: [], connect: [] }
   const stats = { connections: 0 }
   const sockets = new Set()
@@ -43,7 +43,7 @@ async function createMockHttpProxy({ expectedAuth = null, resolveHost = host => 
     const fwdHeaders = { ...req.headers, host: target.host }
     delete fwdHeaders['proxy-authorization']
     const up = http.request({
-      host: resolveHost(target.hostname),
+      host: target.hostname,
       port: Number(target.port || 80),
       method: req.method,
       path: `${target.pathname}${target.search}`,
@@ -63,11 +63,8 @@ async function createMockHttpProxy({ expectedAuth = null, resolveHost = host => 
       return
     }
     seen.connect.push(req.url)
-    const colon = req.url.lastIndexOf(':')
-    const rawHost = req.url.slice(0, colon)
-    const portStr = req.url.slice(colon + 1)
-    const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
-    const up = net.connect(Number(portStr), resolveHost(host), () => {
+    const [host, portStr] = req.url.split(':')
+    const up = net.connect(Number(portStr), host, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head?.length) up.write(head)
       client.pipe(up)
@@ -2599,41 +2596,23 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
   })
   const echoPort = await listen(echoServer)
 
-  const httpProxy = await createMockHttpProxy({
-    resolveHost: host => (host.endsWith('.example') ? '127.0.0.1' : host),
-  })
+  const httpProxy = await createMockHttpProxy()
   const socks5Proxy = await createMockSocks5Proxy()
 
   let httpsProxyConnections = 0
-  const httpsProxySeenHttp = []
   const httpsProxySeenConnect = []
   const { key: httpsProxyKey, cert: httpsProxyCert } = createSelfSignedLoopbackCert()
   const httpsProxySockets = new Set()
   const httpsProxyServer = https.createServer({ key: httpsProxyKey, cert: httpsProxyCert }, (req, res) => {
-    httpsProxySeenHttp.push(req.url)
-    const target = new URL(req.url)
-    const up = http.request({
-      host: target.hostname.endsWith('.example') ? '127.0.0.1' : target.hostname,
-      port: Number(target.port || 80),
-      method: req.method,
-      path: `${target.pathname}${target.search}`,
-      headers: { ...req.headers, host: target.host },
-    }, (upRes) => {
-      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
-      upRes.pipe(res)
-    })
-    up.on('error', () => { if (!res.headersSent) res.writeHead(502).end() })
-    req.pipe(up)
+    res.writeHead(502).end()
   })
   httpsProxyServer.on('connection', () => { httpsProxyConnections += 1 })
   httpsProxyServer.on('connect', (req, client, head) => {
     httpsProxySeenConnect.push(req.url)
     httpsProxySockets.add(client)
     client.once('close', () => httpsProxySockets.delete(client))
-    const colon = req.url.lastIndexOf(':')
-    const host = req.url.slice(0, colon)
-    const portStr = req.url.slice(colon + 1)
-    const up = net.connect(Number(portStr), host.endsWith('.example') ? '127.0.0.1' : host, () => {
+    const [host, portStr] = req.url.split(':')
+    const up = net.connect(Number(portStr), host, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head?.length) up.write(head)
       client.pipe(up)
@@ -2811,29 +2790,20 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
     assert.equal((await sendHttp(`http://127.0.0.1:${String(originPort)}/self-proxy`, `127.0.0.1:${String(originPort)}`)).status, 403)
     assert.equal(await sendConnect(`127.0.0.1:${String(echoPort)}`), 403)
 
-    // 3. Stalled local DNS on explicit local-DNS SOCKS proxies (socks5://, socks4://) fails closed (502)
-    //    without contacting the upstream proxy, while HTTP proxy caps local check and forwards hostname.
-    prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
-    const s5BeforeStall = socks5Proxy.stats.connections
-    assert.equal((await sendHttp('http://stall-dns.example:80/stall', 'stall-dns.example')).status, 502)
-    assert.equal(await sendConnect('stall-dns.example:443'), 502)
-    assert.equal(socks5Proxy.stats.connections, s5BeforeStall, 'stalled DNS on local-DNS socks5:// must fail closed without dialing upstream')
-
-    prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks4Port)}`, bypass: '' }
-    const s4BeforeStall = socks4Connections
-    assert.equal((await sendHttp('http://stall-dns.example:80/stall', 'stall-dns.example')).status, 502)
-    assert.equal(await sendConnect('stall-dns.example:443'), 502)
-    assert.equal(socks4Connections, s4BeforeStall, 'stalled DNS on local-DNS socks4:// must fail closed without dialing upstream')
-
-    // 4. Positive controls: HTTP/HTTPS/socks5h/socks4a preserve hostnames for remote proxy routing
-    //    (after local metadata pre-check), while explicit local-DNS socks5:// and socks4:// pin verified IPs.
+    // 3. Stalled local DNS on non-remote-DNS HTTP proxy fails closed (502) without contacting upstream proxy.
     prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
-    const proxiedHttpRes = await sendHttp(`http://pinned-http.example:${String(originPort)}/via-proxy`, `pinned-http.example:${String(originPort)}`)
-    assert.deepEqual(proxiedHttpRes, { status: 200, body: `ok:pinned-http.example:${String(originPort)}:/via-proxy` })
-    assert.equal(lookupCounts.get('pinned-http.example'), 1, 'HTTP proxy path must run local metadata pre-check once')
-    assert.equal(httpProxy.seen.http.at(-1), `http://pinned-http.example:${String(originPort)}/via-proxy`, 'plain HTTP over HTTP proxy must use standard absolute-form with hostname')
-    assert.equal(await sendConnect(`stall-dns.example:${String(echoPort)}`), 200, 'stalled local DNS on HTTP proxy must fall back to remote hostname CONNECT')
-    assert.equal(httpProxy.seen.connect.at(-1), `stall-dns.example:${String(echoPort)}`)
+    const hitsBeforeStall = httpProxy.stats.connections
+    assert.equal((await sendHttp('http://stall-dns.example:80/stall', 'stall-dns.example')).status, 502)
+    assert.equal(await sendConnect('stall-dns.example:443'), 502)
+    assert.equal(httpProxy.stats.connections, hitsBeforeStall, 'stalled DNS on HTTP proxy must fail closed without dialing upstream')
+
+    // 4. Positive controls: locally-resolved safe hostnames are IP-pinned across HTTP, SOCKS5, and SOCKS4,
+    //    while explicit remote-DNS schemes (socks5h/socks4a) fall back cleanly when local DNS times out.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
+    const pinnedHttpRes = await sendHttp(`http://pinned-http.example:${String(originPort)}/via-pinned`, `pinned-http.example:${String(originPort)}`)
+    assert.deepEqual(pinnedHttpRes, { status: 200, body: `ok:pinned-http.example:${String(originPort)}:/via-pinned` })
+    assert.equal(lookupCounts.get('pinned-http.example'), 1, 'HTTP proxy path must resolve hostname once and pin IP')
+    assert.equal(httpProxy.seen.connect.at(-1), `127.0.0.1:${String(originPort)}`, 'HTTP proxy must receive IP-pinned CONNECT')
 
     prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
     const pinnedSocks5Res = await sendHttp(`http://pinned-socks5.example:${String(originPort)}/s5`, `pinned-socks5.example:${String(originPort)}`)
@@ -2841,9 +2811,9 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
     assert.deepEqual(socks5Proxy.seen.at(-1), { host: '127.0.0.1', port: originPort, atyp: 0x01 })
 
     prefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
-    const guestSocks5hRes = await sendHttp(`http://remote.test:${String(originPort)}/s5h-guest`, `remote.test:${String(originPort)}`)
-    assert.deepEqual(guestSocks5hRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s5h-guest` })
-    assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
+    const s5hHitsBeforeGuestStall = socks5Proxy.stats.connections
+    assert.equal((await sendHttp(`http://remote.test:${String(originPort)}/s5h-guest-stall`, `remote.test:${String(originPort)}`)).status, 502)
+    assert.equal(socks5Proxy.stats.connections, s5hHitsBeforeGuestStall, 'guest listener must fail closed on stalled DNS even with socks5h://')
     const remoteSocks5hRes = await sendTrustedHttp(`http://remote.test:${String(originPort)}/s5h`, `remote.test:${String(originPort)}`)
     assert.deepEqual(remoteSocks5hRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s5h` })
     assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
@@ -2854,14 +2824,14 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
     assert.deepEqual(socks4Seen.at(-1), { host: '127.0.0.1', port: originPort, isSocks4a: false })
 
     prefs = { mode: 'custom', url: `socks4a://127.0.0.1:${String(socks4Port)}`, bypass: '' }
-    const guestSocks4aRes = await sendHttp(`http://s4a-slow.test:${String(originPort)}/s4a-guest`, `s4a-slow.test:${String(originPort)}`)
-    assert.deepEqual(guestSocks4aRes, { status: 200, body: `ok:s4a-slow.test:${String(originPort)}:/s4a-guest` })
-    assert.deepEqual(socks4Seen.at(-1), { host: 's4a-slow.test', port: originPort, isSocks4a: true })
+    const s4aHitsBeforeGuestStall = socks4Connections
+    assert.equal((await sendHttp(`http://s4a-slow.test:${String(originPort)}/s4a-guest-stall`, `s4a-slow.test:${String(originPort)}`)).status, 502)
+    assert.equal(socks4Connections, s4aHitsBeforeGuestStall, 'guest listener must fail closed on stalled DNS even with socks4a://')
     const remoteSocks4aRes = await sendTrustedHttp(`http://s4a-slow.test:${String(originPort)}/s4a`, `s4a-slow.test:${String(originPort)}`)
     assert.deepEqual(remoteSocks4aRes, { status: 200, body: `ok:s4a-slow.test:${String(originPort)}:/s4a` })
     assert.deepEqual(socks4Seen.at(-1), { host: 's4a-slow.test', port: originPort, isSocks4a: true })
 
-    // Positive control for HTTPS upstream proxy (`connectProxySocket` -> TLS -> standard absolute-form HTTP & hostname CONNECT).
+    // Positive control for HTTPS upstream proxy (`dialProxySocket` -> `connectTlsOverSocket` -> IP-pinned CONNECT).
     const tlsTmpDir = mkdtempSync(join(tmpdir(), 'dsb-https-proxy-ca-'))
     try {
       const caPath = join(tlsTmpDir, 'ca.pem')
@@ -2903,8 +2873,7 @@ test('proxy bridge enforces cloud metadata DNS SSRF guard and IP pinning across 
         status: 200,
         body: `ok:pinned-https.example:${String(originPort)}:/via-https-proxy`,
       })
-      assert.equal(httpsProxySeenHttp.at(-1), `http://pinned-https.example:${String(originPort)}/via-https-proxy`)
-      assert.equal(httpsProxySeenConnect.length, 0)
+      assert.equal(httpsProxySeenConnect.at(-1), `127.0.0.1:${String(originPort)}`)
     } finally {
       rmSync(tlsTmpDir, { recursive: true, force: true })
     }
@@ -3048,20 +3017,15 @@ test('proxy bridge blocks DNS-rebound loopback targets in production mode and se
   }
 })
 
-test('proxy bridge forwards plain HTTP via standard absolute-form on Squid-style proxies while preserving Host, CONNECT fallback, and metadata 403', async () => {
+test('proxy bridge refuses RFC 9112 Host-rewriting fallback for hostnames while preserving literal-IP and candidate fallback', async () => {
   const origin = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' })
     res.end(`${req.method}:${req.url}:${req.headers.host ?? ''}`)
   })
   const originPort = await listen(origin)
 
-  const echoServer = net.createServer((sock) => {
-    sock.once('data', chunk => sock.end(Buffer.concat([Buffer.from('OK:'), chunk])))
-  })
-  const echoPort = await listen(echoServer)
-
-  // Squid-style forward proxy: rejects CONNECT on non-SSL ports (403/405) and serves plain
-  // HTTP via standard absolute-form URI with the original virtual host preserved.
+  // RFC 9112 §3.2.2 forward-only proxy: rejects CONNECT (403/405) and derives Host from
+  // the absolute-URI authority on plain HTTP requests.
   let connectRejectStatus = 403
   const seenConnects = []
   const seenHttpRequests = []
@@ -3069,7 +3033,7 @@ test('proxy bridge forwards plain HTTP via standard absolute-form on Squid-style
     const target = new URL(req.url)
     seenHttpRequests.push({ method: req.method, url: req.url, host: target.host })
     const upstream = http.request({
-      host: target.hostname === 'portal.example' ? '127.0.0.1' : target.hostname,
+      host: target.hostname,
       port: Number(target.port || 80),
       method: req.method,
       path: `${target.pathname}${target.search}`,
@@ -3088,9 +3052,7 @@ test('proxy bridge forwards plain HTTP via standard absolute-form on Squid-style
     clientSocket.end(`HTTP/1.1 ${String(connectRejectStatus)} Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
   })
   const forwardOnlyPort = await listen(rfcForwardOnlyProxy)
-  const connectCapableProxy = await createMockHttpProxy({
-    resolveHost: host => (host === 'portal.example' ? '127.0.0.1' : host),
-  })
+  const connectCapableProxy = await createMockHttpProxy()
 
   const dnsLookup = async (host) => {
     if (host === 'portal.example') return [{ address: '127.0.0.1', family: 4 }]
@@ -3128,37 +3090,20 @@ test('proxy bridge forwards plain HTTP via standard absolute-form on Squid-style
     req.end()
   })
 
-  const sendConnect = (authority) => new Promise((resolve, reject) => {
-    const req = http.request({
-      host: '127.0.0.1',
-      port: bridge.guestPort,
-      method: 'CONNECT',
-      path: authority,
-      headers: { 'proxy-authorization': auth },
-    })
-    req.on('connect', (res, socket) => {
-      socket.destroy()
-      resolve(res.statusCode)
-    })
-    req.on('error', reject)
-    req.end()
-  })
-
   try {
-    // 1. Plain HTTP on guestServer uses standard absolute-form directly (never forces CONNECT :80),
-    //    so Squid-style forward proxies work with the original virtual host preserved.
-    seenConnects.length = 0
-    seenHttpRequests.length = 0
-    const r = await sendReq(`http://portal.example:${String(originPort)}/page`, `portal.example:${String(originPort)}`)
-    assert.deepEqual(r, { status: 200, body: `GET:/page:portal.example:${String(originPort)}` })
-    assert.equal(seenConnects.length, 0)
-    assert.deepEqual(seenHttpRequests, [{
-      method: 'GET',
-      url: `http://portal.example:${String(originPort)}/page`,
-      host: `portal.example:${String(originPort)}`,
-    }])
+    // 1. Resolved hostname when single configured proxy refuses CONNECT (403/405): fails closed
+    //    with 502 and sends 0 absolute-form requests so RFC 9112 §3.2.2 cannot overwrite Host.
+    for (const status of [403, 405]) {
+      connectRejectStatus = status
+      seenConnects.length = 0
+      seenHttpRequests.length = 0
+      const r = await sendReq(`http://portal.example:${String(originPort)}/page`, `portal.example:${String(originPort)}`)
+      assert.equal(r.status, 502, `CONNECT ${String(status)} for resolved hostname must fail closed instead of misrouting Host`)
+      assert.deepEqual(seenConnects, [`127.0.0.1:${String(originPort)}`])
+      assert.equal(seenHttpRequests.length, 0)
+    }
 
-    // 2. Literal-IP targets also use absolute-form HTTP directly.
+    // 2. Literal-IP targets still use absolute-form HTTP directly (Host === IP, no virtual-host conflict).
     seenConnects.length = 0
     seenHttpRequests.length = 0
     const ipRes = await sendReq(`http://127.0.0.1:${String(originPort)}/literal-ip`, `127.0.0.1:${String(originPort)}`)
@@ -3167,15 +3112,17 @@ test('proxy bridge forwards plain HTTP via standard absolute-form on Squid-style
     assert.equal(seenHttpRequests.length, 1)
 
     // 3. Multi-candidate PAC fallback advances cleanly past CONNECT refusal to a CONNECT-capable proxy
-    //    while preserving the target hostname.
+    //    while keeping the original virtual host intact.
     connectRejectStatus = 403
     seenConnects.length = 0
     seenHttpRequests.length = 0
     prefs = { mode: 'system', url: '', bypass: '' }
     pacString = `PROXY 127.0.0.1:${String(forwardOnlyPort)}; PROXY 127.0.0.1:${String(connectCapableProxy.port)}`
-    assert.equal(await sendConnect(`portal.example:${String(echoPort)}`), 200)
-    assert.deepEqual(seenConnects, [`portal.example:${String(echoPort)}`])
-    assert.deepEqual(connectCapableProxy.seen.connect, [`portal.example:${String(echoPort)}`])
+    const fallbackRes = await sendReq(`http://portal.example:${String(originPort)}/fallback`, `portal.example:${String(originPort)}`)
+    assert.deepEqual(fallbackRes, { status: 200, body: `GET:/fallback:portal.example:${String(originPort)}` })
+    assert.deepEqual(seenConnects, [`127.0.0.1:${String(originPort)}`])
+    assert.equal(seenHttpRequests.length, 0)
+    assert.deepEqual(connectCapableProxy.seen.connect, [`127.0.0.1:${String(originPort)}`])
 
     // 4. Metadata DNS targets remain blocked with 403 and 0 connections to any proxy candidate.
     seenConnects.length = 0
@@ -3185,7 +3132,7 @@ test('proxy bridge forwards plain HTTP via standard absolute-form on Squid-style
     assert.equal(seenConnects.length, 0)
     assert.equal(connectCapableProxy.stats.connections, beforeCapable)
   } finally {
-    await Promise.all([bridge.close(), closeServer(rfcForwardOnlyProxy), connectCapableProxy.close(), closeServer(origin), closeServer(echoServer)])
+    await Promise.all([bridge.close(), closeServer(rfcForwardOnlyProxy), connectCapableProxy.close(), closeServer(origin)])
   }
 })
 
@@ -3196,34 +3143,20 @@ test('proxy bridge fails over across verified multi-address DNS records without 
   })
   const originPort = await listen(origin)
 
-  // 1. Mock HTTP proxy verifying guestServer preserves original hostname on plain HTTP & CONNECT.
-  const seenHttpForward = []
+  // 1. Mock IPv4-only HTTP CONNECT proxy rejecting IPv6 with 502 and accepting 127.0.0.1.
   const seenHttpConnects = []
-  const httpFailoverProxy = http.createServer((req, res) => {
-    seenHttpForward.push(req.url)
-    const target = new URL(req.url)
-    const upstream = http.request({
-      host: target.hostname === 'dualstack.example' ? '127.0.0.1' : target.hostname,
-      port: Number(target.port || 80),
-      method: req.method,
-      path: `${target.pathname}${target.search}`,
-      headers: { ...req.headers, host: target.host },
-    }, (upRes) => {
-      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
-      upRes.pipe(res)
-    })
-    upstream.on('error', () => { if (!res.headersSent) res.writeHead(502).end() })
-    req.pipe(upstream)
-  })
+  const httpFailoverProxy = http.createServer((_req, res) => res.writeHead(405).end())
   const httpProxySockets = new Set()
   httpFailoverProxy.on('connect', (req, clientSocket, head) => {
     httpProxySockets.add(clientSocket)
     clientSocket.once('close', () => httpProxySockets.delete(clientSocket))
     seenHttpConnects.push(req.url)
+    if (req.url.startsWith('[')) {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
     const colon = req.url.lastIndexOf(':')
-    const rawHost = req.url.slice(0, colon)
-    const dialHost = rawHost === 'dualstack.example' ? '127.0.0.1' : rawHost
-    const upstream = net.connect({ host: dialHost, port: Number(req.url.slice(colon + 1)) }, () => {
+    const upstream = net.connect({ host: req.url.slice(0, colon), port: Number(req.url.slice(colon + 1)) }, () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head?.length) upstream.write(head)
       clientSocket.pipe(upstream)
@@ -3398,13 +3331,12 @@ test('proxy bridge fails over across verified multi-address DNS records without 
   })
 
   try {
-    // 1. HTTP proxy on guestServer preserves original hostname (standard absolute-form) after a single local metadata pre-check.
+    // 1. HTTP CONNECT fails over from rejected IPv6 to verified IPv4 without re-resolving DNS (guest strict listener).
     dnsCalls = 0
     const httpRes = await sendHttp(bridge.guestPort, auth, `http://dualstack.example:${String(originPort)}/via-http`, `dualstack.example:${String(originPort)}`)
     assert.deepEqual(httpRes, { status: 200, body: `ok:/via-http:dualstack.example:${String(originPort)}` })
-    assert.deepEqual(seenHttpForward, [`http://dualstack.example:${String(originPort)}/via-http`])
-    assert.deepEqual(seenHttpConnects, [])
-    assert.equal(dnsCalls, 1, 'HTTP proxy pre-check must resolve DNS once without re-resolving')
+    assert.deepEqual(seenHttpConnects, [`[2001:db8::1]:${String(originPort)}`, `127.0.0.1:${String(originPort)}`])
+    assert.equal(dnsCalls, 1, 'HTTP CONNECT failover must reuse initial DNS records without re-resolving')
 
     // 2. SOCKS5 fails over from rejected IPv6 (0x04) to verified IPv4 (0x01) without re-resolving DNS.
     prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }
@@ -3466,34 +3398,18 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
     throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
   }
 
-  // Helper mock HTTP proxy that holds the first CONNECT or plain HTTP request until released,
-  // tracking all TCP connections, HTTP requests, and CONNECT authorities (including after close/abort).
+  // Helper mock HTTP proxy that holds the first CONNECT until released, tracking all TCP
+  // connections and CONNECT authorities (including after close/abort).
   const createHoldHttpProxy = async () => {
     const sockets = new Set()
     const seenConnects = []
-    const seenHttp = []
     let tcpConnections = 0
     let firstConnectArrived
-    let firstHttpArrived
     let firstSocketClosed
     const waitForFirstConnect = () => new Promise(resolve => { firstConnectArrived = resolve })
-    const waitForFirstHttp = () => new Promise(resolve => { firstHttpArrived = resolve })
     const waitForFirstSocketClose = () => new Promise(resolve => { firstSocketClosed = resolve })
     let heldSocket = null
-    let heldRes = null
-    const server = http.createServer((req, res) => {
-      seenHttp.push(req.url)
-      if (!heldRes) {
-        heldRes = res
-        const sock = req.socket
-        const onPeerGone = () => { firstSocketClosed?.() }
-        sock.once('end', onPeerGone)
-        sock.once('close', onPeerGone)
-        firstHttpArrived?.(res)
-        return
-      }
-      res.writeHead(502, { connection: 'close' }).end()
-    })
+    const server = http.createServer((_req, res) => res.writeHead(405).end())
     server.on('connection', (sock) => {
       tcpConnections += 1
       sockets.add(sock)
@@ -3518,9 +3434,7 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       port,
       get tcpConnections() { return tcpConnections },
       seenConnects,
-      seenHttp,
       waitForFirstConnect,
-      waitForFirstHttp,
       waitForFirstSocketClose,
       releaseHeldWith502() {
         const sock = heldSocket
@@ -3528,18 +3442,11 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
         if (sock && !sock.destroyed && sock.writable) {
           sock.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
         }
-        const res = heldRes
-        heldRes = null
-        if (res && !res.destroyed && !res.writableEnded) {
-          res.writeHead(502, { connection: 'close' }).end()
-        }
       },
       resetCounts() {
         tcpConnections = 0
         seenConnects.length = 0
-        seenHttp.length = 0
         heldSocket = null
-        heldRes = null
       },
       async close() {
         for (const s of sockets) s.destroy()
@@ -3638,7 +3545,7 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
     connectReq.end()
 
     await firstConnectP
-    assert.deepEqual(httpProxy1.seenConnects, [`cancel-dual.example:${String(originPort)}`])
+    assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
     await closeBridge.close()
     const closedByBridge = await Promise.race([
       firstCloseP.then(() => true),
@@ -3647,12 +3554,12 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
     httpProxy1.releaseHeldWith502()
     await new Promise(r => setTimeout(r, 80))
     assert.equal(httpProxy1.tcpConnections, 1, 'bridge.close() must prevent any second TCP dial to upstream proxy')
-    assert.deepEqual(httpProxy1.seenConnects, [`cancel-dual.example:${String(originPort)}`])
+    assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
     assert.equal(httpProxy2.tcpConnections, 0, 'bridge.close() must prevent candidate fallback after close')
     assert.equal(closedByBridge, true, 'bridge.close() must tear down in-flight proxy handshake socket immediately')
 
-    // 2. Downstream client disconnect during pending HTTP CONNECT tunnel and plain HTTP
-    //    forwarding must abort in-flight request and never dial the fallback proxy.
+    // 2. Downstream client disconnect during pending multi-address HTTP CONNECT tunnel and plain HTTP
+    //    forwarding must abort in-flight handshake and never dial the second DNS address.
     httpProxy1.resetCounts()
     httpProxy2.resetCounts()
     const liveBridge = await createProxyBridge({
@@ -3688,15 +3595,15 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       ])
       httpProxy1.releaseHeldWith502()
       await new Promise(r => setTimeout(r, 80))
-      assert.equal(httpProxy1.tcpConnections, 1, 'CONNECT client disconnect must stop retries')
-      assert.deepEqual(httpProxy1.seenConnects, [`cancel-dual.example:${String(originPort)}`])
+      assert.equal(httpProxy1.tcpConnections, 1, 'CONNECT client disconnect must stop multi-address retry')
+      assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
       assert.equal(httpProxy2.tcpConnections, 0, 'CONNECT client disconnect must stop candidate fallback')
       assert.equal(closedOnConnectAbort, true, 'CONNECT client disconnect must tear down in-flight proxy socket')
 
-      // 2b. Plain HTTP forwarding client disconnect during upstream HTTP proxy request.
+      // 2b. Plain HTTP forwarding client disconnect during IP-pinned CONNECT.
       httpProxy1.resetCounts()
       httpProxy2.resetCounts()
-      const httpArrived = httpProxy1.waitForFirstHttp()
+      const httpArrived = httpProxy1.waitForFirstConnect()
       const httpClosed = httpProxy1.waitForFirstSocketClose()
       const abortHttpReq = http.request({
         host: '127.0.0.1',
@@ -3715,8 +3622,8 @@ test('proxy bridge stops multi-address and candidate retries on bridge.close() a
       ])
       httpProxy1.releaseHeldWith502()
       await new Promise(r => setTimeout(r, 80))
-      assert.equal(httpProxy1.tcpConnections, 1, 'HTTP client disconnect must stop retries')
-      assert.deepEqual(httpProxy1.seenHttp, [`http://cancel-dual.example:${String(originPort)}/abort-me`])
+      assert.equal(httpProxy1.tcpConnections, 1, 'HTTP client disconnect must stop multi-address CONNECT retry')
+      assert.deepEqual(httpProxy1.seenConnects, [`[2001:db8::1]:${String(originPort)}`])
       assert.equal(httpProxy2.tcpConnections, 0, 'HTTP client disconnect must stop candidate fallback')
       assert.equal(closedOnHttpAbort, true, 'HTTP client disconnect must tear down in-flight proxy socket')
     } finally {
@@ -3820,10 +3727,9 @@ test('proxy bridge handles CONNECT early data cancellation, 64 KiB cap, trailing
       clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
       return
     }
-    // hold-ok: connect to the target authority (resolving synthetic .example locally) and establish tunnel.
+    // hold-ok: connect to the pinned target authority and establish tunnel.
     const colon = req.url.lastIndexOf(':')
-    const rawHost = req.url.slice(0, colon)
-    const host = rawHost === 'early-ok.example' ? '127.0.0.1' : rawHost
+    const host = req.url.slice(0, colon)
     const port = Number(req.url.slice(colon + 1))
     const up = net.connect({ host, port }, () => {
       if (clientSocket.destroyed) { up.destroy(); return }
@@ -4050,9 +3956,7 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
   })
   const echoPort = await listen(echoServer)
 
-  const httpProxy = await createMockHttpProxy({
-    resolveHost: host => (host === 'fqdn-dot.example' ? '127.0.0.1' : host),
-  })
+  const httpProxy = await createMockHttpProxy()
   const socks5Proxy = await createMockSocks5Proxy()
 
   let httpsProxyConnections = 0
@@ -4128,10 +4032,13 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
     ['dns-v4compat-ali.example', () => [{ address: '::100.100.100.200', family: 6 }]],
     ['dns-fe80-zone.example', () => [{ address: 'fe80:0000::1%en0', family: 6 }]],
     ['dns-febf.example', () => [{ address: 'febf::1', family: 6 }]],
+    ['dns-nat64-meta.example', () => [{ address: '64:ff9b::a9fe:a9fe', family: 6 }]],
+    ['dns-nat64-local-meta.example', () => [{ address: '64:ff9b:1::a9fe:a9fe', family: 6 }]],
     // Negative controls (valid non-metadata IPv6 addresses)
     ['dns-fec0-safe.example', () => [{ address: 'fec0::1', family: 6 }]],
     ['dns-fd00-255-safe.example', () => [{ address: 'fd00:ec2::255', family: 6 }]],
     ['dns-siit-public.example', () => [{ address: '::ffff:0:93.184.216.34', family: 6 }]],
+    ['dns-nat64-public.example', () => [{ address: '64:ff9b::0808:0808', family: 6 }]],
     // P2 #2: FQDN trailing dot preservation
     ['fqdn-dot.example.', () => [{ address: '127.0.0.1', family: 4 }]],
   ])
@@ -4213,9 +4120,11 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
   })
 
   try {
-    // 1. P1: Explicit local-DNS proxies (socks5://, socks4://) MUST fail closed
+    // 1. P1: Non-remote-DNS proxies (http://, https://, socks5://, socks4://) MUST fail closed
     //    on empty/NXDOMAIN/ENODATA/EAI_NONAME in production mode with 0 upstream connections.
     const failClosedProxies = [
+      { label: 'http', url: `http://127.0.0.1:${String(httpProxy.port)}`, hits: () => httpProxy.stats.connections },
+      { label: 'https', url: `https://127.0.0.1:${String(httpsProxyPort)}`, hits: () => httpsProxyConnections },
       { label: 'socks5', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, hits: () => socks5Proxy.stats.connections },
       { label: 'socks4', url: `socks4://127.0.0.1:${String(socks4Port)}`, hits: () => socks4Connections },
     ]
@@ -4230,20 +4139,20 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       assert.equal(proxy.hits(), before, `${proxy.label} must open 0 upstream connections on empty/NXDOMAIN/ENODATA`)
     }
 
-    // Remote-DNS schemes (socks5h://, socks4a://) fall back cleanly on empty/ENOTFOUND
-    // on BOTH trusted and guest listeners (after local metadata/loopback pre-check).
+    // Verify remote-DNS schemes (socks5h://, socks4a://) fall back cleanly on empty/ENOTFOUND
+    // ONLY on the trusted listener, while guestServer fails closed with 0 upstream connections.
     allowPrefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
-    const s5hGuestRes = await sendHttp(allowBridge.guestPort, allowAuth, `http://remote.test:${String(originPort)}/s5h-guest-empty`, `remote.test:${String(originPort)}`)
-    assert.deepEqual(s5hGuestRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s5h-guest-empty` })
-    assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
+    const s5hBeforeGuest = socks5Proxy.stats.connections
+    assert.equal((await sendHttp(allowBridge.guestPort, allowAuth, `http://remote.test:${String(originPort)}/s5h-guest-empty`, `remote.test:${String(originPort)}`)).status, 502)
+    assert.equal(socks5Proxy.stats.connections, s5hBeforeGuest, 'guestServer must fail closed on empty DNS for socks5h://')
     const s5hRes = await sendHttp(allowBridge.port, allowTrustedAuth, `http://remote.test:${String(originPort)}/s5h-empty`, `remote.test:${String(originPort)}`)
     assert.deepEqual(s5hRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s5h-empty` })
     assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
 
     allowPrefs = { mode: 'custom', url: `socks4a://127.0.0.1:${String(socks4Port)}`, bypass: '' }
-    const s4aGuestRes = await sendHttp(allowBridge.guestPort, allowAuth, `http://remote.test:${String(originPort)}/s4a-guest-empty`, `remote.test:${String(originPort)}`)
-    assert.deepEqual(s4aGuestRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s4a-guest-empty` })
-    assert.deepEqual(socks4Seen.at(-1), { host: 'remote.test', port: originPort, isSocks4a: true })
+    const s4aBeforeGuest = socks4Connections
+    assert.equal((await sendHttp(allowBridge.guestPort, allowAuth, `http://remote.test:${String(originPort)}/s4a-guest-empty`, `remote.test:${String(originPort)}`)).status, 502)
+    assert.equal(socks4Connections, s4aBeforeGuest, 'guestServer must fail closed on empty DNS for socks4a://')
     const s4aRes = await sendHttp(allowBridge.port, allowTrustedAuth, `http://remote.test:${String(originPort)}/s4a-empty`, `remote.test:${String(originPort)}`)
     assert.deepEqual(s4aRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/s4a-empty` })
     assert.deepEqual(socks4Seen.at(-1), { host: 'remote.test', port: originPort, isSocks4a: true })
@@ -4260,6 +4169,11 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       '[fd00:ec2:0:0:0:0:0:254]:80',
       '[fe80:0000:0000:0000::1]:80',
       '[febf::1]:80',
+      '[64:ff9b::a9fe:a9fe]:80',
+      '[64:ff9b::169.254.169.254]:80',
+      '[64:ff9b::6464:64c8]:80',
+      '[64:ff9b::a83f:8110]:80',
+      '[64:ff9b:1::a9fe:a9fe]:80',
     ]) {
       const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${literal}/meta`, literal)
       assert.equal(httpRes.status, 403, `literal HTTP ${literal} must return 403`)
@@ -4275,6 +4189,8 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       'dns-v4compat-ali.example',
       'dns-fe80-zone.example',
       'dns-febf.example',
+      'dns-nat64-meta.example',
+      'dns-nat64-local-meta.example',
     ]) {
       const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${dnsHost}/meta`, dnsHost)
       assert.equal(httpRes.status, 403, `DNS HTTP ${dnsHost} must return 403`)
@@ -4283,7 +4199,7 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
     assert.equal(dialedDirectHosts.length, 0, 'blocked IPv6 metadata targets must never dial')
 
     // Negative controls: non-metadata IPv6 DNS targets must not be rejected with 403 (they dial and fail with 502).
-    for (const safeHost of ['dns-fec0-safe.example', 'dns-fd00-255-safe.example', 'dns-siit-public.example']) {
+    for (const safeHost of ['dns-fec0-safe.example', 'dns-fd00-255-safe.example', 'dns-siit-public.example', 'dns-nat64-public.example']) {
       assert.notEqual(await sendConnect(prodBridge.guestPort, prodAuth, `${safeHost}:443`), 403, `${safeHost} must not be classified as metadata`)
     }
 
@@ -4307,7 +4223,7 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
 
     assert.equal(await sendConnect(allowBridge.guestPort, allowAuth, `fqdn-dot.example.:${String(echoPort)}`), 200)
     assert.deepEqual(dnsCalls, ['fqdn-dot.example.'], 'trailing FQDN dot must still be preserved for DNS hostnames')
-    assert.equal(httpProxy.seen.connect.at(-1), `fqdn-dot.example:${String(echoPort)}`)
+    assert.equal(httpProxy.seen.connect.at(-1), `127.0.0.1:${String(echoPort)}`)
   } finally {
     await Promise.all([prodBridge.close(), allowBridge.close()])
     for (const s of httpsProxySockets) s.destroy()
@@ -4330,9 +4246,7 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
   })
   const originPort = await listen(origin)
 
-  const httpProxy = await createMockHttpProxy({
-    resolveHost: host => (host === 'slow-valid.example' || host === 'remote.test' ? '127.0.0.1' : host),
-  })
+  const httpProxy = await createMockHttpProxy()
   const socks5Proxy = await createMockSocks5Proxy()
 
   let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
@@ -4382,27 +4296,23 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
   const sendTrustedHttp = (targetUrl, hostHeader) => sendHttpOn(bridge.port, trustedAuth, targetUrl, hostHeader)
 
   try {
-    // 1. P1: Explicit local-DNS socks5:// allows >1s legitimate DNS within timeoutMs (3000ms),
-    //    while remote-DNS HTTP proxy caps local pre-check at ~1s and still succeeds via hostname.
+    // 1. P1: Fail-closed HTTP (guest listener), socks5://, and guest socks5h:// proxies allow >1s legitimate DNS within timeoutMs (3000ms).
     prefs = { mode: 'custom', url: `http://127.0.0.1:${String(httpProxy.port)}`, bypass: '' }
     const slowHttpRes = await sendHttp(`http://slow-valid.example:${String(originPort)}/slow-http`, `slow-valid.example:${String(originPort)}`)
     assert.deepEqual(slowHttpRes, { status: 200, body: `ok:slow-valid.example:${String(originPort)}:/slow-http` })
-    assert.equal(httpProxy.seen.http.at(-1), `http://slow-valid.example:${String(originPort)}/slow-http`)
+    assert.equal(httpProxy.seen.connect.at(-1), `127.0.0.1:${String(originPort)}`)
 
     prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
     const slowSocks5Res = await sendHttp(`http://slow-valid.example:${String(originPort)}/slow-s5`, `slow-valid.example:${String(originPort)}`)
     assert.deepEqual(slowSocks5Res, { status: 200, body: `ok:slow-valid.example:${String(originPort)}:/slow-s5` })
     assert.deepEqual(socks5Proxy.seen.at(-1), { host: '127.0.0.1', port: originPort, atyp: 0x01 })
 
-    // 2. P1 parity: remote-DNS socks5h:// caps local DNS pre-check at ~1s before falling back to ATYP 0x03
-    //    on BOTH guest and trusted listeners.
     prefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Proxy.port)}`, bypass: '' }
-    const tGuest = Date.now()
-    const guestStallFallbackRes = await sendHttp(`http://remote.test:${String(originPort)}/cap-1s-guest`, `remote.test:${String(originPort)}`)
-    assert.deepEqual(guestStallFallbackRes, { status: 200, body: `ok:remote.test:${String(originPort)}:/cap-1s-guest` })
-    assert.ok(Date.now() - tGuest < 2200, 'guest socks5h:// local DNS cap must fall back around 1s')
-    assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
+    const slowGuestSocks5hRes = await sendHttp(`http://slow-valid.example:${String(originPort)}/slow-guest-s5h`, `slow-valid.example:${String(originPort)}`)
+    assert.deepEqual(slowGuestSocks5hRes, { status: 200, body: `ok:slow-valid.example:${String(originPort)}:/slow-guest-s5h` })
+    assert.deepEqual(socks5Proxy.seen.at(-1), { host: '127.0.0.1', port: originPort, atyp: 0x01 })
 
+    // 2. P1 parity: trusted remote-DNS socks5h:// still caps local DNS pre-check at ~1s before falling back to ATYP 0x03.
     const t0 = Date.now()
     const stallFallbackRes = await sendTrustedHttp(`http://remote.test:${String(originPort)}/cap-1s`, `remote.test:${String(originPort)}`)
     const elapsedMs = Date.now() - t0
@@ -4411,12 +4321,10 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
     assert.deepEqual(socks5Proxy.seen.at(-1), { host: 'remote.test', port: originPort, atyp: 0x03 })
 
     // 3. P2: allowTimeoutFallback falls back only on explicit timeout/transient DNS codes (ETIMEDOUT/EAI_AGAIN/EAI_FAIL),
-    //    and does NOT swallow unexpected runtime errors or unrelated error codes into unpinned remote DNS (on both listeners).
+    //    and does NOT swallow unexpected runtime errors or unrelated error codes into unpinned remote DNS.
     const hitsBeforeErrors = socks5Proxy.stats.connections
-    for (const reqFn of [sendTrustedHttp, sendHttp]) {
-      assert.equal((await reqFn(`http://unexpected-dns-bug.example:${String(originPort)}/bug`, `unexpected-dns-bug.example:${String(originPort)}`)).status, 502)
-      assert.equal((await reqFn(`http://unexpected-code.example:${String(originPort)}/einval`, `unexpected-code.example:${String(originPort)}`)).status, 502)
-    }
+    assert.equal((await sendTrustedHttp(`http://unexpected-dns-bug.example:${String(originPort)}/bug`, `unexpected-dns-bug.example:${String(originPort)}`)).status, 502)
+    assert.equal((await sendTrustedHttp(`http://unexpected-code.example:${String(originPort)}/einval`, `unexpected-code.example:${String(originPort)}`)).status, 502)
     assert.equal(socks5Proxy.stats.connections, hitsBeforeErrors, 'unexpected DNS errors must fail closed without dialing socks5h proxy')
 
     // Explicit transient DNS codes (EAI_AGAIN, EAI_FAIL) still trigger ATYP 0x03 remote-DNS fallback on trusted socks5h://.
@@ -4438,7 +4346,7 @@ test('proxy bridge uses full timeoutMs DNS budget for fail-closed proxies and re
   }
 })
 
-test('HTTP/HTTPS proxy preserves hostnames while blocking metadata/loopback on both desktop and guestServer, and guestServer enforces direct IP pinning and independent loopback isolation', async () => {
+test('trusted desktop HTTP/HTTPS proxy preserves hostnames while blocking metadata/loopback, and guestServer enforces strict IP pinning and independent loopback isolation', async () => {
   const origin = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' })
     res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
@@ -4587,31 +4495,19 @@ test('HTTP/HTTPS proxy preserves hostnames while blocking metadata/loopback on b
       `stalled-corp.example:${String(echoPort)}`,
     ])
 
-    // 3. Untrusted guestServer ALSO preserves hostnames across upstream HTTP proxies (so Clash/Mihomo/Surge/V2Ray
-    //    domain rules, Squid SSL_ports, and corporate proxy-only DNS work in Bot Browser) after running the
-    //    local metadata/loopback pre-check once per request.
-    const httpBeforeGuest = seenHttp.length
-    const connectBeforeGuest = seenConnects.length
-    for (const host of ['poisoned-or-fake.example', 'nxdomain-corp.example', 'enodata-corp.example', 'eai-again-corp.example']) {
-      const guestHttpRes = await sendHttp(bridge.guestPort, guestAuth, `http://${host}:${String(originPort)}/guest-api`, `${host}:${String(originPort)}`)
-      assert.deepEqual(guestHttpRes, { status: 200, body: `ok:${host}:${String(originPort)}:/guest-api` })
-      assert.equal(await sendConnect(bridge.guestPort, guestAuth, `${host}:${String(echoPort)}`), 200)
-    }
-    const tGuestStall = Date.now()
-    assert.equal(await sendConnect(bridge.guestPort, guestAuth, `stalled-corp.example:${String(echoPort)}`), 200)
-    assert.ok(Date.now() - tGuestStall < 2200, 'guest HTTP proxy local DNS check must cap at ~1s before remote-DNS fallback')
-    assert.deepEqual(seenHttp.slice(httpBeforeGuest).map(r => r.url), [
-      `http://poisoned-or-fake.example:${String(originPort)}/guest-api`,
-      `http://nxdomain-corp.example:${String(originPort)}/guest-api`,
-      `http://enodata-corp.example:${String(originPort)}/guest-api`,
-      `http://eai-again-corp.example:${String(originPort)}/guest-api`,
-    ])
-    assert.deepEqual(seenConnects.slice(connectBeforeGuest), [
-      `poisoned-or-fake.example:${String(echoPort)}`,
-      `nxdomain-corp.example:${String(echoPort)}`,
-      `enodata-corp.example:${String(echoPort)}`,
-      `eai-again-corp.example:${String(echoPort)}`,
-      `stalled-corp.example:${String(echoPort)}`,
+    // 3. Untrusted guestServer MUST enforce strict single-lookup IP-pinned CONNECT for BOTH
+    //    plain HTTP forwarding and CONNECT tunnels (defeating DNS rebinding while preserving Host).
+    const httpBeforeGuestPin = seenHttp.length
+    const connectBeforeGuestPin = seenConnects.length
+    const pinnedGuestHttp = await sendHttp(bridge.guestPort, guestAuth, `http://guest-rebind-http.example:${String(originPort)}/api`, `guest-rebind-http.example:${String(originPort)}`)
+    assert.deepEqual(pinnedGuestHttp, { status: 200, body: `ok:guest-rebind-http.example:${String(originPort)}:/api` })
+    assert.equal(await sendConnect(bridge.guestPort, guestAuth, `guest-rebind-connect.example:${String(echoPort)}`), 200)
+    assert.equal(guestRebindLookups.get('guest-rebind-http.example'), 1, 'guest plain HTTP must resolve DNS once and pin IP')
+    assert.equal(guestRebindLookups.get('guest-rebind-connect.example'), 1, 'guest CONNECT must resolve DNS once and pin IP')
+    assert.equal(seenHttp.length, httpBeforeGuestPin, 'guest plain HTTP hostname must never use unpinned absolute-form URL')
+    assert.deepEqual(seenConnects.slice(connectBeforeGuestPin), [
+      `198.51.100.10:${String(originPort)}`,
+      `198.51.100.10:${String(echoPort)}`,
     ])
 
     // 4. Locally-resolved metadata, loopback (including IPv6 zone ID), and unexpected runtime errors
@@ -4637,8 +4533,17 @@ test('HTTP/HTTPS proxy preserves hostnames while blocking metadata/loopback on b
     assert.equal(seenHttp.length, httpBefore)
     assert.equal(seenConnects.length, connectBefore)
 
-    // 5. HTTPS upstream proxy matches the same behavior: BOTH trusted and guest listeners preserve hostnames
-    //    (standard absolute-form HTTP and CONNECT <host>:<port>) after local metadata/loopback pre-check.
+    // 5. Guest listener still fails closed on ENOTFOUND/ENODATA/EAI_AGAIN for HTTP proxy.
+    for (const host of ['nxdomain-corp.example', 'enodata-corp.example', 'eai-again-corp.example']) {
+      assert.equal((await sendHttp(bridge.guestPort, guestAuth, `http://${host}:${String(originPort)}/`, `${host}:${String(originPort)}`)).status, 502)
+      assert.equal(await sendConnect(bridge.guestPort, guestAuth, `${host}:${String(echoPort)}`), 502)
+    }
+    assert.equal(seenHttp.length, httpBefore)
+    assert.equal(seenConnects.length, connectBefore)
+
+    // 6. HTTPS upstream proxy matches the same trust boundary: trusted listener preserves hostnames
+    //    (standard absolute-form HTTP and CONNECT <host>:<port>) after local metadata/loopback
+    //    pre-check, while guestServer enforces strict IP-pinned CONNECT.
     const { key: httpsProxyKey, cert: httpsProxyCert } = createSelfSignedLoopbackCert()
     const httpsProxyConnects = []
     const httpsProxyHttp = []
@@ -4746,13 +4651,11 @@ test('HTTP/HTTPS proxy preserves hostnames while blocking metadata/loopback on b
           'guest-https-conn.example': 1,
         },
       })
-      assert.deepEqual(httpsProxyHttp, [
-        `http://trusted-https-http.example:${String(originPort)}/via-https`,
-        `http://guest-https-http.example:${String(originPort)}/via-https`,
-      ])
+      assert.deepEqual(httpsProxyHttp, [`http://trusted-https-http.example:${String(originPort)}/via-https`])
       assert.deepEqual(httpsProxyConnects, [
         `trusted-https-conn.example:${String(echoPort)}`,
-        `guest-https-conn.example:${String(echoPort)}`,
+        `198.51.100.11:${String(originPort)}`,
+        `198.51.100.11:${String(echoPort)}`,
       ])
     } finally {
       rmSync(tlsTmpDir, { recursive: true, force: true })
@@ -4883,7 +4786,7 @@ test('guestServer enforces independent loopback isolation even when allowLoopbac
   }
 })
 
-test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and socks4a: while keeping local metadata/loopback blocks and strict local-DNS socks5:/socks4:', async () => {
+test('guestServer enforces strict IP pinning and fail-closed DNS across OS/PAC SOCKS, socks:, socks5h:, and socks4a:', async () => {
   const origin = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' })
     res.end(`ok:${req.headers.host ?? ''}:${req.url ?? ''}`)
@@ -4895,7 +4798,8 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
   })
   const echoPort = await listen(echoServer)
 
-  // Mock SOCKS5 server routing synthetic pinned IP 198.51.100.20 and remote .example hostnames to local origin/echo.
+  // Mock SOCKS5 server routing synthetic pinned IP 198.51.100.20 to local origin/echo so
+  // production mode (allowLoopbackTargets: false) can verify pinned IPv4 ATYP 0x01 delivery.
   const socks5Seen = []
   let socks5Connections = 0
   const socks5Sockets = new Set()
@@ -4936,7 +4840,7 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
         const leftover = buf.subarray(portOff + 2)
         client.off('data', onData)
         socks5Seen.push({ host, port, atyp })
-        const dialHost = (host === '198.51.100.20' || host.endsWith('.example')) ? '127.0.0.1' : host
+        const dialHost = host === '198.51.100.20' ? '127.0.0.1' : host
         const up = net.connect(port, dialHost, () => {
           client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]))
           if (leftover.length) up.write(leftover)
@@ -4953,7 +4857,7 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
   })
   const socks5Port = await listen(socks5Server)
 
-  // Mock SOCKS4/4a server routing synthetic pinned IP 198.51.100.20 and remote .example hostnames to local origin/echo.
+  // Mock SOCKS4/4a server routing synthetic pinned IP 198.51.100.20 to local origin/echo.
   const socks4Seen = []
   let socks4Connections = 0
   const socks4Sockets = new Set()
@@ -4980,7 +4884,7 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
       const leftover = buf.subarray(restStart)
       client.off('data', onData)
       socks4Seen.push({ host, port, isSocks4a })
-      const dialHost = (host === '198.51.100.20' || host.endsWith('.example')) ? '127.0.0.1' : host
+      const dialHost = host === '198.51.100.20' ? '127.0.0.1' : host
       const up = net.connect(port, dialHost, () => {
         client.write(Buffer.from([0x00, 0x5a, 0, 0, 127, 0, 0, 1]))
         if (leftover.length) up.write(leftover)
@@ -5007,15 +4911,18 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
     timeoutMs: 300,
     dnsLookup: async (host) => {
       lookupCounts.set(host, (lookupCounts.get(host) ?? 0) + 1)
-      if (host.startsWith('remote-safe-') || host.startsWith('local-pin-')) {
-        return [{ address: '198.51.100.20', family: 4 }]
+      if (host.startsWith('rebind-safe-')) {
+        // Flip to metadata on any 2nd lookup to prove guestServer never re-resolves or forwards hostname.
+        return lookupCounts.get(host) === 1
+          ? [{ address: '198.51.100.20', family: 4 }]
+          : [{ address: '169.254.169.254', family: 4 }]
       }
-      if (host.includes('-nxdomain')) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
-      if (host.includes('-enodata')) throw Object.assign(new Error('ENODATA'), { code: 'ENODATA' })
-      if (host.includes('-eai-again')) throw Object.assign(new Error('EAI_AGAIN'), { code: 'EAI_AGAIN' })
-      if (host.includes('-stall')) return new Promise(() => {})
-      if (host.includes('-meta')) return [{ address: '169.254.169.254', family: 4 }]
-      if (host.includes('-loopback')) return [{ address: '127.0.0.1', family: 4 }]
+      if (host === 'guest-nxdomain.example') throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
+      if (host === 'guest-enodata.example') throw Object.assign(new Error('ENODATA'), { code: 'ENODATA' })
+      if (host === 'guest-eai-again.example') throw Object.assign(new Error('EAI_AGAIN'), { code: 'EAI_AGAIN' })
+      if (host === 'guest-stall.example') return new Promise(() => {})
+      if (host === 'guest-meta.example') return [{ address: '169.254.169.254', family: 4 }]
+      if (host === 'guest-loopback.example') return [{ address: '127.0.0.1', family: 4 }]
       throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' })
     },
   })
@@ -5064,35 +4971,31 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
     for (let i = 0; i < socks5Configs.length; i += 1) {
       const cfg = socks5Configs[i]
       cfg.setup()
-      const httpHost = `remote-safe-s5-http-${String(i)}.example`
-      const connectHost = `remote-safe-s5-conn-${String(i)}.example`
+      const httpHost = `rebind-safe-s5-http-${String(i)}.example`
+      const connectHost = `rebind-safe-s5-conn-${String(i)}.example`
 
-      // Positive: remote-DNS SOCKS5 configs forward hostname via ATYP 0x03 after local metadata pre-check.
+      // Positive: locally-resolved hostname dials pinned IPv4 (ATYP 0x01), NEVER raw hostname (ATYP 0x03).
       const httpRes = await sendGuestHttp(`http://${httpHost}:${String(originPort)}/p`, `${httpHost}:${String(originPort)}`)
       assert.deepEqual(httpRes, { status: 200, body: `ok:${httpHost}:${String(originPort)}:/p` }, cfg.label)
-      assert.deepEqual(socks5Seen.at(-1), { host: httpHost, port: originPort, atyp: 0x03 }, `${cfg.label} HTTP must use ATYP 0x03`)
+      assert.deepEqual(socks5Seen.at(-1), { host: '198.51.100.20', port: originPort, atyp: 0x01 }, `${cfg.label} HTTP must pin IPv4 ATYP 0x01`)
       assert.equal(lookupCounts.get(httpHost), 1)
 
       assert.equal(await sendGuestConnect(`${connectHost}:${String(echoPort)}`), 200, cfg.label)
-      assert.deepEqual(socks5Seen.at(-1), { host: connectHost, port: echoPort, atyp: 0x03 }, `${cfg.label} CONNECT must use ATYP 0x03`)
+      assert.deepEqual(socks5Seen.at(-1), { host: '198.51.100.20', port: echoPort, atyp: 0x01 }, `${cfg.label} CONNECT must pin IPv4 ATYP 0x01`)
       assert.equal(lookupCounts.get(connectHost), 1)
 
-      // Remote-DNS fallback on ENOTFOUND / ENODATA / EAI_AGAIN / stalled local DNS succeeds via ATYP 0x03.
-      for (const kind of ['nxdomain', 'enodata', 'eai-again', 'stall']) {
-        const remoteOnly = `s5-${String(i)}-${kind}.example`
-        assert.equal((await sendGuestHttp(`http://${remoteOnly}:${String(originPort)}/r`, `${remoteOnly}:${String(originPort)}`)).status, 200, `${cfg.label} HTTP ${remoteOnly}`)
-        assert.deepEqual(socks5Seen.at(-1), { host: remoteOnly, port: originPort, atyp: 0x03 })
-        assert.equal(await sendGuestConnect(`${remoteOnly}:${String(echoPort)}`), 200, `${cfg.label} CONNECT ${remoteOnly}`)
-      }
-
-      // Negative: locally-resolved metadata and loopback targets still return 403 with 0 upstream connections.
+      // Negative: DNS errors/timeouts fail closed with 502 and 0 upstream SOCKS5 connections.
       const before = socks5Connections
-      for (const kind of ['meta', 'loopback']) {
-        const blocked = `s5-${String(i)}-${kind}.example`
+      for (const badDns of ['guest-nxdomain.example', 'guest-enodata.example', 'guest-eai-again.example', 'guest-stall.example']) {
+        assert.equal((await sendGuestHttp(`http://${badDns}:${String(originPort)}/`, `${badDns}:${String(originPort)}`)).status, 502, `${cfg.label} HTTP ${badDns}`)
+        assert.equal(await sendGuestConnect(`${badDns}:${String(echoPort)}`), 502, `${cfg.label} CONNECT ${badDns}`)
+      }
+      // Negative: metadata and loopback DNS hits return 403 with 0 upstream connections.
+      for (const blocked of ['guest-meta.example', 'guest-loopback.example']) {
         assert.equal((await sendGuestHttp(`http://${blocked}:${String(originPort)}/`, `${blocked}:${String(originPort)}`)).status, 403, `${cfg.label} HTTP ${blocked}`)
         assert.equal(await sendGuestConnect(`${blocked}:${String(echoPort)}`), 403, `${cfg.label} CONNECT ${blocked}`)
       }
-      assert.equal(socks5Connections, before, `${cfg.label} must open 0 upstream connections on metadata/loopback blocks`)
+      assert.equal(socks5Connections, before, `${cfg.label} must open 0 upstream connections on DNS errors/timeouts/blocks`)
     }
 
     const socks4Configs = [
@@ -5102,49 +5005,31 @@ test('guestServer preserves remote DNS on OS/PAC SOCKS, socks:, socks5h:, and so
     for (let i = 0; i < socks4Configs.length; i += 1) {
       const cfg = socks4Configs[i]
       cfg.setup()
-      const httpHost = `remote-safe-s4-http-${String(i)}.example`
-      const connectHost = `remote-safe-s4-conn-${String(i)}.example`
+      const httpHost = `rebind-safe-s4-http-${String(i)}.example`
+      const connectHost = `rebind-safe-s4-conn-${String(i)}.example`
 
-      // Positive: remote-DNS SOCKS4a configs forward hostname via SOCKS4a after local metadata pre-check.
+      // Positive: locally-resolved hostname dials pinned IPv4 (isSocks4a: false), NEVER SOCKS4a hostname.
       const httpRes = await sendGuestHttp(`http://${httpHost}:${String(originPort)}/p`, `${httpHost}:${String(originPort)}`)
       assert.deepEqual(httpRes, { status: 200, body: `ok:${httpHost}:${String(originPort)}:/p` }, cfg.label)
-      assert.deepEqual(socks4Seen.at(-1), { host: httpHost, port: originPort, isSocks4a: true }, `${cfg.label} HTTP must use SOCKS4a`)
+      assert.deepEqual(socks4Seen.at(-1), { host: '198.51.100.20', port: originPort, isSocks4a: false }, `${cfg.label} HTTP must pin IPv4 without SOCKS4a`)
       assert.equal(lookupCounts.get(httpHost), 1)
 
       assert.equal(await sendGuestConnect(`${connectHost}:${String(echoPort)}`), 200, cfg.label)
-      assert.deepEqual(socks4Seen.at(-1), { host: connectHost, port: echoPort, isSocks4a: true }, `${cfg.label} CONNECT must use SOCKS4a`)
+      assert.deepEqual(socks4Seen.at(-1), { host: '198.51.100.20', port: echoPort, isSocks4a: false }, `${cfg.label} CONNECT must pin IPv4 without SOCKS4a`)
       assert.equal(lookupCounts.get(connectHost), 1)
 
-      for (const kind of ['nxdomain', 'enodata', 'eai-again', 'stall']) {
-        const remoteOnly = `s4-${String(i)}-${kind}.example`
-        assert.equal((await sendGuestHttp(`http://${remoteOnly}:${String(originPort)}/r`, `${remoteOnly}:${String(originPort)}`)).status, 200, `${cfg.label} HTTP ${remoteOnly}`)
-        assert.deepEqual(socks4Seen.at(-1), { host: remoteOnly, port: originPort, isSocks4a: true })
-        assert.equal(await sendGuestConnect(`${remoteOnly}:${String(echoPort)}`), 200, `${cfg.label} CONNECT ${remoteOnly}`)
-      }
-
+      // Negative: DNS errors/timeouts fail closed with 502 and 0 upstream SOCKS4 connections.
       const before = socks4Connections
-      for (const kind of ['meta', 'loopback']) {
-        const blocked = `s4-${String(i)}-${kind}.example`
+      for (const badDns of ['guest-nxdomain.example', 'guest-enodata.example', 'guest-eai-again.example', 'guest-stall.example']) {
+        assert.equal((await sendGuestHttp(`http://${badDns}:${String(originPort)}/`, `${badDns}:${String(originPort)}`)).status, 502, `${cfg.label} HTTP ${badDns}`)
+        assert.equal(await sendGuestConnect(`${badDns}:${String(echoPort)}`), 502, `${cfg.label} CONNECT ${badDns}`)
+      }
+      for (const blocked of ['guest-meta.example', 'guest-loopback.example']) {
         assert.equal((await sendGuestHttp(`http://${blocked}:${String(originPort)}/`, `${blocked}:${String(originPort)}`)).status, 403, `${cfg.label} HTTP ${blocked}`)
         assert.equal(await sendGuestConnect(`${blocked}:${String(echoPort)}`), 403, `${cfg.label} CONNECT ${blocked}`)
       }
-      assert.equal(socks4Connections, before, `${cfg.label} must open 0 upstream connections on metadata/loopback blocks`)
+      assert.equal(socks4Connections, before, `${cfg.label} must open 0 upstream connections on DNS errors/timeouts/blocks`)
     }
-
-    // Explicit local-DNS socks5:// and socks4:// still enforce strict IP pinning and fail closed on DNS errors.
-    prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }
-    assert.equal((await sendGuestHttp(`http://local-pin-s5.example:${String(originPort)}/p`, `local-pin-s5.example:${String(originPort)}`)).status, 200)
-    assert.deepEqual(socks5Seen.at(-1), { host: '198.51.100.20', port: originPort, atyp: 0x01 })
-    const s5BeforeFail = socks5Connections
-    assert.equal((await sendGuestHttp(`http://guest-nxdomain.example:${String(originPort)}/`, `guest-nxdomain.example:${String(originPort)}`)).status, 502)
-    assert.equal(socks5Connections, s5BeforeFail)
-
-    prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks4Port)}`, bypass: '' }
-    assert.equal((await sendGuestHttp(`http://local-pin-s4.example:${String(originPort)}/p`, `local-pin-s4.example:${String(originPort)}`)).status, 200)
-    assert.deepEqual(socks4Seen.at(-1), { host: '198.51.100.20', port: originPort, isSocks4a: false })
-    const s4BeforeFail = socks4Connections
-    assert.equal((await sendGuestHttp(`http://guest-nxdomain.example:${String(originPort)}/`, `guest-nxdomain.example:${String(originPort)}`)).status, 502)
-    assert.equal(socks4Connections, s4BeforeFail)
   } finally {
     await bridge.close()
     for (const s of socks5Sockets) s.destroy()
