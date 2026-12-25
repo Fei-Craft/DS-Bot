@@ -2292,6 +2292,7 @@ function startUpdates() {
     app.quit()
   }
   const shouldInstallOnQuit = () => !relaunching && !shell.isSessionEnding()
+  const updateLocale = () => langOf(preferredSystemLanguage() || app.getLocale())
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {
@@ -2308,7 +2309,7 @@ function startUpdates() {
         shouldInstallOnQuit,
       })
       return watchUpdates({
-        updater: macUpdater, current: currentVersion, channel, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
+        updater: macUpdater, current: currentVersion, channel, feed, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
         beforeInstall: beforeInstallUpdate,
         onInstallAborted: abortInstallUpdate,
         shouldInstallOnQuit,
@@ -2316,7 +2317,7 @@ function startUpdates() {
     }
     console.log(`DS Bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
     return watchReleases({
-      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
     })
   }
   // electron-updater's Linux updater works only from inside an AppImage (APPIMAGE is set there);
@@ -2325,7 +2326,7 @@ function startUpdates() {
   if (process.platform === 'linux' && process.env.APPIMAGE === undefined) {
     const debArch = { x64: 'amd64', arm64: 'arm64' }[process.arch] ?? process.arch
     return watchReleases({
-      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
       asset: version => `DS-Bot-${version}-linux-${debArch}.deb`,
     })
   }
@@ -2344,7 +2345,7 @@ function startUpdates() {
     // The update ends the app: the window closes for good, and the Host stops before the
     // installer replaces its files.
     return watchUpdates({
-      updater: electronUpdater.autoUpdater, current: currentVersion, channel, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
+      updater: electronUpdater.autoUpdater, current: currentVersion, channel, feed, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
       createCancellationToken: typeof electronUpdater?.CancellationToken === 'function' ? () => new electronUpdater.CancellationToken() : undefined,
       beforeInstall: beforeInstallUpdate,
       onInstallAborted: abortInstallUpdate,
