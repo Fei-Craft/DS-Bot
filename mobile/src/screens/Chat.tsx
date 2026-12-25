@@ -499,12 +499,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     })()
   }, [call, callBinary, sessionId])
   const readLongMessage = useCallback((file: FileRef) => {
-    void call('file-text', { file }).then(result => {
+    const target = fileTarget(file, sessionId)
+    void call('file-text', { file, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }).then(result => {
       const read = result as { text?: string; truncated?: boolean } | string
       setReaderTitle(file.name)
       setReaderText(typeof read === 'string' ? read : read?.text ?? '')
     }, (failure: { code?: string; message?: string }) => setFileError(failure?.message ?? t('This file cannot be read here')))
-  }, [call])
+  }, [call, sessionId])
   const openFile = useCallback((file: FileRef) => {
     const mode = attachmentOpenMode(file, Platform.OS === 'android')
     if (mode === 'save') { saveFile(file); return }
