@@ -258,6 +258,14 @@ const AVATAR_PARAM = {
 }
 const WORKING_DIRECTORY_TOOL = 'working_directory'
 
+export const BOT_TOOLS_RETRY_BASE_MS = 500
+export const BOT_TOOLS_RETRY_MAX_MS = 30_000
+export const BOT_TOOLS_RETRY_MAX_ATTEMPTS = 10
+export const retryBotToolsDelayMs = (attempt) => Math.min(
+  BOT_TOOLS_RETRY_MAX_MS,
+  BOT_TOOLS_RETRY_BASE_MS * (2 ** Math.max(0, attempt)),
+)
+
 const oneLine = (text, max) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 export function install(rt) {
@@ -2639,11 +2647,22 @@ export function install(rt) {
       try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
     }
   }
+  const clearBotToolsRetry = (held, { resetBudget = false } = {}) => {
+    if (held === undefined) return
+    if (held.retryTimer !== undefined) {
+      clearTimeout(held.retryTimer)
+      held.retryTimer = undefined
+    }
+    if (resetBudget) {
+      held.retries = 0
+      held.retryExhaustedWarned = false
+    }
+  }
   const unscope = (id) => {
     const held = scoped.get(id)
     if (held === undefined) return
     scoped.delete(id)
-    clearTimeout(held.retryTimer)
+    clearBotToolsRetry(held)
     withToolMutation(id, () => {
       for (const lift of held.taskGlobalLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.taskGlobalLifts = []
@@ -2702,10 +2721,14 @@ export function install(rt) {
     const held = scoped.get(id)
     if (held?.agent !== undefined) hideBotUnusedTools(held.agent)
   }
-  const syncScopedTools = () => {
+  const syncScopedTools = ({ resetRetries = false } = {}) => {
+    if (disposed || isContextDisposing()) return
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) {
         if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) unscope(id)
+      }
+      if (resetRetries) {
+        for (const held of scoped.values()) clearBotToolsRetry(held, { resetBudget: true })
       }
       const agents = ctx.get?.('agents')
       const seen = new Set()
@@ -2726,30 +2749,49 @@ export function install(rt) {
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
   })
-  ctx.effect(() => () => {
-    disposed = true
-    reapplyScheduled = false
-    externalToolsChanged = false
-    systemPromptPinner.clear()
-    withToolMutation(undefined, () => {
-      for (const id of Array.from(scoped.keys())) unscope(id)
-    }, { notify: false })
+  ctx.effect(() => {
+    const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
+      if (tookOver) syncScopedTools({ resetRetries: true })
+    })
+    return () => {
+      offRefresh?.()
+      disposed = true
+      reapplyScheduled = false
+      externalToolsChanged = false
+      systemPromptPinner.clear()
+      withToolMutation(undefined, () => {
+        for (const id of Array.from(scoped.keys())) unscope(id)
+      }, { notify: false })
+    }
   }, 'ds-bot: scoped team tools')
 
   const retryBotTools = (agent, held) => {
-    if (held.retryTimer !== undefined || (held.retries ?? 0) >= 5) return
+    if (disposed || isContextDisposing() || isAgentInactive(agent)) {
+      clearBotToolsRetry(held)
+      return
+    }
+    if (held.retryTimer !== undefined) return
+    const attempt = held.retries ?? 0
+    if (attempt >= BOT_TOOLS_RETRY_MAX_ATTEMPTS) {
+      if (held.retryExhaustedWarned !== true) {
+        held.retryExhaustedWarned = true
+        rt.warn('ds-bot: pausing background team tool retries for %s after %d attempts; missing tools will retry on next turn or state sync', agent.session?.id, attempt)
+      }
+      return
+    }
+    const delayMs = retryBotToolsDelayMs(attempt)
     held.retryTimer = setTimeout(() => {
       held.retryTimer = undefined
-      held.retries = (held.retries ?? 0) + 1
-      if (scoped.get(agent.session?.id) !== held) return
+      if (disposed || isContextDisposing() || scoped.get(agent.session?.id) !== held || isAgentInactive(agent)) return
+      held.retries = attempt + 1
       shareBotTools(agent)
-    }, 1000)
+    }, delayMs)
     held.retryTimer.unref?.()
   }
 
   const registerless = new WeakSet()
   const shareBotTools = (agent) => {
-    if (isAgentInactive(agent)) return
+    if (disposed || isContextDisposing() || isAgentInactive(agent)) return
     const id = agent.session?.id
     withToolMutation(id, () => {
       const owns = rt.isBotSession(id)
@@ -2776,14 +2818,32 @@ export function install(rt) {
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
       const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
       const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
+      const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]
+      const hasMissingRetryableTool = () => candidateTools.some(def => (
+        (!relayOnly || def.name === 'group_relay')
+        && (relayOnly || !hiddenScoped.has(def.name))
+        && !scopedDenied.has(def.name)
+        && (relayOnly || !connectorDenied(def.name))
+        && !held.added?.has(def.name)
+        && !held.foreign?.has(def.name)
+      ))
       if (held?.tools === true) {
+        let scopeChanged = false
         if (!relayOnly && held.scopeKey !== scopeKey) {
+          scopeChanged = true
           held.scopeKey = scopeKey
           for (const name of held.added ?? []) {
             if (hiddenScoped.has(name)) disposeScopedTool(held, name)
           }
         }
-        for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+        if (scopeChanged) clearBotToolsRetry(held, { resetBudget: true })
+        if (typeof agent.ctx?.tools?.register !== 'function') {
+          if (hasMissingRetryableTool()) retryBotTools(agent, held)
+          else clearBotToolsRetry(held, { resetBudget: true })
+          return
+        }
+        let addedCount = 0
+        for (const def of candidateTools) {
           if (relayOnly && def.name !== 'group_relay') continue
           if (!relayOnly && hiddenScoped.has(def.name)) continue
           const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -2800,7 +2860,9 @@ export function install(rt) {
             }
             ;(held.added ??= new Set()).add(def.name)
             held.foreign?.delete(def.name)
+            held.missed?.delete(def.name)
             held.unlisted.add(def.name)
+            addedCount += 1
           } catch (error) {
             if (/already registered/i.test(String(error?.message ?? error))) {
               // Another scope holds the name: retrying cannot free it, so it must not keep the
@@ -2808,16 +2870,17 @@ export function install(rt) {
               ;(held.foreign ??= new Set()).add(def.name)
               continue
             }
+            held.foreign?.delete(def.name)
             if (held.missed?.has(def.name) === true) continue
             ;(held.missed ??= new Set()).add(def.name)
             rt.warn('ds-bot: team tool %s not added to %s: %s', def.name, id, error)
           }
         }
-        if ([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].some(def => (!relayOnly || def.name === 'group_relay') && (relayOnly || !hiddenScoped.has(def.name)) && !scopedDenied.has(def.name) && (relayOnly || !connectorDenied(def.name)) && !held.added?.has(def.name) && !held.foreign?.has(def.name))) {
+        if (hasMissingRetryableTool()) {
+          if (addedCount > 0) clearBotToolsRetry(held, { resetBudget: true })
           retryBotTools(agent, held)
         } else {
-          clearTimeout(held.retryTimer)
-          held.retryTimer = undefined
+          clearBotToolsRetry(held, { resetBudget: true })
         }
         return
       }
@@ -2832,7 +2895,7 @@ export function install(rt) {
       const disposers = []
       const failed = []
       const registered = []
-      for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+      for (const def of candidateTools) {
         if (relayOnly && def.name !== 'group_relay') continue
         if (!relayOnly && hiddenScoped.has(def.name)) continue
         const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -2849,6 +2912,10 @@ export function install(rt) {
           }
           registered.push(def.name)
         } catch (error) {
+          if (/already registered/i.test(String(error?.message ?? error))) {
+            ;(held.foreign ??= new Set()).add(def.name)
+            continue
+          }
           failed.push(`${def.name}: ${error.message ?? error}`)
         }
       }
@@ -2862,10 +2929,11 @@ export function install(rt) {
       scoped.set(id, held)
       for (const name of registered) held.unlisted.add(name)
       if (failed.length > 0) rt.warn('ds-bot: team tools not served to %s: %s', id, failed.join('; '))
-      if (failed.length > 0) retryBotTools(agent, held)
-      else {
-        clearTimeout(held.retryTimer)
-        held.retryTimer = undefined
+      if (failed.length > 0) {
+        if (registered.length > 0) clearBotToolsRetry(held, { resetBudget: true })
+        retryBotTools(agent, held)
+      } else {
+        clearBotToolsRetry(held, { resetBudget: true })
       }
     })
   }
@@ -3459,6 +3527,7 @@ export function install(rt) {
   }
 
   const hideBotUnusedTools = (agent) => {
+    if (disposed || isContextDisposing()) return
     const id = agent?.session?.id
     if (isAgentInactive(agent)) {
       if (id !== undefined && scoped.get(id)?.agent === agent) unscope(id)
