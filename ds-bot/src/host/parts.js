@@ -606,6 +606,13 @@ export function install(rt) {
     const source = messages[lastHandoffIdx]?.source
     return source?.kind === SOURCE_KIND && source?.handoff === true && source?.resume !== true
   }
+  const hasCommittedHandoff = (session) => {
+    try {
+      return (session?.deriveMessages?.() ?? []).some(message => message?.source?.handoff === true)
+    } catch {
+      return false
+    }
+  }
   const snapshotResidentKeyOf = (source) => {
     if (isSnapshotContextSource(source)) return source.kind ?? source.form ?? 'snapshot'
     if (source?.kind === 'agent-instructions') return 'agent-instructions'
@@ -6296,7 +6303,7 @@ export function install(rt) {
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
         emptyContextSwitches: nextEmptySwitches,
         ...(forwardedKeys !== undefined ? { forwardedKeys } : {}),
-        ...(job.overflow === true || (!handoffResume && nextEmptySwitches > 0) ? { minReleaseTurn: 2 } : {}),
+        ...(!handoffResume && (job.overflow === true || nextEmptySwitches > 0) ? { minReleaseTurn: 2 } : {}),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     }
@@ -6569,7 +6576,14 @@ export function install(rt) {
     const fresh = freshParts.get(agent.id)
     if (fresh !== undefined && !bareHandoffStep) {
       freshParts.delete(agent.id)
-      partBase.set(agent.id, (sizeOf(agent.session) ?? 0) + fresh)
+      const currentSize = sizeOf(agent.session)
+      // When Turn 1 bare HANDOFF_ACK already committed the handoff into agent.session
+      // and a queued message immediately started Turn 2 before idle checkContext ran,
+      // `currentSize` already includes the handoff — do not double-count `+ fresh`.
+      const base = hasCommittedHandoff(agent.session)
+        ? (Number.isFinite(currentSize) && currentSize > 0 ? currentSize : fresh)
+        : (currentSize ?? 0) + fresh
+      partBase.set(agent.id, base)
     }
     // Check runaway tool loops before any folder/engine/context switch so a stuck loop
     // pauses immediately instead of spending extra handoff or switch work.
@@ -7328,11 +7342,7 @@ export function install(rt) {
       // turn (e.g. an earlier unanswered prompt ran alongside the handoff), drop stale
       // `freshParts` and proceed to normal context evaluation; otherwise keep `freshParts`
       // until Turn 1 HANDOFF_ACK commits.
-      let hasCommittedHandoff = false
-      try {
-        hasCommittedHandoff = (agent.session?.deriveMessages?.() ?? []).some(message => message?.source?.handoff === true)
-      } catch {}
-      if (!hasCommittedHandoff) return
+      if (!hasCommittedHandoff(agent.session)) return
       freshParts.delete(agent.id)
     }
     const existingChain = autoSwitchChains.get(agent.id)

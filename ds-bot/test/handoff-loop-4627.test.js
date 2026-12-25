@@ -852,3 +852,200 @@ test('Issue #4627: loaded skill-invocation (form: instructions) is reclaimable a
   assert.equal(res2.created, 0, 'resume:true handoff overflowing on Turn 1 must refuse a rollover that would drop its embedded prompt')
   assert.equal(res2.overflowFailure, true)
 })
+
+test('Issue #4627: immediate Turn 2 after bare HANDOFF_ACK does not double-count partBase, and resume:true overflow clears chain after clean Turn 1', async () => {
+  // Part A: when a non-resuming handoff commits on Turn 1 (bareHandoffStep) and a queued
+  // user message immediately enters Turn 2 agent/pre-step before idle checkContext clears
+  // `freshParts`, `partBase` must calibrate to the committed session size without adding
+  // `estimateTokens(handoffText)` a second time.
+  {
+    const followed = []
+    let s2Tokens = 10_000
+    let s2Derived = []
+    const ctx = fakeContext({
+      services: {
+        tokenMeter: {
+          measure: (session) => ({ totalTokens: session.id === 's2' ? s2Tokens : 50_000 }),
+        },
+      },
+    })
+    ctx.logger = { warn: () => {}, info: () => {} }
+    ctx.sessions = { flush: async () => {} }
+    ctx.workspaceRegistry = { archiveSession: async () => {} }
+    ctx.llm = {
+      resolveModelInfo: async () => ({ context: { contextWindow: 40_000 }, defaultMaxTokens: 10_000 }), // usable=30,000, check=24,000
+    }
+    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'small-provider/m', appliedModel: 'big-provider/m', segments: [] }
+    const s1 = {
+      id: 's1',
+      status: 'idle',
+      session: {
+        id: 's1',
+        header: { cwd: '/tmp/team' },
+        requestHeader: () => ({ config: { provider: 'big-provider', model: 'm' } }),
+        deriveMessages: () => [{ role: 'system', content: [{ type: 'text', text: 'sys' }] }],
+        toolHistory: () => [],
+      },
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: () => {},
+      send: async () => {},
+    }
+    const s2 = {
+      id: 's2',
+      status: 'idle',
+      session: {
+        id: 's2',
+        header: { cwd: '/tmp/team' },
+        requestHeader: () => ({ config: { provider: 'small-provider', model: 'm' } }),
+        deriveMessages: () => s2Derived,
+        toolHistory: () => [],
+      },
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: message => followed.push(message),
+      send: async () => {},
+    }
+    const rt = {
+      ctx, home: '/unused', config: {},
+      state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+      warn: () => {}, load: async () => {}, save: async () => {}, readOnly: () => undefined,
+      botOf: id => rt.state.bots[id], roomOf: () => undefined, selfOf: () => 'b1',
+      chatOf: () => bot.sessionId, sessionOfRoom: () => undefined,
+      isBotSession: id => id === 's1' || id === 's2', isLocalAgentRef: () => false, isLocalAgentRoute: () => false,
+      engineOf: ref => (String(ref).startsWith('small-provider/') ? 'small' : 'big'),
+      engineOfBot: subject => (String(subject?.model).startsWith('small-provider/') ? 'small' : 'big'),
+      engineNameOf: ref => ref,
+      chatOwners: new Map([['s1', 'b1'], ['s2', 'b1']]), groupOwners: new Map(), pastOwners: new Map(), roomOwners: new Map(),
+      live: new Map(), teamTools: [], groupSessionsOf: () => [], unreadOf: () => [],
+      eventsBackwards: async function* (_sid, _sig, _pages, scan) {
+        yield { type: 'assistant/message', seq: 2, time: 2, data: { message: { content: [{ type: 'text', text: 'R'.repeat(12_000) }] } } }
+        yield { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: 'U'.repeat(12_000) }], source: { kind: 'user' } } }
+        if (scan) scan.complete = true
+      },
+      resolveAgent: async id => (id === 's2' ? s2 : s1),
+      createSession: async () => 's2',
+      desiredModel: async subject => subject.model, desiredEffort: async () => undefined,
+      selectSessionModel: async () => {}, applyPermission: async () => {}, ensureCapabilities: async () => {},
+      renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
+      teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
+      roomProgress: new Map(),
+    }
+    partsInstall(rt)
+
+    await rt.followEngine('b1')
+    await waitFor(() => bot.sessionId === 's2' && followed.length > 0, 'switched to s2 with handoff')
+    const handoffMsg = followed[0]
+    const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+
+    // Turn 1 bare HANDOFF_ACK enters pre-step (freshParts stays populated) then commits handoff + HANDOFF_ACK.
+    await preStep({ agent: s2, step: 1, messages: [handoffMsg], modelSelection: { provider: 'small-provider', model: 'm' }, signal: AbortSignal.timeout(5_000) }, async () => ({ kind: 'enter', messages: [handoffMsg] }))
+    s2Derived = [
+      { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+      handoffMsg,
+      { role: 'assistant', content: [{ type: 'text', text: 'Got it, continuing from the handoff.' }] },
+    ]
+    s2Tokens = 10_000
+
+    // Turn 2 starts immediately with a queued user prompt BEFORE idle checkContext runs.
+    const followMsg = { role: 'user', content: [{ type: 'text', text: 'next task' }], source: { kind: 'user' } }
+    await preStep({ agent: s2, step: 1, messages: [followMsg], modelSelection: { provider: 'small-provider', model: 'm' }, signal: AbortSignal.timeout(5_000) }, async () => ({ kind: 'enter', messages: [followMsg] }))
+
+    assert.equal(
+      rt.state.contextParts?.s2?.partBase,
+      10_000,
+      'Turn 2 pre-step after committed bare HANDOFF_ACK must calibrate partBase to committed size (10,000) without double-counting handoff tokens',
+    )
+  }
+
+  // Part B: an overflow switch with `resume: true` executes real work on Turn 1 (no synthetic HANDOFF_ACK),
+  // so a clean Turn 1 finish (`clearAutoSwitchChain(id, { turn: 1, respectHandoffTurn: true })`) must release the chain.
+  {
+    let created = 0
+    const ctx = fakeContext({
+      services: {
+        tokenMeter: {
+          estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
+          measure: () => ({
+            totalTokens: 32_000,
+            nodes: [
+              { seq: 1, tokens: 20_000 },
+              { seq: 2, tokens: 12_000 },
+            ],
+          }),
+        },
+      },
+    })
+    ctx.logger = { warn: () => {}, info: () => {} }
+    ctx.sessions = { flush: async () => {} }
+    ctx.workspaceRegistry = { archiveSession: async () => {} }
+    ctx.llm = {
+      resolveModelInfo: async () => ({ context: { contextWindow: 32_000 }, defaultMaxTokens: 2_000 }),
+    }
+    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'mock/m', segments: [] }
+    const makeOverflowAgent = (id) => ({
+      id,
+      status: 'running',
+      session: {
+        id,
+        seq: 3,
+        header: { cwd: '/tmp/team' },
+        requestHeader: () => ({ config: { provider: 'mock', model: 'm' } }),
+        deriveMessages: () => [
+          { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+          { role: 'user', content: [{ type: 'text', text: 'U'.repeat(48_000) }], source: { kind: 'user' } },
+        ],
+        eventAt: seq => (seq === 1 ? { type: 'system/message' } : { type: 'user/message', data: { source: { kind: 'user' } } }),
+        toolHistory: () => [],
+      },
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: () => {},
+      send: async () => {},
+    })
+    const agents = new Map([['s1', makeOverflowAgent('s1')], ['s2', makeOverflowAgent('s2')], ['s3', makeOverflowAgent('s3')], ['s4', makeOverflowAgent('s4')], ['s5', makeOverflowAgent('s5')]])
+    const live = new Map()
+    const rt = {
+      ctx, home: '/unused', config: {},
+      state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+      warn: () => {}, load: async () => {}, save: async () => {}, readOnly: () => undefined,
+      botOf: id => rt.state.bots[id], roomOf: () => undefined, selfOf: () => 'b1',
+      chatOf: () => bot.sessionId, sessionOfRoom: () => undefined,
+      isBotSession: id => agents.has(id), isLocalAgentRef: () => false, isLocalAgentRoute: () => false,
+      chatOwners: new Map([['s1', 'b1'], ['s2', 'b1'], ['s3', 'b1'], ['s4', 'b1'], ['s5', 'b1']]),
+      groupOwners: new Map(), pastOwners: new Map(), roomOwners: new Map(),
+      live, liveOf: id => { if (!live.has(id)) live.set(id, { joined: [] }); return live.get(id) },
+      teamTools: [], groupSessionsOf: () => [], unreadOf: () => [],
+      eventsBackwards: (_sid, _sig, _pages, scan) => {
+        if (scan) scan.complete = true
+        return { [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }
+      },
+      resolveAgent: async id => agents.get(id),
+      createSession: async () => { created += 1; return `s${created + 1}` },
+      desiredModel: async () => 'mock/m', desiredEffort: async () => undefined,
+      selectSessionModel: async () => {}, applyPermission: async () => {}, ensureCapabilities: async () => {},
+      renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
+      teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
+      roomProgress: new Map(),
+    }
+    partsInstall(rt)
+    const errorListener = ctx.listeners.get('agent/request-error').at(-1)
+
+    // Repeat 4 overflow switches (exceeding AUTO_SWITCH_RESUME_LIMIT = 3) with a clean Turn 1
+    // finish between each one: every clean Turn 1 must release the resume:true overflow chain.
+    for (let i = 1; i <= 4; i += 1) {
+      const sid = `s${i}`
+      const nextSid = `s${i + 1}`
+      await errorListener(
+        { agent: agents.get(sid), failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long' }, signal: AbortSignal.timeout(5_000) },
+        async () => 'next-called',
+      )
+      await waitFor(() => bot.sessionId === nextSid, `overflow switch #${i} to ${nextSid}`)
+      rt.clearAutoSwitchChain(nextSid, { turn: 1, respectHandoffTurn: true })
+    }
+    assert.equal(created, 4, 'clean Turn 1 after each resume:true overflow must release autoSwitchChains instead of hitting TURN_PAUSED_SWITCH_LIMIT on attempt 4')
+  }
+})
