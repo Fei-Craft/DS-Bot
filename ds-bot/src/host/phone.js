@@ -1553,11 +1553,16 @@ export function install(rt, {
       const parsed = new URL(rawUrl)
       const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
       if (hostBare === '' || hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') return text
-      const escapedHost = parsed.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const escapedHostname = parsed.hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      let out = text.replace(new RegExp(escapedHost, 'gi'), '[custom-relay]')
-      if (escapedHostname !== escapedHost) {
-        out = out.replace(new RegExp(escapedHostname, 'gi'), '[custom-relay]')
+      const candidates = new Set([parsed.host, parsed.hostname])
+      if (hostBare !== parsed.hostname.toLowerCase()) {
+        if (parsed.port) candidates.add(`${hostBare}:${parsed.port}`)
+        candidates.add(hostBare)
+      }
+      const ordered = [...candidates].filter(Boolean).sort((a, b) => b.length - a.length)
+      let out = text
+      for (const candidate of ordered) {
+        const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        out = out.replace(new RegExp(escaped, 'gi'), '[custom-relay]')
       }
       return out
     } catch {

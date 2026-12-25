@@ -147,6 +147,27 @@ test('custom relay hostname is redacted in public host diagnostics while preserv
   assert.equal(report.markdown.includes('my-private-relay.corp.example'), false, 'private custom relay host must not leak into public diagnostics')
 })
 
+test('custom IPv6 literal relay address (unbracketed in OS errors) is redacted in public host diagnostics', async (t) => {
+  const { rt, sockets } = makeHarness(t)
+  await rt.phoneEndpoint('phone-set', { server: 'wss://[fd00:1234::5]:8443/v1/link', on: true })
+  await waitFor(() => sockets.length === 1)
+
+  const err = Object.assign(
+    new Error('connect ECONNREFUSED fd00:1234::5:8443'),
+    { code: 'ECONNREFUSED', syscall: 'connect' },
+  )
+  sockets[0].onerror?.({ error: err })
+
+  const view = rt.phoneView()
+  assert.ok(view.error?.includes('fd00:1234::5:8443'), view.error)
+
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('[ECONNREFUSED]'), report.markdown)
+  assert.ok(report.markdown.includes('custom relay (wss)'), report.markdown)
+  assert.ok(report.markdown.includes('[custom-relay]'), report.markdown)
+  assert.equal(report.markdown.includes('fd00:1234::5'), false, 'private IPv6 custom relay address must not leak into public diagnostics')
+})
+
 test('phone relay deduplicates identical failures during cooldown, logs changed errors, resets on online, and ignores clean close', async (t) => {
   const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
   await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })

@@ -345,3 +345,106 @@ test('HostLink captures real WebSocket server close code and sanitized reason ov
   assert.equal(diagnostics[0]!.wasClean, true)
   assert.equal(host.error, 'The Server closed the connection (code 1008: rejected: token=[hidden]).')
 })
+
+test('HostLink merges empty onerror with immediate onclose (e.g. Node 24 HTTP 502 upgrade rejection) and bounds sockets without onclose', async (t) => {
+  // 1. Real HTTP 502 rejection using built-in WebSocket (empty onerror followed by close code 1006).
+  const httpServer = createServer((_req, res) => {
+    res.writeHead(502, 'Bad Gateway')
+    res.end('upstream down')
+  })
+  await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve))
+  const address = httpServer.address()
+  assert.ok(address && typeof address === 'object')
+  const url = `ws://127.0.0.1:${address.port}/v1/link`
+
+  const realDiagnostics: HostLinkDiagnostic[] = []
+  const realHost = new HostLink({
+    url,
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    onError: diag => realDiagnostics.push(diag),
+  })
+  t.after(async () => {
+    await realHost.stop()
+    await new Promise<void>(resolve => httpServer.close(() => resolve()))
+  })
+
+  realHost.start()
+  await waitFor(() => realDiagnostics.length >= 1)
+  assert.equal(realDiagnostics.length, 1)
+  assert.equal(realDiagnostics[0]!.kind, 'error')
+  assert.equal(realDiagnostics[0]!.code, 'WS_CLOSE_1006')
+  assert.equal(realDiagnostics[0]!.closeCode, 1006)
+  assert.equal(realDiagnostics[0]!.wasClean, false)
+  assert.equal(realHost.error, 'The Server did not answer the connection (code 1006).')
+
+  // 2. Socket that fires an empty onerror and never fires onclose (Node 22 behavior) still settles promptly via grace timeout.
+  const sockets: MockSocket[] = []
+  const fallbackDiagnostics: HostLinkDiagnostic[] = []
+  const fallbackHost = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    onError: diag => fallbackDiagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => fallbackHost.stop())
+  fallbackHost.start()
+  await waitFor(() => sockets.length === 1)
+  sockets[0]!.onerror?.({ message: '', error: new TypeError('') })
+  await waitFor(() => fallbackDiagnostics.length === 1)
+  assert.equal(fallbackDiagnostics[0]!.kind, 'error')
+  assert.equal(fallbackDiagnostics[0]!.code, undefined)
+  assert.equal(fallbackHost.error, 'The Server did not answer the connection.')
+})
+
+test('HostLink preserves control error frame code and never falls back to raw control characters', async (t) => {
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+  const socket = sockets[0]!
+  socket.readyState = 1
+  socket.onopen?.()
+  socket.onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'AUTH_INVALID',
+      message: '\r\n\x00\x07\t',
+    })),
+  })
+
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.kind, 'protocol')
+  assert.equal(diagnostics[0]!.code, 'AUTH_INVALID')
+  assert.equal(diagnostics[0]!.message, 'The Server rejected the connection (AUTH_INVALID).')
+  assert.equal(host.error, 'The Server rejected the connection (AUTH_INVALID).')
+})

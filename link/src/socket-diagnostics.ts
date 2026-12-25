@@ -348,9 +348,18 @@ export function extractSocketCloseDetails(event: unknown): ExtractedSocketClose 
   }
 }
 
-export function formatSocketErrorMessage(info: ExtractedSocketError): string {
-  return info.detail
-    ? `The Server did not answer the connection (${info.detail}).`
+export function formatSocketErrorMessage(info: ExtractedSocketError, closeInfo?: ExtractedSocketClose): string {
+  const parts: string[] = []
+  if (info.detail) parts.push(info.detail)
+  if (closeInfo?.closeCode !== undefined && closeInfo.closeReason !== undefined) {
+    parts.push(`code ${closeInfo.closeCode}: ${closeInfo.closeReason}`)
+  } else if (closeInfo?.closeCode !== undefined) {
+    parts.push(`code ${closeInfo.closeCode}`)
+  } else if (closeInfo?.closeReason !== undefined) {
+    parts.push(closeInfo.closeReason)
+  }
+  return parts.length > 0
+    ? `The Server did not answer the connection (${parts.join('; ')}).`
     : 'The Server did not answer the connection.'
 }
 

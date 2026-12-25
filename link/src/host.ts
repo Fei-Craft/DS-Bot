@@ -81,6 +81,9 @@ const HOST_PROBE_SILENCE_MS = 35_000
 const HOST_PROBE_TIMEOUT_MS = 15_000
 const HANDSHAKE_TIMEOUT_MS = 15_000
 const SOCKET_CLOSE_DEADLINE_MS = 1_000
+// Bounded grace window to capture the immediate CloseEvent (e.g. code 1006 on Node 24 undici)
+// that follows an empty ErrorEvent without hanging on Node 22 sockets that never fire close.
+const EMPTY_ERROR_CLOSE_GRACE_MS = 50
 
 class TunnelError extends Error {
   readonly code: string
@@ -297,10 +300,15 @@ export class HostLink {
       this.limits = {}
       this.serverBinaryRelay = false
       let watchdog: ReturnType<typeof setInterval> | undefined
+      let errorCloseTimer: ReturnType<typeof setTimeout> | undefined
       const end = (): void => {
         if (ended) return
         ended = true
         if (watchdog !== undefined) clearInterval(watchdog)
+        if (errorCloseTimer !== undefined) {
+          clearTimeout(errorCloseTimer)
+          errorCloseTimer = undefined
+        }
         socket.onopen = null
         socket.onmessage = null
         socket.onerror = null
@@ -436,19 +444,22 @@ export class HostLink {
                 this.lastError = message
                 this.options.onAuthError?.(code, message)
               }
-              throw new Error(message)
+              throw Object.assign(new Error(message), { code })
             }
             throw new Error('The Server did not answer hello first.')
           }
           this.handleFrame(frame)
         } catch (error) {
+          const info = extractSocketErrorDetails(error)
           const rawMessage = error instanceof Error ? error.message : String(error)
-          const message = sanitizeSocketDiagnosticText(rawMessage) || rawMessage
+          const sanitized = sanitizeSocketDiagnosticText(rawMessage)
+          const message = sanitized || (info.code ? `The Server rejected the connection (${info.code}).` : 'The Server rejected the connection.')
           this.lastError = message
           attemptReported = true
           this.reportDiagnostic({
             kind: 'protocol',
             message,
+            ...(info.code !== undefined ? { code: info.code } : {}),
             accepted,
             url: sanitizedUrl,
           })
@@ -457,7 +468,33 @@ export class HostLink {
       }
       // An error ends the attempt here: on Node 22's WebSocket, close() on a socket that
       // failed while connecting fires error again and no close, so it is called once.
+      // When an ErrorEvent carries no detail/code (Node 24 undici), keep onclose attached
+      // briefly so an immediate CloseEvent (e.g. code 1006) merges into one diagnostic.
       let closing = false
+      let pendingEmptyError = false
+      const finishEmptyError = (closeInfo?: ReturnType<typeof extractSocketCloseDetails>): void => {
+        if (!pendingEmptyError) return
+        pendingEmptyError = false
+        if (errorCloseTimer !== undefined) {
+          clearTimeout(errorCloseTimer)
+          errorCloseTimer = undefined
+        }
+        const message = formatSocketErrorMessage({}, closeInfo)
+        this.lastError = message
+        attemptReported = true
+        this.reportDiagnostic({
+          kind: 'error',
+          message,
+          ...(closeInfo?.closeCode !== undefined ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {}),
+          ...(closeInfo?.closeCode !== undefined ? { closeCode: closeInfo.closeCode } : {}),
+          ...(closeInfo?.closeReason !== undefined ? { closeReason: closeInfo.closeReason } : {}),
+          ...(closeInfo?.wasClean !== undefined ? { wasClean: closeInfo.wasClean } : {}),
+          accepted,
+          url: sanitizedUrl,
+        })
+        closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
+        end()
+      }
       socket.onerror = (event) => {
         if (!this.running || this.immediateReconnect) {
           end()
@@ -466,6 +503,13 @@ export class HostLink {
         if (closing) return
         closing = true
         const info = extractSocketErrorDetails(event)
+        if (info.detail === undefined && info.code === undefined) {
+          this.lastError = formatSocketErrorMessage(info)
+          pendingEmptyError = true
+          errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS)
+          ;(errorCloseTimer as { unref?: () => void }).unref?.()
+          return
+        }
         const message = formatSocketErrorMessage(info)
         this.lastError = message
         attemptReported = true
@@ -486,6 +530,10 @@ export class HostLink {
           return
         }
         const closeInfo = extractSocketCloseDetails(event)
+        if (pendingEmptyError) {
+          finishEmptyError(closeInfo)
+          return
+        }
         if (!attemptReported && !accepted) {
           const message = formatSocketCloseMessage(closeInfo)
           this.lastError = message

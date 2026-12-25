@@ -12185,8 +12185,17 @@ function extractSocketCloseDetails(event) {
     ...wasClean !== void 0 ? { wasClean } : {}
   };
 }
-function formatSocketErrorMessage(info) {
-  return info.detail ? `The Server did not answer the connection (${info.detail}).` : "The Server did not answer the connection.";
+function formatSocketErrorMessage(info, closeInfo) {
+  const parts = [];
+  if (info.detail) parts.push(info.detail);
+  if (closeInfo?.closeCode !== void 0 && closeInfo.closeReason !== void 0) {
+    parts.push(`code ${closeInfo.closeCode}: ${closeInfo.closeReason}`);
+  } else if (closeInfo?.closeCode !== void 0) {
+    parts.push(`code ${closeInfo.closeCode}`);
+  } else if (closeInfo?.closeReason !== void 0) {
+    parts.push(closeInfo.closeReason);
+  }
+  return parts.length > 0 ? `The Server did not answer the connection (${parts.join("; ")}).` : "The Server did not answer the connection.";
 }
 function formatSocketCloseMessage(info) {
   if (info.closeCode !== void 0 && info.closeReason !== void 0) {
@@ -12214,6 +12223,7 @@ var HOST_PROBE_SILENCE_MS = 35e3;
 var HOST_PROBE_TIMEOUT_MS = 15e3;
 var HANDSHAKE_TIMEOUT_MS = 15e3;
 var SOCKET_CLOSE_DEADLINE_MS = 1e3;
+var EMPTY_ERROR_CLOSE_GRACE_MS = 50;
 var TunnelError = class extends Error {
   code;
   constructor(code, message) {
@@ -12409,10 +12419,15 @@ var HostLink = class {
       this.limits = {};
       this.serverBinaryRelay = false;
       let watchdog;
+      let errorCloseTimer;
       const end = () => {
         if (ended) return;
         ended = true;
         if (watchdog !== void 0) clearInterval(watchdog);
+        if (errorCloseTimer !== void 0) {
+          clearTimeout(errorCloseTimer);
+          errorCloseTimer = void 0;
+        }
         socket.onopen = null;
         socket.onmessage = null;
         socket.onerror = null;
@@ -12548,19 +12563,22 @@ var HostLink = class {
                 this.lastError = message;
                 this.options.onAuthError?.(code, message);
               }
-              throw new Error(message);
+              throw Object.assign(new Error(message), { code });
             }
             throw new Error("The Server did not answer hello first.");
           }
           this.handleFrame(frame);
         } catch (error) {
+          const info = extractSocketErrorDetails(error);
           const rawMessage = error instanceof Error ? error.message : String(error);
-          const message = sanitizeSocketDiagnosticText(rawMessage) || rawMessage;
+          const sanitized = sanitizeSocketDiagnosticText(rawMessage);
+          const message = sanitized || (info.code ? `The Server rejected the connection (${info.code}).` : "The Server rejected the connection.");
           this.lastError = message;
           attemptReported = true;
           this.reportDiagnostic({
             kind: "protocol",
             message,
+            ...info.code !== void 0 ? { code: info.code } : {},
             accepted,
             url: sanitizedUrl
           });
@@ -12568,6 +12586,30 @@ var HostLink = class {
         }
       };
       let closing = false;
+      let pendingEmptyError = false;
+      const finishEmptyError = (closeInfo) => {
+        if (!pendingEmptyError) return;
+        pendingEmptyError = false;
+        if (errorCloseTimer !== void 0) {
+          clearTimeout(errorCloseTimer);
+          errorCloseTimer = void 0;
+        }
+        const message = formatSocketErrorMessage({}, closeInfo);
+        this.lastError = message;
+        attemptReported = true;
+        this.reportDiagnostic({
+          kind: "error",
+          message,
+          ...closeInfo?.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
+          ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+          ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+          ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+          accepted,
+          url: sanitizedUrl
+        });
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+        end();
+      };
       socket.onerror = (event) => {
         if (!this.running || this.immediateReconnect) {
           end();
@@ -12576,6 +12618,13 @@ var HostLink = class {
         if (closing) return;
         closing = true;
         const info = extractSocketErrorDetails(event);
+        if (info.detail === void 0 && info.code === void 0) {
+          this.lastError = formatSocketErrorMessage(info);
+          pendingEmptyError = true;
+          errorCloseTimer = setTimeout(() => finishEmptyError(), EMPTY_ERROR_CLOSE_GRACE_MS);
+          errorCloseTimer.unref?.();
+          return;
+        }
         const message = formatSocketErrorMessage(info);
         this.lastError = message;
         attemptReported = true;
@@ -12596,6 +12645,10 @@ var HostLink = class {
           return;
         }
         const closeInfo = extractSocketCloseDetails(event);
+        if (pendingEmptyError) {
+          finishEmptyError(closeInfo);
+          return;
+        }
         if (!attemptReported && !accepted) {
           const message = formatSocketCloseMessage(closeInfo);
           this.lastError = message;
