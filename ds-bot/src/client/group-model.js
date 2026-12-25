@@ -26,28 +26,57 @@ export function groupChangeLine(results) {
   return parts.join(' · ')
 }
 
+// Active batches live per room and actions object (stable across panel mounts), so a
+// picker that unmounts mid-batch and later remounts reattaches to the same serial queue
+// and busy flag instead of starting a racing batch from scratch.
+const batchesByActions = new WeakMap()
+function roomBatch(actions, roomId) {
+  let rooms = batchesByActions.get(actions)
+  if (!rooms) { rooms = new Map(); batchesByActions.set(actions, rooms) }
+  let batch = rooms.get(roomId)
+  if (!batch) {
+    batch = {
+      last: Promise.resolve(), running: 0,
+      target: { epoch: 0, model: null },
+      written: { room: null, bots: new Map() },
+      viewers: new Set(), runs: new Set(),
+    }
+    rooms.set(roomId, batch)
+  }
+  return batch
+}
+
 export function GroupModelPicker({ room, members, roster, actions, onBusyChange }) {
-  const [busy, setBusy] = useState(false)
+  const batch = roomBatch(actions, room.id)
+  const [busy, setBusy] = useState(() => batch.running > 0)
   const [results, setResults] = useState(null)
   const busyCb = useRef(onBusyChange)
   busyCb.current = onBusyChange
   useEffect(() => {
     busyCb.current?.(busy)
   }, [busy])
+  const viewer = useRef(null)
+  if (viewer.current === null) viewer.current = { setBusy }
+  useLayoutEffect(() => { batch.viewers.add(viewer.current) })
+  useEffect(() => {
+    batch.viewers.add(viewer.current)
+    return () => {
+      batch.viewers.delete(viewer.current)
+      // With no picker left on screen for this room, remaining unstarted member
+      // writes must not run from frozen pre-unmount props; the loop still settles.
+      if (batch.viewers.size === 0) for (const runState of batch.runs) runState.cancelled = true
+    }
+  }, [batch])
   useEffect(() => () => { busyCb.current?.(false) }, [])
-  // One run at a time and none dropped: `EffortBar` hands back the save it started and queues
-  // its next stop behind it, so a pick that lands mid-run follows the run before it.
-  const last = useRef(Promise.resolve())
-  const running = useRef(0)
-  // Track the latest queued model pick so a pending EffortBar commit from an earlier
-  // model cannot drain after a newer model pick and revert the group back to the old model.
-  const target = useRef({ epoch: 0, model: null })
+  const last = { get current() { return batch.last }, set current(v) { batch.last = v } }
+  const running = { get current() { return batch.running }, set current(v) { batch.running = v } }
+  const target = { get current() { return batch.target }, set current(v) { batch.target = v } }
   // The queue runs after the render that started it, and `EffortBar` calls its next pick in
   // the microtask its save settled in, before React commits a new render. A queued run
   // therefore reads the newest props here, plus what this picker already wrote to the host:
   // a pick that returns to a stop an earlier run moved away from is a change again.
   const latest = useRef({ room, members, roster, actions })
-  const written = useRef({ room: null, bots: new Map() })
+  const written = { get current() { return batch.written } }
   // A finished RPC can precede the React commit that carries its roster update.
   useLayoutEffect(() => {
     latest.current = { room, members, roster, actions }
@@ -68,6 +97,8 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
   const readOnly = Boolean(roster?.readOnly)
   const apply = (ref, effort, expectedEpoch) => {
     if (readOnly || !ref) return undefined
+    const runState = { cancelled: false }
+    batch.runs.add(runState)
     // A group chat's own Session is not a Bot, so update-bot cannot change its model. The
     // host call goes through the actions' generic passthrough: this picker loads with the
     // panel, and a named action would add its bytes to every cold start.
@@ -83,11 +114,14 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       return reply
     }
     const latestMember = (id) => {
+      // undefined makes runGroupModelChange skip the remaining member (conflict).
+      if (runState.cancelled) return undefined
       const { members: people, roster: team } = latest.current
       const member = people.find(item => item.id === id)
       return member === undefined ? undefined : overlay(member, written.current.bots.get(id), team?.revision)
     }
     const run = last.current.then(() => {
+      if (runState.cancelled) return null
       if (effort !== undefined && expectedEpoch !== undefined && target.current.epoch !== expectedEpoch) return null
       const { room: current, members: people, roster: team } = latest.current
       const { own, bots } = withWrites(current, people, team.revision)
@@ -97,7 +131,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     running.current += 1
     setBusy(true)
     return run.then((entries) => {
-      if (entries === null) return false
+      if (entries === null || runState.cancelled) return false
       setResults(entries)
       // The knob follows the group's own Session, so anything short of a write there sends
       // the save back as a failure and lets `EffortBar` fall back to what it really runs on.
@@ -107,6 +141,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       latest.current.actions.reportError?.(error, 'group-model')
       throw error
     }).finally(() => {
+      batch.runs.delete(runState)
       running.current -= 1
       if (running.current === 0) {
         target.current.model = null

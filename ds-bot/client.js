@@ -125669,22 +125669,70 @@ function groupChangeLine(results) {
   if (own !== void 0) parts.push(t("This group: {result}", { result: resultLine(own) }));
   return parts.join(" · ");
 }
+var batchesByActions = /* @__PURE__ */ new WeakMap();
+function roomBatch(actions, roomId) {
+  let rooms = batchesByActions.get(actions);
+  if (!rooms) {
+    rooms = /* @__PURE__ */ new Map();
+    batchesByActions.set(actions, rooms);
+  }
+  let batch = rooms.get(roomId);
+  if (!batch) {
+    batch = {
+      last: Promise.resolve(),
+      running: 0,
+      target: { epoch: 0, model: null },
+      written: { room: null, bots: /* @__PURE__ */ new Map() },
+      viewers: /* @__PURE__ */ new Set(),
+      runs: /* @__PURE__ */ new Set()
+    };
+    rooms.set(roomId, batch);
+  }
+  return batch;
+}
 function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange }) {
-  const [busy, setBusy] = (0, import_react144.useState)(false);
+  const batch = roomBatch(actions, room2.id);
+  const [busy, setBusy] = (0, import_react144.useState)(() => batch.running > 0);
   const [results, setResults] = (0, import_react144.useState)(null);
   const busyCb = (0, import_react144.useRef)(onBusyChange);
   busyCb.current = onBusyChange;
   (0, import_react144.useEffect)(() => {
     busyCb.current?.(busy);
   }, [busy]);
+  const viewer = (0, import_react144.useRef)(null);
+  if (viewer.current === null) viewer.current = { setBusy };
+  (0, import_react144.useLayoutEffect)(() => {
+    batch.viewers.add(viewer.current);
+  });
+  (0, import_react144.useEffect)(() => {
+    batch.viewers.add(viewer.current);
+    return () => {
+      batch.viewers.delete(viewer.current);
+      if (batch.viewers.size === 0) for (const runState of batch.runs) runState.cancelled = true;
+    };
+  }, [batch]);
   (0, import_react144.useEffect)(() => () => {
     busyCb.current?.(false);
   }, []);
-  const last = (0, import_react144.useRef)(Promise.resolve());
-  const running = (0, import_react144.useRef)(0);
-  const target = (0, import_react144.useRef)({ epoch: 0, model: null });
+  const last = { get current() {
+    return batch.last;
+  }, set current(v) {
+    batch.last = v;
+  } };
+  const running = { get current() {
+    return batch.running;
+  }, set current(v) {
+    batch.running = v;
+  } };
+  const target = { get current() {
+    return batch.target;
+  }, set current(v) {
+    batch.target = v;
+  } };
   const latest = (0, import_react144.useRef)({ room: room2, members, roster, actions });
-  const written = (0, import_react144.useRef)({ room: null, bots: /* @__PURE__ */ new Map() });
+  const written = { get current() {
+    return batch.written;
+  } };
   (0, import_react144.useLayoutEffect)(() => {
     latest.current = { room: room2, members, roster, actions };
     if (!pendingWrite(room2, written.current.room, roster?.revision)) written.current.room = null;
@@ -125704,6 +125752,8 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
   const readOnly = Boolean(roster?.readOnly);
   const apply2 = (ref, effort, expectedEpoch) => {
     if (readOnly || !ref) return void 0;
+    const runState = { cancelled: false };
+    batch.runs.add(runState);
     const setRoomModel = async (roomId, model, level) => {
       const reply = await latest.current.actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
       const applied = reply !== null && typeof reply === "object" ? { model: typeof reply.ref === "string" ? reply.ref : model, effort: reply.effort ?? null } : { model, effort: level };
@@ -125716,11 +125766,13 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       return reply;
     };
     const latestMember = (id) => {
+      if (runState.cancelled) return void 0;
       const { members: people, roster: team } = latest.current;
       const member = people.find((item) => item.id === id);
       return member === void 0 ? void 0 : overlay(member, written.current.bots.get(id), team?.revision);
     };
     const run2 = last.current.then(() => {
+      if (runState.cancelled) return null;
       if (effort !== void 0 && expectedEpoch !== void 0 && target.current.epoch !== expectedEpoch) return null;
       const { room: current2, members: people, roster: team } = latest.current;
       const { own: own2, bots: bots2 } = withWrites(current2, people, team.revision);
@@ -125732,7 +125784,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
     running.current += 1;
     setBusy(true);
     return run2.then((entries3) => {
-      if (entries3 === null) return false;
+      if (entries3 === null || runState.cancelled) return false;
       setResults(entries3);
       const own2 = entries3.find((entry) => entry.group);
       if (own2?.status === "failed" || own2?.status === "skipped") throw new Error(resultLine(own2));
@@ -125740,6 +125792,7 @@ function GroupModelPicker({ room: room2, members, roster, actions, onBusyChange 
       latest.current.actions.reportError?.(error, "group-model");
       throw error;
     }).finally(() => {
+      batch.runs.delete(runState);
       running.current -= 1;
       if (running.current === 0) {
         target.current.model = null;

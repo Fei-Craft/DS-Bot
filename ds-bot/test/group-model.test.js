@@ -451,3 +451,63 @@ test('a superseded slider commit from an older model cannot revert a newer model
     ['bot', 'writer', { model: 'official/pro' }],
   ])
 })
+
+test('unmounting mid-batch stops remaining stale member writes and remount reattaches busy', async () => {
+  const prevUseEffect = react.useEffect
+  const prevUseLayoutEffect = react.useLayoutEffect
+  try {
+    const allModels = [...MODELS, { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'Pro' }]
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const writes = []
+    const actions = {
+      updateBot: async (id, patch) => { writes.push([id, patch]); if (id === 'm1') await gate },
+      sideCall: async () => ({}),
+      reportError: () => {},
+    }
+    const people = [
+      { id: 'm1', name: 'One', model: 'official/pro' },
+      { id: 'm2', name: 'Two', model: 'official/pro' },
+      { id: 'm3', name: 'Three', model: 'official/pro' },
+    ]
+    const props = {
+      room: { id: 'room-unmount', name: 'G', members: ['m1', 'm2', 'm3'], model: 'official/pro' },
+      members: people,
+      roster: { models: allModels, byId: Object.fromEntries(people.map(b => [b.id, b])) },
+      actions,
+    }
+    const mountInstance = (onBusyChange) => {
+      const inst = { slots: [], cleanups: [] }
+      const render = () => {
+        const savedHooks = hooks; const savedSlot = slot; const savedLayout = layoutEffects
+        const fns = []
+        hooks = inst.slots; slot = 0; layoutEffects = []
+        react.useEffect = fn => { fns.push(fn) }
+        const tree = GroupModelPicker({ ...props, onBusyChange })
+        for (const le of layoutEffects) le()
+        hooks = savedHooks; slot = savedSlot; layoutEffects = savedLayout
+        for (const c of inst.cleanups.splice(0)) c()
+        inst.cleanups = fns.map(fn => fn()).filter(c => typeof c === 'function')
+        return tree
+      }
+      const tree = render()
+      return { tree, unmount() { for (const c of inst.cleanups.splice(0)) c() } }
+    }
+    const events = []
+    const first = mountInstance(b => events.push(b))
+    const menuOf = tree => walk(tree).find(node => typeof node.props?.onPick === 'function')
+    menuOf(first.tree).props.onPick('official/flash')
+    await settle()
+    assert.deepEqual(writes.map(w => w[0]), ['m1'], 'only first member write in flight before unmount')
+    first.unmount()
+    const second = mountInstance(b => events.push(b))
+    assert.ok(JSON.stringify(menuOf(second.tree).props.leading).includes('bt-gm-spin'), 'remounted picker renders busy spinner from shared batch state')
+    second.unmount()
+    release()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.deepEqual(writes.map(w => w[0]), ['m1'], 'unmounted loop issues no remaining member writes')
+  } finally {
+    react.useEffect = prevUseEffect
+    react.useLayoutEffect = prevUseLayoutEffect
+  }
+})
