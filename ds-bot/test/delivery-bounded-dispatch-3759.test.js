@@ -195,14 +195,25 @@ async function waitWithin(promise, maxMs, label) {
   }
 }
 
+async function waitUntil(check, maxMs, label) {
+  const deadline = performance.now() + maxMs
+  while (!check()) {
+    if (performance.now() >= deadline) {
+      throw new Error(`Timed out after ${maxMs}ms: ${label}`)
+    }
+    await delay(5)
+  }
+}
+
 // Windows CI runners amplify filesystem durability costs far beyond Linux/macOS: every
 // `fsync`/`rename`/`unlink` a ledger append or SQLite transaction performs is scanned by
-// Defender, so a cold ledger book plus SQLite first-open costs hundreds of milliseconds
-// on a loaded shard. `waitWithin` budgets must stay falsifiable upper bounds on the
-// DISPATCH contract (a broken bound hangs forever), never tight fits around platform I/O
-// noise, so Windows budgets carry explicit slack on top of the logic-cost headroom.
+// Defender, so a cold ledger book plus SQLite transaction costs hundreds of milliseconds
+// to >1s on a loaded shard (and short timers can slip >400ms). `waitWithin` budgets must
+// stay falsifiable upper bounds on the DISPATCH contract (a broken bound hangs forever or
+// hits the 30s production default), never tight fits around platform I/O noise, so Windows
+// budgets carry explicit slack on top of the logic-cost headroom.
 const IS_WINDOWS_CI = process.platform === 'win32'
-const WINDOWS_IO_SLACK_MS = IS_WINDOWS_CI ? 1000 : 0
+const WINDOWS_IO_SLACK_MS = IS_WINDOWS_CI ? 4000 : 0
 const withIoSlack = (budgetMs) => budgetMs + WINDOWS_IO_SLACK_MS
 
 test('Issue #3759 (no silent MCP degrade + visible status): delivery waits for MCP preparation, exposes tool=capabilities without hardcoded English note, notifies live feed, clears cleanly, and logs redacted stage timings', async () => {
@@ -339,7 +350,7 @@ test('Issue #3759 (no silent MCP degrade + visible status): delivery waits for M
     exchangeId: 'ex-silent-no-flash',
     text: 'Silent context note',
   })
-  await waitWithin(silentEntered.promise, 500, 'silent fallback ensureCapabilities started')
+  await waitWithin(silentEntered.promise, withIoSlack(500), 'silent fallback ensureCapabilities started')
   assert.notEqual(silentOptSeen, true, 'wake:false fallback must NOT opt into visible preparing status')
   assert.equal(silentLiveNotifies, 0, 'wake:false must not notify live feed for preparing')
   assert.equal(hSilent.rt.activityView().b, undefined, 'wake:false must not mark Bot working')
@@ -528,7 +539,7 @@ test('Issue #3759 (single capabilities source of truth): real capabilities.js co
 
   // Cold-activating a zero-capability Bot (`a`) must NEVER flash preparing status or notifyLive.
   const zeroDelivery = rt.deliver({ fromId: 'b', toId: 'a', sessionId: 'dm-a', role: 'request', exchangeId: 'ex-zero-cap', text: 'hello zero-cap' })
-  await waitWithin(zeroCapEntered.promise, 1000, 'zero-cap cold activation started')
+  await waitWithin(zeroCapEntered.promise, withIoSlack(1000), 'zero-cap cold activation started')
   assert.equal(rt.workView().a, undefined, 'zero-capability Bot cold activation must not expose capabilities work')
   assert.equal(rt.activityView().a, undefined, 'zero-capability Bot cold activation must not mark working')
   assert.equal(liveNotifies, 0, 'zero-capability Bot cold activation must not trigger preparing notifyLive')
@@ -2298,6 +2309,9 @@ test('Issue #3759 (P1-2 silent notes after late cold activation): pending SQLite
       await ctx.dispose()
     })
     await rt.load()
+    // Pre-open coordination.sqlite during host setup so one-time lazy SQLite DDL/WAL creation
+    // under Windows Defender does not eat into dispatch-timeout test windows.
+    void rt.coordDb
     const tool = (name, args, sessionId) =>
       rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
     return {
@@ -2317,7 +2331,9 @@ test('Issue #3759 (P1-2 silent notes after late cold activation): pending SQLite
   {
     const h = await makeDirectChatHost('p1-2-late-resolve')
     const lateGate = Promise.withResolvers()
+    let resolveCalls = 0
     h.setResolveWriter(async () => {
+      resolveCalls += 1
       await lateGate.promise
       h.agentsMap.set('dm-b', h.writerAgent)
       return h.writerAgent
@@ -2328,13 +2344,18 @@ test('Issue #3759 (P1-2 silent notes after late cold activation): pending SQLite
       withIoSlack(500),
       'note_bot must return promptly when cold activation crosses dispatchNote budget',
     )
+    assert.equal(resolveCalls, 1, 'dispatchNote must invoke cold resolveAgent')
     assert.match(noteOut, /Left a silent note for Writer/)
     assert.equal(h.writerAgent.notes.length, 0, 'note must not be appended yet while activation is timed out')
     assert.equal(h.rt.coordDb.listInbox('fg:b', { unreadOnly: true }).length, 1, 'note must be durably queued in SQLite')
 
     // Cold activation finishes late -> note is replayed onto native appendNote.
     lateGate.resolve()
-    await delay(40)
+    await waitUntil(
+      () => h.writerAgent.notes.length === 1,
+      withIoSlack(500),
+      'late cold activation must replay pending SQLite note onto native appendNote',
+    )
     assert.equal(h.writerAgent.notes.length, 1, 'late cold activation must replay pending SQLite note onto native appendNote')
 
     // User sends direct chat prompt #1 via channel.js sendUser.

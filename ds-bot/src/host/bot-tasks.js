@@ -10,8 +10,9 @@
 // 2. Safe startup retirement of legacy active `bot.tasks[]` and `task:*` coordination rows
 //    so teams upgrading from v0.3.9–v0.4.3 never stall or lose historical chat segments.
 // 3. Explicit `bot/unsupported` rejections for retired endpoints (`bot-move-to-background`, etc.).
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { syncDirSync } from './files.js'
 import { HISTORY_TIMEOUT_MS, SEND_CONFIRM_CLAIM_WAIT_MS, SOURCE_KIND, safeSendConfirmErrorCode } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
@@ -35,6 +36,141 @@ export function install(rt) {
   const sessionRpcDurability = new Map() // sessionId -> Map<rpcId, { durable, userMessage }>
   const inspectedSettledSessionRpcIds = new Map() // immutable sessionId -> Map<rpcId, { userMessage: boolean }>
   const reissuedRpcIds = new Map()
+  const durableReissuedRpcIds = new Map() // ownerKey -> Map<fromRpcId, toRpcId>
+  const sendAdmissionsPath = typeof rt.home === 'string' && rt.home !== '' ? join(rt.home, 'send-admissions.jsonl') : undefined
+  let durableSendIndexLoaded = false
+  let durableSendIndexHealthy = true
+  const durableSendIndex = new Map() // ownerKey -> Map<requestId, Set<sessionId>>
+
+  const addDurableReissueAlias = (ownerKey, fromRpcId, toRpcId) => {
+    if (typeof ownerKey !== 'string' || ownerKey === ''
+      || typeof fromRpcId !== 'string' || fromRpcId === ''
+      || typeof toRpcId !== 'string' || toRpcId === ''
+      || fromRpcId === toRpcId) return false
+    let aliases = durableReissuedRpcIds.get(ownerKey)
+    if (aliases === undefined) {
+      aliases = new Map()
+      durableReissuedRpcIds.set(ownerKey, aliases)
+    }
+    if (aliases.get(fromRpcId) === toRpcId) return false
+    aliases.set(fromRpcId, toRpcId)
+    return true
+  }
+
+  const addDurableSendEntry = (ownerKey, requestId, sessionId, alias) => {
+    if (typeof ownerKey !== 'string' || ownerKey === '' || typeof requestId !== 'string' || requestId === '' || typeof sessionId !== 'string' || sessionId === '') return false
+    let changed = false
+    let byRequest = durableSendIndex.get(ownerKey)
+    if (byRequest === undefined) {
+      byRequest = new Map()
+      durableSendIndex.set(ownerKey, byRequest)
+    }
+    let sessions = byRequest.get(requestId)
+    if (sessions === undefined) {
+      sessions = new Set()
+      byRequest.set(requestId, sessions)
+    }
+    if (!sessions.has(sessionId)) {
+      sessions.add(sessionId)
+      changed = true
+    }
+    if (typeof alias === 'string' && alias !== '' && alias !== requestId) {
+      if (addDurableReissueAlias(ownerKey, requestId, alias)) changed = true
+      if (addDurableSendEntry(ownerKey, alias, sessionId)) changed = true
+    }
+    return changed
+  }
+
+  const loadDurableSendIndex = () => {
+    if (durableSendIndexLoaded) return durableSendIndexHealthy
+    durableSendIndexLoaded = true
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexHealthy = false
+      return false
+    }
+    let raw
+    try {
+      raw = readFileSync(sendAdmissionsPath, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        durableSendIndexHealthy = true
+        return true
+      }
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: could not read send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+      return false
+    }
+    let healthy = true
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed === '') continue
+      try {
+        const entry = JSON.parse(trimmed)
+        if (typeof entry?.o !== 'string' || entry.o === ''
+          || typeof entry?.r !== 'string' || entry.r === ''
+          || typeof entry?.s !== 'string' || entry.s === ''
+          || (entry?.a !== undefined && (typeof entry.a !== 'string' || entry.a === ''))) {
+          healthy = false
+          continue
+        }
+        addDurableSendEntry(entry.o, entry.r, entry.s, entry.a)
+      } catch {
+        healthy = false
+      }
+    }
+    if (!healthy) {
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: send-admissions index %s contains invalid lines; fresh sends will run cold dedupe', sendAdmissionsPath)
+    }
+    return durableSendIndexHealthy
+  }
+
+  const recordSendAttempt = ({ ref, sessionId, requestId, promptRequestId } = {}) => {
+    if (typeof requestId !== 'string' || requestId === '' || requestId.startsWith('im:') || requestId.startsWith('api:')) return false
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const ownerKey = ownerKeyOf(logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref))
+    if (ownerKey === undefined) return false
+    const alias = typeof promptRequestId === 'string' && promptRequestId !== '' && promptRequestId !== requestId
+      ? promptRequestId
+      : undefined
+    loadDurableSendIndex()
+    if (!addDurableSendEntry(ownerKey, requestId, sessionId, alias)) return durableSendIndexHealthy
+    if (sendAdmissionsPath === undefined) {
+      durableSendIndexHealthy = false
+      return false
+    }
+    let fd
+    try {
+      const dir = dirname(sendAdmissionsPath)
+      const created = !existsSync(sendAdmissionsPath)
+      if (created) mkdirSync(dir, { recursive: true })
+      fd = openSync(sendAdmissionsPath, 'a', 0o600)
+      const record = {
+        o: ownerKey,
+        r: requestId,
+        s: sessionId,
+        ...(alias !== undefined ? { a: alias } : {}),
+        t: Date.now(),
+      }
+      const buf = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8')
+      let offset = 0
+      while (offset < buf.length) {
+        offset += writeSync(fd, buf, offset, buf.length - offset)
+      }
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = undefined
+      if (created) syncDirSync(dir)
+      return true
+    } catch (error) {
+      if (fd !== undefined) {
+        try { closeSync(fd) } catch {}
+      }
+      durableSendIndexHealthy = false
+      rt.warn?.('ds-bot: could not append send-admissions index %s; fresh sends will run cold dedupe: %s', sendAdmissionsPath, error?.message ?? error)
+      return false
+    }
+  }
 
   ctx.effect?.(() => () => {
     disposed = true
@@ -45,6 +181,10 @@ export function install(rt) {
     sessionRpcDurability.clear()
     inspectedSettledSessionRpcIds.clear()
     reissuedRpcIds.clear()
+    durableReissuedRpcIds.clear()
+    durableSendIndex.clear()
+    durableSendIndexLoaded = false
+    durableSendIndexHealthy = true
     archivedTaskSessions.clear()
   }, 'ds-bot: retired bot-tasks cleanup')
 
@@ -691,7 +831,7 @@ export function install(rt) {
     return { burned: true, ...(turnError !== undefined ? { turnError } : {}) }
   }
 
-  const inspectBurnedPrompt = async (sid, requestId, { checkCold = false } = {}) => {
+  const inspectBurnedPrompt = async (sid, requestId, { checkCold = false, freshAttempt = false, ref } = {}) => {
     if (typeof sid !== 'string' || sid === '' || typeof requestId !== 'string' || requestId === '') {
       return { burned: false }
     }
@@ -717,6 +857,14 @@ export function install(rt) {
       })
     }
     if (!checkCold || typeof rt.readSessionEvidence !== 'function') return { burned: false }
+    if (freshAttempt === true
+      && !requestId.startsWith('im:')
+      && !requestId.startsWith('api:')) {
+      const ownerKey = ownerKeyOf(logicalOwnerOf(sid) ?? logicalOwnerOf(ref))
+      if (loadDurableSendIndex() && ownerKey !== undefined && !(durableSendIndex.get(ownerKey)?.get(requestId)?.size > 0)) {
+        return { burned: false }
+      }
+    }
     try {
       const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS), { preferPersisted: true })
       if (read?.status !== 'ok') return { burned: false }
@@ -749,14 +897,20 @@ export function install(rt) {
   }
 
   const resolveReissuedRpcId = (ownerKey, sid, requestId) => {
-    const map = (ownerKey !== undefined ? reissuedRpcIds.get(ownerKey) : undefined)
-      ?? (typeof sid === 'string' && sid !== '' ? reissuedRpcIds.get(sid) : undefined)
-    if (map === undefined) return requestId
+    loadDurableSendIndex()
+    const scopes = []
+    if (ownerKey !== undefined) scopes.push(ownerKey)
+    if (typeof sid === 'string' && sid !== '' && sid !== ownerKey) scopes.push(sid)
+    if (scopes.length === 0) return requestId
     let current = requestId
     const seen = new Set()
     while (current !== undefined && !seen.has(current)) {
       seen.add(current)
-      const next = map.get(current)
+      let next
+      for (const scope of scopes) {
+        next = durableReissuedRpcIds.get(scope)?.get(current) ?? reissuedRpcIds.get(scope)?.get(current)
+        if (next !== undefined) break
+      }
       if (next === undefined) break
       current = next
     }
@@ -766,13 +920,18 @@ export function install(rt) {
   const collectReissuedSourceIds = (sid, rpcId) => {
     const ids = []
     if (typeof rpcId !== 'string' || rpcId === '') return ids
+    loadDurableSendIndex()
     const ownerKey = reissueScopeKey(sid)
-    const map = (ownerKey !== undefined ? reissuedRpcIds.get(ownerKey) : undefined)
-      ?? (typeof sid === 'string' && sid !== '' ? reissuedRpcIds.get(sid) : undefined)
+    const scopes = []
+    if (ownerKey !== undefined) scopes.push(ownerKey)
+    if (typeof sid === 'string' && sid !== '' && sid !== ownerKey) scopes.push(sid)
     const reverse = new Map()
-    if (map !== undefined) {
-      for (const [from, to] of map) {
-        if (typeof from === 'string' && from !== '' && typeof to === 'string' && to !== '') reverse.set(to, from)
+    for (const scope of scopes) {
+      for (const map of [reissuedRpcIds.get(scope), durableReissuedRpcIds.get(scope)]) {
+        if (map === undefined) continue
+        for (const [from, to] of map) {
+          if (typeof from === 'string' && from !== '' && typeof to === 'string' && to !== '') reverse.set(to, from)
+        }
       }
     }
     const seen = new Set()
@@ -1204,7 +1363,7 @@ export function install(rt) {
     return undefined
   }
 
-  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, targetOnly = false, freshAttempt = false } = {}) => {
+  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false } = {}) => {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
@@ -1331,12 +1490,30 @@ export function install(rt) {
           addCandidate(typeof part === 'string' ? part : part?.sessionId, true, scoped)
         }
       }
-      // Only scan the room's own past parts (`room.parts`, plus legacy array `room.segments`).
-      // Object-keyed `room.segments[botId]` stores member Bot execution sessions, which never
-      // receive user room `POST /send` requests; scanning them serially stalls large groups.
+      // `room.segments` is keyed by member botId (`{ [botId]: Segment[] }`) and stores each
+      // member's private group-working segments, never room-level user `source.rpcId`s.
+      // Ordinary room sends skip member segments; IM stale card-action receipt lookups opt in
+      // via `includeMemberSegments: true` because answers to a group member's question card are
+      // recorded on that member's group session (and move to `room.segments[botId]` on rotation).
       if (Array.isArray(room?.segments)) {
         for (const seg of [...room.segments].reverse().slice(0, 4)) {
           addCandidate(seg?.sessionId, true, scoped)
+        }
+      } else if (includeMemberSegments && room?.segments !== null && typeof room?.segments === 'object') {
+        if (room?.sessions !== null && typeof room?.sessions === 'object') {
+          for (const memberSid of Object.values(room.sessions)) {
+            addCandidate(memberSid, false, scoped)
+          }
+        }
+        for (const list of Object.values(room.segments)) {
+          if (!Array.isArray(list)) continue
+          for (const seg of [...list].reverse().slice(0, 4)) {
+            addCandidate(seg?.sessionId, true, scoped)
+          }
+        }
+      } else if (includeMemberSegments && room?.sessions !== null && typeof room?.sessions === 'object') {
+        for (const memberSid of Object.values(room.sessions)) {
+          addCandidate(memberSid, false, scoped)
         }
       }
     }
@@ -1355,6 +1532,31 @@ export function install(rt) {
     if (isImRequest && !targetOnly) {
       for (const bot of Object.values(state.bots ?? {})) addBotCandidates(bot, false)
       for (const room of Object.values(state.rooms ?? {})) addRoomCandidates(room, false)
+    }
+
+    // Consult the durable cross-segment send index before allowing a `fresh` send to skip
+    // cold scans: a replayed raw `fresh: true` request after segment rotation and host
+    // restart MUST still scan every recorded session (even beyond the recent-6 window).
+    const indexHealthy = loadDurableSendIndex()
+    let recordedBefore = false
+    const recordedKeys = new Set()
+    if (ownerKey !== undefined) recordedKeys.add(ownerKey)
+    if (Array.isArray(refs)) {
+      for (const extraRef of refs) {
+        const extraKey = ownerKeyOf(logicalOwnerOf(extraRef))
+        if (extraKey !== undefined) recordedKeys.add(extraKey)
+      }
+    }
+    for (const key of recordedKeys) {
+      const recordedSids = durableSendIndex.get(key)?.get(requestId)
+      if (!recordedSids || recordedSids.size === 0) continue
+      recordedBefore = true
+      const currentSid = key.startsWith('room:')
+        ? rt.sessionOfRoom?.(rt.roomOf(key.slice(5)))
+        : rt.chatOf(key.slice(4))
+      for (const sid of recordedSids) {
+        addCandidate(sid, sid !== currentSid, true)
+      }
     }
 
     // Check canonical persisted room ledger evidence first (works both on the live host
@@ -1424,15 +1626,24 @@ export function install(rt) {
     const resolveReissuedHit = async () => {
       const alias = resolveReissuedRpcId(ownerKey, sessionId, requestId)
       if (alias === undefined || alias === requestId) return undefined
-      const hit = await findAdmittedForSend({ ref, refs, sessionId, requestId: alias, callerSupplied, targetOnly })
+      const hit = await findAdmittedForSend({ ref, refs, sessionId, requestId: alias, callerSupplied, targetOnly, includeMemberSegments })
       if (hit?.admitted === true) return { ...hit, requestId: hit.requestId ?? alias }
       return undefined
     }
-    // Brand-new first-attempt sends from the UI generate a fresh UUID that cannot exist
-    // in cold historical archives on disk; in-memory/live/ledger checks above still catch
-    // any same-process duplicates, while retries, IM, API, and legacy callers run the full
-    // cold persisted scan.
-    if (!callerSupplied || freshAttempt === true || coldCandidates.length === 0) {
+    const isApiRequest = typeof requestId === 'string' && requestId.startsWith('api:')
+    // Only skip cold archive scans for brand-new, non-IM/non-API sends that have never been
+    // recorded in the durable cross-segment send index (and only while that index is healthy).
+    // Any replayed `fresh: true` request after rotation/restart hits `recordedBefore` and runs
+    // the full cold scan.
+    const skipColdScan = !callerSupplied || (
+      freshAttempt === true
+      && !isImRequest
+      && !isApiRequest
+      && indexHealthy
+      && ownerKey !== undefined
+      && !recordedBefore
+    )
+    if (skipColdScan || coldCandidates.length === 0) {
       return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
     }
     let readFailure
@@ -2157,6 +2368,7 @@ export function install(rt) {
     waitForUserMessagePersisted,
     noteAdmittedRpc,
     noteSendPrompted,
+    recordSendAttempt,
     noteRoomLedgerRpcDurable,
     isHandingOff: () => false,
     isTaskSettling: () => false,

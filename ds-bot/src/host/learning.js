@@ -802,18 +802,23 @@ export function install(rt) {
   }
   const botStillActive = (botId) => rt.botOf(botId) !== undefined
 
+  const canUpdateSkill = (botId, name) => canBotEditCapability({
+    isMain: id => rt.isMain?.(id) === true,
+    bots: state.bots,
+    savedItems: state.capabilities?.items,
+  }, name, botId)
+
   async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
     const learned = learnedOf(bot)
     const teamLearnedCount = teamLearnedCountOf(skills)
-    const editable = name => canBotEditCapability({
-      isMain: id => rt.isMain?.(id) === true,
-      bots: state.bots,
-      savedItems: state.capabilities?.items,
-    }, name, bot.id)
-    // A learned skill this Bot cannot edit (shared with another Bot or pack) is not an
-    // update candidate (#3294). A skill still inherited through a pack attached to this
-    // Bot cannot be cleanly retired via skill-only approval, so keep it out of retireable.
+    const editable = name => canUpdateSkill(bot.id, name)
+    // A learned skill this Bot cannot write (another Bot uses it directly or through a
+    // pack, or it is no longer this Bot's own) never leaves the learned list: it still
+    // belongs to the Bot and counts toward its limit. But it is not an update candidate,
+    // because approving its card would throw at write time and stall every later pass
+    // (#3294). A skill still inherited through a pack attached to this Bot cannot be
+    // cleanly retired via skill-only approval, so keep it out of retireable.
     const lib = state.capabilities?.items ?? {}
     const packInherited = name => [...new Set([...(bot.capabilities ?? []), ...(bot.packs ?? [])])].some(entry => {
       if (entry === name) return false
@@ -1698,6 +1703,8 @@ export function install(rt) {
     started.clear()
     noted.clear()
   }
+  let offBotDelete
+  let offCapabilityDelete
   ctx.effect(() => {
     const timer = setInterval(() => {
       if (due()) void run().catch(error => rt.warn('ds-bot: learning pass failed: %s', error?.message ?? error))
@@ -1708,6 +1715,8 @@ export function install(rt) {
       generation += 1
       passController.abort()
       clearInterval(timer)
+      offBotDelete?.()
+      offCapabilityDelete?.()
       started.clear()
       noted.clear()
       // A new host may take over after disposal; finish only writes already queued.
@@ -1907,8 +1916,9 @@ export function install(rt) {
       learned[botId] = (Array.isArray(names) ? names : []).filter(entry => entry !== deleted)
     }
     store.learnedCatalog = (store.learnedCatalog ?? []).filter(entry => entry !== deleted)
-    // Drop open skill update/retire proposals targeting the deleted instance so a
-    // later manually recreated skill of the same name cannot be touched by a stale card.
+    // A deleted target cannot regain edit access or be retired again; drop its open
+    // skill update/retire proposals without recording a user decision, so a later
+    // recreated skill of the same name cannot be touched by a stale card.
     let droppedProposal = false
     for (const [id, proposal] of Object.entries(store.proposals ?? {})) {
       if (proposal?.kind === 'skill' && proposal.name === deleted && (proposal.action === 'retire' || proposal.action === 'update')) {
@@ -1998,13 +2008,19 @@ export function install(rt) {
       rt.inboxChanged?.()
     }
   }
-  rt.onBotDelete?.(dropBot)
+  offBotDelete = rt.onBotDelete?.(dropBot)
+  offCapabilityDelete = rt.onCapabilityDelete?.(removeLearned)
 
   // Per Bot, its proposals waiting for the user.
   const learningView = () => {
     const byBot = {}
     for (const entry of Object.values(data().proposals)) {
-      if (rt.botOf(entry.botId) !== undefined) (byBot[entry.botId] ??= []).push(entry)
+      if (rt.botOf(entry.botId) === undefined) continue
+      // Sharing and Main status can change in either direction while the card is open.
+      // Project the current permission only. capabilitySave still checks stale clients.
+      const blocked = entry.kind === 'skill' && entry.action === 'update' && !canUpdateSkill(entry.botId, entry.name)
+      const proposals = byBot[entry.botId] ??= []
+      proposals.push(blocked ? { ...entry, approvalBlocked: true } : entry)
     }
     return byBot
   }
@@ -2015,19 +2031,6 @@ export function install(rt) {
       if (rt.botOf(entry.botId) !== undefined && entry.sessionId === rt.chatOf(entry.botId)) (byBot[entry.botId] ??= []).push(entry)
     }
     return byBot
-  }
-
-  const capabilityDelete = rt.capabilityDelete
-  rt.capabilityDelete = async (...args) => {
-    const result = await capabilityDelete(...args)
-    if (result !== false) await removeLearned(args[0])
-    return result
-  }
-  const capabilityEndpoint = rt.capabilityEndpoint
-  rt.capabilityEndpoint = async (endpoint, body, ...args) => {
-    const result = await capabilityEndpoint(endpoint, body, ...args)
-    if (endpoint === 'capability-delete') await removeLearned(body?.name)
-    return result
   }
 
   Object.assign(rt, { learningView, learningSettledView, learningEnabled: enabled, learningAvailable: () => available, learningChanged, learningEndpoint, learningRun: run, learningDue: due })

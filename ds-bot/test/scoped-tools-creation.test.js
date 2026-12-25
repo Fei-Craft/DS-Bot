@@ -11,7 +11,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { z } from 'zod'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
+import { BOT_TOOLS_RETRY_MAX_ATTEMPTS, retryBotToolsDelayMs } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
@@ -154,7 +156,12 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
-  rt = createRuntime(ctx, { home })
+  rt = createRuntime(ctx, {
+    home,
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
+  })
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
@@ -213,7 +220,8 @@ test('a Bot assembly can omit sections and tools without per-Agent hooks', async
   const mainResult = await listener({}, { agent: host.agentOf('a') }, async () => sample())
   assert.deepEqual(mainResult, {
     sections: [{ name: 'tool:create_bot' }, { name: 'keep' }],
-    tools: [{ name: 'create_bot' }, { name: 'list_bots' }],
+    // Shared team tools (`list_bots`) are stability-ordered ahead of Main-only tools (`create_bot`).
+    tools: [{ name: 'list_bots' }, { name: 'create_bot' }],
   })
   const botResult = await listener({}, { agent: host.agentOf('b') }, async () => sample())
   assert.deepEqual(botResult, {
@@ -231,7 +239,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group'])
+  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)
@@ -431,8 +439,8 @@ test('a tool another scope already holds does not keep the retry timer running',
   await host.agentCreated('a')
   const initial = attempts
   assert.ok(initial > 0, 'the first pass tried to register')
-  for (let i = 0; i < 10; i++) t.mock.timers.tick(1000)
-  assert.equal(attempts, initial * 2, 'one retry, then the timer stays off')
+  for (let i = 0; i < 10; i++) t.mock.timers.tick(30_000)
+  assert.equal(attempts, initial, 'foreign-held tools never arm the retry timer')
 
   // The next assembly is what picks the tool up once the other scope lets go.
   agent.ctx.tools.register = register
@@ -452,11 +460,13 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   agent.ctx.effect = execute => { agentDisposers.push(execute()) }
   await host.agentCreated('a')
   const initial = attempts
-  for (let i = 0; i < 10; i++) t.mock.timers.tick(1000)
+  for (let i = 0; i < BOT_TOOLS_RETRY_MAX_ATTEMPTS; i++) {
+    t.mock.timers.tick(retryBotToolsDelayMs(i))
+  }
   assert.ok(attempts > initial)
   const exhausted = attempts
-  assert.equal(exhausted, initial * 6)
-  t.mock.timers.tick(60_000)
+  assert.equal(exhausted, initial * (BOT_TOOLS_RETRY_MAX_ATTEMPTS + 1))
+  t.mock.timers.tick(120_000)
   assert.equal(attempts, exhausted)
   for (const dispose of agentDisposers) dispose?.()
   const other = host.agentOf('b')
@@ -466,14 +476,14 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   await host.agentCreated('b')
   for (const dispose of otherDisposers) dispose?.()
   const disposed = attempts
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(60_000)
   assert.equal(attempts, disposed)
   const room = host.agentOf('r1')
   room.ctx.tools.register = () => { attempts++; throw new Error('unavailable') }
   await host.agentCreated('r1')
   await host.unload()
   const unloaded = attempts
-  t.mock.timers.tick(60_000)
+  t.mock.timers.tick(120_000)
   assert.equal(attempts, unloaded)
 })
 
@@ -482,7 +492,7 @@ test('a Bot Session gets its eligible team tools in its own scope', async (t) =>
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('a')
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
 })
 
@@ -618,7 +628,7 @@ test('a fresh part Session has the scoped tools before its first step', async (t
   const moved = await host.tool('update_bot', { work_dir: project }, 'b')
   assert.equal(String(moved).includes('From your next step on'), true)
   // The next step sees the folder change and switches to a fresh part.
-  const preStep = host.ctx.listeners.get('agent/pre-step').at(-1)
+  const preStep = host.ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
   const answer = await preStep(
     { agent: host.agentOf('b'), messages: [{ role: 'user', content: [{ type: 'text', text: 'go on' }], source: { kind: 'user' } }], step: 2, signal: AbortSignal.timeout(60_000) },
     async () => 'next',
@@ -732,7 +742,6 @@ test('a connector tool schema reaches the model without unions, and other tools 
     type: 'string',
     enum: ['ASC', 'DESC'],
     description: 'Sort Order',
-    title: 'Sort Order',
   })
   assert.equal(connector.parameters.type, 'object')
   // Another tool's schema is the same object: it was already plain.
@@ -777,9 +786,12 @@ test("a Bot's own Session the creation path missed gets the whole scope at the a
   await host.call('state', {})
   const agent = host.agentOf('a')
   const assembled = await assemble(host, agent, { tools: [{ name: 'read' }], sections: [] })
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
-  assert.deepEqual(assembled.tools.map(tool => tool.name).sort(), ['read', ...expected].sort())
+  // Lazy MCP tools are scoped onto Model Bots for instant toolSet admission,
+  // but omitted from assembled.tools when the Bot has no visible MCP tools.
+  const expectedAssembled = expected.filter(name => !LAZY_MCP_TOOLS.includes(name))
+  assert.deepEqual(assembled.tools.map(tool => tool.name).sort(), ['read', ...expectedAssembled].sort())
   // The hidden DSH tools are masked and filtered as on the creation path: none
   // of their names joined the list the assemble added.
   assert.ok(denied(host, 'a'), 'the blocking question tool is denied')
@@ -1104,7 +1116,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   // 1) Main Bot in a 0-group, 0-pack team keeps create_group + create_bot + stop_bot + update_bot,
   // while pruning group-only tools, delete_group, group_relay, and catalog pack tools.
   const mainZero = scopedNames(host, 'a')
-  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'update_bot', 'save_capability', 'delete_capability']) {
+  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'delete_section', 'update_bot', 'save_capability', 'delete_capability']) {
     assert.equal(mainZero.includes(keep), true, `Main Bot must keep ${keep}`)
   }
   for (const drop of ['group_relay', 'delete_group', ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS]) {
@@ -1157,6 +1169,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   for (const name of [...GROUP_ONLY_TOOLS, 'delete_group']) {
     assert.equal(scopedNames(host, 'a').includes(name), false, `Main Bot must prune ${name} when zero groups remain`)
   }
+  assert.equal(scopedNames(host, 'a').includes('delete_section'), true, 'Main Bot keeps delete_section even with zero groups (it is not group-only)')
 
   // 6) Attaching a catalog pack unlocks use_pack/drop_pack; detaching prunes them again.
   await rt.capabilitySave({ name: 'guide', kind: 'skill', content: 'Docs' }, { ui: true })
@@ -1741,11 +1754,19 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   assert.ok(readCollisionDefs(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
   const context = { agent, scope: agent }
   const assemble = () => root.systemPrompt.assemble(context)
-  assert.equal((await assemble()).tools.some(tool => tool.name === name), false)
+  const whileOff = await assemble()
+  assert.equal(whileOff.tools.some(tool => tool.name === name), false)
+  assert.equal(whileOff.sections.some(s => String(s.text ?? '').includes(name)), false, 'denied capability stays out of lazy MCP catalog')
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }))
   await agent.whenIdle()
   assert.ok(offered?.includes('list_bots'), 'the turn reaches the model with its usual tools')
   assert.equal(offered.includes(name), false, 'the model does not receive the denied schema')
   await host.call('connector-set', { id: 'shared', offFor: [] })
-  assert.ok((await assemble()).tools.some(tool => tool.name === name), 'switching on restores the capability tool')
+  const restored = await assemble()
+  assert.ok(restored.tools.some(tool => tool.name === 'mcp_search') && restored.tools.some(tool => tool.name === 'mcp_call'), 'switching on exposes lazy MCP tools')
+  assert.ok(
+    restored.sections.some(s => String(s.text ?? '').includes(name))
+      || restored.contexts?.some(c => String(c.text ?? '').includes(name)),
+    'switching on restores the capability tool to the lazy MCP catalog',
+  )
 })

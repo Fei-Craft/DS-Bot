@@ -101,30 +101,29 @@ test('DSH Desktop plugin mode: builtin interactive Playwright reports external w
   const { root, rt, call, toolNames, stop } = await startRealContract()
   t.after(stop)
 
-  // 1. Default builtin:readonly keeps DSH Desktop sidebar read_browser/open_browser working untouched.
+  // 1. Default Bot Browser launches an independent Chromium window in plugin mode (external window),
+  // while switching to builtin:readonly keeps DSH Desktop sidebar read_browser/open_browser working untouched.
   assert.equal(rt.browserEnabled, true, 'DSH Desktop profile still enables the sidebar browser channel')
   let summary = rt.pluginsSummary()
-  assert.equal(summary.slots.browser.active, 'builtin:readonly')
+  assert.equal(summary.slots.browser.active, 'builtin:bot-browser')
   assert.equal(summary.slots.browser.controlsPane, false)
-  assert.equal(summary.slots.browser.windowMode, 'readonly')
-  assert.equal(toolNames().includes('read_browser'), true)
-  assert.equal(toolNames().includes('open_browser'), true)
-  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'read_browser'), false)
-  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'open_browser'), false)
+  assert.equal(summary.slots.browser.windowMode, 'external')
+  assert.equal(toolNames().includes('read_browser'), false)
+  assert.equal(toolNames().includes('open_browser'), false)
+  assert.equal(toolNames().includes('browser_open'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'read_browser'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'open_browser'), true)
 
-  // 2. Built-in interactive Playwright backends launch an independent Chromium window in plugin mode.
-  for (const [id, expectedTool] of [
-    ['builtin:script', 'browser_exec'],
-    ['builtin:refs', 'browser_open'],
-    ['builtin:task', 'browser_task'],
-  ]) {
+  // 2. Both builtin:bot-browser and legacy Playwright built-in aliases resolve to builtin:bot-browser
+  // and report external window in plugin mode.
+  for (const id of ['builtin:bot-browser', 'builtin:script', 'builtin:refs', 'builtin:task']) {
     const switched = await call('plugins-slot-set', { slot: 'browser', id })
     assert.equal(switched.ok, true)
-    assert.equal(switched.value.slots.browser.active, id)
+    assert.equal(switched.value.slots.browser.active, 'builtin:bot-browser')
     assert.equal(switched.value.slots.browser.controlsPane, false, `${id} cannot control DSH Desktop sidebar pane`)
     assert.equal(switched.value.slots.browser.windowMode, 'external', `${id} must report external window in plugin mode`)
 
-    const item = switched.value.plugins.find(plugin => plugin.id === id)
+    const item = switched.value.plugins.find(plugin => plugin.id === 'builtin:bot-browser')
     assert.ok(item)
     assert.equal(item.controlsPane, false)
     assert.equal(item.windowMode, 'external')
@@ -142,10 +141,10 @@ test('DSH Desktop plugin mode: builtin interactive Playwright reports external w
     summary = rt.pluginsSummary()
     assert.equal(summary.slots.browser.controlsPane, false)
     assert.equal(summary.slots.browser.windowMode, 'external')
-    const listedProvider = root.get('dsBotBrowser').listProviders().find(provider => provider.id === id)
+    const listedProvider = root.get('dsBotBrowser').listProviders().find(provider => provider.id === 'builtin:bot-browser')
     assert.equal(listedProvider?.controlsPane, false)
 
-    // Real DSH ToolsService must hide read_browser/open_browser while exposing the interactive tool.
+    // Real DSH ToolsService must hide read_browser/open_browser while exposing Bot Browser tools.
     const rules = rt.pluginDeniedRules('bot-1')
     assert.equal(rules.exact.includes('read_browser'), true)
     assert.equal(rules.scopedDenied.has('read_browser'), true)
@@ -155,7 +154,7 @@ test('DSH Desktop plugin mode: builtin interactive Playwright reports external w
     assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'open_browser'), true)
     assert.equal(toolNames().includes('read_browser'), false, `${id} must not expose misleading read_browser in plugin mode`)
     assert.equal(toolNames().includes('open_browser'), false, `${id} must not expose open_browser in plugin mode`)
-    assert.equal(toolNames().includes(expectedTool), true, `${id} must still expose ${expectedTool}`)
+    assert.equal(toolNames().includes('browser_open'), true, `${id} must still expose browser_open`)
   }
 
   // 3. Switching back to builtin:readonly restores read_browser/open_browser in the sidebar panel.
@@ -216,12 +215,12 @@ test('standalone DS Bot desktop app (DS_BOT_APP=1 + process.send) preserves cont
     },
   }))
 
-  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:script' })
+  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:bot-browser' })
   assert.equal(switched.ok, true)
   assert.equal(switched.value.slots.browser.controlsPane, true)
   assert.equal(switched.value.slots.browser.windowMode, 'pane')
 
-  const item = switched.value.plugins.find(plugin => plugin.id === 'builtin:script')
+  const item = switched.value.plugins.find(plugin => plugin.id === 'builtin:bot-browser')
   assert.equal(item.controlsPane, true)
   assert.equal(item.windowMode, 'pane')
   assert.equal(isExternalBrowserPlugin(item), false)
@@ -234,7 +233,7 @@ test('standalone DS Bot desktop app (DS_BOT_APP=1 + process.send) preserves cont
 
   assert.equal(toolNames().includes('read_browser'), true)
   assert.equal(toolNames().includes('open_browser'), true)
-  assert.equal(toolNames().includes('browser_exec'), true)
+  assert.equal(toolNames().includes('browser_open'), true)
   assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'read_browser'), false)
 
   // Slot context connectCdp shares the exact same app-pane capability check.
@@ -296,7 +295,7 @@ test('plugin mode also keeps native defineBrowserProvider(toolDefs) honest when 
   // Cordis services (`dsBotBrowser.listProviders()` and `dsBotPlugins.listPlugins()`) must project
   // runtime surface metadata through the same `browserSurfaceFor` truth as views/summaries.
   const listedProviders = rt.ctx.get('dsBotBrowser').listProviders()
-  for (const id of ['provider:default-tools', 'provider:cdp-probe-off', 'builtin:refs', 'builtin:script']) {
+  for (const id of ['provider:default-tools', 'provider:cdp-probe-off', 'builtin:bot-browser']) {
     const entry = listedProviders.find(p => p.id === id)
     assert.ok(entry, `expected ${id} in dsBotBrowser.listProviders()`)
     assert.equal(entry.controlsPane, false, `${id} controlsPane must be false in plugin mode`)

@@ -1,18 +1,41 @@
 // The whole team uses one active browser plugin in the `browser` slot.
-// Built-in backends (`readonly`, `refs`, `script`, `task`) and third-party providers
+// Built-in Bot Browser (default), Read-only Browser, and third-party providers
 // all mount through DS Bot's unified plugin runtime, with per-Bot isolated profiles,
 // desktop CDP pane integration, write-action pre-grants, and handoff cards.
 import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { checkLocalBrowserAvailable } from './browser/executable.js'
 import { mountBrowserPlugin } from './browser/mount.js'
+import { openBotBrowser } from './browser/session.js'
 import { sessionComplete } from './browser/session-model.js'
 import * as refs from './browser/refs.js'
 import * as script from './browser/script.js'
-import * as task from './browser/task.js'
 
-export const browserPlugins = { refs, script, task }
+const rawBrowserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => tool.name === 'browser_exec')
+const browserExecDef = rawBrowserExecDef
+  ? {
+      ...rawBrowserExecDef,
+      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
+      execute: (args, ctx) => rawBrowserExecDef.execute(args, {
+        ...ctx,
+        origin: {
+          ...ctx.origin,
+          allowHandoff: false,
+          ...(ctx.origin?.allowHandoff === false ? {} : { handoffHint: 'top-level' }),
+        },
+      }),
+    }
+  : undefined
+export const botBrowserToolDefs = [
+  ...(refs.tools ?? refs.toolDefs ?? []),
+  ...(browserExecDef ? [browserExecDef] : []),
+]
+export const DEFAULT_BROWSER_PLUGIN_ID = 'builtin:bot-browser'
+export const browserPlugins = { 'bot-browser': { ...refs, toolDefs: botBrowserToolDefs, tools: botBrowserToolDefs } }
+
+const LEGACY_BROWSER_CONFIG_ALIASES = new Set(['bot-browser', 'refs', 'script', 'task'])
 
 export function appBrowserEndpoint(botId, downloadRoots, ipc = process) {
   if (typeof ipc?.send !== 'function' || typeof ipc?.on !== 'function' || typeof ipc?.off !== 'function') {
@@ -69,7 +92,6 @@ export function hostCanControlAppPane(rt) {
   })
 }
 
-const NAMES = Object.keys(browserPlugins)
 const GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete'])
 
 export function defaultBrowserHeadless(platform, env = process.env) {
@@ -167,45 +189,25 @@ async function authorizeBrowserAction(rt, exec, botId, action) {
   throw new Error('The approval could not be obtained. Nothing was done.')
 }
 
-const BUILTIN_BROWSER_META = {
-  refs: {
-    name: 'Playwright Refs',
-    description: 'Built-in Playwright browser with numbered snapshots, click/type by ref, screenshots, per-Bot profiles, and safety grants.',
-    locales: {
-      zh: {
-        name: 'Playwright 编号模式',
-        description: '内置 Playwright 浏览器：快照编号点击与填写、截图、每 Bot 独立登录态与安全预授权。',
-      },
-    },
-  },
-  script: {
-    name: 'Playwright Script',
-    description: 'Built-in Playwright browser that runs a single JavaScript snippet per turn with helper utilities, per-Bot profiles, and safety grants.',
-    locales: {
-      zh: {
-        name: 'Playwright 脚本模式',
-        description: '内置 Playwright 浏览器：单步提交 JS 脚本操作页面，支持每 Bot 独立登录态与安全预授权。',
-      },
-    },
-  },
-  task: {
-    name: 'Playwright Task',
-    description: 'Built-in Playwright browser that delegates multi-step browsing goals to an internal browser runner using the Bot model.',
-    locales: {
-      zh: {
-        name: 'Playwright 任务模式',
-        description: '内置 Playwright 浏览器：接收目标由内部自动执行多步浏览并交回结果，支持每 Bot 独立登录态。',
-      },
+const BOT_BROWSER_META = {
+  name: 'Bot Browser',
+  description: 'Built-in browser for Bots to open pages, click, fill forms, and take screenshots, with per-Bot profiles and safety approvals.',
+  locales: {
+    zh: {
+      name: 'Bot Browser',
+      description: '内置浏览器：让 Bot 打开网页、点击、填表与截图，支持每 Bot 独立登录态与安全预授权。',
     },
   },
 }
 
 export function install(rt) {
-  const rawName = rt.config.browserPlugin
+  const rawName = typeof rt.config.browserPlugin === 'string'
+    ? rt.config.browserPlugin.trim()
+    : rt.config.browserPlugin
   const hasConfigName = rawName !== undefined && rawName !== null && rawName !== false && rawName !== ''
   const injected = rt.config.browserPluginApi
-  if (hasConfigName && !injected && !browserPlugins[rawName]) {
-    throw new Error(`Unknown browser plugin "${rawName}". Choose ${NAMES.join(', ')}.`)
+  if (hasConfigName && !injected && rawName !== 'readonly' && !LEGACY_BROWSER_CONFIG_ALIASES.has(rawName)) {
+    throw new Error(`Unknown browser plugin "${rawName}". Choose bot-browser or readonly.`)
   }
   const playwrightUrl = optionalString(rt.config, 'playwrightUrl')
   const executablePath = optionalString(rt.config, 'browserExecutablePath')
@@ -236,6 +238,13 @@ export function install(rt) {
 
   let activeMounted = null
   rt.browserFrame = undefined
+  // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
+  // pre-step middleware even when Bot Browser is mounted at startup.
+  const preStepHooks = new Set()
+  const dispatchBrowserPreStep = async payload => {
+    for (const fn of Array.from(preStepHooks)) await fn(payload)
+  }
+  rt.browserPreStep = undefined
   const paneIpc = rt.config.browserPaneIpc !== undefined ? rt.config.browserPaneIpc : process
   const controlsAppPane = hostCanControlAppPane(rt)
   const cdpConnect = controlsAppPane
@@ -243,6 +252,7 @@ export function install(rt) {
     : undefined
 
   function mountToolsWithHost(host, { toolDefs, openSession }) {
+    const resolvedOpenSession = openSession ?? (rt.config.browserWorkerIsolation === false ? openBotBrowser : undefined)
     const mounted = {}
     mountBrowserPlugin(rt.ctx, {
       api: mounted,
@@ -258,15 +268,29 @@ export function install(rt) {
       executablePath,
       downloadGraceMs,
       connect: cdpConnect,
-      getHold: botId => rt.browserChannel?.holdOf(botId) ?? null,
-      onHold: (botId, hold) => rt.browserChannel?.setHold(botId, hold && handoffHold(rt, botId, hold)),
-      subscribeHolds: listener => rt.browserChannel?.subscribeHolds?.(listener),
+      ...(rt.browserChannel ? {
+        getHold: botId => rt.browserChannel.holdOf(botId) ?? null,
+        onHold: (botId, hold) => rt.browserChannel.setHold(botId, hold && handoffHold(rt, botId, hold)),
+        subscribeHolds: listener => rt.browserChannel.subscribeHolds?.(listener),
+      } : {}),
+      onPreStep: fn => {
+        preStepHooks.add(fn)
+        rt.browserPreStep = dispatchBrowserPreStep
+        return () => {
+          preStepHooks.delete(fn)
+          if (preStepHooks.size === 0) rt.browserPreStep = undefined
+        }
+      },
       authorize: (exec, botId, action) => authorizeBrowserAction(rt, exec, botId, action),
+      canHandoff: exec => {
+        const ids = [exec?.agent?.id, exec?.agent?.session?.id]
+        return !ids.some(id => id !== undefined && rt.taskOwners?.has(id) === true) && rt.inScheduledCheck?.() !== true
+      },
       completeFor: rt.config.browserComplete
         ? () => rt.config.browserComplete
         : exec => sessionComplete(rt.ctx, exec, rt),
       keyOf,
-      ...(openSession ? { openSession } : {}),
+      ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })
     activeMounted = mounted
     rt.browserFrame = botId => mounted.frame?.(botId)
@@ -297,9 +321,11 @@ export function install(rt) {
     downloadGraceMs,
     resolveBotId: keyOf,
     connectCdp: cdpConnect,
-    getHold: botId => rt.browserChannel?.holdOf(botId) ?? null,
-    onHold: (botId, hold) => rt.browserChannel?.setHold(botId, hold && handoffHold(rt, botId, hold)),
-    subscribeHolds: listener => rt.browserChannel?.subscribeHolds?.(listener),
+    ...(rt.browserChannel ? {
+      getHold: botId => rt.browserChannel.holdOf(botId),
+      onHold: (botId, hold) => rt.browserChannel.setHold(botId, hold && handoffHold(rt, botId, hold)),
+      subscribeHolds: listener => rt.browserChannel.subscribeHolds?.(listener),
+    } : {}),
     authorize: (exec, botId, action) => authorizeBrowserAction(rt, exec, botId, action),
     completeFor: rt.config.browserComplete
       ? () => rt.config.browserComplete
@@ -308,6 +334,28 @@ export function install(rt) {
   }))
 
   // Register built-in browser plugins into the unified `browser` slot.
+  // Bot Browser is registered first as the default built-in browser control plugin,
+  // combining single-step ARIA ref tools with QuickJS-sandboxed `browser_exec` batching.
+  const botBrowserDefs = botBrowserToolDefs
+  rt.plugins?.registerBuiltin?.({
+    id: DEFAULT_BROWSER_PLUGIN_ID,
+    name: BOT_BROWSER_META.name,
+    description: BOT_BROWSER_META.description,
+    category: 'browser',
+    slot: 'browser',
+    supportsGrants: true,
+    controlsPane: controlsAppPane,
+    toolPrefixes: botBrowserDefs.map(t => t.name),
+    locales: BOT_BROWSER_META.locales,
+    mount(host) {
+      if (!controlsAppPane && !playwrightUrl) {
+        const check = checkLocalBrowserAvailable({ executablePath, headless })
+        if (!check.ok) throw Object.assign(new Error(check.reason), { code: 'browser/unavailable' })
+      }
+      return mountToolsWithHost(host, { toolDefs: botBrowserDefs })
+    },
+  })
+
   rt.plugins?.registerBuiltin?.({
     id: 'builtin:readonly',
     name: 'Read-only Browser',
@@ -320,7 +368,7 @@ export function install(rt) {
     locales: {
       zh: {
         name: '只读浏览器',
-        description: '默认模式：Bot 只能通过 read_browser 读取你打开的页面内容，不会点击或输入。',
+        description: '只读模式：Bot 只能通过 read_browser 读取你打开的页面内容，不会点击或输入。',
       },
     },
     mount() {
@@ -328,26 +376,6 @@ export function install(rt) {
       return { dispose: () => {} }
     },
   })
-
-  for (const name of NAMES) {
-    const mod = browserPlugins[name]
-    const meta = BUILTIN_BROWSER_META[name]
-    const defs = mod.tools ?? mod.toolDefs ?? []
-    rt.plugins?.registerBuiltin?.({
-      id: `builtin:${name}`,
-      name: meta.name,
-      description: meta.description,
-      category: 'browser',
-      slot: 'browser',
-      supportsGrants: true,
-      controlsPane: controlsAppPane,
-      toolPrefixes: defs.map(t => t.name),
-      locales: meta.locales,
-      mount(host) {
-        return mountToolsWithHost(host, { toolDefs: defs })
-      },
-    })
-  }
 
   // Test/config injected browserPluginApi: mount synchronously so existing tests that
   // read `rt.teamTools` immediately after `createRuntime()` continue to pass.
@@ -368,45 +396,29 @@ export function install(rt) {
     })
   }
 
-  // Synchronously pre-mount legacy `config.browserPlugin` / `config.browserPluginApi`
-  // when specified at startup so callers expecting immediate tool registration work identically.
-  let premounted = false
-  if (injected || hasConfigName) {
-    const initialTarget = injected ? 'builtin:injected' : `builtin:${rawName}`
-    if (rt.plugins?.desiredSlotTarget?.('browser') === initialTarget) {
-      premounted = rt.plugins.mountBuiltinSlotSync?.('browser', initialTarget) === true
-    }
-  } else if (rt.plugins?.desiredSlotTarget?.('browser') === 'builtin:readonly') {
-    premounted = rt.plugins.mountBuiltinSlotSync?.('browser', 'builtin:readonly') === true
-  }
-  // A built-in target has everything it needs right here, so a slot-only reconcile brings it back.
-  // A `dsh:`/`mcp:` target needs the bundle catalog a full pass refreshes: reconciling it alone
-  // would read the empty cold-start cache, call an installed bundle unavailable and fall back. That
-  // case belongs to the full store sync (#2730 / #2787), which this change leaves alone.
+  // Synchronously pre-mount built-in browser slot targets (default Bot Browser, explicit
+  // readonly, or injected browserPluginApi) when state is ready so callers inspecting
+  // `rt.teamTools` immediately after `createRuntime()` see the tools at once.
+  // Non-built-in targets (MCP/DSH/provider) and any failed pre-mount are reconciled by the
+  // full initial `rt.onPluginsStoreSync()` pass triggered once all modules finish installing.
   const savedTarget = rt.plugins?.desiredSlotTarget?.('browser')
-  if (!premounted && typeof savedTarget === 'string' && savedTarget.startsWith('builtin:')) {
-    // The store sync that would have done this fires while `plugins` is still installing (`memory`
-    // installs first and loads the store), so it is gone by now.
-    const reconciled = rt.plugins?.reconcileSlot?.('browser')
-    if (reconciled !== undefined) {
-      void reconciled.catch(error => rt.warn?.('ds-bot: the browser slot did not come back as saved: %s', error))
-    }
+  if (typeof savedTarget === 'string' && savedTarget.startsWith('builtin:')) {
+    rt.plugins.mountBuiltinSlotSync?.('browser', savedTarget)
   }
 
-  // A deleted Bot leaves no browser state behind: close its session and drop the profile dir.
-  if (typeof rt.deleteBot === 'function') {
-    const originalDelete = rt.deleteBot.bind(rt)
-    rt.deleteBot = async (id) => {
-      const result = await originalDelete(id)
-      const activeHandle = rt.plugins?.getActiveMount?.('slot:browser')?.handle
-      if (typeof activeHandle?.drop === 'function') {
-        await activeHandle.drop(id).catch(() => {})
-      } else if (typeof activeMounted?.drop === 'function') {
-        await activeMounted.drop(id).catch(() => {})
-      } else {
-        await rm(join(profileRoot, String(id)), { recursive: true, force: true }).catch(() => {})
-      }
-      return result
+  // A deleted Bot leaves no browser state behind: close its session and drop the profile dir
+  // after roster.deleteBot finishes stopping turns and archiving sessions.
+  const offBotDelete = rt.onBotDelete?.(async (id) => {
+    const activeHandle = rt.plugins?.getActiveMount?.('slot:browser')?.handle
+    if (typeof activeHandle?.drop === 'function') {
+      await activeHandle.drop(id).catch(() => {})
+    } else if (typeof activeMounted?.drop === 'function') {
+      await activeMounted.drop(id).catch(() => {})
+    } else {
+      await rm(join(profileRoot, String(id)), { recursive: true, force: true }).catch(() => {})
     }
-  }
+  }, { after: true })
+  rt.ctx?.effect?.(() => () => {
+    offBotDelete?.()
+  }, 'ds-bot: browser plugins cleanup')
 }
