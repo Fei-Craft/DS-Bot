@@ -2666,3 +2666,17 @@ test('remote file-text proves server-side attachment ownership and blocks spoofe
     await phoneLink.client.close()
   }
 })
+
+test('phoneView exposes friendly relay capacity error and errorCode when hourly traffic cap is hit', async (t) => {
+  const capped = await startRelayServer({ maxBytesPerHour: 120 })
+  t.after(() => capped.close())
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-phone-cap-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const desk = open(home)
+  t.after(async () => { await desk.ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await desk.call('phone-set', { server: capped.url, on: true })
+  const state = await until(() => desk.call('state', {}), s => s.value?.phone?.errorCode === 'RATE_LIMITED')
+  assert.equal(state.value.phone.errorCode, 'RATE_LIMITED')
+  assert.equal(state.value.phone.error, 'The relay server is busy right now due to high traffic. Please try again later.')
+})

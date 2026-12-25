@@ -1938,6 +1938,7 @@ export function install(rt, {
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
+      ...(link?.errorCode ? { errorCode: link.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
       phones: [
         ...registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({

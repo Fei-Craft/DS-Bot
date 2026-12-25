@@ -1,3 +1,4 @@
+import { relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
 import {
   PROTOCOL_VERSION,
   RELAY_BINARY_CAPABILITY,
@@ -192,7 +193,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         }
       }
       socket.onerror = () => { if (!stale()) this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: 'SERVER_UNREACHABLE' })) }
-      socket.onclose = () => {
+      socket.onclose = event => {
         if (ended) return
         // Only a newer socket makes this close stale: a socket that
         // failConnection or close() cleared still has to report the close.
@@ -201,7 +202,15 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         detachHandlers()
         if (watchdog !== undefined) clearInterval(watchdog)
         this.clearProbe()
-        if (this.readyReject !== undefined) this.failConnection(Object.assign(new Error('Relay control channel closed before it was ready'), { code: 'SERVER_UNREACHABLE' }))
+        const reasonCode = relayErrorCodeFromText((event as { reason?: unknown } | undefined)?.reason)
+        const closeErr = reasonCode !== undefined
+          ? Object.assign(new Error(relayErrorMessage(reasonCode)), { code: reasonCode })
+          : undefined
+        if (this.readyReject !== undefined) {
+          this.failConnection(closeErr ?? Object.assign(new Error('Relay control channel closed before it was ready'), { code: 'SERVER_UNREACHABLE' }))
+        } else if (closeErr !== undefined && this.closeReason === undefined) {
+          this.closeReason = closeErr
+        }
         this.socket = undefined
         this.connectionId = undefined
         this.connectionIdBytes = undefined
@@ -417,8 +426,12 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
       }
       if (frame.type === 'connect.rejected' || frame.type === 'error') {
         const payload = frame.payload as { message?: unknown; code?: unknown }
-        const message = typeof payload.message === 'string' ? payload.message : 'Server rejected the relay connection'
-        throw Object.assign(new Error(message), { code: payload.code })
+        const code = typeof payload.code === 'string' && payload.code !== '' ? payload.code : undefined
+        const rawMessage = typeof payload.message === 'string' && payload.message !== '' ? payload.message : undefined
+        const message = code !== undefined
+          ? relayErrorMessage(code, rawMessage ?? 'Server rejected the relay connection')
+          : (rawMessage ?? 'Server rejected the relay connection')
+        throw Object.assign(new Error(message), { code })
       }
       if (frame.type === 'relay') {
         const payload = frame.payload as Partial<RelayPayload>

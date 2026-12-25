@@ -3719,6 +3719,58 @@ var require_websocket_server = __commonJS({
   }
 });
 
+// src/errors.ts
+var RELAY_ERROR_MESSAGES = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+var RELAY_CAPACITY_CODES = new Set(Object.keys(RELAY_ERROR_MESSAGES));
+var RELAY_BACKOFF_CODES = /* @__PURE__ */ new Set([
+  "RATE_LIMITED",
+  "SERVER_FULL",
+  "SLOW_CONSUMER"
+]);
+var KNOWN_CLOSE_REASON_CODES = /* @__PURE__ */ new Set([
+  ...RELAY_CAPACITY_CODES,
+  "ACCOUNT_AUTH_REQUIRED",
+  "ACCOUNT_AUTH_EXPIRED",
+  "ACCOUNT_AUTH_INVALID"
+]);
+var ACCOUNT_AUTH_FALLBACK_MESSAGES = {
+  ACCOUNT_AUTH_REQUIRED: "Sign in with your DS Bot account to use this Relay Server.",
+  ACCOUNT_AUTH_EXPIRED: "Your DS Bot session expired. Sign in again.",
+  ACCOUNT_AUTH_INVALID: "Your DS Bot session is no longer valid. Sign in again."
+};
+function relayErrorMessage(code, fallback) {
+  const friendly = RELAY_ERROR_MESSAGES[code];
+  if (friendly !== void 0) return friendly;
+  if (fallback !== void 0 && fallback !== "") return fallback;
+  return ACCOUNT_AUTH_FALLBACK_MESSAGES[code] ?? code;
+}
+function relayErrorCodeFromText(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return KNOWN_CLOSE_REASON_CODES.has(trimmed) ? trimmed : void 0;
+}
+function relayCapacityCode(error) {
+  const code = error?.code;
+  if (typeof code === "string" && RELAY_CAPACITY_CODES.has(code)) return code;
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : void 0;
+  if (typeof message === "string") {
+    const trimmed = message.trim();
+    if (RELAY_CAPACITY_CODES.has(trimmed)) return trimmed;
+  }
+  return void 0;
+}
+function isRelayCapacityError(error) {
+  return relayCapacityCode(error) !== void 0;
+}
+function isRelayBackoffCode(code) {
+  return code !== void 0 && RELAY_BACKOFF_CODES.has(code);
+}
+
 // src/frames.ts
 var PROTOCOL_VERSION = 1;
 var LINK_PATH = "/v1/link";
@@ -11921,6 +11973,7 @@ var HostLink = class {
   endAttempt;
   currentStatus = "stopped";
   lastError;
+  lastErrorCode;
   lastAuthError;
   forceRefreshNext = false;
   immediateReconnect = false;
@@ -11950,12 +12003,17 @@ var HostLink = class {
   get error() {
     return this.lastError;
   }
+  /** Machine-readable Server error code for the last failure, when the Server sent one. */
+  get errorCode() {
+    return this.lastErrorCode;
+  }
   /** Set when the Server rejected the cloud account token (e.g. ACCOUNT_AUTH_REQUIRED). */
   get authError() {
     return this.lastAuthError;
   }
   /** Wakes or restarts the reconnect loop immediately, e.g. right after the user signs in or out. */
   reconnectNow() {
+    this.lastErrorCode = void 0;
     this.lastAuthError = void 0;
     this.forceRefreshNext = false;
     if (!this.running) return;
@@ -12024,12 +12082,15 @@ var HostLink = class {
       if (!this.running) break;
       if (this.immediateReconnect) {
         this.immediateReconnect = false;
+        this.lastErrorCode = void 0;
         this.lastAuthError = void 0;
         delay = min;
         continue;
       }
       this.setStatus("offline");
-      if (reachedServer) delay = min;
+      const capacityBackoff = isRelayBackoffCode(this.lastErrorCode);
+      if (reachedServer && !capacityBackoff) delay = min;
+      if (capacityBackoff) delay = Math.min(max, Math.max(delay, min * 5));
       const waitMs = this.forceRefreshNext ? min : this.lastAuthError === "ACCOUNT_AUTH_REQUIRED" || this.lastAuthError === "ACCOUNT_AUTH_INVALID" ? max : delay;
       await new Promise((resolve) => {
         const done = () => {
@@ -12164,6 +12225,7 @@ var HostLink = class {
             this.acceptHello(frame.payload);
             accepted = true;
             this.lastError = void 0;
+            this.lastErrorCode = void 0;
             this.lastAuthError = void 0;
             this.forceRefreshNext = false;
             this.setStatus("online");
@@ -12172,38 +12234,41 @@ var HostLink = class {
           if (!accepted) {
             if (frame.type === "error") {
               const payload = frame.payload;
-              const code = typeof payload.code === "string" ? payload.code : "AUTH_INVALID";
-              const message = typeof payload.message === "string" && payload.message !== "" ? payload.message : code;
-              if (code === "ACCOUNT_AUTH_EXPIRED") {
-                this.forceRefreshNext = true;
-                this.lastAuthError = code;
-                this.lastError = message;
-                this.options.onAuthError?.(code, message);
-              } else if (code === "ACCOUNT_AUTH_REQUIRED" || code === "ACCOUNT_AUTH_INVALID") {
-                this.lastAuthError = code;
-                this.lastError = message;
-                this.options.onAuthError?.(code, message);
-              }
-              throw new Error(message);
+              const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "AUTH_INVALID";
+              const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+              this.recordServerError(code, rawMessage);
+              closeAndEnd();
+              return;
             }
             throw new Error("The Server did not answer hello first.");
           }
-          this.handleFrame(frame);
+          if (this.handleFrame(frame)) {
+            closeAndEnd();
+            return;
+          }
         } catch (error) {
+          this.lastErrorCode = void 0;
           this.lastError = error instanceof Error ? error.message : String(error);
           closeAndEnd();
         }
       };
       let closing = false;
       socket.onerror = () => {
+        this.lastErrorCode = void 0;
         this.lastError = "The Server did not answer the connection.";
         if (closing) return;
         closing = true;
         closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
         end();
       };
-      socket.onclose = () => {
-        if (!accepted && this.lastError === void 0) this.lastError = "The Server closed the connection.";
+      socket.onclose = (event) => {
+        const reasonCode = relayErrorCodeFromText(event?.reason);
+        if (this.lastError === void 0 && reasonCode !== void 0) {
+          this.recordServerError(reasonCode);
+        } else if (!accepted && this.lastError === void 0) {
+          this.lastErrorCode = void 0;
+          this.lastError = "The Server closed the connection.";
+        }
         end();
       };
     });
@@ -12234,24 +12299,43 @@ var HostLink = class {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
     }
   }
+  recordServerError(code, rawMessage) {
+    const message = relayErrorMessage(code, rawMessage);
+    this.lastErrorCode = code;
+    this.lastError = message;
+    if (code === "ACCOUNT_AUTH_EXPIRED") {
+      this.forceRefreshNext = true;
+      this.lastAuthError = code;
+      this.options.onAuthError?.(code, message);
+    } else if (code === "ACCOUNT_AUTH_REQUIRED" || code === "ACCOUNT_AUTH_INVALID") {
+      this.lastAuthError = code;
+      this.options.onAuthError?.(code, message);
+    }
+  }
   handleFrame(frame) {
     const payload = frame.payload;
     if (frame.type === "ping") {
       this.sendControl("pong", payload);
-      return;
+      return false;
     }
     if (frame.type === "connect.incoming") {
       this.incoming(payload);
-      return;
+      return false;
     }
     if (frame.type === "error") {
-      const tunnel2 = typeof payload.connectionId === "string" ? this.tunnels.tunnelFor(payload.connectionId) : void 0;
-      if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
-      return;
+      if (typeof payload.connectionId === "string") {
+        const tunnel2 = this.tunnels.tunnelFor(payload.connectionId);
+        if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
+        return false;
+      }
+      const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "ERROR";
+      const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+      this.recordServerError(code, rawMessage);
+      return true;
     }
-    if (frame.type !== "secure.handshake" && frame.type !== "relay") return;
+    if (frame.type !== "secure.handshake" && frame.type !== "relay") return false;
     const tunnel = typeof payload.connectionId === "string" ? this.tunnels.tunnelFor(payload.connectionId) : void 0;
-    if (tunnel === void 0) return;
+    if (tunnel === void 0) return false;
     try {
       if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
       if (frame.type === "secure.handshake") void this.handshake(tunnel, payload);
@@ -12259,6 +12343,7 @@ var HostLink = class {
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
     }
+    return false;
   }
   incoming(payload) {
     const { connectionId, clientDeviceId, clientIdentityKey } = payload;
@@ -13522,14 +13607,20 @@ var RelayTransport = class extends BaseTransport {
       socket.onerror = () => {
         if (!stale()) this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (ended) return;
         if (this.socket !== void 0 && stale()) return;
         ended = true;
         detachHandlers();
         if (watchdog !== void 0) clearInterval(watchdog);
         this.clearProbe();
-        if (this.readyReject !== void 0) this.failConnection(Object.assign(new Error("Relay control channel closed before it was ready"), { code: "SERVER_UNREACHABLE" }));
+        const reasonCode = relayErrorCodeFromText(event?.reason);
+        const closeErr = reasonCode !== void 0 ? Object.assign(new Error(relayErrorMessage(reasonCode)), { code: reasonCode }) : void 0;
+        if (this.readyReject !== void 0) {
+          this.failConnection(closeErr ?? Object.assign(new Error("Relay control channel closed before it was ready"), { code: "SERVER_UNREACHABLE" }));
+        } else if (closeErr !== void 0 && this.closeReason === void 0) {
+          this.closeReason = closeErr;
+        }
         this.socket = void 0;
         this.connectionId = void 0;
         this.connectionIdBytes = void 0;
@@ -13730,8 +13821,10 @@ var RelayTransport = class extends BaseTransport {
       }
       if (frame.type === "connect.rejected" || frame.type === "error") {
         const payload = frame.payload;
-        const message = typeof payload.message === "string" ? payload.message : "Server rejected the relay connection";
-        throw Object.assign(new Error(message), { code: payload.code });
+        const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : void 0;
+        const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+        const message = code !== void 0 ? relayErrorMessage(code, rawMessage ?? "Server rejected the relay connection") : rawMessage ?? "Server rejected the relay connection";
+        throw Object.assign(new Error(message), { code });
       }
       if (frame.type === "relay") {
         const payload = frame.payload;
@@ -13894,6 +13987,9 @@ var RpcClient = class {
     }
     return () => this.closeHandlers.delete(handler);
   }
+  get closeReason() {
+    return this.transport.closeReason;
+  }
   getStats() {
     return this.transport.getStats();
   }
@@ -14040,6 +14136,9 @@ var SecureTransport = class {
   }
   onClose(handler) {
     return this.inner.onClose?.(handler) ?? (() => void 0);
+  }
+  get closeReason() {
+    return this.inner.closeReason;
   }
   probe(timeoutMs) {
     this.inner.probe?.(timeoutMs);
@@ -14991,6 +15090,7 @@ export {
   PUSH_ENVELOPE_VERSION,
   RELAY_BINARY_CAPABILITY,
   RELAY_CAPABILITY,
+  RELAY_ERROR_MESSAGES,
   RelayTransport,
   RpcClient,
   RpcClientError,
@@ -15018,6 +15118,8 @@ export {
   generateKeyPair,
   isBinaryReply,
   isPublicIpAddress,
+  isRelayBackoffCode,
+  isRelayCapacityError,
   isUrgentNoticeKind,
   isValidPushEndpoint,
   messageTypes,
@@ -15026,6 +15128,9 @@ export {
   parsePairingUri,
   parsePushEnvelope,
   randomToken,
+  relayCapacityCode,
+  relayErrorCodeFromText,
+  relayErrorMessage,
   sealPushEnvelope,
   toBase64Url,
   utf8ByteLength,

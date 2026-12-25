@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { WebSocket as WsClient } from 'ws'
-import { PROTOCOL_VERSION, createControlFrame, deviceIdFor, generateKeyPair, randomToken } from '../src/index.ts'
+import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, createControlFrame, deviceIdFor, generateKeyPair, randomToken } from '../src/index.ts'
 import { startRelayServer, type RelayServerOptions } from '../server/server.ts'
 import { DeviceStore } from '../server/store.ts'
 
@@ -174,4 +174,156 @@ test('relay server supports listening on a Unix domain socket and validates sock
     await server.close()
   }
   assert.equal(existsSync(socketPath), false)
+})
+
+test('maxSockets saturation rejects with HTTP 503 while cross-origin stays 403', async () => {
+  const server = await relay({ maxSockets: 1, maxSocketsPerAddress: 10 })
+  const first = await open(server.url)
+  assert.ok(first instanceof WsClient)
+  assert.equal(await open(server.url), 503)
+  assert.equal(await open(server.url, { origin: 'https://evil.example' }), 403)
+  await new Promise(resolve => { first.once('close', resolve); first.close() })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.ok((await open(server.url)) instanceof WsClient)
+})
+
+test('hourly traffic cap sends a clear retryable message and surfaces on HostLink and RpcClient', async () => {
+  // Generous enough for host + phone hello and handshake, tight enough to trip on one RPC payload.
+  const server = await relay({ maxBytesPerHour: 3_200 })
+  const hostKeys = generateKeyPair()
+  const hostIdentity = { deviceId: deviceIdFor(hostKeys.publicKey), publicKey: hostKeys.publicKey, privateKey: hostKeys.privateKey }
+  const phoneKeys = generateKeyPair()
+  const phoneIdentity = { deviceId: deviceIdFor(phoneKeys.publicKey), publicKey: phoneKeys.publicKey, privateKey: phoneKeys.privateKey }
+
+  const host = new HostLink({
+    url: server.url,
+    identity: hostIdentity,
+    accessToken: randomToken(),
+    retryMs: [40, 200],
+    admits: () => true,
+    authorize: () => true,
+    handle: async () => ({ big: 'x'.repeat(2_600) }),
+  })
+  after(() => host.stop())
+  host.start()
+  await host.waitOnline(5_000)
+
+  const relayTransport = new RelayTransport(server.url, {
+    deviceId: phoneIdentity.deviceId,
+    identityKey: phoneIdentity.publicKey,
+    accessToken: randomToken(),
+    targetDeviceId: hostIdentity.deviceId,
+  })
+  const secure = new SecureTransport(relayTransport, phoneIdentity, {
+    deviceId: hostIdentity.deviceId,
+    identityKey: hostIdentity.publicKey,
+  })
+  const client = new RpcClient(secure, 3_000)
+  after(() => client.close())
+  await client.connect()
+
+  let closed = false
+  client.onClose(() => { closed = true })
+  await assert.rejects(client.rpc('bot', { payload: 'y'.repeat(2_000) }))
+
+  const deadline = Date.now() + 3_000
+  while ((!closed || host.errorCode === undefined) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal(host.errorCode, 'RATE_LIMITED')
+  assert.equal(host.error, RELAY_ERROR_MESSAGES.RATE_LIMITED)
+  assert.equal(closed, true)
+  assert.equal((client.closeReason as { code?: string } | undefined)?.code, 'RATE_LIMITED')
+  assert.equal(client.closeReason?.message, RELAY_ERROR_MESSAGES.RATE_LIMITED)
+})
+
+test('hourly traffic limit control frame carries retryable=true and human-readable message', async () => {
+  const server = await relay({ maxBytesPerHour: 450, trustProxy: true })
+  const self = device()
+  assert.equal(await hello(server.url, self, { 'x-forwarded-for': '198.51.100.77' }), 'hello.ack')
+  const ws = await open(server.url, { 'x-forwarded-for': '198.51.100.77' })
+  assert.ok(ws instanceof WsClient)
+  ws.send(JSON.stringify(createControlFrame('hello', {
+    role: 'client',
+    deviceId: self.deviceId,
+    identityKey: self.publicKey,
+    accessToken: self.token,
+    protocols: [PROTOCOL_VERSION],
+    capabilities: ['transport.relay'],
+  })))
+  const reply = JSON.parse(String(await new Promise(resolve => ws.once('message', resolve)))) as {
+    type: string
+    payload: { code?: string; message?: string; retryable?: boolean }
+  }
+  ws.close()
+  assert.equal(reply.type, 'error')
+  assert.equal(reply.payload.code, 'RATE_LIMITED')
+  assert.equal(reply.payload.retryable, true)
+  assert.equal(reply.payload.message, RELAY_ERROR_MESSAGES.RATE_LIMITED)
+})
+
+test('HostLink and RelayTransport recover friendly capacity copy from WebSocket close reasons', async () => {
+  const hostKeys = generateKeyPair()
+  const hostIdentity = { deviceId: deviceIdFor(hostKeys.publicKey), publicKey: hostKeys.publicKey, privateKey: hostKeys.privateKey }
+  let hostFake: { onopen?: () => void; onmessage?: (ev: { data: string }) => void; onclose?: (ev: { code?: number; reason?: string }) => void; readyState: number; binaryType?: string; send: () => void; close: () => void } | undefined
+  const host = new HostLink({
+    url: 'ws://127.0.0.1:1/v1/link',
+    identity: hostIdentity,
+    accessToken: randomToken(),
+    retryMs: [500, 1_000],
+    admits: () => true,
+    authorize: () => true,
+    handle: async () => ({}),
+    createSocket: () => {
+      const sock: {
+        onopen?: () => void
+        onmessage?: (ev: { data: string }) => void
+        onclose?: (ev: { code?: number; reason?: string }) => void
+        readyState: number
+        binaryType?: string
+        send: () => void
+        close: () => void
+      } = {
+        readyState: 1,
+        binaryType: 'arraybuffer',
+        send() {},
+        close() { sock.readyState = 3 },
+      }
+      hostFake = sock
+      queueMicrotask(() => sock.onclose?.({ code: 4001, reason: 'SLOW_CONSUMER' }))
+      return sock as unknown as WebSocket
+    },
+  })
+  after(() => host.stop())
+  host.start()
+  const deadline = Date.now() + 2_000
+  while (host.errorCode === undefined && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(hostFake)
+  assert.equal(host.errorCode, 'SLOW_CONSUMER')
+  assert.equal(host.error, RELAY_ERROR_MESSAGES.SLOW_CONSUMER)
+
+  const phoneKeys = generateKeyPair()
+  const transport = new RelayTransport('ws://127.0.0.1:1/v1/link', {
+    deviceId: deviceIdFor(phoneKeys.publicKey),
+    identityKey: phoneKeys.publicKey,
+    accessToken: randomToken(),
+    targetDeviceId: hostIdentity.deviceId,
+    createSocket: () => {
+      const sock = {
+        readyState: 1,
+        binaryType: 'arraybuffer',
+        send() {},
+        close() { sock.readyState = 3 },
+      }
+      queueMicrotask(() => (sock as unknown as { onclose?: (ev: { code?: number; reason?: string }) => void }).onclose?.({ code: 4001, reason: 'RATE_LIMITED' }))
+      return sock as unknown as WebSocket
+    },
+  })
+  await assert.rejects(
+    transport.connect(),
+    (error: unknown) => (error as { code?: string })?.code === 'RATE_LIMITED'
+      && (error as Error).message === RELAY_ERROR_MESSAGES.RATE_LIMITED,
+  )
 })

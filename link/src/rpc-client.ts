@@ -139,6 +139,8 @@ export class RpcClient {
     return () => this.closeHandlers.delete(handler)
   }
 
+  get closeReason(): Error | undefined { return this.transport.closeReason }
+
   getStats(): TransportStats { return this.transport.getStats() }
 
   probe(timeoutMs?: number): void { this.transport.probe?.(timeoutMs) }
