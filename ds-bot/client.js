@@ -490,6 +490,8 @@ var init_zh = __esm({
       Modified: "已修改",
       "Show all {count} lines": "展开全部 {count} 行",
       "Skill update": "技能更新",
+      "Retire skill": "停用技能",
+      "Removed": "已移除",
       "AGENTS.md update": "AGENTS.md 更新",
       Approve: "批准",
       Decline: "拒绝",
@@ -5001,6 +5003,8 @@ var init_ja = __esm({
       "Modified": "変更",
       "Show all {count} lines": "全 {count} 行を表示",
       "Skill update": "スキルの更新",
+      "Retire skill": "スキルの削除",
+      "Removed": "削除済み",
       "AGENTS.md update": "AGENTS.md の更新",
       "Approve": "承認",
       "Decline": "却下",
@@ -9775,6 +9779,8 @@ var init_ko = __esm({
       Modified: "수정됨",
       "Show all {count} lines": "{count}줄 모두 표시",
       "Skill update": "스킬 업데이트",
+      "Retire skill": "스킬 제거",
+      "Removed": "제거됨",
       "AGENTS.md update": "AGENTS.md 업데이트",
       Approve: "승인",
       Decline: "거절",
@@ -14592,6 +14598,8 @@ var init_es = __esm({
       Modified: "Modificado",
       "Show all {count} lines": "Mostrar las {count} líneas",
       "Skill update": "Actualización de habilidad",
+      "Retire skill": "Retirar habilidad",
+      "Removed": "Eliminado",
       "AGENTS.md update": "Actualización de AGENTS.md",
       Approve: "Aprobar",
       Decline: "Rechazar",
@@ -19407,6 +19415,8 @@ var init_fr = __esm({
       "Modified": "Modifié",
       "Show all {count} lines": "Afficher les {count} lignes",
       "Skill update": "Mise à jour de compétence",
+      "Retire skill": "Retirer la compétence",
+      "Removed": "Supprimé",
       "AGENTS.md update": "Mise à jour d’AGENTS.md",
       "Approve": "Approuver",
       "Decline": "Refuser",
@@ -24181,6 +24191,8 @@ var init_de = __esm({
       Modified: "Geändert",
       "Show all {count} lines": "Alle {count} Zeilen anzeigen",
       "Skill update": "Skill-Update",
+      "Retire skill": "Skill entfernen",
+      "Removed": "Entfernt",
       "AGENTS.md update": "AGENTS.md-Update",
       Approve: "Freigeben",
       Decline: "Ablehnen",
@@ -29509,6 +29521,28 @@ var init_characters = __esm({
 });
 
 // src/client/sources.js
+function batchSources(fn2) {
+  batchDepth += 1;
+  try {
+    return fn2();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchedListeners.size > 0) {
+      const pending = Array.from(batchedListeners);
+      batchedListeners.clear();
+      for (const [listener, buckets] of pending) {
+        let active = false;
+        for (const bucket of buckets) {
+          if (bucket.has(listener)) {
+            active = true;
+            break;
+          }
+        }
+        if (active) listener();
+      }
+    }
+  }
+}
 function createSource(initial) {
   let value = initial;
   const listeners6 = /* @__PURE__ */ new Set();
@@ -29533,6 +29567,17 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
+      if (batchDepth > 0) {
+        for (const listener of listeners6) {
+          let buckets = batchedListeners.get(listener);
+          if (buckets === void 0) {
+            buckets = /* @__PURE__ */ new Set();
+            batchedListeners.set(listener, buckets);
+          }
+          buckets.add(listeners6);
+        }
+        return;
+      }
       for (const listener of Array.from(listeners6)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
@@ -29699,9 +29744,11 @@ function countCards(state, sessionId, callIds, delta) {
   }
   return { ...state, [sessionId]: own };
 }
-var EMPTY_ROSTER, isMainOf, sectionCollapsed, SHARED_ROSTER_FIELDS, heldCardKey;
+var batchDepth, batchedListeners, EMPTY_ROSTER, isMainOf, sectionCollapsed, SHARED_ROSTER_FIELDS, heldCardKey;
 var init_sources = __esm({
   "src/client/sources.js"() {
+    batchDepth = 0;
+    batchedListeners = /* @__PURE__ */ new Map();
     EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
     isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
     sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
@@ -80641,17 +80688,17 @@ function createTeamPull({
     });
     if (order < applied) return false;
     applied = order;
-    const prevLiveKey = appliedRosterLiveKey;
-    const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
-    if (value.liveKey !== void 0) liveKey = value.liveKey;
-    let nonTailLiveChanged = false;
-    if (!liveSame) {
+    const applyLive = () => {
+      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      if (value.liveKey !== void 0) liveKey = value.liveKey;
+      if (liveSame) return false;
+      let changed = false;
       if (value.activity !== void 0) {
         const prevActivity = activity.getSnapshot();
         const nextActivity = shareMap(value.activity, prevActivity);
         if (nextActivity !== prevActivity) {
           activity.set(nextActivity);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.work !== void 0) {
@@ -80659,7 +80706,7 @@ function createTeamPull({
         const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
         if (nextWork !== prevWork) {
           work.set(nextWork);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.computerLive !== void 0) {
@@ -80667,39 +80714,48 @@ function createTeamPull({
         const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
         if (nextComputer !== prevComputer) {
           computer.set(nextComputer);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
-        nonTailLiveChanged = true;
+        changed = true;
       }
       let nextLiveValue = value;
       if (value.sessionQueues !== void 0) {
         const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
         if (nextQueues !== lastSessionQueues) {
           lastSessionQueues = nextQueues;
-          nonTailLiveChanged = true;
+          changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
       } else {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
-    }
-    const current2 = roster.getSnapshot();
-    const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return changed;
+    };
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey;
+      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      let nonTailLiveChanged = false;
       let rosterUrgent = false;
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) {
-          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
-          roster.set({ ...current2, ...changed });
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = diffLiveRosterFields(value, baseRoster);
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
+            roster.set({ ...baseRoster, ...changed });
+          }
+          if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
-        if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
-      }
+        nonTailLiveChanged = applyLive();
+      });
       return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+    };
+    const current2 = roster.getSnapshot();
+    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return applyLiveOnly(current2);
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -80708,17 +80764,7 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      let rosterUrgent = false;
-      const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) {
-          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
-          roster.set({ ...latest, ...changed });
-        }
-        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-      }
-      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+      return applyLiveOnly(latest);
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -80727,8 +80773,11 @@ function createTeamPull({
     const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
-    roster.set(indexed);
-    if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+    batchSources(() => {
+      roster.set(indexed);
+      if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      applyLive();
+    });
     persistPrefs(indexed.prefs, storage);
     onHydrated?.(indexed, latest);
     return true;
@@ -80743,12 +80792,45 @@ function createTeamPull({
   return { pull, reset, avatarRefs };
 }
 
+// src/shared/task-status.js
+var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "done",
+  "completed",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "stopped"
+]);
+var isTerminalTaskStatus = (status) => TERMINAL_TASK_STATUSES.has(status);
+function collectArchivedTaskSessionIds(task, out = null) {
+  if (!task || typeof task !== "object") return out;
+  let target = out;
+  const add = (sid) => {
+    if (typeof sid !== "string" || sid === "") return;
+    if (target === null) target = /* @__PURE__ */ new Set();
+    target.add(sid);
+  };
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part);
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+  }
+  return target;
+}
+
 // src/client/team-core/sessions.js
 init_mark();
 init_text();
 var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
+var addSessionId = (sid, out) => {
+  if (typeof sid !== "string" || sid === "") return out;
+  const target = out ?? /* @__PURE__ */ new Set();
+  target.add(sid);
+  return target;
+};
 function createBus() {
   const listeners6 = /* @__PURE__ */ new Set();
   return {
@@ -81224,22 +81306,75 @@ ${text}`, seq });
       return { ...row, replyCount: base + delta };
     });
   };
+  const liveRunning = /* @__PURE__ */ new Set();
+  const liveToolParts = /* @__PURE__ */ new Set();
   const followWork = () => {
     const snap = work.getSnapshot();
     const bots = snap.bots ?? {};
     const rooms = snap.rooms ?? {};
     const agentsWork = snap.agents ?? {};
     const r = roster.getSnapshot();
-    for (const bot of r.bots) {
+    const statusSnap = status.getSnapshot();
+    const nextRunning = /* @__PURE__ */ new Set();
+    const nextToolParts = /* @__PURE__ */ new Set();
+    let allTaskSids = null;
+    let retiredRunning = null;
+    const noteRetired = (sid, current2, skip = null) => {
+      if (sid && sid !== current2 && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
+        if (retiredRunning === null) retiredRunning = /* @__PURE__ */ new Set();
+        retiredRunning.add(sid);
+      }
+    };
+    for (const bot of r.bots ?? []) {
       const part = currentPart(bot);
+      let taskSids = null;
+      let retiredTaskSids = null;
+      if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
+        for (const task of bot.tasks) {
+          if (!task || typeof task !== "object") continue;
+          if (isTerminalTaskStatus(task.status)) {
+            retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          } else {
+            taskSids = addSessionId(task.sessionId, taskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          }
+        }
+        if (taskSids !== null) {
+          if (allTaskSids === null) allTaskSids = /* @__PURE__ */ new Set();
+          for (const sid of taskSids) allTaskSids.add(sid);
+        }
+      }
+      noteRetired(bot.id, part, taskSids);
+      if (Array.isArray(bot.parts)) {
+        for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
+      }
+      if (retiredTaskSids !== null) {
+        for (const oldTaskSid of retiredTaskSids) noteRetired(oldTaskSid, part, taskSids);
+      }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
-      setStatus(part, { running: doing !== void 0 });
-      onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
+      const running = doing !== void 0;
+      if (running) nextRunning.add(part);
+      else liveRunning.delete(part);
+      setStatus(part, { running });
+      if (doing?.tool) {
+        nextToolParts.add(part);
+        onNoteLive?.(part, "tool", { label: workPhrase2(doing), state: toolState(doing.tool) });
+      } else {
+        liveToolParts.delete(part);
+        onNoteLive?.(part, "tool", null);
+      }
     }
     const activeRooms = new Set(snap.activeRooms ?? []);
     for (const room2 of r.rooms ?? []) {
       const part = currentPart(room2);
+      noteRetired(room2.id, part);
+      if (Array.isArray(room2.ownParts)) {
+        for (const oldPart of room2.ownParts) noteRetired(oldPart, part);
+      }
       const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
+      if (busy) nextRunning.add(part);
+      else liveRunning.delete(part);
       setStatus(part, { running: busy });
     }
     const turns2 = snap.turns ?? {};
@@ -81247,9 +81382,36 @@ ${text}`, seq });
       const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
       for (const sid of agent.sessions ?? []) {
         const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
+        if (running) nextRunning.add(sid);
+        else liveRunning.delete(sid);
         setStatus(sid, { running });
       }
     }
+    if (retiredRunning !== null) {
+      for (const sid of retiredRunning) {
+        if (!nextRunning.has(sid) && !allTaskSids?.has(sid)) {
+          liveRunning.delete(sid);
+          setStatus(sid, { running: false });
+        }
+      }
+    }
+    const keptTaskRunning = [];
+    for (const sid of liveRunning) {
+      if (nextRunning.has(sid)) continue;
+      if (allTaskSids?.has(sid)) {
+        if (statusSnap.get(sid)?.running === true) keptTaskRunning.push(sid);
+        continue;
+      }
+      setStatus(sid, { running: false });
+    }
+    liveRunning.clear();
+    for (const sid of nextRunning) liveRunning.add(sid);
+    for (const sid of keptTaskRunning) liveRunning.add(sid);
+    for (const sid of liveToolParts) {
+      if (!nextToolParts.has(sid)) onNoteLive?.(sid, "tool", null);
+    }
+    liveToolParts.clear();
+    for (const sid of nextToolParts) liveToolParts.add(sid);
   };
   const pruneSessions = (indexed) => {
     const activeShown = shown.getSnapshot();
@@ -81289,6 +81451,13 @@ ${text}`, seq });
     for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
     for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
     for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
+    for (const id of liveToolParts) {
+      if (!keep(id)) {
+        liveToolParts.delete(id);
+        onNoteLive?.(id, "tool", null);
+      }
+    }
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id);
@@ -113746,6 +113915,14 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
+function addAllTaskSessionIds(bot, ids, add) {
+  if (!Array.isArray(bot?.tasks)) return;
+  for (const task of bot.tasks) {
+    if (!task || typeof task !== "object") continue;
+    add(task.sessionId);
+    collectArchivedTaskSessionIds(task, ids);
+  }
+}
 function botSessionIds(bot) {
   if (!bot || typeof bot !== "object") return [];
   const ids = /* @__PURE__ */ new Set();
@@ -113756,19 +113933,38 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
+  addAllTaskSessionIds(bot, ids, add);
+  return [...ids];
+}
+function botLiveSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== "object") continue;
+      if (isTerminalTaskStatus(task.status)) continue;
+      add(task.sessionId);
+    }
+  }
+  return [...ids];
+}
+function botUnreadSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
   if (Array.isArray(bot.tasks)) {
     for (const task of bot.tasks) {
       if (!task || typeof task !== "object") continue;
       add(task.sessionId);
-      if (Array.isArray(task.parts)) {
-        for (const part of task.parts) add(part);
-      }
-      if (Array.isArray(task.segments)) {
-        for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
-      }
     }
   }
-  add(bot.sessionId ?? bot.id);
   return [...ids];
 }
 function botRecentOrderKey(roster, sessionsById) {
@@ -113853,6 +114049,8 @@ function selectTrayBots({
     const main = isMainBot(roster, bot.id);
     if (bot.hidden === true && !main) continue;
     const ownedIds = botSessionIds(bot);
+    const liveIds = botLiveSessionIds(bot);
+    const unreadIds = botUnreadSessionIds(bot);
     const waits = waitsOf(roster, { botId: bot.id });
     let pending = waits.any || approvalWaiting.has(bot.id);
     let working = activeWork.has(bot.id);
@@ -113868,12 +114066,17 @@ function selectTrayBots({
       }
     }
     for (const sid of ownedIds) {
+      const at3 = activityTime(updatedAtBySession?.[sid]);
+      if (at3 > lastAt) lastAt = at3;
+    }
+    for (const sid of liveIds) {
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
+    }
+    for (const sid of unreadIds) {
+      const status = statuses?.get?.(sid);
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
-      const at3 = activityTime(updatedAtBySession?.[sid]);
-      if (at3 > lastAt) lastAt = at3;
     }
     const state = pending ? "waiting" : working ? "working" : unread ? "unread" : "idle";
     const rank = recencyRank instanceof Map ? recencyRank.get(bot.id) ?? Number.MAX_SAFE_INTEGER : null;
@@ -119434,8 +119637,9 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     }
   );
   const update = proposal.action === "update";
+  const retire = proposal.action === "retire";
   const agents = proposal.kind === "agents";
-  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update || retire ? proposal.previous?.content : "", retire ? "" : proposal.content), [update, retire, proposal.previous?.content, proposal.content]);
   const diffFiles = agents ? [{
     key: "agents",
     name: "AGENTS.md",
@@ -119447,12 +119651,12 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     key: "skill",
     name: "SKILL.md",
     path: `skills/${proposal.name}`,
-    state: update ? "Updated" : "Added",
+    state: retire ? "Removed" : update ? "Updated" : "Added",
     blocks: [rows2],
     why: proposal.why || null
   }];
   const change = (0, import_react123.createElement)(DeepViewDiff, { files: diffFiles });
-  const kind = t(agents ? "AGENTS.md update" : update ? "Skill update" : "New skill");
+  const kind = t(agents ? "AGENTS.md update" : retire ? "Retire skill" : update ? "Skill update" : "New skill");
   if (outcome) {
     const what = agents ? proposal.folder : proposal.name;
     return (0, import_react123.createElement)(DeepView, {
@@ -119483,7 +119687,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: retire ? "bt-learning-description bt-learning-old" : "bt-learning-description" }, retire ? (0, import_react123.createElement)("del", null, proposal.description) : proposal.description) : null,
       blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
     badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
