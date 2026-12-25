@@ -586,22 +586,9 @@ export function buildAlphaInAppReleaseNotesEntry({
     if (nativeMatch) return null
   }
 
-  // Reuse curated upcoming stable highlights (e.g. v0.5.0 when Alpha tag is v0.4.16-alpha.N)
-  // while stripping any sponsor card so Alpha never inherits sponsor promos.
-  const upcoming = findAlphaNotesEntry(cleanVersion, releaseNotes, mainTag)
-  if (upcoming) {
-    const zh = normalizeReleaseLocaleBlock(upcoming.notes?.zh)
-    const en = normalizeReleaseLocaleBlock(upcoming.notes?.en)
-    if (zh || en) {
-      const notes = {}
-      if (zh) notes.zh = { ...(zh.intro ? { intro: zh.intro } : {}), items: zh.items }
-      if (en) notes.en = { ...(en.intro ? { intro: en.intro } : {}), items: en.items }
-      const entry = { version: cleanVersion, date: isoDate, notes }
-      validateReleaseNotes([entry])
-      return entry
-    }
-  }
-
+  // Keep in-app Alpha notes scoped to each Alpha's incremental changes instead of
+  // cloning a static upcoming stable entry (e.g. 0.5.0) verbatim onto every alpha.N,
+  // which would re-pop the identical modal on every twice-daily Alpha update.
   const baseLabel = changesBaseTag || prevAlphaTag || mainTag
   const commitSummary = summarizeAlphaCommits(recentCommits)
   const shownCount = Number.isInteger(totalCommitCount) && totalCommitCount >= commitSummary.total
@@ -751,14 +738,22 @@ function runCli(argv) {
   if (cmd === 'stamp') {
     const version = argv[1] ?? ''
     let rootDir = DEFAULT_ROOT
+    let notesEntrySpecified = false
     let notesEntryFile = ''
     for (let i = 2; i < argv.length; i += 1) {
       if (argv[i] === '--root') rootDir = resolve(argv[++i] ?? DEFAULT_ROOT)
-      else if (argv[i] === '--notes-entry') notesEntryFile = resolve(argv[++i] ?? '')
-      else throw new Error(`Unknown option: ${argv[i]}`)
+      else if (argv[i] === '--notes-entry') {
+        notesEntrySpecified = true
+        const rawPath = argv[++i] ?? ''
+        if (!rawPath.trim()) throw new Error('Missing path for --notes-entry')
+        notesEntryFile = resolve(rawPath)
+      } else throw new Error(`Unknown option: ${argv[i]}`)
     }
     let notesEntry = null
-    if (notesEntryFile && existsSync(notesEntryFile)) {
+    if (notesEntrySpecified) {
+      if (!existsSync(notesEntryFile)) {
+        throw new Error(`Alpha release notes entry file not found: ${notesEntryFile}`)
+      }
       const parsedEntry = JSON.parse(readFileSync(notesEntryFile, 'utf8'))
       if (parsedEntry !== null && typeof parsedEntry === 'object') notesEntry = parsedEntry
     }

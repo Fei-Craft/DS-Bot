@@ -345,7 +345,14 @@ describe('pre-update release notes summary', () => {
       '- Polished sidebar layout',
     ].join('\n')
     assert.equal(summarizeReleaseNotes(asciiSubheadingInZh, { locale: 'zh' }), '• 优化侧边栏布局\n• 支持按需加载工具')
-    assert.equal(summarizeReleaseNotes(asciiSubheadingInZh, { locale: 'en' }), '• Polished sidebar layout')
+    // Version-only headings like `## v0.4.16` stay neutral so per-line language detection runs.
+    const versionOnlyHeading = [
+      '## v0.4.16',
+      '- 新增自动更新中文说明',
+      '- Added localized Alpha release notes',
+    ].join('\n')
+    assert.equal(summarizeReleaseNotes(versionOnlyHeading, { locale: 'zh' }), '• 新增自动更新中文说明')
+    assert.equal(summarizeReleaseNotes(versionOnlyHeading, { locale: 'en' }), '• Added localized Alpha release notes')
   })
 
   test('watchReleases and watchUpdates pass dynamic locale to summarizeReleaseNotes', async () => {

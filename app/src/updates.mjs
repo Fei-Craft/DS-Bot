@@ -72,10 +72,13 @@ function detectTextLang(text) {
   return cjkCount * 3 >= latinCount ? 'zh' : 'en'
 }
 
+const VERSION_ONLY_HEADING_RE = /^\[?v?\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?\]?(?:\s*(?:\([^)]*\)|[-–—]\s*\d{4}-\d{2}-\d{2}))?$/iu
+
 function detectHeadingLang(headingText) {
   const hasZh = CJK_RE.test(headingText)
   if (hasZh && headingText.includes('/')) return null
   if (hasZh) return 'zh'
+  if (VERSION_ONLY_HEADING_RE.test(headingText)) return null
   if (/[A-Za-z]/u.test(headingText)) return 'en'
   return undefined
 }

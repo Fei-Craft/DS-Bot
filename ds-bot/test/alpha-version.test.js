@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -392,11 +393,15 @@ describe('scripts/alpha-version.mjs', () => {
     const zhBlock = selectReleaseNotes(getReleaseEntry('0.4.16-alpha.11', stampedJson), 'zh')
     assert.ok(zhBlock?.items.includes('优化聊天列表滚动体验'))
 
-    // 3. Upcoming curated entry strictly above mainTag (e.g. 0.5.0) is reused without sponsor cards.
-    const curatedUpcoming = buildAlphaInAppReleaseNotesEntry({
+    // 3. Even when an upcoming stable entry (e.g. 0.5.0) exists in release-notes.json, in-app Alpha
+    // entries keep per-Alpha delta notes instead of cloning static 0.5.0 copy verbatim across alphas.
+    const deltaWithUpcoming = buildAlphaInAppReleaseNotesEntry({
       version: '0.4.16-alpha.12',
       date: '2026-12-25',
       mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.11',
+      changesBaseTag: 'v0.4.16-alpha.11',
+      recentCommits: ['- `5555555` fix(ui): 修复设置页高亮'],
       releaseNotes: [{
         version: '0.5.0',
         date: '2026-12-30',
@@ -413,9 +418,10 @@ describe('scripts/alpha-version.mjs', () => {
         },
       }, ...existingReleaseNotes],
     })
-    assert.equal(curatedUpcoming?.version, '0.4.16-alpha.12')
-    assert.deepEqual(curatedUpcoming?.notes.zh.items, ['全新输入框设置窗'])
-    assert.equal(curatedUpcoming?.notes.zh.sponsor, undefined, 'Alpha entry must strip sponsor blocks')
+    assert.equal(deltaWithUpcoming?.version, '0.4.16-alpha.12')
+    assert.ok(deltaWithUpcoming?.notes.zh.items.includes('修复设置页高亮'))
+    assert.ok(!deltaWithUpcoming?.notes.zh.items.includes('全新输入框设置窗'))
+    assert.equal(deltaWithUpcoming?.notes.zh.sponsor, undefined)
 
     // 4. Native exact or same-core entries return null so hand-authored notes and dedup stay untouched.
     assert.equal(buildAlphaInAppReleaseNotesEntry({
@@ -424,10 +430,17 @@ describe('scripts/alpha-version.mjs', () => {
       releaseNotes: [{ version: '0.4.16', date: '2026-12-25', notes: { zh: ['已有同核说明'] } }],
     }), null)
 
-    // 5. Mismatched notesEntry version is rejected fail-closed.
+    // 5. Mismatched notesEntry version is rejected fail-closed, and CLI --notes-entry fails on missing files.
     assert.throws(
       () => stampAlphaVersion('0.4.16-alpha.12', dir, { notesEntry: entry }),
       /does not match/u,
+    )
+    assert.throws(
+      () => execFileSync(process.execPath, [
+        join(import.meta.dirname, '..', '..', 'scripts', 'alpha-version.mjs'),
+        'stamp', '0.4.16-alpha.12', '--root', dir, '--notes-entry', join(dir, 'missing.json'),
+      ], { encoding: 'utf8', stdio: 'pipe' }),
+      /not found/u,
     )
   })
 })

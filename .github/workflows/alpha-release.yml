@@ -313,7 +313,7 @@ jobs:
 
   app-windows:
     name: Desktop app installer (Windows · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
@@ -335,10 +335,20 @@ jobs:
         with:
           name: alpha-notes
           path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -389,7 +399,7 @@ jobs:
 
   app-macos-arm64:
     name: Desktop app zip (macOS arm64 · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
@@ -411,10 +421,20 @@ jobs:
         with:
           name: alpha-notes
           path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -464,7 +484,7 @@ jobs:
 
   app-macos-x64:
     name: Desktop app zip (macOS x64 · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 45
@@ -486,10 +506,20 @@ jobs:
         with:
           name: alpha-notes
           path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -539,7 +569,7 @@ jobs:
 
   app-linux:
     name: Desktop app packages (Linux x64 · Alpha)
-    needs: plan
+    needs: [plan, pack-plugin]
     if: needs.plan.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -561,10 +591,20 @@ jobs:
         with:
           name: alpha-notes
           path: ${{ runner.temp }}/notes
+      - name: Download built ds-bot plugin tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-plugin
+          path: ${{ runner.temp }}/packages
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+        run: |
+          set -euo pipefail
+          node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+          tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
+          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
         env:
@@ -796,9 +836,11 @@ jobs:
             echo "Tag $ALPHA_TAG already exists on remote for $DEV_SHA; reusing idempotently."
           else
             node scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
+            tar -xOzf "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" package/client.js > ds-bot/client.js
+            test -s ds-bot/client.js
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json ds-bot/src/shared/release-notes.json ds-bot/src/shared/release-notes-generated.js
+            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json ds-bot/src/shared/release-notes.json ds-bot/src/shared/release-notes-generated.js ds-bot/client.js
             git commit -m "release: $ALPHA_TAG" -m "Alpha-Source-Sha: $DEV_SHA"
             git tag "$ALPHA_TAG" HEAD
             git push origin "refs/tags/$ALPHA_TAG"
