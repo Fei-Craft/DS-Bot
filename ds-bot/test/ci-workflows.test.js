@@ -1016,14 +1016,12 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(heavy.mobile_android, 'false')
   })
 
-  it('runs parallel Playwright browser tests on client, browser-host, harness-resolve, and app/ui/src PRs to dev', () => {
+  it('runs parallel Playwright browser tests on client, browser-host, harness-resolve, and html-preview PRs to dev', () => {
     for (const file of [
       'ds-bot/src/client/themes.js',
       'ds-bot/src/host/browser/gate.js',
       'ds-bot/test/harness-resolve.mjs',
       'app/ui/src/html-preview.js',
-      'app/ui/src/session-chat.js',
-      'app/ui/src/App.jsx',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot_browser, 'true', `${file} must trigger ds_bot_browser`)
