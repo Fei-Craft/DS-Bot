@@ -187,6 +187,8 @@ const CLIS = {
   'qwen-code': { name: 'Qwen Code', kind: 'acp', command: 'qwen', args: ['--acp'], version: ['--version'], signIn: 'qwen', supportsSecretEnv: true, signedIn: { file: ['.qwen', 'oauth_creds.json'] } },
   'codebuddy': {
     name: 'CodeBuddy Code', kind: 'acp', command: 'codebuddy', commands: ['codebuddy', 'codebuddy-code'], args: ['--acp'], version: ['--version'], signIn: 'codebuddy',
+    // CodeBuddy starts each command in a fresh shell rooted at the ACP session cwd (#4431).
+    fixedCommandCwd: true,
     // CodeBuddy ACP binds a single project directory per process and drops responses
     // on prior sessions once the same process handles a second session/new (#4447).
     cwdPerProcess: true,

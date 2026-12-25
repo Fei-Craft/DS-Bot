@@ -482,6 +482,7 @@ var init_zh = __esm({
       URL: "URL",
       "Skill instructions": "技能说明",
       "New skill": "新技能",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "此 Bot 当前无权修改该技能。可拒绝更新，或在权限恢复后重试。",
       "Awaiting approval": "等待批准",
       Added: "新增",
       Modified: "已修改",
@@ -4941,6 +4942,7 @@ var init_ja = __esm({
       "URL": "URL",
       "Skill instructions": "スキルの指示",
       "New skill": "新しいスキル",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。",
       "Awaiting approval": "承認待ち",
       "Added": "追加",
       "Modified": "変更",
@@ -9664,6 +9666,7 @@ var init_ko = __esm({
       URL: "URL",
       "Skill instructions": "스킬 지침",
       "New skill": "새 스킬",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "이 Bot은 이 스킬을 수정할 수 없습니다. 업데이트를 거절하거나 권한이 복원되면 다시 시도하세요.",
       "Awaiting approval": "승인 대기 중",
       Added: "추가됨",
       Modified: "수정됨",
@@ -14430,6 +14433,7 @@ var init_es = __esm({
       URL: "URL",
       "Skill instructions": "Instrucciones de la habilidad",
       "New skill": "Nueva habilidad",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Este Bot no puede editar esta habilidad. Rechaza la actualización o vuelve a intentarlo cuando se restablezca el acceso.",
       "Awaiting approval": "Esperando aprobación",
       Added: "Añadido",
       Modified: "Modificado",
@@ -19194,6 +19198,7 @@ var init_fr = __esm({
       "URL": "URL",
       "Skill instructions": "Instructions de la compétence",
       "New skill": "Nouvelle compétence",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.",
       "Awaiting approval": "En attente d’approbation",
       "Added": "Ajouté",
       "Modified": "Modifié",
@@ -23917,6 +23922,7 @@ var init_de = __esm({
       URL: "URL",
       "Skill instructions": "Skill-Anweisungen",
       "New skill": "Neuer Skill",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.",
       "Awaiting approval": "Wartet auf Freigabe",
       Added: "Hinzugefügt",
       Modified: "Geändert",
@@ -116003,6 +116009,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
       showBody: open
     }, change);
   }
+  const blocked = proposal.approvalBlocked === true;
   const oldDetail = update && typeof proposal.previous?.description === "string" && proposal.previous.description !== proposal.description ? proposal.previous.description : void 0;
   return (0, import_react123.createElement)(DeepView, {
     wide: true,
@@ -116015,13 +116022,14 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
-    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
+    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
     footer: (0, import_react123.createElement)(DeepViewActions, {
       actions: [
         { key: "decline", label: t("Decline"), variant: "secondary", className: "bt-learning-decline", disabled: busy, onClick: () => void runAnswer(false) },
-        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy, onClick: () => void runAnswer(true) }
+        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy || blocked, onClick: () => void runAnswer(true) }
       ]
     })
   }, change);
@@ -122381,13 +122389,14 @@ var NOOP = () => {
 var isTeamSession = (snap, sessionId) => Boolean(
   sessionId !== void 0 && (snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0)
 );
-function installBotConversationActive({ uiConversation, sessions: sessions2, roster }) {
+function installBotConversationActive({ uiConversation, sessions: sessions2, uiSession, roster }) {
   if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function" || typeof sessions2?.binding !== "function") {
     return NOOP;
   }
   let disposed = false;
   const activated = /* @__PURE__ */ new WeakSet();
   const sessionUnsubs = /* @__PURE__ */ new Map();
+  const retainUnsubs = /* @__PURE__ */ new Map();
   const disposeView = uiConversation.views.register({
     target: BOT_ACTIVE_VIEW_TARGET,
     create: () => ({
@@ -122402,6 +122411,13 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (entry !== void 0) {
       sessionUnsubs.delete(sessionId);
       entry.off();
+    }
+  };
+  const stopWatchingRetain = (sessionId) => {
+    const off = retainUnsubs.get(sessionId);
+    if (off !== void 0) {
+      retainUnsubs.delete(sessionId);
+      off();
     }
   };
   const activateIfBlank = (sessionId, row) => {
@@ -122454,18 +122470,29 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (!rosterSnap?.ready) return;
     const byId = sessions2.list?.getSnapshot?.()?.byId ?? {};
     const candidateIds = /* @__PURE__ */ new Set();
+    const retainCandidateIds = /* @__PURE__ */ new Set();
     for (const row of Object.values(byId)) {
-      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id);
+      if (isTeamSession(rosterSnap, row?.id)) {
+        candidateIds.add(row.id);
+        if (row.blank === true) retainCandidateIds.add(row.id);
+      }
     }
     for (const bot of rosterSnap.bots ?? []) {
       const id = currentPart(bot);
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     for (const room2 of rosterSnap.rooms ?? []) {
       const id = room2?.sessionId ?? room2?.id;
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     const activeIds = /* @__PURE__ */ new Set();
+    const wantedRetainIds = /* @__PURE__ */ new Set();
     for (const id of candidateIds) {
       let binding;
       try {
@@ -122473,9 +122500,25 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       } catch {
         continue;
       }
-      if (binding === void 0) continue;
+      if (binding === void 0) {
+        if (retainCandidateIds.has(id) && typeof sessions2.retainInfo === "function") {
+          wantedRetainIds.add(id);
+          if (!retainUnsubs.has(id)) {
+            try {
+              const off = sessions2.retainInfo(id)?.subscribe?.(sync2);
+              if (typeof off === "function") retainUnsubs.set(id, off);
+            } catch {
+            }
+          }
+        }
+        continue;
+      }
+      stopWatchingRetain(id);
       activeIds.add(id);
       activateIfBlank(id, byId[id]);
+    }
+    for (const id of Array.from(retainUnsubs.keys())) {
+      if (!wantedRetainIds.has(id)) stopWatchingRetain(id);
     }
     for (const id of Array.from(sessionUnsubs.keys())) {
       if (!activeIds.has(id)) stopWatchingSession(id);
@@ -122483,12 +122526,15 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
   };
   const offList = sessions2.list?.subscribe?.(sync2) ?? NOOP;
   const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync2) ?? NOOP;
   sync2();
   return () => {
     if (disposed) return;
     disposed = true;
     offList();
     offRoster();
+    offCurrent();
+    for (const id of Array.from(retainUnsubs.keys())) stopWatchingRetain(id);
     for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id);
     disposeView();
   };
@@ -133727,7 +133773,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installCompiledStyles(ANNOTATION_CSS, "text-annotation"),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
