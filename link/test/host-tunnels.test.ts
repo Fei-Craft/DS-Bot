@@ -138,7 +138,7 @@ test('HostTunnelController enforces ready-slot quotas, replacement reservations,
   assert.deepEqual(dropped.at(-1), { id: 'ready-b', code: 'DEVICE_REVOKED' })
 })
 
-test('HostTunnelController emit backpressure drops slow tunnels and skips encoding when empty', () => {
+test('HostTunnelController emit backpressure drops slow tunnels and skips encoding when empty', async () => {
   const dropped: Array<{ id: string; code: string | undefined }> = []
   const sentTexts: string[] = []
   let forDeviceCalls = 0
@@ -174,6 +174,21 @@ test('HostTunnelController emit backpressure drops slow tunnels and skips encodi
   assert.deepEqual(dropped, [{ id: 'slow', code: 'SEND_FAILED' }])
   assert.equal(forDeviceCalls, 0)
   assert.equal(sentTexts.length, 0)
+
+  // Returning undefined from forDevice suppresses delivery for that tunnel completely
+  // while still sending to other ready tunnels.
+  const phoneTunnel = makeTunnel({ connectionId: 'c-phone', deviceId: 'dev-phone' })
+  const browserTunnel = makeTunnel({ connectionId: 'c-browser', deviceId: 'dev-browser' })
+  controller.readyTunnels.set(phoneTunnel.connectionId, phoneTunnel)
+  controller.readyTunnels.set(browserTunnel.connectionId, browserTunnel)
+  controller.emit('send-confirmed', undefined, (deviceId) => (
+    deviceId === 'dev-phone' ? { requestId: 'r1', sessionId: 'agent-s1' } : undefined
+  ))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(sentTexts.length, 1, 'only the allowed device tunnel should receive a frame')
+  assert.equal(phoneTunnel.counter, 1)
+  assert.equal(browserTunnel.counter, 0, 'suppressed tunnel must not advance its cipher counter or send anything')
+  assert.equal(browserTunnel.emitPending ?? 0, 0)
 })
 
 test('HostTunnelController sendSecure serializes concurrent sends with monotonic counters', async () => {
