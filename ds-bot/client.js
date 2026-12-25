@@ -275,6 +275,8 @@ var init_zh = __esm({
       "Use Bot model": "使用 Bot 的模型",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
       "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
+      "Auxiliary tasks model": "辅助任务模型",
+      "Choose a model API for auxiliary tasks": "请选择一个 API 模型用于辅助任务",
       "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
       "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
       "Automatic learning must be on or off": "请开启或关闭自动学习建议",
@@ -813,6 +815,7 @@ var init_zh = __esm({
       "example.com — leave empty for all sites": "example.com — 留空表示所有网站",
       About: "关于",
       "Show less": "收起",
+      "Interactive view": "交互视图",
       "Show more": "展开",
       "Admin leads": "管理员主持",
       "The admin answers plain messages.": "管理员回答未点名的消息。",
@@ -4629,6 +4632,8 @@ var init_ja = __esm({
       "Use Bot model": "Bot のモデルを使う",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
       "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
+      "Auxiliary tasks model": "補助タスク用モデル",
+      "Choose a model API for auxiliary tasks": "補助タスクには API モデルを選択してください",
       "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
       "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
       "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
@@ -5264,6 +5269,7 @@ var init_ja = __esm({
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
       "Show less": "折りたたむ",
+      "Interactive view": "インタラクティブビュー",
       "Show more": "もっと見る",
       "Admin leads": "管理者が進行",
       "The admin answers plain messages.": "通常のメッセージには管理者が返信します。",
@@ -9350,6 +9356,8 @@ var init_ko = __esm({
       "Use Bot model": "Bot 모델 사용",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
       "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
+      "Auxiliary tasks model": "보조 작업 모델",
+      "Choose a model API for auxiliary tasks": "보조 작업에 사용할 API 모델을 선택하세요",
       "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
       "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
       "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
@@ -9994,6 +10002,7 @@ var init_ko = __esm({
       "example.com — leave empty for all sites": "example.com — 비워 두면 모든 사이트에 적용",
       About: "소개",
       "Show less": "접기",
+      "Interactive view": "인터랙티브 뷰",
       "Show more": "더 보기",
       "Admin leads": "관리자 진행",
       "The admin answers plain messages.": "일반 메시지에는 관리자가 답합니다.",
@@ -14116,6 +14125,8 @@ var init_es = __esm({
       "Use Bot model": "Usar el modelo del Bot",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
       "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
+      "Auxiliary tasks model": "Modelo para tareas auxiliares",
+      "Choose a model API for auxiliary tasks": "Elige un modelo de API para las tareas auxiliares",
       "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
       "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
       "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
@@ -14760,6 +14771,7 @@ var init_es = __esm({
       "example.com — leave empty for all sites": "example.com — déjalo vacío para todos los sitios",
       About: "Acerca de",
       "Show less": "Mostrar menos",
+      "Interactive view": "Vista interactiva",
       "Show more": "Mostrar más",
       "Admin leads": "El administrador dirige",
       "The admin answers plain messages.": "El administrador responde a los mensajes sin menciones.",
@@ -18882,6 +18894,8 @@ var init_fr = __esm({
       "Use Bot model": "Utiliser le modèle du Bot",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La révision automatique de la mémoire envoie des extraits de conversation et les entrées de mémoire enregistrées pertinentes au fournisseur du modèle sélectionné.",
       "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
+      "Auxiliary tasks model": "Modèle pour les tâches auxiliaires",
+      "Choose a model API for auxiliary tasks": "Choisissez un modèle accessible par API pour les tâches auxiliaires",
       "Automatic memory review must be on or off": "Activez ou désactivez la révision automatique de la mémoire",
       "Automatic skill & AGENTS.md suggestions": "Suggestions automatiques de compétences et d’AGENTS.md",
       "Automatic learning must be on or off": "Activez ou désactivez les suggestions d’apprentissage automatiques",
@@ -19517,6 +19531,7 @@ var init_fr = __esm({
       "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
       "About": "À propos",
       "Show less": "Voir moins",
+      "Interactive view": "Vue interactive",
       "Show more": "Voir plus",
       "Admin leads": "L’admin dirige",
       "The admin answers plain messages.": "Les messages sans mention reçoivent une réponse de l’admin.",
@@ -23603,6 +23618,8 @@ var init_de = __esm({
       "Use Bot model": "Bot-Modell verwenden",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
       "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
+      "Auxiliary tasks model": "Modell für Hilfsaufgaben",
+      "Choose a model API for auxiliary tasks": "Wähle für Hilfsaufgaben ein API-Modell",
       "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
       "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
       "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
@@ -24247,6 +24264,7 @@ var init_de = __esm({
       "example.com — leave empty for all sites": "example.com – leer lassen für alle Websites",
       About: "Über",
       "Show less": "Weniger anzeigen",
+      "Interactive view": "Interaktive Ansicht",
       "Show more": "Mehr anzeigen",
       "Admin leads": "Admin moderiert",
       "The admin answers plain messages.": "Der Admin antwortet auf Nachrichten ohne Erwähnungen.",
@@ -29202,6 +29220,11 @@ function clockLabel(time, now3 = Date.now()) {
 function messageClock(time, now3 = Date.now()) {
   return daysBefore(new Date(time), now3) === 0 ? clock(time) : clockLabel(time, now3);
 }
+function clockTitle(time, shown = messageClock(time), now3 = Date.now()) {
+  if (!Number.isFinite(time)) return void 0;
+  const full2 = clockLabel(time, now3);
+  return full2 && full2 !== shown ? full2 : void 0;
+}
 function relativeShort(ms) {
   const diff = Math.max(0, Date.now() - ms);
   if (diff < 6e4) return t("just now");
@@ -30808,7 +30831,7 @@ function bodyOf(def, paint, flat = false) {
     return "";
   }
 }
-var eyeMarkup = ([cx, cy, w, h133, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h133 / 2}" width="${w}" height="${h133}" rx="${w / 2}"/></g>`;
+var eyeMarkup = ([cx, cy, w, h134, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h134 / 2}" width="${w}" height="${h134}" rx="${w / 2}"/></g>`;
 var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
 var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
 var MASK_ID = "%MASK%";
@@ -34484,9 +34507,9 @@ var mirror = (made, s) => {
 };
 var at = (keys, k) => keys.map(([t2, v, e]) => [t2 * k, v, e]);
 var HOP = 0.84;
-function hopTracks(h133, pace = 1) {
+function hopTracks(h134, pace = 1) {
   return {
-    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h133, "out"], [0.36, -h133, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
+    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h134, "out"], [0.36, -h134, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
     sq: at([[0, 0], [0.1, 0.09, "out"], [0.2, -0.09, "out"], [0.36, 0, "inOut"], [0.54, 0, "linear"], [0.6, 0.12, "out"], [0.72, -0.035, "inOut"], [0.84, 0, "inOut"]], pace),
     pitch: at([[0, 0], [0.1, 3], [0.3, -4], [0.56, 2.5], [0.76, 0]], pace)
   };
@@ -34879,13 +34902,13 @@ function capsule(W2, H2) {
 }
 var LID_ROUND = 0.6;
 var EYE_POINTS = 56;
-function liddedEye(w, h133, top, bottom) {
+function liddedEye(w, h134, top, bottom) {
   const r = w / 2;
-  const a = Math.max(0, h133 / 2 - r);
-  const ry2 = Math.min(r, h133 / 2);
+  const a = Math.max(0, h134 / 2 - r);
+  const ry2 = Math.min(r, h134 / 2);
   const deepest = (lid) => [-r, 0, r].map((x) => lid.at(x));
-  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h133 / 2)) : 0;
-  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h133 / 2 - Math.min(...deepest(bottom)))) : 0;
+  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h134 / 2)) : 0;
+  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h134 / 2 - Math.min(...deepest(bottom)))) : 0;
   const body = (x, y) => a > 0 ? Math.hypot(x, Math.max(Math.abs(y) - a, 0)) - r : (Math.hypot(x / r, y / ry2) - 1) * ry2;
   const inside = (x, y) => {
     let d = body(x, y);
@@ -34893,10 +34916,10 @@ function liddedEye(w, h133, top, bottom) {
     if (bottom) d = smoothMax(d, bottom.distance(x, y, -1), kBottom);
     return d;
   };
-  const upper = top ? Math.max(-h133 / 2, top.at(0)) : -h133 / 2;
-  const lower = bottom ? Math.min(h133 / 2, bottom.at(0)) : h133 / 2;
+  const upper = top ? Math.max(-h134 / 2, top.at(0)) : -h134 / 2;
+  const lower = bottom ? Math.min(h134 / 2, bottom.at(0)) : h134 / 2;
   const cy = (upper + lower) / 2;
-  const reach = Math.hypot(w, h133);
+  const reach = Math.hypot(w, h134);
   const points = [];
   for (let i = 0; i < EYE_POINTS; i += 1) {
     const angle = Math.PI + 2 * Math.PI * i / EYE_POINTS;
@@ -34944,8 +34967,8 @@ function lidOf(y0, slope, bow, width) {
 }
 function smoothMax(a, b2, k) {
   if (k <= 0) return Math.max(a, b2);
-  const h133 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.max(a, b2) + h133 * h133 * k / 4;
+  const h134 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.max(a, b2) + h134 * h134 * k / 4;
 }
 function stroke(centerline, width, out) {
   const n = centerline.length / 2;
@@ -34992,11 +35015,11 @@ function eyePolygons(shape, W2, H2, side2, closed = 0) {
   const out = [];
   if (shape.kind === "capsule") {
     const w = W2 * shape.w;
-    const h133 = H2 * shape.h;
+    const h134 = H2 * shape.h;
     const inner = -side2;
-    const top = shape.top > 0 ? lidOf(-h133 / 2 + shape.top * h133, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
-    const bottom = shape.bottom > 0 ? lidOf(h133 / 2 - shape.bottom * h133, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h133, w) : null;
-    const points = top || bottom ? liddedEye(w, h133, top, bottom) : capsule(w, h133);
+    const top = shape.top > 0 ? lidOf(-h134 / 2 + shape.top * h134, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
+    const bottom = shape.bottom > 0 ? lidOf(h134 / 2 - shape.bottom * h134, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h134, w) : null;
+    const points = top || bottom ? liddedEye(w, h134, top, bottom) : capsule(w, h134);
     for (let i = 0; i < points.length; i += 2) {
       points[i] += shape.dx * W2;
       points[i + 1] += shape.dy * H2;
@@ -35355,11 +35378,11 @@ var Avatar = class {
       const w = w0 * settle;
       let rest = dt2;
       while (rest > 0) {
-        const h133 = Math.min(rest, 1 / 240);
+        const h134 = Math.min(rest, 1 / 240);
         const a = w * w * (spring2.target - spring2.x) - 2 * zeta * w * spring2.v;
-        spring2.v += a * h133;
-        spring2.x += spring2.v * h133;
-        rest -= h133;
+        spring2.v += a * h134;
+        spring2.x += spring2.v * h134;
+        rest -= h134;
       }
       if (Math.abs(spring2.target - spring2.x) > 1e-3 || Math.abs(spring2.v) > 1e-3) moving = true;
       else {
@@ -35697,8 +35720,8 @@ function capsule2(a, b2, r) {
   const ba = sub(b2, a);
   return (p) => {
     const pa = sub(p, a);
-    const h133 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
-    return len(sub(pa, ba.map((v) => v * h133))) - r;
+    const h134 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
+    return len(sub(pa, ba.map((v) => v * h134))) - r;
   };
 }
 function roundCone(a, b2, r1, r2) {
@@ -35738,8 +35761,8 @@ var box2 = (cx, cy, hx, hy) => (x, y) => {
 };
 var circle2 = (cx, cy, r) => (x, y) => Math.hypot(x - cx, y - cy) - r;
 var smin = (k, ...parts) => (p) => parts.map((f) => f(p)).reduce((a, b2) => {
-  const h133 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.min(a, b2) - h133 * h133 * k / 4;
+  const h134 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.min(a, b2) - h134 * h134 * k / 4;
 });
 var clipBelow = (f, y) => (p) => Math.max(f(p), y - p[1]);
 function flatten(d) {
@@ -35880,8 +35903,8 @@ function polygonDistance(loops, x, y) {
       const [x2, y2] = loop2[a];
       const dx = x2 - x1;
       const dy = y2 - y1;
-      const h133 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
-      best = Math.min(best, Math.hypot(x - x1 - dx * h133, y - y1 - dy * h133));
+      const h134 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
+      best = Math.min(best, Math.hypot(x - x1 - dx * h134, y - y1 - dy * h134));
       if (y1 > y !== y2 > y && x < x1 + (y - y1) * dx / dy) inside = !inside;
     }
   }
@@ -36006,8 +36029,8 @@ function createModels({ grid = 260 } = {}) {
         const outer = circle2(0.06, 0, 0.88)(x, y);
         const inner = circle2(-0.52, 0.24, 0.69)(x, y);
         const k = 0.14;
-        const h133 = Math.max(k - Math.abs(outer + inner), 0) / k;
-        return Math.max(outer, -inner) + h133 * h133 * k / 4;
+        const h134 = Math.max(k - Math.abs(outer + inner), 0) / k;
+        return Math.max(outer, -inner) + h134 * h134 * k / 4;
       }, 0.14, 0.22),
       eyes: [[0.14, -0.1], [0.48, -0.1]],
       eye: 0.82
@@ -42944,14 +42967,14 @@ var hslOf = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h133 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h133 < 0 ? h133 + 360 : h133, s, l];
+  const h134 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h134 < 0 ? h134 + 360 : h134, s, l];
 };
-var hexOfHsl = (h133, s, l) => {
+var hexOfHsl = (h134, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h133 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h134 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h133 < 60 ? [c, x, 0] : h133 < 120 ? [x, c, 0] : h133 < 180 ? [0, c, x] : h133 < 240 ? [0, x, c] : h133 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h134 < 60 ? [c, x, 0] : h134 < 120 ? [x, c, 0] : h134 < 180 ? [0, c, x] : h134 < 240 ? [0, x, c] : h134 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex(rgb.map((value) => (value + m) * 255));
 };
 var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
@@ -44266,12 +44289,12 @@ function liveSprings(apply2) {
     fresh = false;
     last = stamp;
     const steps = Math.ceil(dt2 * 240);
-    const h133 = dt2 / steps;
+    const h134 = dt2 / steps;
     let moving = false;
     for (const [key, value] of values) {
       for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h133;
-        value.x += value.v * h133;
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h134;
+        value.x += value.v * h134;
       }
       if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
         value.x = value.to;
@@ -44697,7 +44720,7 @@ function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
     if (entry) entry.top = scroller.scrollTop ?? next;
   }
 }
-function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE } = {}) {
+function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
   const last = (0, import_react3.useRef)({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null });
   (0, import_react3.useLayoutEffect)(() => {
     const node = box.current;
@@ -44705,7 +44728,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     if (node !== state.node) {
       state.observer?.disconnect();
       state.releaseScroll?.();
-      const scroller2 = node && !morphWidth ? findScrollParent(node) : null;
+      const scroller2 = node && preserveScroll ? findScrollParent(node) : null;
       Object.assign(state, {
         key,
         height: node ? node.offsetHeight : null,
@@ -44713,7 +44736,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
         node,
         observer: null,
         scroller: scroller2,
-        scrollerChecked: Boolean(node),
+        scrollerChecked: Boolean(node?.isConnected),
         releaseScroll: scroller2 ? retainScrollTracker(scroller2) : null
       });
       if (!node || typeof ResizeObserver !== "function") return;
@@ -44727,26 +44750,27 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
       return;
     }
     if (!node || key === state.key) return;
-    if (!morphWidth && (!state.scrollerChecked || state.scroller !== null && !state.scroller.isConnected)) {
+    if (preserveScroll && (!state.scrollerChecked || state.scroller !== null && !state.scroller.isConnected)) {
       state.releaseScroll?.();
       state.scroller = findScrollParent(node);
       state.scrollerChecked = true;
       state.releaseScroll = state.scroller ? retainScrollTracker(state.scroller) : null;
     }
-    const scroller = morphWidth ? null : state.scroller;
-    const running = node.getAnimations().filter((animation2) => animation2.id === "bt-morph");
+    const scroller = preserveScroll ? state.scroller : null;
+    const running = typeof node.getAnimations === "function" ? node.getAnimations().filter((animation2) => animation2.id === "bt-morph") : [];
     const savedTop = scroller ? running.length > 0 ? scroller.scrollTop ?? 0 : scrollTrackers.get(scroller)?.top ?? null : null;
     const fromH = running.length ? node.offsetHeight : state.height;
     const fromW = running.length ? node.offsetWidth : state.width;
     for (const animation2 of running) animation2.cancel();
     delete node.dataset.morph;
+    if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
     const toH = node.offsetHeight;
     const toW = node.offsetWidth;
     const dh = fromH !== null && Math.abs(fromH - toH) >= 1;
     const dw = morphWidth && fromW !== null && Math.abs(fromW - toW) >= 1;
     const shrunkMax = dh && toH < fromH && scroller ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0)) : null;
     Object.assign(state, { key, height: toH, width: toW });
-    if (!dh && !dw || reducedEffects()) return;
+    if (!dh && !dw || reducedEffects() || typeof node.animate !== "function") return;
     const start = {};
     const end = {};
     if (dh) {
@@ -44756,15 +44780,18 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     if (dw) {
       start.width = `${fromW}px`;
       end.width = `${toW}px`;
+      node.style?.setProperty?.("--bt-morph-w", `${toW}px`);
     }
     node.dataset.morph = "";
+    const clearMorph = () => {
+      delete node.dataset.morph;
+      if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
+    };
     const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: "bt-morph" });
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax);
-    animation.onfinish = () => {
-      delete node.dataset.morph;
-    };
+    animation.onfinish = clearMorph;
     animation.oncancel = () => {
-      if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) delete node.dataset.morph;
+      if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) clearMorph();
     };
   });
   (0, import_react3.useEffect)(() => () => {
@@ -44827,6 +44854,46 @@ function useAutoHideScrollbar(delayMs = 900) {
       if (state.node === el && el.dataset) delete el.dataset.scrolling;
     }, delayMs);
   }, [delayMs]);
+}
+function Collapse({ open, className = "", innerClassName = "", children }) {
+  const [shown] = useLinger(open, SPRING_SLIDE.duration);
+  const [expanded, setExpanded] = (0, import_react3.useState)(open);
+  const [settled, setSettled] = (0, import_react3.useState)(open);
+  const box = (0, import_react3.useRef)(null);
+  const last = (0, import_react3.useRef)(children);
+  if (open) last.current = children;
+  (0, import_react3.useLayoutEffect)(() => {
+    if (open) void box.current?.offsetHeight;
+    setExpanded(open);
+    if (!open) setSettled(false);
+  }, [open]);
+  (0, import_react3.useEffect)(() => {
+    if (!open) return void 0;
+    const ms = reducedMotion() ? 0 : SPRING_SLIDE.duration;
+    if (ms === 0) {
+      setSettled(true);
+      return void 0;
+    }
+    const timer3 = setTimeout(() => setSettled(true), ms);
+    return () => clearTimeout(timer3);
+  }, [open]);
+  if (!shown) {
+    last.current = null;
+    return null;
+  }
+  const closing = !open;
+  return (0, import_react3.createElement)("div", {
+    ref: (node) => {
+      box.current = node;
+      if (node && "inert" in node) node.inert = closing;
+    },
+    className: className ? `bt-collapse ${className}` : "bt-collapse",
+    "data-open": expanded || void 0,
+    "data-settled": settled && open ? "" : void 0,
+    "aria-hidden": closing || void 0
+  }, (0, import_react3.createElement)("div", {
+    className: innerClassName ? `bt-collapse-in ${innerClassName}` : "bt-collapse-in"
+  }, open ? children : last.current));
 }
 function stepMenuFocus(menu, event, trigger) {
   if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
@@ -45567,8 +45634,6 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-section>h3,.bt-la-sec-head>h3{font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
 .bt-set-collapse-title{font-weight:500}
-.bt-collapse-chevron{transition:transform .18s ease,color .14s ease}
-.bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 /* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
 .bt-settings-gap{flex:none;height:14px}
 .bt-settings-fill{flex:1 0 12px}
@@ -45765,8 +45830,10 @@ body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-set-row{display:flex;align-items:center;gap:16px;min-height:48px;padding:12px 16px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;width:100%;box-sizing:border-box;border-radius:0;transition:background-color .14s ease}
 button.bt-set-row{cursor:pointer}
 button.bt-set-row:hover{background:var(--bt-hover)}
-button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink-2)}
+button.bt-set-row:hover .bt-chevron:not(.bt-collapse-chevron){transform:translateX(2px);color:var(--bt-ink-2)}
+button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-card>*+*{border-top:.5px solid var(--bt-line)}
+.bt-set-card .bt-collapse-in>*+*{border-top:.5px solid var(--bt-line)}
 .bt-set-card>.bt-set-row:first-child,.bt-set-card>:first-child>.bt-set-row:first-child{border-top-left-radius:12px;border-top-right-radius:12px}
 .bt-set-card>.bt-set-row:last-child,.bt-set-card>:last-child>.bt-set-row:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
 .bt-set-copy{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:break-word}
@@ -45959,6 +46026,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 @media(max-width:700px){.bt-browser-grant{flex-wrap:wrap}.bt-browser-grant-who{flex:1}.bt-browser-grant-meta{order:3;flex:1 0 100%}}
 .bt-set-paste{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px}
 .bt-chevron{color:var(--bt-ink-3);display:inline-flex;flex:none;transition:transform .16s ease,color .16s ease}
+.bt-collapse-chevron{transition:${spring(SPRING_SLIDE, "transform")},color .14s ease}
+.bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
 .bt-la-sec-head>h3{margin:0}
 .bt-la-sec-actions{display:inline-flex;align-items:center;gap:6px}
@@ -46792,7 +46861,6 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-think summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;max-width:100%;min-width:0}
 .bt-think summary::-webkit-details-marker{display:none}
 .bt-think-time{flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-think-preview{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
 /* Expanded reasoning scrolls inside a compact bordered panel rendered as Markdown. */
 .bt-think-text{overflow-wrap:anywhere;margin-top:6px;padding-left:10px;border-left:2px solid var(--bt-line-2);max-height:140px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;outline:none}
 .bt-think-text .md_markdown{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
@@ -46803,6 +46871,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-think-text[data-fade=top]{mask-image:linear-gradient(to bottom,transparent,#000 18px)}
 .bt-think-text[data-fade=bottom]{mask-image:linear-gradient(to top,transparent,#000 18px)}
 .bt-think-text[data-fade=both]{mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+@keyframes bt-disclosure-in{from{opacity:0;translate:0 -4px}}
 .bt-event:not(.dsb-tool){display:flex;justify-content:center;align-items:center;gap:2px;min-height:24px;margin:2px 0;font-size:12px;line-height:16px;color:var(--bt-ink-2);flex-wrap:wrap}
 .bt-event:not(.dsb-tool)>span{padding:0 2px}
 .bt-event:not(.dsb-tool) button:not(.bt-soft){border:0;background:none;color:inherit;font:inherit;display:inline-flex;align-items:center;gap:4px;cursor:pointer;height:24px;padding:4px 6px 4px 4px;border-radius:999px;box-sizing:border-box;transition:background-color .12s ease}
@@ -46814,12 +46883,13 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-whole>span:first-child{margin-right:2px}
 /* One button cannot wrap like separate parts, so a long name is cut to fit the chat. */
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-event-group{display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
+.bt-event-group{position:relative;display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;--bt-morph-w:100%;--bt-eg-head:28px;--bt-eg-close-w:100%;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-event-group[data-align=start]{align-self:flex-start;margin:4px 0}
 .bt-event-group:not([data-open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
-.bt-event-group[data-open]{background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-event-group[data-open]{background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 1px 3px color-mix(in srgb,var(--bt-ink) 4%,transparent)}
 .bt-event-group[data-open][data-mode=chips]{width:min(520px,100%)}
-.bt-event-group[data-open][data-mode=list]{min-width:min(280px,100%)}
+.bt-event-group[data-open][data-mode=list]:not([data-morph]){min-width:min(280px,100%)}
+.bt-event-group[data-morph]{min-width:0}
 .bt-event-group-toggle{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:4px 10px 4px 9px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
 .bt-event-group[data-open]>.bt-event-group-toggle{border-radius:12px 12px 0 0;color:var(--bt-ink)}
 .bt-event-group-toggle:hover{color:var(--bt-ink)}
@@ -46832,13 +46902,13 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-group-label{flex:none;font-weight:500;color:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-event-group-sep{flex:none;color:var(--bt-ink-3);opacity:.7}
 .bt-event-group-preview{flex:0 1 auto;min-width:0;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-event-group-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease,color .14s ease}
+.bt-event-group-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:${spring(SPRING_SLIDE, "transform")},color .14s ease}
 .bt-event-group-chev svg{width:12px;height:12px}
-.bt-event-group[data-open] .bt-event-group-chev{margin-left:auto;transform:rotate(180deg);color:var(--bt-ink-2)}
-.bt-event-group-collapse{display:grid;grid-template-rows:0fr;opacity:0;transition:${spring(SPRING_SHAPE, "grid-template-rows")},opacity .16s ease}
-.bt-event-group-collapse[data-open]{grid-template-rows:1fr;opacity:1}
-.bt-event-group-collapse:not([data-open]){pointer-events:none}
-.bt-event-group-collapse-in{min-height:0;overflow:hidden}
+.bt-event-group[data-open] .bt-event-group-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-event-group-panel{min-width:0;box-sizing:border-box;animation:bt-disclosure-in .18s ease-out backwards}
+.bt-event-group[data-morph][data-open]>.bt-event-group-panel{width:var(--bt-morph-w,100%)}
+.bt-event-group-panel[data-leaving]{position:absolute;top:var(--bt-eg-head,28px);left:0;width:var(--bt-eg-close-w,100%);pointer-events:none;animation:bt-eg-out .12s ease-out forwards}
+@keyframes bt-eg-out{to{opacity:0}}
 .bt-event-group-list{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:6px 8px 8px;border-top:.5px solid var(--bt-line);max-height:min(240px,38vh);overflow-y:auto;overscroll-behavior-y:auto;scrollbar-width:thin;box-sizing:border-box}
 .bt-event-group-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
 .bt-event-group-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
@@ -47028,7 +47098,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-news-x::after{content:"";position:absolute;inset:-4px}
 .bt-news-x svg{width:12px;height:12px}
 .bt-news-x:hover{opacity:1;background:color-mix(in srgb,currentColor 18%,transparent)}
-@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom{animation:none}.bt-event-group-collapse,.bt-event-group-chev{transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom,.bt-event-group-panel{animation:none}.bt-event-group-chev,.bt-collapse-chevron{transition:none}}
 /* The pill over a long reply whose start has scrolled away (reading.js). */
 .bt-reading{position:fixed;z-index:24;display:inline-flex;align-items:center;--bt-reading-max-w:min(360px,calc(100vw - 32px));max-width:var(--bt-reading-max-w);height:28px;padding:0 2px;box-sizing:border-box;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 .5px var(--bt-glass-rim),var(--bt-glass-shadow);font-family:var(--bt-font);transform-origin:top left;animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
 .bt-reading[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
@@ -47080,11 +47150,11 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-btw-answer{font-size:14px;line-height:20px}
 .bt-btw-answer p{margin:0}
 .bt-btw-fail{margin:0 0 6px;color:var(--bt-danger);font-size:13px;line-height:18px}
-body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-collapse,.bt-event-group-chev){transition:none!important}
+body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-chev,.bt-collapse-chevron){transition:none!important}
 body[data-bt-effects=off] :is(.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-bg:hover:not(:disabled) .bt-typing-bg-ico){transform:none!important}
 body[data-bt-effects=off] .bt-typing-bg:active:not(:disabled){scale:none!important}
 body[data-bt-effects=off] .bt-typing-task:active:not(:disabled){scale:none!important}
-body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label){animation:none!important}
+body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label,.bt-event-group-panel){animation:none!important}
 `;
 var ROOT_SELECTOR = /^(?:html\s+)?(?:body|:root)(?:\[[^\]]*\])*$/;
 var ownSelector = (selector) => selector.includes(".bt-") && !/\[class[*^$]?=/.test(selector);
@@ -47435,7 +47505,7 @@ function DeepViewRow({
       headButton,
       (0, import_react7.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
     ) : headButton,
-    expanded && hasBody ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null
+    hasBody ? collapsible ? (0, import_react7.createElement)(Collapse, { open: expanded }, expanded ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null) : expanded ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null : null
   );
 }
 var DEFAULT_COLUMN_SELECTORS = Object.freeze({
@@ -48105,7 +48175,8 @@ body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):ho
 @keyframes bt-dock-out{to{opacity:0;transform:translateY(6px) scale(.98)}}
 .bt-card-error-boundary{width:100%}
 .bt-card-error-min{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:13px;color:var(--bt-ink-2)}
-.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box}
+.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box;transition:box-shadow .14s ease,background-color .14s ease}
+.dsb-tool[data-open]:not([data-error]){box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool[data-error]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent)}
 .dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
@@ -48130,10 +48201,10 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-state,.dsb-tool-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dsb-tool-summary+.dsb-tool-state,.dsb-tool-summary+.dsb-tool-time{margin-left:0}
 .dsb-tool[data-error] .dsb-tool-state{color:var(--bt-danger)}
-.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
+.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:${spring(SPRING_SLIDE, "transform")},color .12s ease}
 .dsb-tool-name+.dsb-tool-chev{margin-left:auto}
 .dsb-tool-chev svg{width:13px;height:13px}
-.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg)}
+.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg);color:var(--bt-ink-2)}
 .dsb-tool-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 10px 10px;border-top:1px solid var(--bt-line)}
 .dsb-tool-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dsb-tool-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -48158,7 +48229,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
-@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,.dsb-tool-chev,:where(.bt-q-foot>button){transition:none}}
 `;
 
 // src/client/enter-key.js
@@ -49322,6 +49393,7 @@ function SearchInput({ value, onChange, placeholder = "", label = "", className 
   );
 }
 var CONTROLS_CSS = `
+:root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
 :where(.bt-ui-search:focus-within){border-color:var(--bt-accent)}
 :where(.bt-ui-search-ico){flex:none;display:inline-flex;color:var(--bt-ink-3)}
@@ -49332,6 +49404,13 @@ var CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
+.bt-collapse{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax(0,1fr);transition:${spring(SPRING_SLIDE, "grid-template-rows")},opacity .15s ease}
+.bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
+.bt-collapse:not([data-open]){pointer-events:none}
+.bt-collapse-in{min-width:0;min-height:0;overflow:hidden}
+.bt-collapse[data-settled]>.bt-collapse-in{min-width:0;overflow:visible}
+body[data-bt-effects=off] .bt-collapse{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
 `;
 
 // src/client/ui/deep-view-blocks.js
@@ -49887,6 +49966,7 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-q-fields-dense{gap:6px}
 .bt-q-field-row{display:flex;flex-direction:column;gap:4px;min-width:0}
+.bt-q-field-row>.bt-q-field{flex:none}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}
@@ -51405,23 +51485,6 @@ function useInlineMenu() {
     button.current?.focus();
   }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
   return { isOpen, root, button, menu, open: () => setOpen(true), close };
-}
-function Collapse({ open, children }) {
-  const [shown] = useLinger(open, SPRING_SLIDE.duration);
-  const [expanded, setExpanded] = (0, import_react20.useState)(open);
-  const box = (0, import_react20.useRef)(null);
-  const last = (0, import_react20.useRef)(children);
-  if (open) last.current = children;
-  (0, import_react20.useLayoutEffect)(() => {
-    if (open) void box.current?.offsetHeight;
-    setExpanded(open);
-  }, [open]);
-  if (!shown) return null;
-  return (0, import_react20.createElement)(
-    "div",
-    { ref: box, className: "bt-collapse", "data-open": expanded || void 0 },
-    (0, import_react20.createElement)("div", { className: "bt-collapse-in" }, open ? children : last.current)
-  );
 }
 function PopoverMenu({
   menuRef,
@@ -57299,15 +57362,15 @@ function Me(e, n, t2, r) {
 }
 function Xn(e, n, t2, r) {
   let o = {}, i, s = 0, a = e.nodes(), l = function(c) {
-    let f = o[c.v], h133 = o[c.w];
-    if (!f || !h133) return;
+    let f = o[c.v], h134 = o[c.w];
+    if (!f || !h134) return;
     let g = t2(c);
-    f.distance + g < h133.distance && (o[c.w] = { distance: f.distance + g, predecessor: c.v }, i = true);
+    f.distance + g < h134.distance && (o[c.w] = { distance: f.distance + g, predecessor: c.v }, i = true);
   }, u = function() {
     a.forEach(function(c) {
       r(c).forEach(function(f) {
-        let h133 = f.v === c ? f.v : f.w, g = h133 === f.v ? f.w : f.v;
-        l({ v: h133, w: g });
+        let h134 = f.v === c ? f.v : f.w, g = h134 === f.v ? f.w : f.v;
+        l({ v: h134, w: g });
       });
     });
   };
@@ -57396,9 +57459,9 @@ function qn(e, n, t2, r) {
   let o = {}, i = new Pe(), s, a, l = function(u) {
     let d = u.v !== s ? u.v : u.w, c = o[d];
     if (!c) return;
-    let f = t2(u), h133 = a.distance + f;
+    let f = t2(u), h134 = a.distance + f;
     if (f < 0) throw new Error("dijkstra does not allow negative edge weights. Bad edge: " + u + " Weight: " + f);
-    h133 < c.distance && (c.distance = h133, c.predecessor = s, i.decrease(d, h133));
+    h134 < c.distance && (c.distance = h134, c.predecessor = s, i.decrease(d, h134));
   };
   for (e.nodes().forEach(function(u) {
     let d = u === n ? 0 : Number.POSITIVE_INFINITY;
@@ -57475,8 +57538,8 @@ function Qn(e, n, t2) {
       l && o.forEach(function(u) {
         let d = l[i], c = s[u], f = l[u];
         if (d && c && f) {
-          let h133 = d.distance + c.distance;
-          h133 < f.distance && (f.distance = h133, f.predecessor = c.predecessor);
+          let h134 = d.distance + c.distance;
+          h134 < f.distance && (f.distance = h134, f.predecessor = c.predecessor);
         }
       });
     });
@@ -57539,8 +57602,8 @@ function rt(e, n) {
   function a(d) {
     let c = d.v === s ? d.w : d.v, f = i.priority(c);
     if (f !== void 0) {
-      let h133 = n(d);
-      h133 < f && (o[c] = s, i.decrease(c, h133));
+      let h134 = n(d);
+      h134 < f && (o[c] = s, i.decrease(c, h134));
     }
   }
   if (e.nodeCount() === 0) return r;
@@ -57708,7 +57771,7 @@ function He(e, n) {
 }
 var V = "\0";
 function ee(e, n, t2) {
-  var u, d, c, f, h133, g;
+  var u, d, c, f, h134, g;
   if (!(e && n && t2 && n.dummy === "edge" && t2.dummy === "edge" && n.edgeObj && t2.edgeObj && e[n.edgeObj.v] && e[t2.edgeObj.v] && e[n.edgeObj.w] && e[t2.edgeObj.w])) return 0;
   let r = true;
   n.edgeObj.w === t2.edgeObj.w && (r = false);
@@ -57720,7 +57783,7 @@ function ee(e, n, t2) {
     return ((L = m[1].edgeObj) == null ? void 0 : L.v) === t2.edgeObj.v && ((y = m[1].edgeObj) == null ? void 0 : y.w) === t2.edgeObj.w && m[1].rank === o;
   });
   if (!i || !s) return 0;
-  let a = (h133 = i[1].order) != null ? h133 : NaN, l = (g = s[1].order) != null ? g : NaN;
+  let a = (h134 = i[1].order) != null ? h134 : NaN, l = (g = s[1].order) != null ? g : NaN;
   return isNaN(a - l) ? 0 : a - l;
 }
 var ue = "3.1.4";
@@ -57940,11 +58003,11 @@ function nn(e, n, t2) {
   s || (i = false, s = n.edge(o, t2)), a = s.weight;
   let l = n.inEdges(t2) || [], u = n.outEdges(t2) || [], d = l.length, c = d + u.length;
   for (let f = 0; f < c; f++) {
-    let h133 = f < d ? l[f] : u[f - d], g = h133.v === t2;
-    if (f >= d && h133.w === t2) continue;
-    let m = g ? h133.w : h133.v;
+    let h134 = f < d ? l[f] : u[f - d], g = h134.v === t2;
+    if (f >= d && h134.w === t2) continue;
+    let m = g ? h134.w : h134.v;
     if (m !== o) {
-      let L = g === i, y = n.edge(h133).weight;
+      let L = g === i, y = n.edge(h134).weight;
       a += L ? y : -y;
       let b2 = e.edge(t2, m);
       if (b2) {
@@ -58074,7 +58137,7 @@ function cn(e, n, t2, r, o, i, s) {
   e.setParent(l, s), d.borderTop = l, e.setParent(u, s), d.borderBottom = u, a.forEach((f) => {
     var b2;
     cn(e, n, t2, r, o, i, f);
-    let h133 = e.node(f), g = h133.borderTop ? h133.borderTop : f, m = h133.borderBottom ? h133.borderBottom : f, L = h133.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
+    let h134 = e.node(f), g = h134.borderTop ? h134.borderTop : f, m = h134.borderBottom ? h134.borderBottom : f, L = h134.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
     e.setEdge(l, g, { weight: L, minlen: y, nestingEdge: true }), e.setEdge(m, u, { weight: L, minlen: y, nestingEdge: true });
   }), e.parent(s) || e.setEdge(n, l, { weight: 0, minlen: o + ((c = i[s]) != null ? c : 0) });
 }
@@ -58160,8 +58223,8 @@ function Le(e, n = null) {
   }
   r.sort((d, c) => e.node(d).rank - e.node(c).rank).forEach(a);
   function u(d, c) {
-    let f = e.node(d), h133 = e.node(c);
-    return ee(n, f, h133);
+    let f = e.node(d), h134 = e.node(c);
+    return ee(n, f, h134);
   }
   return s;
 }
@@ -58237,17 +58300,17 @@ function Yt(e, n) {
 function Ge(e, n, t2, r, o) {
   let i = {}, s = null, a = null, l = o;
   typeof n == "boolean" ? (l = n, i = {}) : n && (i = n, s = t2 != null ? t2 : null, a = r != null ? r : null);
-  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h133 = 0, g = 0, m = 0;
+  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h134 = 0, g = 0, m = 0;
   d.sort(Bt(a, s, !!l));
   for (let [y, b2] of Object.entries(i)) {
     let p = d.findIndex((E) => E.vs[0] === y);
     d.splice(p + 1, 0, b2);
   }
   m = Ln(f, c, m), d.forEach((y) => {
-    m += y.vs.length, f.push(y.vs), h133 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
+    m += y.vs.length, f.push(y.vs), h134 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
   });
   let L = { vs: f.flat(1) };
-  return g && (L.barycenter = h133 / g, L.weight = g), L;
+  return g && (L.barycenter = h134 / g, L.weight = g), L;
 }
 function Ln(e, n, t2) {
   let r;
@@ -58278,18 +58341,18 @@ function te(e, n, t2, r, o) {
       c[v.v] = x, Object.hasOwn(x, "barycenter") && Xt(v, x);
     }
   });
-  let h133 = Ne(f, t2);
-  Wt(h133, c);
+  let h134 = Ne(f, t2);
+  Wt(h134, c);
   let g = {}, m = false;
-  for (let v = 0; v < h133.length; v++) for (let x = v + 1; x < h133.length; x++) if (!(!h133[v] || !h133[x] || !((y = h133[v]) != null && y.barycenter) || !((b2 = h133[x]) != null && b2.barycenter)) && ((p = h133[v]) == null ? void 0 : p.barycenter) === h133[x].barycenter) {
-    let G = (w = (E = h133[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h133[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
+  for (let v = 0; v < h134.length; v++) for (let x = v + 1; x < h134.length; x++) if (!(!h134[v] || !h134[x] || !((y = h134[v]) != null && y.barycenter) || !((b2 = h134[x]) != null && b2.barycenter)) && ((p = h134[v]) == null ? void 0 : p.barycenter) === h134[x].barycenter) {
+    let G = (w = (E = h134[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h134[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
     if (C.dummy === "edge" && B.dummy === "edge" && ((O = C.edgeObj) == null ? void 0 : O.v) === ((j = B.edgeObj) == null ? void 0 : j.v) && ((R = C.edgeObj) == null ? void 0 : R.w) === ((I = B.edgeObj) == null ? void 0 : I.w)) if (C.edgeLabel.reversed) {
-      g[N] = h133[v], h133.splice(v, 1), v--;
+      g[N] = h134[v], h134.splice(v, 1), v--;
       break;
-    } else g[G] || (g[G] = h133[x], h133.splice(x, 1), x--);
+    } else g[G] || (g[G] = h134[x], h134.splice(x, 1), x--);
     else m = true;
   }
-  let L = Ge(h133, g, i, e, s);
+  let L = Ge(h134, g, i, e, s);
   if (u && d) {
     L.vs = [u, L.vs, d].flat(1);
     let v = e.predecessors(u);
@@ -58317,8 +58380,8 @@ function ve(e, n, t2, r) {
       i.setNode(s), i.setParent(s, l || o);
       let u = e[t2](s);
       u && u.forEach((d) => {
-        let c = d.v === s ? d.w : d.v, f = i.edge(c, s), h133 = f !== void 0 ? f.weight : 0;
-        i.setEdge(c, s, { weight: e.edge(d).weight + h133 });
+        let c = d.v === s ? d.w : d.v, f = i.edge(c, s), h134 = f !== void 0 ? f.weight : 0;
+        i.setEdge(c, s, { weight: e.edge(d).weight + h134 });
       }), Object.hasOwn(a, "minRank") && i.setNode(s, { borderLeft: a.borderLeft[n], borderRight: a.borderRight[n] });
     }
   }), i;
@@ -58384,14 +58447,14 @@ function qt(e, n) {
   function r(o, i) {
     let s = 0, a = 0, l = o.length, u = i[i.length - 1];
     return i.forEach((d, c) => {
-      let f = Ut(e, d), h133 = f ? e.node(f).order : l;
+      let f = Ut(e, d), h134 = f ? e.node(f).order : l;
       (f || d === u) && (i.slice(a, c + 1).forEach((g) => {
         let m = e.predecessors(g);
         m && m.forEach((L) => {
           let y = e.node(L), b2 = y.order;
-          (b2 < s || h133 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
+          (b2 < s || h134 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
         });
-      }), a = c + 1, s = h133);
+      }), a = c + 1, s = h134);
     }), i;
   }
   return n.length && n.reduce(r), t2;
@@ -58405,26 +58468,26 @@ function $t(e, n) {
   if (!e.nodes().some(r)) return t2;
   function i(a, l, u, d, c) {
     D(l, u).forEach((f) => {
-      let h133 = a[f];
-      if (h133 !== void 0 && e.node(h133).dummy) {
-        let g = e.predecessors(h133);
+      let h134 = a[f];
+      if (h134 !== void 0 && e.node(h134).dummy) {
+        let g = e.predecessors(h134);
         g && g.forEach((m) => {
           if (m === void 0) return;
           let L = e.node(m);
-          L.dummy && (L.order < d || L.order > c) && Gn(t2, m, h133);
+          L.dummy && (L.order < d || L.order > c) && Gn(t2, m, h134);
         });
       }
     });
   }
   function s(a, l) {
     let u = -1, d = -1, c = 0;
-    return l.forEach((f, h133) => {
+    return l.forEach((f, h134) => {
       if (r(f)) {
         let g = e.predecessors(f);
         if (g && g.length) {
           let m = g[0];
           if (m === void 0) return;
-          d = e.node(m).order, i(l, c, h133, u, d), c = h133, u = d;
+          d = e.node(m).order, i(l, c, h134, u, d), c = h134, u = d;
         }
       }
       i(l, c, l.length, d, a.length);
@@ -58461,8 +58524,8 @@ function Kt(e, n, t2, r, o) {
       i[u] = u, s[u] = u, a[u] = d;
     });
   }), n.forEach((l) => {
-    let u = -1, d = -1, c = false, f = l, h133 = l.findIndex((g) => (o == null ? void 0 : o.includes(g)) || Nn(g, e, o));
-    h133 > 0 && (f = [l[h133], ...l.slice(0, h133), ...l.slice(h133 + 1)], c = true), f.forEach((g) => {
+    let u = -1, d = -1, c = false, f = l, h134 = l.findIndex((g) => (o == null ? void 0 : o.includes(g)) || Nn(g, e, o));
+    h134 > 0 && (f = [l[h134], ...l.slice(0, h134), ...l.slice(h134 + 1)], c = true), f.forEach((g) => {
       var L;
       let m = r(g);
       if (m && m.length) {
@@ -58486,10 +58549,10 @@ function Kt(e, n, t2, r, o) {
 }
 function Qt(e, n, t2, r, o = false) {
   let i = {}, s = Zt(e, n, t2, o), a = o ? "borderLeft" : "borderRight";
-  function l(h133, g) {
+  function l(h134, g) {
     let m = s.nodes().slice(), L = {}, y = m.pop();
     for (; y; ) {
-      if (L[y]) h133(y);
+      if (L[y]) h134(y);
       else {
         L[y] = true, m.push(y);
         for (let b2 of g(y)) m.push(b2);
@@ -58497,33 +58560,33 @@ function Qt(e, n, t2, r, o = false) {
       y = m.pop();
     }
   }
-  function u(h133) {
-    let g = s.inEdges(h133);
-    g ? i[h133] = g.reduce((m, L) => {
+  function u(h134) {
+    let g = s.inEdges(h134);
+    g ? i[h134] = g.reduce((m, L) => {
       var p;
       let y = (p = i[L.v]) != null ? p : 0, b2 = s.edge(L);
       return Math.max(m, y + (b2 !== void 0 ? b2 : 0));
-    }, 0) : i[h133] = 0;
+    }, 0) : i[h134] = 0;
   }
-  function d(h133) {
-    let g = s.outEdges(h133), m = Number.POSITIVE_INFINITY;
+  function d(h134) {
+    let g = s.outEdges(h134), m = Number.POSITIVE_INFINITY;
     g && (m = g.reduce((y, b2) => {
       let p = i[b2.w], E = s.edge(b2);
       return Math.min(y, (p !== void 0 ? p : 0) - (E !== void 0 ? E : 0));
     }, Number.POSITIVE_INFINITY));
-    let L = e.node(h133);
-    m !== Number.POSITIVE_INFINITY && L.borderType !== a && (i[h133] = Math.max(i[h133] !== void 0 ? i[h133] : 0, m));
+    let L = e.node(h134);
+    m !== Number.POSITIVE_INFINITY && L.borderType !== a && (i[h134] = Math.max(i[h134] !== void 0 ? i[h134] : 0, m));
   }
-  function c(h133) {
-    return s.predecessors(h133) || [];
+  function c(h134) {
+    return s.predecessors(h134) || [];
   }
-  function f(h133) {
-    return s.successors(h133) || [];
+  function f(h134) {
+    return s.successors(h134) || [];
   }
-  return l(u, c), l(d, f), Object.keys(r).forEach((h133) => {
+  return l(u, c), l(d, f), Object.keys(r).forEach((h134) => {
     var m;
-    let g = t2[h133];
-    g !== void 0 && (i[h133] = (m = i[g]) != null ? m : 0);
+    let g = t2[h134];
+    g !== void 0 && (i[h134] = (m = i[g]) != null ? m : 0);
   }), i;
 }
 function Zt(e, n, t2, r) {
@@ -58715,15 +58778,15 @@ function In(e, n, t2) {
   e.edges().forEach((b2) => {
     (d.has(b2.v) || d.has(b2.w)) && f.push({ edge: b2, label: e.edge(b2) });
   });
-  let h133 = /* @__PURE__ */ new Map();
+  let h134 = /* @__PURE__ */ new Map();
   d.forEach((b2) => {
     let p = e.parent(b2);
-    h133.set(b2, typeof p == "string" ? p : void 0);
+    h134.set(b2, typeof p == "string" ? p : void 0);
   }), u.forEach((b2, p) => {
     let E = e.node(p), w = [];
     b2.forEach((O) => {
       let j = e.node(O);
-      j && (w.push({ id: O, node: j, parent: h133.get(O) }), e.removeNode(O));
+      j && (w.push({ id: O, node: j, parent: h134.get(O) }), e.removeNode(O));
     });
     let k = f.filter(({ edge: O }) => b2.includes(O.v) || b2.includes(O.w)), _ = o[p];
     E && (i.push({ clusterId: p, subgraph: E._dagreClusterSubgraph, bounds: _, children: b2, removedNodes: w, removedEdges: k }), E.width = _.width, E.height = _.height);
@@ -58842,8 +58905,8 @@ function pr(e) {
 function mr(e) {
   let n = Number.POSITIVE_INFINITY, t2 = 0, r = Number.POSITIVE_INFINITY, o = 0, i = e.graph(), s = i.marginx || 0, a = i.marginy || 0;
   function l(u) {
-    let d = u.x, c = u.y, f = u.width, h133 = u.height;
-    n = Math.min(n, d - f / 2), t2 = Math.max(t2, d + f / 2), r = Math.min(r, c - h133 / 2), o = Math.max(o, c + h133 / 2);
+    let d = u.x, c = u.y, f = u.width, h134 = u.height;
+    n = Math.min(n, d - f / 2), t2 = Math.max(t2, d + f / 2), r = Math.min(r, c - h134 / 2), o = Math.max(o, c + h134 / 2);
   }
   e.nodes().forEach((u) => l(e.node(u))), e.edges().forEach((u) => {
     let d = e.edge(u);
@@ -58917,8 +58980,8 @@ function vr(e) {
   e.nodes().forEach((n) => {
     let t2 = e.node(n), r = (o) => typeof o == "number" && isFinite(o);
     if (t2.dummy === "selfedge") {
-      let o = t2, i = e.node(o.e.v), s = r(i == null ? void 0 : i.x) ? i.x : 0, a = r(i == null ? void 0 : i.y) ? i.y : 0, l = r(i == null ? void 0 : i.width) ? i.width : 0, u = r(i == null ? void 0 : i.height) ? i.height : 0, d = r(t2.x) ? t2.x : s, c = r(t2.y) ? t2.y : a, f = l / 2, h133 = u / 2;
-      o.edgeLabel.points = [{ x: d + f, y: c - h133 }, { x: d + f, y: c - h133 }, { x: d, y: c }, { x: d - f, y: c + h133 }, { x: d - f, y: c + h133 }, { x: d, y: c }, { x: d, y: c }], o.edgeLabel.x = d, o.edgeLabel.y = c, e.setEdge(o.e, o.edgeLabel), e.removeNode(n);
+      let o = t2, i = e.node(o.e.v), s = r(i == null ? void 0 : i.x) ? i.x : 0, a = r(i == null ? void 0 : i.y) ? i.y : 0, l = r(i == null ? void 0 : i.width) ? i.width : 0, u = r(i == null ? void 0 : i.height) ? i.height : 0, d = r(t2.x) ? t2.x : s, c = r(t2.y) ? t2.y : a, f = l / 2, h134 = u / 2;
+      o.edgeLabel.points = [{ x: d + f, y: c - h134 }, { x: d + f, y: c - h134 }, { x: d, y: c }, { x: d - f, y: c + h134 }, { x: d - f, y: c + h134 }, { x: d, y: c }, { x: d, y: c }], o.edgeLabel.x = d, o.edgeLabel.y = c, e.setEdge(o.e, o.edgeLabel), e.removeNode(n);
     } else t2 && Array.isArray(t2.selfEdges) && t2.selfEdges.forEach((o) => {
       if (!Array.isArray(o.label.points) || o.label.points.length !== 7) {
         let i = r(t2.x) ? t2.x : 0, s = r(t2.y) ? t2.y : 0, a = r(t2.width) ? t2.width : 0, l = r(t2.height) ? t2.height : 0, u = a / 2, d = l / 2;
@@ -71390,7 +71453,7 @@ var SECRET_CSS = `
 .bt-secret-field-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
 .bt-secret-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-secret-field{align-items:center;min-height:36px}
-.bt-secret-field-multi{padding:7px 11px}
+.bt-secret-field-multi{padding:7px 11px;align-items:stretch}
 .bt-secret .bt-secret-field,.bt-secret .bt-secret-ref-input{min-height:38px;padding:8px 12px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .12s ease,box-shadow .12s ease,background-color .12s ease}
 .bt-secret .bt-secret-field:focus-within,.bt-secret .bt-secret-ref-input:focus{border-color:var(--bt-accent);background:var(--bt-card);box-shadow:0 0 0 2px var(--bt-accent-soft);outline:none}
 .bt-secret-body>.bt-secret-field,.bt-secret-input-group>.bt-secret-field,.bt-secret-add>.bt-secret-field{flex:none}
@@ -72815,10 +72878,6 @@ var MODEL_CSS = `
 .bt-menu.bt-model-inline-menu{position:static;z-index:auto;min-width:0;margin-top:4px;background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:inset 0 0 0 1px var(--bt-line);animation:none}
 .bt-model-inline-menu .bt-model-scroll{max-height:min(280px,45vh)}
 .bt-model-confirm{padding-top:8px}
-.bt-collapse{display:grid;grid-template-rows:0fr;transition:${spring(SPRING_SLIDE, "grid-template-rows")}}
-.bt-collapse[data-open]{grid-template-rows:1fr}
-.bt-collapse:not([data-open]){pointer-events:none}
-.bt-collapse-in{min-height:0;overflow:hidden}
 /* The collapse clips at its box: the extra 3px keeps the slider's focus ring inside it. */
 .bt-model-effort{padding:2px 0 3px}
 .bt-model-effort .bt-effort-bar{padding:4px 12px 5px}
@@ -72868,7 +72927,7 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-model-key-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px;border-radius:4px}
 .bt-model-spin{flex:none;width:14px;height:14px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-2);animation:bt-model-spin .7s linear infinite}
 @keyframes bt-model-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
 `;
 
 // src/client/agent-preset.js
@@ -76137,14 +76196,14 @@ var hslOf2 = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h133 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h133 < 0 ? h133 + 360 : h133, s, l];
+  const h134 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h134 < 0 ? h134 + 360 : h134, s, l];
 };
-var hexOfHsl2 = (h133, s, l) => {
+var hexOfHsl2 = (h134, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h133 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h134 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h133 < 60 ? [c, x, 0] : h133 < 120 ? [x, c, 0] : h133 < 180 ? [0, c, x] : h133 < 240 ? [0, x, c] : h133 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h134 < 60 ? [c, x, 0] : h134 < 120 ? [x, c, 0] : h134 < 180 ? [0, c, x] : h134 < 240 ? [0, x, c] : h134 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex2(rgb.map((value) => (value + m) * 255));
 };
 var MAP = {
@@ -76225,8 +76284,8 @@ function parseVscodeTheme(text, fallbackLabel = "VS Code theme") {
     else if (textReplaced && contrast(mode.text, mode[key]) < READABLE) mode[key] = canvas;
   }
   const flipped = hexOfHsl2(...(() => {
-    const [h133, s, l] = hslOf2(canvas);
-    return [h133, s, 1 - l];
+    const [h134, s, l] = hslOf2(canvas);
+    return [h134, s, 1 - l];
   })());
   const other = deriveThemeMode(flipped, mode.accent, dark ? "light" : "dark");
   const label = typeof parsed.name === "string" && parsed.name.trim() !== "" ? parsed.name.trim() : fallbackLabel;
@@ -76687,7 +76746,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors2, accent) => ({ ...colors2, accent }), { accent: null }),
     field("bg", BASIC_LABELS.bg, colors.bg, basic("bg")),
     field("text", BASIC_LABELS.text, colors.text, basic("text")),
-    more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null,
+    (0, import_react58.createElement)(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
     // A color under "More settings" that is hard to read shows its hint while they are folded.
     (0, import_react58.createElement)(
       "button",
@@ -79936,39 +79995,137 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
-var FENCE = /^ {0,3}(`{3,}|~{3,})/;
-var UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i;
-var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
+var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
+var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
+  "dsh-ui",
+  ...DEEP_VIEW_FENCE_LANGUAGES,
+  ...DEEP_VIEW_HTML_FENCE_LANGUAGES
+]);
+var CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+var stripCR = (line) => line.endsWith("\r") ? line.slice(0, -1) : line;
 var closes = (line, open) => {
-  const marker = CLOSE.exec(line)?.[1];
+  const marker = CLOSE.exec(stripCR(line))?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
-function hasCompleteUiFence(text) {
-  if (typeof text !== "string" || !text.includes("dsh-ui")) return false;
+function parseFenceOpen(line) {
+  const clean = stripCR(line);
+  const match = BACKTICK_FENCE_OPEN.exec(clean) ?? TILDE_FENCE_OPEN.exec(clean);
+  if (match === null) return null;
+  const marker = match[1];
+  const lang = (match[2] ?? "").toLowerCase();
+  return { marker, lang, isUi: UI_FENCE_LANGUAGES.has(lang) };
+}
+function analyzeUiFences(text) {
+  if (typeof text !== "string" || !text.includes("```") && !text.includes("~~~")) {
+    return { hasCompleteUi: false, nonUiChars: typeof text === "string" ? text.length : 0, nonUiLines: 0 };
+  }
   const lines = text.split("\n");
   let open = null;
-  let isUi = false;
+  let hasCompleteUi = false;
+  let nonUiChars = 0;
+  let nonUiLines = 0;
+  let pendingChars = 0;
+  let pendingLines = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    const span = line.length + (i > 0 ? 1 : 0);
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line);
-      if (uiMatch) {
-        open = uiMatch[1];
-        isUi = true;
-        continue;
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        open = opened;
+        if (opened.isUi) {
+          pendingChars = span;
+          pendingLines = 1;
+        } else {
+          nonUiChars += span;
+          nonUiLines += 1;
+        }
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-      const anyMatch = FENCE.exec(line);
-      if (anyMatch) {
-        open = anyMatch[1];
-        isUi = false;
+    } else if (closes(line, open.marker)) {
+      if (open.isUi) {
+        hasCompleteUi = true;
+        pendingChars = 0;
+        pendingLines = 0;
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-    } else if (closes(line, open)) {
-      if (isUi) return true;
       open = null;
-      isUi = false;
+    } else if (open.isUi) {
+      pendingChars += span;
+      pendingLines += 1;
+    } else {
+      nonUiChars += span;
+      nonUiLines += 1;
     }
   }
-  return false;
+  if (open !== null && open.isUi) {
+    nonUiChars += pendingChars;
+    nonUiLines += pendingLines;
+  }
+  return { hasCompleteUi, nonUiChars, nonUiLines };
+}
+function shouldExemptUiMessage(text, limit) {
+  if (limit !== FOLD_AT || text.length > FOLD_HUGE.chars) return false;
+  const info = analyzeUiFences(text);
+  if (!info.hasCompleteUi) return false;
+  return info.nonUiChars <= limit.chars && info.nonUiLines <= limit.lines;
+}
+function findFenceClose(lines, fromLine, openMarker) {
+  for (let i = fromLine; i < lines.length; i += 1) {
+    if (closes(lines[i], openMarker)) return i;
+  }
+  return -1;
+}
+function decodeBasicEntities(text) {
+  return text.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'");
+}
+function cleanTitle(raw) {
+  const normalized2 = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (normalized2 === "") return void 0;
+  return normalized2.length > 80 ? `${cutAt(normalized2, 79)}…` : normalized2;
+}
+function extractUiFenceTitle(lang, content) {
+  const sample = String(content ?? "").slice(0, 2e3);
+  if (sample.trim() === "") return void 0;
+  if (isDeepViewHtmlFenceLanguage(lang)) {
+    const titleMatch = /<title\b[^>]*>([^<]{1,200})<\/title>/i.exec(sample);
+    if (titleMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(titleMatch[1]));
+      if (parsed) return parsed;
+    }
+    const headingMatch = /<h[12]\b[^>]*>([\s\S]{1,300}?)<\/h[12]>/i.exec(sample);
+    if (headingMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(headingMatch[1].replace(/<[^>]+>/g, " ")));
+      if (parsed) return parsed;
+    }
+    return void 0;
+  }
+  const langMatch = /^[ \t]*title[ \t]*=[ \t]*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/m.exec(sample);
+  if (langMatch) {
+    if (langMatch[1] !== void 0) {
+      try {
+        const parsed = JSON.parse(`"${langMatch[1]}"`);
+        if (typeof parsed === "string") return cleanTitle(parsed);
+      } catch {
+      }
+    } else if (langMatch[2] !== void 0) {
+      return cleanTitle(langMatch[2].replace(/\\(.)/g, (_, ch) => ch === "n" ? " " : ch === "t" ? " " : ch));
+    }
+  }
+  const jsonMatch = /"title"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(sample);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(`"${jsonMatch[1]}"`);
+      if (typeof parsed === "string") return cleanTitle(parsed);
+    } catch {
+    }
+  }
+  return void 0;
 }
 function cutAt(text, end) {
   const code = text.charCodeAt(end - 1);
@@ -79983,16 +80140,15 @@ function moreLines(text, max) {
 }
 function openedFence(lines) {
   let open = null;
-  let openLine = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    const marker = FENCE.exec(lines[i])?.[1];
-    if (marker === void 0) continue;
     if (open === null) {
-      open = marker;
-      openLine = i;
-    } else if (closes(lines[i], open)) open = null;
+      const parsed = parseFenceOpen(lines[i]);
+      if (parsed !== null) open = { ...parsed, line: i };
+    } else if (closes(lines[i], open.marker)) {
+      open = null;
+    }
   }
-  return open === null ? null : { marker: open, line: openLine };
+  return open;
 }
 function blockCode(body, fenceLine, open) {
   const lines = body.split("\n");
@@ -80004,19 +80160,46 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true) {
+function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
   let head = body.split("\n", PREVIEW_LINES).join("\n");
   if (head.length > PREVIEW_CHARS) {
-    const cut = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS);
+    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
   }
   if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
+  if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
+    head = cutAt(body, PREVIEW_CHARS);
+    opened = openedFence(head.split("\n"));
+  }
+  if (opened !== null && opened.isUi) {
+    const headLines = head.split("\n");
+    const prose = headLines.slice(0, opened.line).join("\n").replace(/[ \t\r\n]+$/, "");
+    if (prose !== "") {
+      return { start, head: prose, fade: false };
+    }
+    const bodyLines = body.split("\n");
+    const closeLine = findFenceClose(bodyLines, opened.line + 1, opened.marker);
+    if (closeLine !== -1) {
+      const closedBlock = bodyLines.slice(0, closeLine + 1).join("\n");
+      if (closedBlock.length <= FOLD_HUGE.chars) {
+        const hasTrailing = bodyLines.slice(closeLine + 1).some((line) => line.trim() !== "");
+        if (!hasTrailing && !cut) return null;
+        return { start, head: closedBlock, fade: false };
+      }
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1, closeLine).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+    if (cut) {
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+  }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
     head = cutAt(body, PREVIEW_CHARS);
     opened = openedFence(head.split("\n"));
@@ -80040,8 +80223,11 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
-  const effectiveLimit = !cut && markdown && limit === FOLD_AT && text.length <= FOLD_HUGE.chars && hasCompleteUiFence(text) ? FOLD_HUGE : limit;
-  const view = (0, import_react64.useMemo)(() => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown), [text, live2, effectiveLimit, markdown, cut]);
+  const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
+  const view = (0, import_react64.useMemo)(
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
+    [text, live2, effectiveLimit, markdown, cut]
+  );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
     if (cut) return Number.isFinite(whole2?.displayLength) ? whole2.displayLength : whole2.length;
@@ -80062,7 +80248,7 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   };
   const code = view.code === void 0 ? void 0 : !cut ? view.code : async () => {
     const loaded2 = await readWhole();
-    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown)?.code : void 0;
+    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown, { cut: false })?.code : void 0;
     if (full2 === void 0) throw new Error("Could not read the whole code block");
     return full2;
   };
@@ -80076,6 +80262,8 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
     return {
       shown,
       folded: true,
+      fade: view.fade !== false,
+      ...view.uiFolded ? { uiPlaceholder: { title: view.uiTitle } } : {},
       code,
       codeHead: view.codeHead,
       shownMentionRefs: sliceMentionRefs(mentionRefs, view.start, view.start + shown.length),
@@ -81148,7 +81336,12 @@ function TechnicalDetails({ facts: facts2 }) {
   return (0, import_react67.createElement)(
     "details",
     { className: "bt-fail-tech" },
-    (0, import_react67.createElement)("summary", null, t("Technical details")),
+    (0, import_react67.createElement)(
+      "summary",
+      null,
+      (0, import_react67.createElement)("span", { className: "bt-fail-tech-chev", "aria-hidden": true }, (0, import_react67.createElement)(ChevronRightIcon)),
+      t("Technical details")
+    ),
     (0, import_react67.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react67.createElement)("dt", { key: `${name}:t` }, label), (0, import_react67.createElement)("dd", { key: `${name}:d` }, value)])),
     (0, import_react67.createElement)("button", { type: "button", className: "bt-mini bt-fail-copy", onClick: copy2 }, copied ? (0, import_react67.createElement)(CheckIcon) : (0, import_react67.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
   );
@@ -81452,8 +81645,16 @@ var TURN_ERROR_CSS = `
 .bt-fail .bt-q.bt-model-key{margin:0 0 0 15px;width:auto;padding:0;background:none;box-shadow:none;border-radius:0;animation:none}
 .bt-fail-error{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-fail-tech{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-fail-tech summary{width:max-content;cursor:pointer;color:var(--bt-ink-3)}
-.bt-fail-tech summary:hover{color:var(--bt-ink-2)}
+.bt-fail-tech summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 7px 2px 4px;margin-left:-4px;border-radius:6px;list-style:none;width:max-content;cursor:pointer;color:var(--bt-ink-3);transition:background-color .12s ease,color .12s ease}
+.bt-fail-tech summary::-webkit-details-marker{display:none}
+.bt-fail-tech summary:hover{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-fail-tech summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-fail-tech-chev{flex:none;display:inline-flex;align-items:center;color:inherit;transition:${spring(SPRING_SLIDE, "transform")}}
+.bt-fail-tech-chev svg{width:12px;height:12px}
+.bt-fail-tech[open] .bt-fail-tech-chev{transform:rotate(90deg)}
+@supports selector(::details-content){.bt-fail-tech{interpolate-size:allow-keywords}.bt-fail-tech::details-content{overflow:hidden;block-size:0;opacity:0;transition:block-size ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},opacity .15s ease,content-visibility ${SPRING_SLIDE.duration}ms allow-discrete}.bt-fail-tech[open]::details-content{block-size:auto;opacity:1}body[data-bt-effects=off] .bt-fail-tech::details-content{transition:none}@media (prefers-reduced-motion:reduce){.bt-fail-tech::details-content{transition:none}}}
+@media (prefers-reduced-motion:reduce){.bt-fail-tech-chev{transition:none}}
+body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
@@ -81917,7 +82118,7 @@ function revealExpandedGroup(root) {
       if (!stopped) adjust();
     });
   }
-  const settleMs = reducedMotion() ? 60 : SPRING_SHAPE.duration + 120;
+  const settleMs = reducedMotion() ? 60 : SPRING_SLIDE.duration + 80;
   timer3 = setTimeout(() => {
     if (!stopped) adjust();
     stop();
@@ -81926,12 +82127,12 @@ function revealExpandedGroup(root) {
 }
 function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", children }) {
   const [open, setOpen] = (0, import_react68.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
-  const [shownBody] = useLinger(open, SPRING_SHAPE.duration);
-  const [expanded, setExpanded] = (0, import_react68.useState)(open);
+  const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
   const rootRef = (0, import_react68.useRef)(null);
-  const collapseRef = (0, import_react68.useRef)(null);
+  const toggleRef = (0, import_react68.useRef)(null);
   const scrollRef = (0, import_react68.useRef)(null);
   const justOpenedRef = (0, import_react68.useRef)(false);
+  const closingRef = (0, import_react68.useRef)({ width: 0, headHeight: 28 });
   const list = Array.isArray(items) ? items : null;
   const derived = list !== null && bots === void 0 && preview === void 0 ? summarizeEventGroup(list, { roster, sessionId }) : null;
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : [];
@@ -81941,32 +82142,45 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
   const batchChips = derived?.batchChips ?? null;
   const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === "function" || typeof actions?.openExchange === "function"));
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId;
-  (0, import_react68.useLayoutEffect)(() => {
-    if (open) void collapseRef.current?.offsetHeight;
-    setExpanded(open);
-  }, [open]);
+  useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true });
   (0, import_react68.useEffect)(() => {
     if (!open || !justOpenedRef.current) return void 0;
     justOpenedRef.current = false;
     return revealExpandedGroup(rootRef.current);
   }, [open]);
   useScrollFade(scrollRef, { axis: "y", active: open, syncKey: `${total}:${isChips}` });
-  const toggle = () => setOpen((prev) => {
-    const next = !prev;
-    if (next) justOpenedRef.current = true;
-    if (groupKey) {
-      if (next) {
-        expandedEventGroups.delete(groupKey);
-        expandedEventGroups.add(groupKey);
-        if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
-          expandedEventGroups.delete(expandedEventGroups.values().next().value);
-        }
-      } else {
-        expandedEventGroups.delete(groupKey);
+  const persistOpen = (next) => {
+    if (!groupKey) return;
+    if (next) {
+      expandedEventGroups.delete(groupKey);
+      expandedEventGroups.add(groupKey);
+      if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
+        expandedEventGroups.delete(expandedEventGroups.values().next().value);
       }
+    } else {
+      expandedEventGroups.delete(groupKey);
     }
-    return next;
-  });
+  };
+  const toggle = () => {
+    const next = !open;
+    if (next) {
+      justOpenedRef.current = true;
+    } else {
+      const morphW = Number.parseFloat(rootRef.current?.style?.getPropertyValue?.("--bt-morph-w") || "");
+      const width = (Number.isFinite(morphW) && morphW > 0 ? morphW : 0) || scrollRef.current?.offsetWidth || rootRef.current?.offsetWidth || 0;
+      const headHeight = toggleRef.current?.offsetHeight ?? 28;
+      closingRef.current = { width, headHeight: headHeight > 0 ? headHeight : 28 };
+    }
+    persistOpen(next);
+    setOpen(next);
+  };
+  const onKeyDown = (event) => {
+    if (event.key !== "Escape" || !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggle();
+    toggleRef.current?.focus?.();
+  };
   const openChip = (chip) => {
     const bot = chip?.bot;
     if (!bot?.id || !actions) return;
@@ -81976,6 +82190,7 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       actions.openSession(bot.id);
     }
   };
+  const panelStyle = leaving && closingRef.current.width > 0 ? { "--bt-eg-close-w": `${closingRef.current.width}px`, "--bt-eg-head": `${closingRef.current.headHeight}px` } : void 0;
   return (0, import_react68.createElement)(
     "div",
     {
@@ -81983,12 +82198,14 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       className: className ? `bt-event-group ${className}` : "bt-event-group",
       "data-align": align === "start" ? "start" : void 0,
       "data-open": open ? "" : void 0,
+      "data-leaving": leaving ? "" : void 0,
       "data-mode": isChips ? "chips" : "list",
-      "data-event-count": String(total)
+      "data-event-count": String(total),
+      onKeyDown
     },
     (0, import_react68.createElement)(
       "button",
-      { type: "button", className: "bt-event-group-toggle", "aria-expanded": open, onClick: toggle },
+      { ref: toggleRef, type: "button", className: "bt-event-group-toggle", "aria-expanded": open, onClick: toggle },
       shown.length > 0 ? (0, import_react68.createElement)("span", { className: "bt-event-group-marks", "aria-hidden": true }, shown.map((bot, i) => (0, import_react68.createElement)("span", { key: bot.id ?? bot.name ?? i, className: "bt-event-group-mark" }, (0, import_react68.createElement)(BotMark, { bot, size: 15 })))) : null,
       (0, import_react68.createElement)("span", { className: "bt-event-group-label" }, headline),
       labelPreview ? (0, import_react68.createElement)("span", { className: "bt-event-group-sep", "aria-hidden": true }, "·") : null,
@@ -81997,31 +82214,36 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
     ),
     shownBody ? (0, import_react68.createElement)(
       "div",
-      { ref: collapseRef, className: "bt-event-group-collapse", "data-open": expanded ? "" : void 0 },
+      {
+        ref: (node) => {
+          if (node && "inert" in node) node.inert = leaving;
+        },
+        className: "bt-event-group-panel",
+        "data-leaving": leaving ? "" : void 0,
+        "aria-hidden": leaving || void 0,
+        style: panelStyle
+      },
       (0, import_react68.createElement)(
         "div",
-        { className: "bt-event-group-collapse-in" },
-        (0, import_react68.createElement)(
-          "div",
+        {
+          ref: scrollRef,
+          className: isChips ? "bt-event-group-list bt-event-group-chips" : "bt-event-group-list",
+          role: "region",
+          "aria-label": headline
+        },
+        isChips ? batchChips.map((chip) => (0, import_react68.createElement)(
+          "button",
           {
-            ref: scrollRef,
-            className: isChips ? "bt-event-group-list bt-event-group-chips" : "bt-event-group-list",
-            role: "region",
-            "aria-label": headline
+            key: chip.key,
+            type: "button",
+            className: "bt-event-chip",
+            title: chip.title,
+            tabIndex: leaving ? -1 : void 0,
+            onClick: () => openChip(chip)
           },
-          isChips ? batchChips.map((chip) => (0, import_react68.createElement)(
-            "button",
-            {
-              key: chip.key,
-              type: "button",
-              className: "bt-event-chip",
-              title: chip.title,
-              onClick: () => openChip(chip)
-            },
-            (0, import_react68.createElement)(BotMark, { bot: chip.bot, size: 15 }),
-            (0, import_react68.createElement)("span", { className: "bt-event-chip-name" }, chip.bot.name)
-          )) : children
-        )
+          (0, import_react68.createElement)(BotMark, { bot: chip.bot, size: 15 }),
+          (0, import_react68.createElement)("span", { className: "bt-event-chip-name" }, chip.bot.name)
+        )) : children
       )
     ) : null
   );
@@ -83592,16 +83814,24 @@ function FoldCodeCopy({ code, actions }) {
   };
   return (0, import_react71.createElement)("button", { type: "button", className: "bt-tool bt-fold-copy", "aria-label": copied ? t("Copied") : t("Copy"), title: copied ? t("Copied") : t("Copy"), onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon));
 }
-var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, import_react71.createElement)(
-  "div",
-  { className: "bt-fold-code" },
-  body,
-  (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
-  (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
-);
+var foldArea = (body, code, codeHead, actions, uiPlaceholder) => {
+  if (code !== void 0) {
+    return (0, import_react71.createElement)(
+      "div",
+      { className: "bt-fold-code" },
+      body,
+      (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
+      (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
+    );
+  }
+  if (uiPlaceholder !== void 0 && body === null) {
+    return (0, import_react71.createElement)("div", { className: "bt-fold-note" }, uiPlaceholder.title || t("Interactive view"));
+  }
+  return body;
+};
 var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
 var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
   const linked = (0, import_react71.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
@@ -83632,7 +83862,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
     setToolsOpen((value) => !value);
   };
   const bubble = (0, import_react71.useRef)(null);
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   return (0, import_react71.createElement)(
     "div",
     {
@@ -83651,7 +83881,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       (0, import_react71.createElement)(
         "div",
         { ref: bubble, className: "bt-bubble", title: Number.isFinite(time) ? clockLabel(time) : void 0, "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
-        control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+        control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
         control
       ),
       (0, import_react71.createElement)(ReplyGuide, { box: bubble, active: !live2 && !folded }),
@@ -83898,7 +84128,6 @@ function useDisclosureBox(viewKey, contentDep) {
 function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text);
   const title = live2 ? t("Thinking") : t("Thought it through");
-  const preview = (0, import_react71.useMemo)(() => open ? "" : thinkingPreviewLine(text), [open, text]);
   const safeText = typeof text === "string" ? text : "";
   return (0, import_react71.createElement)(
     "details",
@@ -83908,8 +84137,7 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
       null,
       title,
       live2 && at3 !== void 0 ? (0, import_react71.createElement)(Elapsed, { at: at3, className: "bt-think-time" }) : null,
-      !live2 && ms !== void 0 ? (0, import_react71.createElement)("span", { className: "bt-think-time" }, `· ${elapsedLabel(Math.max(1e3, ms))}`) : null,
-      !open && preview !== "" ? (0, import_react71.createElement)("span", { className: "bt-think-preview", title: preview }, preview) : null
+      !live2 && ms !== void 0 ? (0, import_react71.createElement)("span", { className: "bt-think-time" }, `· ${elapsedLabel(Math.max(1e3, ms))}`) : null
     ),
     (0, import_react71.createElement)(
       "div",
@@ -84254,7 +84482,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs
   });
@@ -84294,11 +84522,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     event.preventDefault();
     actions.openSession(target);
   } }, (0, import_react71.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
-  const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
+  const showBubble = Boolean(body || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
   return (0, import_react71.createElement)(
     "div",
     { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
@@ -84306,7 +84534,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     showBubble ? (0, import_react71.createElement)(
       "div",
       { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
-      control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+      control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
       control,
       !hasRich && row.images ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
@@ -91292,11 +91520,11 @@ var FileIcon2 = icon(["M6 3.5h5.2a1 1 0 0 1 .7.3l2.3 2.3a1 1 0 0 1 .3.7V15a1.5 1
 var PasteIcon = icon(["M7.5 3.75h5a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1z", "M6.5 5.25H6A1.5 1.5 0 0 0 4.5 6.75v8A1.5 1.5 0 0 0 6 16.25h8a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 14 5.25h-.5"]);
 function siteMatchesHost(site, host) {
   const s = String(site ?? "").replace(/^\.+/, "").toLowerCase();
-  const h133 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
-  if (!s || !h133) return false;
-  if (s === h133) return true;
-  if (s.includes(".") && h133.endsWith(`.${s}`)) return true;
-  if (h133.includes(".") && s.endsWith(`.${h133}`)) return true;
+  const h134 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
+  if (!s || !h134) return false;
+  if (s === h134) return true;
+  if (s.includes(".") && h134.endsWith(`.${s}`)) return true;
+  if (h134.includes(".") && s.endsWith(`.${h134}`)) return true;
   return false;
 }
 var hostOfUrl = (url) => {
@@ -103443,7 +103671,7 @@ function DragList({
             onClick: () => onDismissTest(row.id)
           }, (0, import_react103.createElement)(CloseIcon)) : null
         ) : null,
-        expanded ? renderEditor(row, index) : null
+        (0, import_react103.createElement)(Collapse, { open: expanded }, expanded ? renderEditor(row, index) : null)
       );
     })
   );
@@ -109199,7 +109427,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         ),
         (0, import_react111.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": advancedOpen || void 0 }, (0, import_react111.createElement)(ChevronDownIcon))
       ),
-      advancedOpen ? [
+      (0, import_react111.createElement)(Collapse, { open: advancedOpen }, advancedOpen ? [
         (0, import_react111.createElement)(
           SettingRow,
           { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
@@ -109231,6 +109459,26 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
         ) : null,
+        (0, import_react111.createElement)(
+          SettingRow,
+          {
+            key: "auxiliary-model",
+            label: t("Auxiliary tasks model"),
+            className: "bt-set-model",
+            settingId: "auxiliary-model"
+          },
+          (0, import_react111.createElement)(ModelMenu, {
+            bot: { id: "auxiliary-model", name: t("Auxiliary tasks model"), model: prefs.auxiliaryModel },
+            roster: { models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
+            actions,
+            run: run2,
+            wide: true,
+            withEfforts: false,
+            disabled: readOnly,
+            unsetLabel: t("Use Bot model"),
+            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }))
+          })
+        ),
         roster.learningAvailable === true ? (0, import_react111.createElement)(
           SettingRow,
           { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
@@ -109247,7 +109495,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           (0, import_react111.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
         ),
         ...more.map((id) => dshItem(dsh, id))
-      ] : null
+      ] : null)
     )
   ];
 }
@@ -111131,10 +111379,10 @@ function rasterizeToPng(img, { circular = false, side: side2 = 32, inset = 2 } =
     ctx.closePath();
     ctx.clip();
     const w = img.naturalWidth || img.width || side2;
-    const h133 = img.naturalHeight || img.height || side2;
-    const crop = Math.min(w, h133);
+    const h134 = img.naturalHeight || img.height || side2;
+    const crop = Math.min(w, h134);
     const draw = side2 - inset * 2;
-    ctx.drawImage(img, (w - crop) / 2, (h133 - crop) / 2, crop, crop, inset, inset, draw, draw);
+    ctx.drawImage(img, (w - crop) / 2, (h134 - crop) / 2, crop, crop, inset, inset, draw, draw);
     ctx.restore();
   } else {
     const draw = side2 - inset * 2;
@@ -111484,6 +111732,7 @@ var SEARCH_ENTRIES = [
   { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
   { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
   { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "auxiliary-model", label: "Auxiliary tasks model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "auxiliary-model", expandAdvanced: true, keywords: "auxiliary lightweight background model compaction steward summary memory token cost 辅助任务模型 辅助模型 轻量模型 后台模型 省token 压缩 摘要" },
   { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
   { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
   { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
@@ -112028,6 +112277,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     pref("memory-review", "Automatic memory review", "Memory", { kind: "switch", value: roster.memoryReview === true }, (memoryReview) => ({ memoryReview }));
     pref("memory-review-model", "Automatic memory review model", "Memory", { kind: "model", value: prefs.memoryReviewModel ?? null, nullable: true }, (memoryReviewModel) => ({ memoryReviewModel }));
   }
+  pref("auxiliary-model", "Auxiliary tasks model", "General", { kind: "model", value: prefs.auxiliaryModel ?? null, nullable: true }, (auxiliaryModel) => ({ auxiliaryModel }));
   if (roster.learningAvailable === true) pref("learning", "Automatic skill & AGENTS.md suggestions", "Memory", { kind: "switch", value: roster.learningEnabled === true }, (learning) => ({ learning }));
   for (const [scope, label, size] of [["group", "Group memory size", 12e3], ["bot", "Bot memory size", 8e3], ["team", "Team memory size", 4e3]]) {
     pref(`memory-limit-${scope}`, label, "Memory", { kind: "number", value: prefs.memoryLimits?.[scope] ?? size, min: 1e3, max: 2e5, step: 1e3 }, (value) => ({ memoryLimits: { [scope]: value } }));
