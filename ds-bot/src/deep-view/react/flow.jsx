@@ -235,7 +235,9 @@ function flowCanvasHeight(nodes) {
 // The wheel and one finger belong to the page the graph sits in. Pinching, or two
 // fingers, moves the graph; a node can still be dragged.
 const leaveToPage = (event) => {
-  if (event.touches.length === 1 && !event.target.closest?.(".react-flow__node.draggable, .react-flow__minimap")) event.stopPropagation();
+  // Safari can give the text inside a node.
+  const target = event.target.closest ? event.target : event.target.parentElement;
+  if (event.touches.length === 1 && !target?.closest(".react-flow__node.draggable, .react-flow__minimap")) event.stopPropagation();
 };
 function FlowView({ node, lookup, setInput, t = english, editable = true, ask }) {
   const rawSelected = (() => {
