@@ -27,8 +27,9 @@ function makeHome() {
   return dir
 }
 
-function makeFakeAgent(sessionId, { status = 'idle', log = [] } = {}) {
+function makeFakeAgent(sessionId, { status = 'idle', log = [], capabilities = {}, appendNote } = {}) {
   const followups = []
+  const steers = []
   const cancelled = []
   const session = {
     id: sessionId,
@@ -54,9 +55,12 @@ function makeFakeAgent(sessionId, { status = 'idle', log = [] } = {}) {
         return false
       },
     },
-    capabilities: {},
+    capabilities,
+    ...(typeof appendNote === 'function' ? { appendNote } : {}),
     followup(msg, opts) { followups.push({ msg, opts }) },
+    steer(msg, opts) { steers.push({ msg, opts }) },
     followups,
+    steers,
     cancelled,
     cancel(reason) { cancelled.push(reason) },
   }
@@ -103,6 +107,14 @@ function makeHarness({ agents = new Map(), overrides = {} } = {}) {
         return terminalNext()
       }
       return next()
+    },
+    emit(event, payload) {
+      const snapshot = (listeners.get(event) ?? []).slice()
+      for (const handler of snapshot) handler(payload)
+    },
+    async emitAsync(event, payload) {
+      const snapshot = (listeners.get(event) ?? []).slice()
+      for (const handler of snapshot) await handler(payload)
     },
     dispose() {
       while (cleanups.length > 0) cleanups.pop()()
@@ -649,6 +661,397 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     assert.equal(idleRes.adopted, true, 'idle-unload must not invalidate in-flight adopt_live recovery')
     assert.equal(rt.hasActiveSessionClaim('sess-d2-idle'), true)
     assert.equal(rt.hasActiveWorkClaim(workIdle.workId), true)
+  })
+
+  it('fences dispatchClaimedWork against permanent release across ensureCapabilities, resolveAgent, and ackCommittedNotesAfterPersist', async () => {
+    const capGates = new Map()
+    const resolveGates = new Map()
+    const flushGates = new Map()
+    const resolveCalls = new Map()
+
+    const agentCap = makeFakeAgent('sess-disp-cap', { status: 'idle' })
+    const agentRes = makeFakeAgent('sess-disp-res', { status: 'idle' })
+    const agentNote = makeFakeAgent('sess-disp-note', {
+      status: 'idle',
+      capabilities: { zeroWakeNote: true },
+      log: [{
+        seq: 0,
+        type: 'user/message',
+        data: { source: { kind: SOURCE_KIND, form: 'relay', role: 'note', silent: true, idempotencyKey: 'note-disp-race-1' } },
+      }],
+      appendNote() { return { alreadyDelivered: true } },
+    })
+    const agentStop = makeFakeAgent('sess-disp-stop', { status: 'idle' })
+    const agentIdleOk = makeFakeAgent('sess-disp-idle-ok', { status: 'idle' })
+    const agents = new Map([
+      ['sess-disp-cap', agentCap],
+      ['sess-disp-res', agentRes],
+      ['sess-disp-note', agentNote],
+      ['sess-disp-stop', agentStop],
+      ['sess-disp-idle-ok', agentIdleOk],
+    ])
+
+    const makeGate = () => {
+      let release
+      let enteredResolve
+      const entered = new Promise(resolve => { enteredResolve = resolve })
+      const promise = new Promise(resolve => { release = resolve })
+      return {
+        entered,
+        enter() { enteredResolve(); return promise },
+        release,
+      }
+    }
+
+    capGates.set('sess-disp-cap', makeGate())
+    resolveGates.set('sess-disp-res', makeGate())
+    resolveGates.set('sess-disp-stop', makeGate())
+    resolveGates.set('sess-disp-idle-ok', makeGate())
+    flushGates.set('sess-disp-note', makeGate())
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async ensureCapabilities(sid) {
+          const gate = capGates.get(sid)
+          if (gate) await gate.enter()
+        },
+        async resolveAgent(sid) {
+          resolveCalls.set(sid, (resolveCalls.get(sid) ?? 0) + 1)
+          const gate = resolveGates.get(sid)
+          if (gate) await gate.enter()
+          return agents.get(sid)
+        },
+      },
+    })
+    ctx.sessions.flush = async (session) => {
+      const gate = flushGates.get(session?.id)
+      if (gate) await gate.enter()
+      return true
+    }
+
+    const enqueueTaskWork = (botId, sessionId, payload) => {
+      const { work } = rt.coordDb.createWork({ botId, kind: 'task', sessionId, priority: 'interactive' })
+      rt.coordDb.receiveMessage({
+        workId: work.workId,
+        kind: 'request',
+        bodyPreview: payload.text,
+        payload,
+        wake: true,
+      })
+      return work
+    }
+
+    // 1. Permanent release during ensureCapabilities: must never resolveAgent or followup/steer, and must reconcile unsent claim.
+    const wCap = enqueueTaskWork('b-cap', 'sess-disp-cap', { text: 'cap race' })
+    const pCap = rt.kickScheduler({ workId: wCap.workId })
+    await capGates.get('sess-disp-cap').entered
+    assert.equal(rt.coordDb.getWork(wCap.workId).status, 'running')
+    assert.equal(rt.releaseSession('sess-disp-cap', { reason: 'archived', force: true }), true)
+    capGates.get('sess-disp-cap').release()
+    await pCap
+
+    assert.equal(resolveCalls.get('sess-disp-cap') ?? 0, 0, 'release during ensureCapabilities must not call resolveAgent')
+    assert.equal(agentCap.followups.length, 0, 'release during ensureCapabilities must not call agent.followup')
+    assert.equal(agentCap.steers.length, 0, 'release during ensureCapabilities must not call agent.steer')
+    assert.equal(rt.hasActiveSessionClaim('sess-disp-cap'), false)
+    assert.equal(rt.hasActiveWorkClaim(wCap.workId), false)
+    const afterCap = rt.coordDb.getWork(wCap.workId)
+    assert.equal(afterCap.status, 'queued', 'unsent claim must be reconciled back to queued')
+    assert.equal(afterCap.claimToken, null)
+    assert.equal(afterCap.activeDeliveryKey, null)
+
+    // 2. Permanent release during resolveAgent (with steer: true): must never call agent.steer/followup, and must reconcile unsent claim.
+    const wRes = enqueueTaskWork('b-res', 'sess-disp-res', { text: 'steer race', steer: true })
+    const pRes = rt.kickScheduler({ workId: wRes.workId })
+    await resolveGates.get('sess-disp-res').entered
+    assert.equal(rt.releaseSession('sess-disp-res', { reason: 'part-switched', force: true }), true)
+    resolveGates.get('sess-disp-res').release()
+    await pRes
+
+    assert.equal(agentRes.steers.length, 0, 'release during resolveAgent must not call agent.steer')
+    assert.equal(agentRes.followups.length, 0, 'release during resolveAgent must not call agent.followup')
+    assert.equal(rt.hasActiveSessionClaim('sess-disp-res'), false)
+    assert.equal(rt.hasActiveWorkClaim(wRes.workId), false)
+    const afterRes = rt.coordDb.getWork(wRes.workId)
+    assert.equal(afterRes.status, 'queued', 'unsent claim must be reconciled back to queued after resolveAgent release')
+    assert.equal(afterRes.claimToken, null)
+    assert.equal(afterRes.activeDeliveryKey, null)
+
+    // 3. Permanent release during ackCommittedNotesAfterPersist: must never call agent.followup/steer, and must reconcile unsent claim.
+    const wNote = enqueueTaskWork('b-note', 'sess-disp-note', { text: 'note ack race' })
+    rt.coordDb.receiveMessage({
+      workId: wNote.workId,
+      kind: 'note',
+      dedupKey: 'note-disp-race-1',
+      dshIdempotencyKey: 'note-disp-race-1',
+      bodyPreview: 'Already committed note',
+      payload: { renderedText: 'Already committed note' },
+      wake: false,
+    })
+    const pNote = rt.kickScheduler({ workId: wNote.workId })
+    await flushGates.get('sess-disp-note').entered
+    assert.equal(rt.releaseSession('sess-disp-note', { reason: 'archived', force: true }), true)
+    flushGates.get('sess-disp-note').release()
+    await pNote
+
+    assert.equal(agentNote.followups.length, 0, 'release during ackCommittedNotesAfterPersist must not call agent.followup')
+    assert.equal(agentNote.steers.length, 0, 'release during ackCommittedNotesAfterPersist must not call agent.steer')
+    assert.equal(rt.hasActiveSessionClaim('sess-disp-note'), false)
+    assert.equal(rt.hasActiveWorkClaim(wNote.workId), false)
+    const afterNote = rt.coordDb.getWork(wNote.workId)
+    assert.equal(afterNote.status, 'queued', 'unsent claim must be reconciled back to queued after ackCommittedNotesAfterPersist release')
+    assert.equal(afterNote.claimToken, null)
+    assert.equal(afterNote.activeDeliveryKey, null)
+
+    // 4. Work already stopped when permanent release fires during resolveAgent stays stopped (never requeued, never dispatched).
+    const wStop = enqueueTaskWork('b-stop', 'sess-disp-stop', { text: 'stop race' })
+    const pStop = rt.kickScheduler({ workId: wStop.workId })
+    await resolveGates.get('sess-disp-stop').entered
+    rt.coordDb.stopWork(wStop.workId, { reason: 'cancelled' })
+    assert.equal(rt.releaseSession('sess-disp-stop', { reason: 'task-archived', force: true }), true)
+    resolveGates.get('sess-disp-stop').release()
+    await pStop
+
+    assert.equal(agentStop.followups.length, 0)
+    assert.equal(rt.coordDb.getWork(wStop.workId).status, 'stopped', 'stopped work must stay stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-disp-stop'), false)
+    assert.equal(rt.hasActiveWorkClaim(wStop.workId), false)
+
+    // 5. Recoverable idle-unload during resolveAgent does NOT block dispatch.
+    const wIdleOk = enqueueTaskWork('b-idle-ok', 'sess-disp-idle-ok', { text: 'idle unload ok' })
+    const pIdleOk = rt.kickScheduler({ workId: wIdleOk.workId })
+    await resolveGates.get('sess-disp-idle-ok').entered
+    assert.equal(rt.releaseSession('sess-disp-idle-ok', { reason: 'idle-unload', force: true }), true)
+    resolveGates.get('sess-disp-idle-ok').release()
+    await pIdleOk
+
+    assert.equal(agentIdleOk.followups.length, 1, 'idle-unload must not abort in-flight dispatchClaimedWork')
+    assert.equal(rt.hasActiveSessionClaim('sess-disp-idle-ok'), true)
+    assert.equal(rt.hasActiveWorkClaim(wIdleOk.workId), true)
+  })
+
+  it('preserves cancellation authority for a live committed turn across external workspace/session-archived and cleans up all maps on abort or turn end', async () => {
+    const agentLive = makeFakeAgent('sess-task-live', { status: 'running' })
+    const agentFinish = makeFakeAgent('sess-task-finish', { status: 'running' })
+    const agentDisp = makeFakeAgent('sess-task-disp', { status: 'running' })
+    const agentIdle = makeFakeAgent('sess-task-idle', { status: 'idle' })
+    const agentMidAbort = makeFakeAgent('sess-task-mid', { status: 'running' })
+    const agents = new Map([
+      ['sess-task-live', agentLive],
+      ['sess-task-finish', agentFinish],
+      ['sess-task-disp', agentDisp],
+      ['sess-task-idle', agentIdle],
+      ['sess-task-mid', agentMidAbort],
+    ])
+
+    let midStopEnteredResolve
+    const midStopEntered = new Promise(resolve => { midStopEnteredResolve = resolve })
+    let releaseMidStop
+    const midStopGate = new Promise(resolve => { releaseMidStop = resolve })
+
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        async stopSubagents(sid) {
+          if (sid === 'sess-task-mid') {
+            midStopEnteredResolve()
+            await midStopGate
+          }
+        },
+      },
+    })
+
+    // Helper: probe whether `turnDeliveryEvidence` still retains `(sessionId, deliveryKey)`
+    // by checking whether a durable-only running work with that key can authorize `agent.cancel()`.
+    const probeHasOpenEvidence = async (sessionId, deliveryKey, turn, agent) => {
+      const cancelsBefore = agent.cancelled.length
+      const { work: probe } = createStrandedRunningWork(rt.coordDb, {
+        botId: `probe-${sessionId}-${Date.now()}`,
+        sessionId,
+        deliveryKey,
+        withUnreadFollowUp: false,
+      })
+      rt.coordDb.recordActiveTurn(probe.workId, turn, { claimToken: probe.claimToken })
+      await rt.abortWorkExecution(probe.workId, { reason: 'evidence-probe' })
+      return agent.cancelled.length > cancelsBefore
+    }
+
+    // 1. Live committed task turn hit by external workspace/session-archived -> abortWorkExecution
+    //    MUST still preserve ownsLiveCommittedTurn() === true and call agent.cancel(), then leave zero leaks.
+    const { work: wLive } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-live',
+      sessionId: 'sess-task-live',
+      deliveryKey: 'dk-task-live',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wLive, 'sess-task-live', { status: 'running', consumed: true, turn: 4 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-task-live', turn: 4 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-task-live',
+      turn: 4,
+      source: { idempotencyKey: 'dk-task-live' },
+    })
+
+    // Also attach a held adoption on the same session: it MUST be cleared immediately on archive.
+    const { work: wHeld } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-held',
+      sessionId: 'sess-task-live',
+      deliveryKey: 'dk-task-held',
+    })
+    assert.equal((await rt.adoptActiveDelivery(wHeld, 'sess-task-live', { status: 'queued', consumed: false })).held, true)
+
+    // Emit external workspace/session-archived (task sessions are not in chatOwners/groupOwners/roomOwners).
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-task-live' })
+
+    // Live committed turn retains minimal claim & open evidence while held adoptions are cleared immediately.
+    assert.equal(rt.hasActiveSessionClaim('sess-task-live'), true, 'live committed turn claim must survive external archive until abort/turn end')
+    assert.equal(rt.hasActiveWorkClaim(wLive.workId), true, 'live committed work claim must survive external archive until abort/turn end')
+    assert.notEqual(rt.recoverStrandedRunningWork(wHeld.workId).reason, 'in_flight', 'held adoptions must still clear immediately on archive')
+
+    // Subsequent abortWorkExecution MUST see ownsLiveCommittedTurn() === true and cancel the live Agent!
+    await rt.abortWorkExecution(wLive.workId, { reason: 'User stopped' })
+    assert.equal(agentLive.cancelled.length, 1, 'abortWorkExecution must cancel live running Agent after external archive')
+    assert.equal(rt.coordDb.getWork(wLive.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-task-live'), false, 'activeClaims must be completely cleared after abort')
+    assert.equal(rt.hasActiveWorkClaim(wLive.workId), false, 'activeWorkClaims must be completely cleared after abort')
+    assert.equal(
+      await probeHasOpenEvidence('sess-task-live', 'dk-task-live', 4, agentLive),
+      false,
+      'turnDeliveryEvidence must be completely cleared after abort with zero leaks',
+    )
+
+    // 2. Live committed task turn hit by external workspace/session-archived -> completes via turn/ended
+    //    -> settles work AND cleans up activeClaims, activeWorkClaims, turnDeliveryEvidence, latestObservedTurn.
+    const { work: wFinish } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-finish',
+      sessionId: 'sess-task-finish',
+      deliveryKey: 'dk-task-finish',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wFinish, 'sess-task-finish', { status: 'running', consumed: true, turn: 6 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-task-finish', turn: 6 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-task-finish',
+      turn: 6,
+      source: { idempotencyKey: 'dk-task-finish' },
+    })
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-task-finish' })
+    assert.equal(rt.hasActiveSessionClaim('sess-task-finish'), true)
+    assert.equal(rt.hasActiveWorkClaim(wFinish.workId), true)
+
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-task-finish',
+      turn: 6,
+      reasonKind: 'completed',
+      text: 'completed answer',
+    })
+    assert.equal(rt.coordDb.getWork(wFinish.workId).status, 'done', 'live committed turn should settle cleanly on turn/ended')
+    assert.equal(rt.hasActiveSessionClaim('sess-task-finish'), false, 'activeClaims must clear synchronously on turn/ended')
+    assert.equal(rt.hasActiveWorkClaim(wFinish.workId), false, 'activeWorkClaims must clear synchronously on turn/ended')
+    assert.equal(
+      await probeHasOpenEvidence('sess-task-finish', 'dk-task-finish', 6, agentFinish),
+      false,
+      'turnDeliveryEvidence must clear synchronously on turn/ended with zero leaks',
+    )
+    const liveEntry = { turn: -1 }
+    rt.live = new Map([['sess-task-finish', liveEntry]])
+    rt.seedAdoptedLiveTurnEvidence('sess-task-finish', 'dk-after-end', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(liveEntry.turn, 2, 'latestObservedTurn must also be cleared by deferred-release finalization on turn/ended')
+
+    // 3. Hard agent/disposed on a deferred-release session cleans up all maps with zero leaks even without turn/ended.
+    const { work: wDisp } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-disp',
+      sessionId: 'sess-task-disp',
+      deliveryKey: 'dk-task-disp',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wDisp, 'sess-task-disp', { status: 'running', consumed: true, turn: 5 })).adopted, true)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-task-disp' })
+    assert.equal(rt.hasActiveSessionClaim('sess-task-disp'), true)
+    ctx.emit('agent/disposed', { agent: agentDisp })
+    assert.equal(rt.hasActiveSessionClaim('sess-task-disp'), false, 'agent/disposed must clean deferred activeClaims')
+    assert.equal(rt.hasActiveWorkClaim(wDisp.workId), false, 'agent/disposed must clean deferred activeWorkClaims')
+    assert.equal(
+      await probeHasOpenEvidence('sess-task-disp', 'dk-task-disp', 5, agentDisp),
+      false,
+      'agent/disposed must clean deferred turnDeliveryEvidence',
+    )
+
+    // 4. Already-idle archived session clears everything synchronously as before.
+    const { work: wIdle } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-idle',
+      sessionId: 'sess-task-idle',
+      deliveryKey: 'dk-task-idle',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wIdle, 'sess-task-idle', { status: 'running', consumed: true, turn: 2 })).adopted, true)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-task-idle' })
+    assert.equal(rt.hasActiveSessionClaim('sess-task-idle'), false, 'idle archived session must clear activeClaims synchronously')
+    assert.equal(rt.hasActiveWorkClaim(wIdle.workId), false, 'idle archived session must clear activeWorkClaims synchronously')
+    agentIdle.status = 'running'
+    assert.equal(
+      await probeHasOpenEvidence('sess-task-idle', 'dk-task-idle', 2, agentIdle),
+      false,
+      'idle archived session must clear turnDeliveryEvidence synchronously',
+    )
+
+    // 5. External archive firing mid-abortWorkExecution (after coordDb.stopWork but before agent.cancel)
+    //    must still keep stoppingWorkIds-protected cancellation authority and clean up in finally.
+    const { work: wMid } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-mid',
+      sessionId: 'sess-task-mid',
+      deliveryKey: 'dk-task-mid',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wMid, 'sess-task-mid', { status: 'running', consumed: true, turn: 7 })).adopted, true)
+    const abortMidPromise = rt.abortWorkExecution(wMid.workId, { reason: 'mid-abort stop' })
+    await midStopEntered
+    assert.equal(rt.coordDb.getWork(wMid.workId).status, 'stopped', 'stopWork has already run before stopSubagents resolves')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-task-mid' })
+    releaseMidStop()
+    await abortMidPromise
+
+    assert.equal(agentMidAbort.cancelled.length, 1, 'archive mid-abort must not strip cancel authority before agent.cancel')
+    assert.equal(rt.hasActiveSessionClaim('sess-task-mid'), false)
+    assert.equal(rt.hasActiveWorkClaim(wMid.workId), false)
+    assert.equal(
+      await probeHasOpenEvidence('sess-task-mid', 'dk-task-mid', 7, agentMidAbort),
+      false,
+      'mid-abort archive must leave zero turnDeliveryEvidence leaks',
+    )
+
+    // 6. Unarchiving before a live turn finishes cancels deferred release so normal lifecycle state stays intact.
+    const agentUnarch = makeFakeAgent('sess-task-unarch', { status: 'running' })
+    agents.set('sess-task-unarch', agentUnarch)
+    const { work: wUnarch } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-task-unarch',
+      sessionId: 'sess-task-unarch',
+      deliveryKey: 'dk-task-unarch',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wUnarch, 'sess-task-unarch', { status: 'running', consumed: true, turn: 8 })).adopted, true)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-task-unarch' })
+    assert.equal(rt.hasActiveSessionClaim('sess-task-unarch'), true)
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-task-unarch' })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-task-unarch',
+      turn: 8,
+      reasonKind: 'completed',
+      text: 'unarchived answer',
+    })
+    assert.equal(rt.coordDb.getWork(wUnarch.workId).status, 'done')
+    const unarchLiveEntry = { turn: -1 }
+    rt.live = new Map([['sess-task-unarch', unarchLiveEntry]])
+    // Because unarchiving cancelled deferred release, latestObservedTurn(8, active: false) remains recorded
+    // and blocks stale turn-2 seeding.
+    rt.seedAdoptedLiveTurnEvidence('sess-task-unarch', 'dk-stale-after-unarch', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(unarchLiveEntry.turn, -1, 'unarchiving before turn/ended must cancel deferred release so latestObservedTurn stays intact')
   })
 })
 

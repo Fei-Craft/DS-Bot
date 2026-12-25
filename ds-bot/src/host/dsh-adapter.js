@@ -445,6 +445,8 @@ export function install(rt) {
   const adoptionActivationRetryAttempts = new Map()
   /** @type {Map<string, {gen:number, refs:number}>} per-session permanent-release generation for in-flight adoption/retry guards */
   const activeSessionGenerations = new Map()
+  /** @type {Set<string>} sessions permanently released while a live Agent was still executing a committed/admitted turn */
+  const deferredReleaseSessions = new Set()
 
   const acquireSessionGeneration = (sessionId) => {
     let state = activeSessionGenerations.get(sessionId)
@@ -515,6 +517,10 @@ export function install(rt) {
     activeClaims.delete(sessionId)
     if (activeWorkClaims.get(claimRecord.workId) === sessionId) {
       activeWorkClaims.delete(claimRecord.workId)
+    }
+    if (deferredReleaseSessions.has(sessionId)) {
+      finalizeDeferredSessionRelease(sessionId)
+      return true
     }
     retryHeldAdoptions(sessionId)
     return true
@@ -1438,29 +1444,36 @@ export function install(rt) {
   //   `fallbackYieldedSessions`, `recentFallbackYieldTurns`, `pendingFallbackNoteAcks`,
   //   `preStepAcceptedContinuations`) because the session can reload or finish recovery.
   // - Permanent releases (`reason !== 'idle-unload'`: archived, part-switched, group-new-part,
-  //   task-archived/pruned, bot/room/agent deleted, released) clear every session-indexed
-  //   map/set/timer for `sessionId` without disturbing claims already moved to another
-  //   session or work-scoped / self-cleaning in-flight maps (`inFlightColdObservations`,
-  //   `adoptionChains`, `pendingContinuationFlushes`, `pendingCommittedNoteFlushes`).
-  const releaseSessionState = (sessionId, { reason } = {}) => {
-    if (typeof sessionId !== 'string' || sessionId === '') return
-    invalidateSessionNoteEventCache(sessionId)
-    if (reason === 'idle-unload') return
-
-    invalidateSessionGeneration(sessionId)
-
-    // Clear active claim without triggering `retryHeldAdoptions(sessionId)` on a retired session.
+  //   task-archived/pruned, bot/room/agent deleted, released) always invalidate the note
+  //   cache, bump the session release generation (fencing in-flight dispatches, adoptions,
+  //   and retry timers), and clear held adoptions / timers / auxiliary maps without
+  //   disturbing claims already moved to another session or work-scoped / self-cleaning
+  //   in-flight maps (`inFlightColdObservations`, `adoptionChains`,
+  //   `pendingContinuationFlushes`, `pendingCommittedNoteFlushes`).
+  // - If a permanently released session still has a live running DSH `Agent` executing a
+  //   committed or freshly admitted turn (for example, external `workspace/session-archived`,
+  //   which does not dispose live Agents), defer clearing ONLY that live turn's ownership
+  //   claim (`activeClaims`/`activeWorkClaims`) and open `turnDeliveryEvidence` until the
+  //   turn terminates (`notifyTurnLifecycle`), is aborted (`abortWorkExecution`), or its
+  //   `Agent` disposes (`agent/disposed`), so `abortWorkExecution` preserves cancellation
+  //   authority and never leaves a zombie runaway Agent.
+  function clearSessionClaims(sessionId, { keepClaim } = {}) {
     const activeClaim = activeClaims.get(sessionId)
-    if (activeClaim !== undefined) {
+    if (activeClaim !== undefined && activeClaim !== keepClaim) {
       activeClaims.delete(sessionId)
       if (activeWorkClaims.get(activeClaim.workId) === sessionId) {
         activeWorkClaims.delete(activeClaim.workId)
       }
     }
+    const keepWorkId = keepClaim?.workId
     for (const [workId, mappedSid] of activeWorkClaims.entries()) {
-      if (mappedSid === sessionId) activeWorkClaims.delete(workId)
+      if (mappedSid === sessionId && workId !== keepWorkId) {
+        activeWorkClaims.delete(workId)
+      }
     }
+  }
 
+  function clearSessionAuxiliaryState(sessionId) {
     const heldTimer = heldAdoptionRetryTimers.get(sessionId)
     if (heldTimer !== undefined) {
       clearTimeout(heldTimer)
@@ -1488,13 +1501,121 @@ export function install(rt) {
     fallbackYieldedSessions.delete(sessionId)
     recentFallbackYieldTurns.delete(sessionId)
     pendingFallbackNoteAcks.delete(sessionId)
-    turnDeliveryEvidence.delete(sessionId)
     turnObservedUserMessages.delete(sessionId)
     latestObservedTurn.delete(sessionId)
     clearPreStepAcceptedContinuations(sessionId)
   }
+
+  function finalizeDeferredSessionRelease(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    deferredReleaseSessions.delete(sessionId)
+    invalidateSessionNoteEventCache(sessionId)
+    clearSessionClaims(sessionId)
+    clearSessionAuxiliaryState(sessionId)
+    turnDeliveryEvidence.delete(sessionId)
+  }
+
+  const releaseSessionState = (sessionId, { agent, reason } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    invalidateSessionNoteEventCache(sessionId)
+    if (reason === 'idle-unload') return
+
+    invalidateSessionGeneration(sessionId)
+
+    const liveAgent = agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId)
+    const liveAgentRunning = liveAgent?.status === 'running'
+    let retainClaim
+    let retainTurnEvidence = false
+
+    if (liveAgentRunning) {
+      let coordDb
+      try {
+        coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      } catch {
+        coordDb = undefined
+      }
+      const dbReadable = coordDb && !coordDb.isClosed?.()
+
+      const activeClaim = activeClaims.get(sessionId)
+      if (activeClaim !== undefined) {
+        let claimWork
+        let claimWorkReadable = false
+        if (dbReadable) {
+          try {
+            claimWork = coordDb.getWork(activeClaim.workId)
+            claimWorkReadable = true
+          } catch {
+            // Fail closed on transient DB read errors so an actively running turn
+            // retains cancellation authority until turn end.
+          }
+        }
+        const isTerminalWork = claimWorkReadable
+          && (claimWork === undefined || ['done', 'failed', 'stopped'].includes(claimWork.status))
+        const claimStillRelevant = !isTerminalWork || stoppingWorkIds.has(activeClaim.workId)
+        const hasCommittedEvidence = hasOpenTurnDeliveryEvidence(sessionId, activeClaim.deliveryKey)
+        if (claimStillRelevant && (hasCommittedEvidence || activeClaim.admitted === true || activeClaim.pendingDispatchedTurnBind === true)) {
+          retainClaim = activeClaim
+          retainTurnEvidence = true
+        }
+      }
+
+      // Also preserve open `turnDeliveryEvidence` when a live direct/group-dispatch or
+      // durable-only running/stopping work on this session matches an open turn key.
+      if (!retainTurnEvidence && turnDeliveryEvidence.has(sessionId) && dbReadable) {
+        try {
+          const worksOnSession = typeof coordDb.listWorksBySessionId === 'function'
+            ? coordDb.listWorksBySessionId(sessionId, { activeOnly: true, limit: null })
+            : (() => {
+                const single = coordDb.getWorkBySessionId?.(sessionId)
+                return single ? [single] : []
+              })()
+          for (const w of worksOnSession) {
+            if (!w || ['done', 'failed', 'stopped'].includes(w.status)) continue
+            if (typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey !== ''
+              && hasOpenTurnDeliveryEvidence(sessionId, w.activeDeliveryKey)) {
+              retainTurnEvidence = true
+              break
+            }
+          }
+          if (!retainTurnEvidence && stoppingWorkIds.size > 0) {
+            for (const stoppingWorkId of stoppingWorkIds.keys()) {
+              const w = coordDb.getWork(stoppingWorkId)
+              if (w && w.sessionId === sessionId
+                && typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey !== ''
+                && hasOpenTurnDeliveryEvidence(sessionId, w.activeDeliveryKey)) {
+                retainTurnEvidence = true
+                break
+              }
+            }
+          }
+        } catch {
+          retainTurnEvidence = true
+        }
+      }
+    }
+
+    if (retainClaim !== undefined || retainTurnEvidence) {
+      deferredReleaseSessions.add(sessionId)
+      // Clear unrelated claims, held adoptions, retry timers, and auxiliary state at once
+      // without triggering `retryHeldAdoptions(sessionId)` on the retired session.
+      clearSessionClaims(sessionId, { keepClaim: retainClaim })
+      clearSessionAuxiliaryState(sessionId)
+      return
+    }
+
+    finalizeDeferredSessionRelease(sessionId)
+  }
   const offSessionReleased = rt.onSessionReleased?.((sessionId, info) => {
     releaseSessionState(sessionId, info)
+  })
+  const offSessionUnarchiving = rt.onSessionUnarchiving?.((sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') deferredReleaseSessions.delete(sessionId)
+  })
+  const offAgentDisposed = ctx.on?.('agent/disposed', ({ agent } = {}) => {
+    const sid = agent?.id ?? agent?.session?.id
+    if (typeof sid === 'string' && sid !== '' && deferredReleaseSessions.has(sid)) {
+      finalizeDeferredSessionRelease(sid)
+    }
   })
   const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     invalidateSessionNoteEventCache(sessionId)
@@ -3535,6 +3656,7 @@ export function install(rt) {
         if (stoppingWorkIds.has(claim.workId)) return claim
         activeClaims.delete(sessionId)
         if (activeWorkClaims.get(claim.workId) === sessionId) activeWorkClaims.delete(claim.workId)
+        if (!turnEnded && deferredReleaseSessions.has(sessionId)) finalizeDeferredSessionRelease(sessionId)
         return undefined
       }
     }
@@ -4303,6 +4425,44 @@ export function install(rt) {
       const claim = adoptDirectContinuation(targetSessionId, source)
       if (claim === undefined) return { sent: false, held: true, status: coordDb.getWork(workId)?.status }
       const claimRecord = claim.claimRecord ?? claim
+      const sessionGuard = acquireSessionGeneration(targetSessionId)
+      const releaseReleasedContinuationBeforeSend = () => {
+        releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
+        if (claim.alreadyClaimed === true || !hasDispatchLease(coordDb, dispatchLease)) {
+          return { sent: false, held: true, status: 'session_released' }
+        }
+        try {
+          const afterRelease = coordDb.getWork(workId)
+          const latestItem = afterRelease !== undefined
+            ? pendingContinuationsOf(afterRelease).find(candidate =>
+                candidate.idempotencyKey === item.idempotencyKey
+                && candidate.continuationToken === item.continuationToken)
+            : undefined
+          const latestLiveSessionId = afterRelease !== undefined
+            ? resolveLiveContinuationSession(afterRelease, latestItem ?? item)
+            : undefined
+          const stillNeedsPump = afterRelease !== undefined
+            && !continuationTerminal(afterRelease)
+            && afterRelease.status !== 'paused'
+            && afterRelease.status !== 'needs_verification'
+            && afterRelease.status !== 'stopping'
+            && rt.startupDispatchHoldReason?.(afterRelease) === undefined
+            && latestItem !== undefined
+            && latestItem.source?.coordDiscardContinuation !== true
+          const hasLiveUnblockedSuccessor = typeof latestLiveSessionId === 'string'
+            && latestLiveSessionId !== ''
+            && latestLiveSessionId !== targetSessionId
+            && !isSessionDispatchBlockedBySwitch(latestLiveSessionId)
+          if (stillNeedsPump && hasLiveUnblockedSuccessor) {
+            rescanKey = latestItem.idempotencyKey
+          }
+        } catch (error) {
+          if (!isWriteLeaseLossError(error)) {
+            warnPersistenceError(rt, `checking continuation rescan for ${workId}`, error, { disposed })
+          }
+        }
+        return { sent: false, held: true, status: 'session_released' }
+      }
       let enqueued = false
       beginWorkDispatch(workId)
       try {
@@ -4316,6 +4476,9 @@ export function install(rt) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
           return { sent: false, held: false, stopped: true }
         }
+        if (!sessionGuard.isValid()) {
+          return releaseReleasedContinuationBeforeSend()
+        }
         const agent = await boundedDispatchStage(
           Promise.resolve().then(() => rt.resolveAgent(targetSessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
           'session activation',
@@ -4325,6 +4488,9 @@ export function install(rt) {
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
           return { sent: false, held: false, stopped: true }
+        }
+        if (!sessionGuard.isValid()) {
+          return releaseReleasedContinuationBeforeSend()
         }
         const latest = coordDb.getWork(workId)
         if (!latest || latest.status !== 'running' || latest.claimToken !== claim.claimToken || latest.activeDeliveryKey !== claim.deliveryKey) {
@@ -4387,6 +4553,10 @@ export function install(rt) {
               : (latestLiveSessionId === undefined ? 'session_unavailable' : 'session_changed'),
           }
         }
+        if (!sessionGuard.isValid()) {
+          return releaseReleasedContinuationBeforeSend()
+        }
+        claimRecord.admitted = true
         agent.followup(createUserMessage({
           content: item.content,
           source: { ...source, coordClaimToken: claim.claimToken, coordDeliveryKey: claim.deliveryKey },
@@ -4404,8 +4574,10 @@ export function install(rt) {
         }
       } catch (error) {
         if (!enqueued) {
+          claimRecord.admitted = false
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) return { sent: false, held: false, stopped: true }
+          if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released' }
           if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
         } else {
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
@@ -4420,6 +4592,7 @@ export function install(rt) {
         }
         return { sent: false, held: true, error }
       } finally {
+        sessionGuard.release()
         endWorkDispatch(workId)
       }
       if (!hasDispatchLease(coordDb, dispatchLease)) {
@@ -6059,6 +6232,36 @@ export function install(rt) {
     activeClaims.set(sessionId, claimRecord)
     activeWorkClaims.set(work.workId, sessionId)
 
+    const reconcileRetiredDispatchBeforeSend = () => {
+      releaseClaimRecord(sessionId, claimRecord)
+      if (!hasDispatchLease(coordDb, dispatchLease)) return 'stopped'
+      let latest
+      try {
+        latest = coordDb.getWork(work.workId)
+        const stillOwnsClaim = latest?.status === 'running'
+          && latest.claimToken === claimToken
+          && latest.activeDeliveryKey === deliveryKey
+        if (stillOwnsClaim && !isStopped(coordDb)) {
+          coordDb.transaction(() => {
+            const current = coordDb.getWork(work.workId)
+            if (current?.status === 'running' && current.claimToken === claimToken && current.activeDeliveryKey === deliveryKey) {
+              coordDb.reconcileDeliveryStatus({
+                workId: work.workId,
+                deliveryStatus: { status: 'not_found' },
+                expectedClaimToken: claimToken,
+                expectedDeliveryKey: deliveryKey,
+              })
+            }
+          })
+        }
+      } catch (error) {
+        if (isStopped(coordDb) || isWriteLeaseLossError(error)) return 'stopped'
+        warnPersistenceError(rt, `reconciling delivery status for ${work.workId}`, error, { disposed })
+        return 'deferred'
+      }
+      return latest === undefined || ['done', 'failed', 'stopped'].includes(latest.status) ? 'stopped' : 'deferred'
+    }
+
     let enqueued = false
     let sendAttempted = false
     try {
@@ -6072,6 +6275,9 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
+      if (!sessionGuard.isValid()) {
+        return reconcileRetiredDispatchBeforeSend()
+      }
       const agent = await boundedDispatchStage(
         Promise.resolve().then(() => rt.resolveAgent(sessionId, { activationTimeoutMs: activationTimeoutMs(), activationCancelTimeoutMs: activationCancelTimeoutMs() })),
         'session activation',
@@ -6081,6 +6287,9 @@ export function install(rt) {
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
+      }
+      if (!sessionGuard.isValid()) {
+        return reconcileRetiredDispatchBeforeSend()
       }
       const caps = dshCapabilities(agent)
 
@@ -6098,6 +6307,13 @@ export function install(rt) {
           )
           if (committedCandidates.length > 0) {
             await ackCommittedNotesAfterPersist(sessionId, agent, committedCandidates, { coordDb, dispatchLease })
+            if (!hasDispatchLease(coordDb, dispatchLease)) {
+              releaseClaimRecord(sessionId, claimRecord)
+              return 'stopped'
+            }
+            if (!sessionGuard.isValid()) {
+              return reconcileRetiredDispatchBeforeSend()
+            }
           }
         }
       }
@@ -6201,7 +6417,11 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
+      if (!sessionGuard.isValid()) {
+        return reconcileRetiredDispatchBeforeSend()
+      }
       sendAttempted = true
+      claimRecord.admitted = true
       if (useSteer && typeof agent.steer === 'function') {
         agent.steer(partMessage, { idempotencyKey: deliveryKey })
       } else {
@@ -6234,10 +6454,14 @@ export function install(rt) {
         onError?.(work.workId, error)
         return 'dispatched'
       }
+      claimRecord.admitted = false
       if (sendAttempted && error && typeof error === 'object') error.sendAttempted = true
       releaseClaimRecord(sessionId, claimRecord)
       if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
         return 'stopped'
+      }
+      if (!sendAttempted && !sessionGuard.isValid()) {
+        return reconcileRetiredDispatchBeforeSend()
       }
       rt.warn?.('ds-bot: dispatching work %s to %s failed: %s', work.workId, sessionId, error?.message ?? error)
       onError?.(work.workId, error)
@@ -6306,8 +6530,10 @@ export function install(rt) {
       if (!matchesOriginalDelivery(coordDb.getWork(work.workId))) return 'reconciled'
       if (status.status === 'running' || status.status === 'queued') {
         if (!sessionGuard.isValid()) return 'stopped'
+        claimRecord.admitted = true
         activeClaims.set(sessionId, claimRecord)
         activeWorkClaims.set(work.workId, sessionId)
+        seedAdoptedLiveTurnEvidence(sessionId, deliveryKey, status)
         markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') {
           error.delivered = true
@@ -6508,8 +6734,24 @@ export function install(rt) {
     })
   }
 
+  const isTerminalTurnLifecycleEvent = (type) => (
+    type === 'turn/ended' || type === 'turn/yielded' || type === 'turn/failed' || type === 'turn/aborted'
+  )
+
   // Normalized turn lifecycle handler invoked by `turns.js`.
   function notifyTurnLifecycle(event) {
+    const sessionId = event?.sessionId
+    const terminal = isTerminalTurnLifecycleEvent(event?.type)
+    try {
+      notifyTurnLifecycleInner(event)
+    } finally {
+      if (terminal && typeof sessionId === 'string' && sessionId !== '' && deferredReleaseSessions.has(sessionId)) {
+        finalizeDeferredSessionRelease(sessionId)
+      }
+    }
+  }
+
+  function notifyTurnLifecycleInner(event) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     hookCoordDbTimerCleanup(coordDb)
@@ -6854,7 +7096,7 @@ export function install(rt) {
       clearTurnDeliveryEvidence(sessionId, event.turn)
       activeClaims.delete(sessionId)
       if (activeWorkClaims.get(active.workId) === sessionId) activeWorkClaims.delete(active.workId)
-      retryHeldAdoptions(sessionId)
+      if (!deferredReleaseSessions.has(sessionId)) retryHeldAdoptions(sessionId)
       scanPendingDirectContinuationsSafe()
 
       const work = coordDb.getWork(active.workId)
@@ -7475,6 +7717,7 @@ export function install(rt) {
         }
         const msg = createUserMessage({ content: parked.content, source: parked.source })
         const caps = dshCapabilities(agent)
+        claimRecord.admitted = true
         if (caps.idempotency && typeof agent.send === 'function') {
           agent.send(msg, target, true, { idempotencyKey: key })
         } else {
@@ -7566,6 +7809,10 @@ export function install(rt) {
       return { adopted: reconciled.action === 'adopt_live', woken: false, reconciled }
     } catch (error) {
       if (!sessionGuard.isValid()) {
+        if (!wakeEnqueued) {
+          claimRecord.admitted = false
+          releaseClaimRecord(sessionId, claimRecord)
+        }
         return { adopted: false, woken: false }
       }
       if (wakeEnqueued) {
@@ -7580,6 +7827,7 @@ export function install(rt) {
         rt.warn?.('ds-bot: post-wake flush for adopted delivery %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         return { adopted: true, woken: true, flushError: error }
       }
+      claimRecord.admitted = false
       releaseClaimRecord(sessionId, claimRecord)
       if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
         return { adopted: false, woken: false }
@@ -7655,6 +7903,7 @@ export function install(rt) {
     sessionId ??= mappedSession
     let ownsExecutionOnSession = workId === undefined
     let legacyDirectCancel = false
+    let ownedDeferredTurn = false
     let claimSnapshot
     let directDeliveryKey
     const ownedSubagentChildIds = new Set()
@@ -7744,6 +7993,9 @@ export function install(rt) {
         // on its background helper), stop ONLY subagents provably owned by this work so
         // helpers belonging to another turn are never interrupted.
         const preAuthorized = directAuthority || ownsLiveCommittedTurn()
+        if (claimSnapshot !== undefined || (preAuthorized && directDeliveryKey !== undefined)) {
+          ownedDeferredTurn = true
+        }
         if (preAuthorized) {
           await rt.stopSubagents?.(sessionId).catch((error) => {
             warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
@@ -7792,6 +8044,7 @@ export function install(rt) {
             try {
               agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
               cancelledAgent = true
+              ownedDeferredTurn = true
               if (Number.isInteger(turn)) cancelledTurns.push({ sessionId, turn })
             } catch (error) {
               warnPersistenceError(rt, `cancelling running agent for ${sessionId}`, error, { disposed })
@@ -7838,6 +8091,12 @@ export function install(rt) {
         if (holds > 0) stoppingWorkIds.set(workId, holds)
         else stoppingWorkIds.delete(workId)
       }
+      if (ownedDeferredTurn
+        && typeof sessionId === 'string' && sessionId !== ''
+        && deferredReleaseSessions.has(sessionId)
+        && (activeClaims.get(sessionId) === undefined || workId === undefined)) {
+        finalizeDeferredSessionRelease(sessionId)
+      }
       queueMicrotask(() => kickSchedulerSafe())
     }
 
@@ -7858,8 +8117,11 @@ export function install(rt) {
     disposed = true
     offAdopted?.()
     offSessionReleased?.()
+    offSessionUnarchiving?.()
+    offAgentDisposed?.()
     offNoteCacheArchived?.()
     sessionNoteCacheById.clear()
+    deferredReleaseSessions.clear()
     clearRetryTimer()
     clearReconcileTimer()
     idleWatchers.clear()
