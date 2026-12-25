@@ -187,6 +187,9 @@ export async function judgeImOutboundReply(rt, {
       await rt.loadSecrets()
     }
     if (signal?.aborted) return { send: false, aborted: true }
+    if (rt.groupVaultUnavailable?.() === true) {
+      return warnOpen('vault unavailable')
+    }
 
     const redact = (value) => {
       let next = String(value ?? '')

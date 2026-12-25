@@ -531,6 +531,25 @@ test('judgeImOutboundReply hydrates secrets before redacting and fails open with
   })
   assert.equal(llmCalledAfterFail, false)
   assert.equal(failVerdict.send, true)
+
+  // If vault is locked (groupVaultUnavailable() === true) without throwing, also fail open without calling LLM.
+  let llmCalledWhenLocked = false
+  const lockedRt = {
+    state: { prefs: { imReplyModel: 'mock/fast' } },
+    loadSecrets: async () => {},
+    groupVaultUnavailable: () => true,
+    ctx: { llm: { stream: () => { llmCalledWhenLocked = true; return makeStreamChunks('{"send":false}')() } } },
+    warn: () => {},
+  }
+  const lockedVerdict = await judgeImOutboundReply(lockedRt, {
+    connId: 'im_1',
+    chatKey: 'dm-1',
+    chatKind: 'direct',
+    body: 'Token is TOP_SECRET_123',
+  })
+  assert.equal(llmCalledWhenLocked, false)
+  assert.equal(lockedVerdict.send, true)
+  assert.equal(lockedVerdict.fallback, 'vault unavailable')
 })
 
 test('im-chat validates all fields atomically before mutating chat state', async () => {

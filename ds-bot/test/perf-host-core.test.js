@@ -203,7 +203,7 @@ test('store.js coalesces queued saves, rejects coalesced required:true on READ_O
   await rt.save()
 })
 
-test('agent-commands.js skips command resync on unrelated saves and resyncs on coverage change or commands/change', () => {
+test('agent-commands.js skips command resync on unrelated saves and incrementally syncs on coverage change or commands/change', async () => {
   const scoped = new Map()
   let registerCalls = 0
   const globalDefs = [{ name: 'compact', description: 'global compact' }]
@@ -269,8 +269,13 @@ test('agent-commands.js skips command resync on unrelated saves and resyncs on c
   for (const fn of savedListeners) fn()
   assert.equal(registerCalls, 2)
 
-  // commands/change still triggers full resync.
+  // Unchanged commands/change must not churn existing shadows; adding a command registers incrementally.
   emit('commands/change', {})
+  await Promise.resolve()
+  assert.equal(registerCalls, 2)
+  globalDefs.push({ name: 'plan', description: 'global plan' })
+  emit('commands/change', {})
+  await Promise.resolve()
   assert.equal(registerCalls, 3)
 })
 
