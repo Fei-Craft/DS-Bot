@@ -402,8 +402,21 @@ export function install(rt) {
   // card dispatch each read the file and build their own held object, and the
   // loser's writes (offset, cursor, context tokens) never reach disk again.
   const runtimeLoads = new Map() // id → Promise<held>
-  const runtimeOf = (id) => {
+  const evictIfStaleRuntime = (id) => {
     const held = runtimes.get(id)
+    if (held === undefined) return undefined
+    if (held.epoch !== runtimeEpoch || (hasWriteLease() && isHeldLeaseStale(id, held))) {
+      if (held.timer !== undefined) {
+        clearTimeout(held.timer)
+        held.timer = undefined
+      }
+      runtimes.delete(id)
+      return undefined
+    }
+    return held
+  }
+  const runtimeOf = (id) => {
+    const held = evictIfStaleRuntime(id)
     if (held !== undefined) return Promise.resolve(held)
     const loading = runtimeLoads.get(id)
     if (loading !== undefined) return loading
@@ -416,7 +429,7 @@ export function install(rt) {
   }
   const loadRuntime = async (id, clear = () => {}) => {
     for (;;) {
-      let held = runtimes.get(id)
+      let held = evictIfStaleRuntime(id)
       if (held !== undefined) {
         clear()
         return held
@@ -1776,10 +1789,14 @@ export function install(rt) {
     const waiterDone = settled?.waiter !== undefined && current === settled.waiter.runner && (current.queues.get(chatKey)?.jobs.length ?? 0) === 0
     if (activeDone || waiterDone) setSendStatus(id, chatKey, undefined)
   }
+  const isRunnerLeaseStale = (connId, runner) => (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
+    || (runner.held !== undefined && (runtimes.get(connId) !== runner.held || isHeldLeaseStale(connId, runner.held)))
+  const hasStaleRuntimeOrRunner = () => [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
+    || [...runners.entries()].some(([id, runner]) => isRunnerLeaseStale(id, runner))
   const isRunnerEpochLive = (connId, runner) => {
     if (stopped || runner === undefined || runner.stopped === true) return false
     if (runners.get(connId) !== runner) return false
-    if (runner.epoch !== undefined && runner.epoch !== runtimeEpoch) return false
+    if (isRunnerLeaseStale(connId, runner)) return false
     const current = connections()[connId]
     if (current === undefined || current.enabled === false) return false
     if (removingConnections.has(connId) || swappingConnections.has(connId)) return false
@@ -1796,6 +1813,7 @@ export function install(rt) {
       || runner === undefined
       || runner.stopped === true
       || (expectedRunner !== undefined && (runner !== expectedRunner || expectedRunner.stopped === true))
+      || isRunnerLeaseStale(connId, runner)
       || current === undefined
       || (expectedConn !== undefined && current !== expectedConn)
       || (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch)
@@ -1816,6 +1834,9 @@ export function install(rt) {
     // flag, weixin today) needs what it sent kept; elsewhere the reply text
     // would sit in the runtime file and never be read.
     const remembersSent = adapters[conn.platform]?.quote === true
+    const runnerLockChanged = () => runner.dropOnLockChange === true
+      || (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
+      || (runner.held !== undefined && isHeldLeaseStale(conn.id, runner.held))
     queue.draining = true
     try {
       while (isRunnerEpochLive(conn.id, runner) && !queue.removed && queue.jobs.length > 0) {
@@ -1849,10 +1870,11 @@ export function install(rt) {
           }
         } catch (error) {
           queue.sending = false
+          const lockChanged = runnerLockChanged()
           // A partial send (e.g. WeChat accepted earlier chunks before one failed)
           // carries the delivered parts on the error. Remember them so quoting a
           // delivered message still works, without treating the send as successful.
-          if (remembersSent && runner.dropOnLockChange !== true && hasWriteLease() && Array.isArray(error?.parts) && error.parts.length > 0) {
+          if (remembersSent && !lockChanged && hasWriteLease() && Array.isArray(error?.parts) && error.parts.length > 0) {
             await rememberSent(conn.id, chatKey, job.text, { parts: error.parts }).catch(e => rt.warn('ds-bot: im partial sent message not remembered: %s', e))
           }
           const settled = queue.stoppedSend
@@ -1862,8 +1884,8 @@ export function install(rt) {
             queue.jobs.shift()
             const waiter = settled?.waiter
             const replay = waiter !== undefined && !waiter.runner.stopped && runners.get(conn.id) === waiter.runner ? waiter : undefined
-            if (queue.removed || connections()[conn.id] === undefined || stopped || runner.dropOnLockChange === true || !hasWriteLease() || how === 'drop') {
-              if (runner.dropOnLockChange !== true) {
+            if (queue.removed || connections()[conn.id] === undefined || stopped || lockChanged || !hasWriteLease() || how === 'drop') {
+              if (!lockChanged) {
                 await Promise.resolve(job.onDrop?.()).catch(() => {})
               } else if (job.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
                 inFlightCards.delete(job.inFlightCard)
@@ -1913,30 +1935,49 @@ export function install(rt) {
             // A failed job keeps its delivery callback: Try again resumes the same
             // message and card instead of dropping it or creating a second card.
             queue.jobs.shift()
+            if (lockChanged || !hasWriteLease()) {
+              if (job.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
+                inFlightCards.delete(job.inFlightCard)
+              }
+              clearPendingSend(conn.id, chatKey, settled)
+              break
+            }
             retainFailed(conn.id, chatKey, job, `Send failed after ${job.attempts} attempts: ${failMessage(error)}`)
             rt.warn('ds-bot: im send to %s failed after %d attempts: %s', chatKey, job.attempts, failMessage(error))
             continue
           }
           queue.jobs.shift()
           if (how === 'permanent') {
+            if (lockChanged || !hasWriteLease()) {
+              if (job.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
+                inFlightCards.delete(job.inFlightCard)
+              }
+              clearPendingSend(conn.id, chatKey, settled)
+              break
+            }
             retainFailed(conn.id, chatKey, job, failMessage(error))
             rt.warn('ds-bot: im send to %s failed: %s', chatKey, failMessage(error))
           } else {
-            await Promise.resolve(job.onDrop?.()).catch(() => {})
+            if (!lockChanged) {
+              await Promise.resolve(job.onDrop?.()).catch(() => {})
+            } else if (job.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
+              inFlightCards.delete(job.inFlightCard)
+            }
             clearSettledSendStatus(conn.id, chatKey, runner, undefined)
           }
           continue
         }
         queue.sending = false
         queue.jobs.shift()
+        const lockChanged = runnerLockChanged()
         // Failing to remember the message must not look like a failed send: it
         // would be retried and the chat would get the message twice.
-        if (remembersSent && runner.dropOnLockChange !== true && hasWriteLease()) {
+        if (remembersSent && !lockChanged && hasWriteLease()) {
           await rememberSent(conn.id, chatKey, job.text, sent).catch(error => rt.warn('ds-bot: im sent message not remembered: %s', error))
         }
         const settled = queue.stoppedSend
         queue.stoppedSend = undefined
-        if (connections()[conn.id] !== undefined && !queue.removed && runner.dropOnLockChange !== true && hasWriteLease()) {
+        if (connections()[conn.id] !== undefined && !queue.removed && !lockChanged && hasWriteLease()) {
           await Promise.resolve(job.after?.(sent)).catch(error => rt.warn('ds-bot: im card delivery not remembered: %s', error))
         } else if (job.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
           inFlightCards.delete(job.inFlightCard)
@@ -3083,10 +3124,12 @@ export function install(rt) {
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
         const env = await envFor(conn)
         for (const file of msg.files ?? []) {
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
           try {
             const receiptId = await env.uploadFile(uploadTo, file)
             content.push({ type: 'file', receiptId })
           } catch {
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
             await sendText(conn, msg.chat, text('noFile'))
           }
         }
@@ -3768,17 +3811,27 @@ export function install(rt) {
   // can never durably record a reset that a power loss would silently undo.
   // Returns true only when the reset is durably on disk.
   const clearSwapCursor = async (id) => {
-    const held = await runtimeOf(id)
     for (;;) {
-      const pending = held.write
-      if (pending === undefined) break
-      await pending.catch(() => {})
-      if (held.write === pending) break
+      const held = await runtimeOf(id)
+      for (;;) {
+        const pending = held.write
+        if (pending === undefined) break
+        await pending.catch(() => {})
+        if (held.write === pending) break
+      }
+      try {
+        await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
+      } catch (error) {
+        if (error?.code === 'ELOCKLOST' && !stopped && runtimeOwnsFile(id) && hasWriteLease()
+          && (held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))) {
+          continue
+        }
+        throw error
+      }
+      delete held.data.runtime.offset
+      delete held.data.runtime.cursor
+      return true
     }
-    await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
-    delete held.data.runtime.offset
-    delete held.data.runtime.cursor
-    return true
   }
 
   // The recovery gate every runner start passes through. An account swap is a
@@ -3962,6 +4015,7 @@ export function install(rt) {
         return
       }
       runner.epoch = envEpoch
+      runner.held = envHeld
       // The adapter writes its polling position (offset/cursor) into the shared
       // connection runtime. A runner that was stopped or replaced must never
       // write through it anymore: its late write would move the cursor the
@@ -4030,7 +4084,7 @@ export function install(rt) {
       })
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
-      if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch) {
+      if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         void Promise.resolve(handle?.stop?.()).catch(() => {})
@@ -4082,6 +4136,8 @@ export function install(rt) {
     runner.resolveReady?.()
     if (runner.typing !== undefined) clearInterval(runner.typing)
     const dropOnLockChange = forceDrop || !hasWriteLease()
+      || (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
+      || (runner.held !== undefined && isHeldLeaseStale(id, runner.held))
     const dropOnly = dropOnLockChange || stopped || connections()[id] === undefined
     runner.dropOnLockChange = dropOnLockChange
     if (dropOnly) {
@@ -4149,23 +4205,8 @@ export function install(rt) {
         } else if (Object.keys(connections()).length > 0) {
           lockResetNeedsSync = true
         }
-      } else {
-        let needsReset = false
-        for (const [id, held] of runtimes.entries()) {
-          if (isHeldLeaseStale(id, held)) {
-            needsReset = true
-            break
-          }
-        }
-        if (!needsReset) {
-          for (const runner of runners.values()) {
-            if (runner.epoch !== undefined && runner.epoch !== runtimeEpoch) {
-              needsReset = true
-              break
-            }
-          }
-        }
-        if (needsReset) await resetForLockChangeLocked()
+      } else if (hasStaleRuntimeOrRunner()) {
+        await resetForLockChangeLocked()
       }
       if (stopped) return
       if (hasWriteLease()) lockResetNeedsSync = false
@@ -5253,11 +5294,11 @@ export function install(rt) {
     async 'im-retry'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      if (statuses.get(conn.id)?.state !== 'ready') {
+      if (statuses.get(conn.id)?.state !== 'ready' || !isRunnerEpochLive(conn.id, runners.get(conn.id))) {
         if (runners.has(conn.id)) await stop(conn.id)
         await sync({ retryRecoveryId: conn.id })
       }
-      if (!runners.has(conn.id)) return true
+      if (!runners.has(conn.id) || !isRunnerEpochLive(conn.id, runners.get(conn.id))) return true
       const chats = failedSends.get(conn.id)
       failedSends.delete(conn.id)
       const runner = runners.get(conn.id)
@@ -6040,22 +6081,29 @@ export function install(rt) {
   }
   const resetForLockChangeLocked = async () => {
     lockResetNeedsSync = true
+    const needsEpochBump = !hasWriteLease()
+      || [...runners.values()].some(runner => runner.stopped !== true || runner.dropOnLockChange !== true || (runner.epoch !== undefined && runner.epoch === runtimeEpoch))
+      || [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
+      || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0 || inFlightCards.size > 0 || inFlightEdits.size > 0
     fenceRunnersForAdoptSync()
-    runtimeEpoch += 1
-    const pendingWrites = [...runtimeWriteChains.values()]
-    for (const held of runtimes.values()) {
-      if (held.timer !== undefined) {
-        clearTimeout(held.timer)
-        held.timer = undefined
-      }
-      if (held.write !== undefined) pendingWrites.push(held.write)
-    }
+    const pendingWrites = needsEpochBump
+      ? clearRuntimeCacheSync()
+      : [...runtimeWriteChains.values()]
+    if (needsEpochBump) clearFailedAndPendingSendsForLockChange()
     const idsToStop = [...runners.keys()]
     if (idsToStop.length > 0) {
       await Promise.all(idsToStop.map(id => stop(id, { forceDrop: true })))
     }
-    clearFailedAndPendingSendsForLockChange()
-    pendingWrites.push(...clearRuntimeCacheSync())
+    for (const [id, held] of runtimes.entries()) {
+      if (!hasWriteLease() || held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held)) {
+        if (held.timer !== undefined) {
+          clearTimeout(held.timer)
+          held.timer = undefined
+        }
+        if (held.write !== undefined) pendingWrites.push(held.write)
+        runtimes.delete(id)
+      }
+    }
     if (pendingWrites.length > 0) await Promise.allSettled(pendingWrites)
   }
   const resetForLockChange = () => {
@@ -6077,9 +6125,9 @@ export function install(rt) {
   const offAdopted = rt.onAdopted?.(() => {
     if (stopped) return
     const hadActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
-    runtimeEpoch += 1
     fenceRunnersForAdoptSync()
     clearRuntimeCacheSync()
+    clearFailedAndPendingSendsForLockChange()
     if (hadActive) {
       lockResetNeedsSync = true
       void resetForLockChange().then(() => {
@@ -6093,7 +6141,7 @@ export function install(rt) {
     if (stopped) return
     const inFlightReset = lockResetPromise
     const hadPendingReset = lockResetNeedsSync || inFlightReset !== undefined
-    const leaseChanged = [...runtimes.entries()].some(([id, held]) => isHeldLeaseStale(id, held))
+    const leaseChanged = hasStaleRuntimeOrRunner()
     const hasActiveState = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
     const needsReset = tookOver === true
       || leaseChanged
@@ -6103,7 +6151,7 @@ export function install(rt) {
       await inFlightReset.catch(() => {})
       if (stopped) return
     }
-    const stillStale = [...runtimes.entries()].some(([id, held]) => isHeldLeaseStale(id, held))
+    const stillStale = hasStaleRuntimeOrRunner()
     const stillActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
     const needsFollowUpReset = stillStale || (writable === false && stillActive)
     if ((inFlightReset === undefined && needsReset) || needsFollowUpReset) {

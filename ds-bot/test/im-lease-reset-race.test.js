@@ -20,6 +20,9 @@ const waitFor = async (fn, { tries = 100, step = 15, label = 'condition' } = {})
 
 const makeFakeAdapter = ({
   id = 'telegram',
+  quote = false,
+  onCheck,
+  accountOf,
   onConnect,
   onSend,
   onStop,
@@ -28,9 +31,11 @@ const makeFakeAdapter = ({
   const fails = []
   const sends = new EventEmitter()
   let nextMessage = 0
+  const resolveAccount = fields => accountOf?.(fields) ?? { id: 'bot1', name: '@fakebot' }
   const adapter = {
     id,
     buttons: true,
+    quote,
     sent,
     fails,
     handlers: null,
@@ -40,8 +45,9 @@ const makeFakeAdapter = ({
     connects: 0,
     stopped: 0,
     stopTypings: 0,
-    async check() {
-      return { account: { id: 'bot1', name: '@fakebot' } }
+    async check(fields) {
+      if (onCheck) return onCheck(fields)
+      return { account: resolveAccount(fields) }
     },
     async loginStart() {
       return { loginId: 'login-probe', qr: 'qr://probe', expiresAt: Date.now() + 60_000 }
@@ -54,7 +60,7 @@ const makeFakeAdapter = ({
       adapter.allEnvs.push(env)
       adapter.connects = connIndex
       onConnect?.(connIndex, fields, env, handlers)
-      handlers.onStatus({ state: 'ready', account: { id: 'bot1', name: '@fakebot' } })
+      handlers.onStatus({ state: 'ready', account: resolveAccount(fields) })
       const handle = {
         send: async (chat, body) => {
           const messageId = String(++nextMessage)
@@ -1406,4 +1412,328 @@ test('R4-P2-2: offAdopted triggered via adoptAfterReclaim inside rt.save() resch
   })
   assert.equal(s.rt.imStatusView()[conn.id]?.state, 'ready')
   assert.equal(s.fake.connects, 2)
+})
+
+test('R5-P1a: resetForLockChangeLocked clears cache before async stop() and does not double-bump runtimeEpoch during concurrent clearSwapCursor', async (t) => {
+  let conn2StopEntered
+  const atConn2Stop = new Promise(resolve => { conn2StopEntered = resolve })
+  let releaseConn2Stop
+  const conn2StopGate = new Promise(resolve => { releaseConn2Stop = resolve })
+  let parkConn2Stop = false
+  const connIndexByToken = new Map()
+  const adapter = makeFakeAdapter({
+    accountOf: (fields) => {
+      if (fields?.token === 'tok-c1-new') return { id: 'bot1-new', name: '@bot1new' }
+      if (fields?.token === 'tok-c2') return { id: 'bot2', name: '@bot2' }
+      return { id: 'bot1', name: '@bot1' }
+    },
+    onConnect: (connIndex, fields) => {
+      connIndexByToken.set(connIndex, fields?.token)
+    },
+    onStop: async (connIndex) => {
+      if (parkConn2Stop && connIndexByToken.get(connIndex) === 'tok-c2') {
+        parkConn2Stop = false
+        conn2StopEntered()
+        await conn2StopGate
+      }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => releaseConn2Stop?.())
+
+  const conn1 = await s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c1' } })
+  const conn2 = await s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c2' } })
+  const rt1File = join(s.home, 'im', `${conn1.id}.json`)
+  const rt2File = join(s.home, 'im', `${conn2.id}.json`)
+  s.fake.allEnvs[0].runtime.set({ offset: 41 })
+  s.fake.allEnvs[1].runtime.set({ offset: 92 })
+  await waitFor(
+    () => existsSync(rt1File) && JSON.parse(readFileSync(rt1File, 'utf8')).runtime?.offset === 41
+      && existsSync(rt2File) && JSON.parse(readFileSync(rt2File, 'utf8')).runtime?.offset === 92,
+    { label: 'both connections persisted initial offsets' },
+  )
+
+  // Host B steals and releases state.lock without modifying state.json (lock serial 1 -> 2, no adopt).
+  stealLock(s.home)
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  // Park resetForLockChangeLocked inside conn2's async stop().
+  parkConn2Stop = true
+  const refreshPromise = s.rt.refresh()
+  await atConn2Stop
+
+  // While resetForLockChangeLocked is awaiting stop(conn2), run an im-update account swap on conn1.
+  // Park clearSwapCursor's durable write right before rename so conn2's stop() resolves mid-write:
+  // previously (a) runtimeOf(conn1) returned the stale un-evicted held and (b) post-stop
+  // clearRuntimeCacheSync() double-bumped runtimeEpoch, failing Phase 4 with spurious ELOCKLOST.
+  let barrierHit
+  const atBarrier = new Promise(resolve => { barrierHit = resolve })
+  let releaseBarrier
+  const barrierGate = new Promise(resolve => { releaseBarrier = resolve })
+  let armed = true
+  s.rt.imRuntimeWriteBarrier = async (id) => {
+    if (!armed || id !== conn1.id) return
+    armed = false
+    barrierHit()
+    await barrierGate
+  }
+  t.after(() => {
+    releaseBarrier?.()
+    s.rt.imRuntimeWriteBarrier = undefined
+  })
+
+  const swapPromise = s.rt.imEndpoint('im-update', { id: conn1.id, fields: { token: 'tok-c1-new' } })
+  await atBarrier
+
+  // Let conn2's stop() finish and resetForLockChangeLocked() complete while conn1's durable write is parked.
+  releaseConn2Stop()
+  await refreshPromise
+
+  // Now release conn1's pre-rename barrier: Phase 4 must succeed without ELOCKLOST or fencing conn1.
+  releaseBarrier()
+  s.rt.imRuntimeWriteBarrier = undefined
+  const updated = await swapPromise
+  await s.rt.imWhenIdle()
+
+  assert.equal(updated.account?.id, 'bot1-new', 'account swap must complete cleanly on new account')
+  assert.equal(s.rt.state.im.connections[conn1.id].pendingCursorReset, undefined, 'pendingCursorReset must be cleared')
+  assert.equal(s.rt.state.im.connections[conn1.id].pendingAccountSwap, undefined, 'pendingAccountSwap must be cleared')
+  assert.equal(JSON.parse(readFileSync(rt1File, 'utf8')).runtime?.offset, undefined, 'conn1 old offset must be cleared durably on disk')
+  assert.equal(s.rt.imStatusView()[conn1.id]?.state, 'ready', 'conn1 must stay ready and unfenced')
+  assert.equal(s.rt.imStatusView()[conn2.id]?.state, 'ready', 'conn2 must recover to ready')
+})
+
+test('R5-P1b: runtimeOf evicts stale-lease cache on silent lock reclaim while sync() still detects and replaces detached stale runner', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  one.chats['dm-u1'] = { kind: 'direct', title: 'u1', at: 1 }
+  await s.rt.save()
+
+  s.fake.env.runtime.set({ offset: 12 })
+  await waitFor(() => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).runtime?.offset === 12, { label: 'offset 12 persisted' })
+  assert.equal(s.fake.connects, 1)
+
+  // Host B steals lock, writes offset 77 to im/<id>.json, and exits without changing state.json.
+  stealLock(s.home)
+  writeFileSync(runtimeFile, JSON.stringify({
+    runtime: { offset: 77 },
+    cards: {},
+    sent: { 'dm-u1': [{ ids: ['m1'], text: 'old quote', at: 1 }] },
+    legacyViewCodeCutoff: 0,
+    privacyCardsScrubbed: true,
+  }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  // Host A reclaims the lock silently via rt.save() (lock serial 1 -> 2, no adopt) and immediately
+  // calls im-chat remove (which calls dataOf -> runtimeOf) before sync() runs.
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'dm-u1', remove: true })
+  await s.rt.imWhenIdle()
+
+  // runtimeOf() evicted the stale cache and loaded fresh disk state (offset 77, removing sent['dm-u1']),
+  // AND sync() still detected that runner1 was bound to the old held entry and replaced it cleanly.
+  assert.equal(s.fake.connects, 2, 'sync() must still replace the stale runner whose runner.held was evicted')
+  assert.equal(s.fake.env.runtime.get().offset, 77, 'replacement runner must see Host B offset 77')
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'ready')
+})
+
+test('R5-P2a-1: runner stopped before lock turnover does not retain failedSends after lock regain', async (t) => {
+  let sendEntered
+  const atSend = new Promise(resolve => { sendEntered = resolve })
+  let rejectOldSend
+  const oldSendGate = new Promise((_resolve, reject) => { rejectOldSend = reject })
+
+  const adapter = makeFakeAdapter({
+    onSend: async (record, connIndex) => {
+      if (connIndex === 1 && record.text === 'pre-lock-fail') {
+        sendEntered()
+        return oldSendGate
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => rejectOldSend?.(Object.assign(new Error('cleanup'), { stopped: true })))
+
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hello')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'pre-lock-fail' }] } })
+  await atSend
+
+  // Stop runner1 normally (non-lock-change -> runner.dropOnLockChange === false) while send is still in flight.
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+
+  // Undergo lock loss + lock regain (advancing runtimeEpoch) and re-enable on the new epoch.
+  stealLock(s.home)
+  await s.rt.refresh()
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await waitFor(() => s.fake.connects === 2 && s.rt.imStatusView()[conn.id]?.state === 'ready', { label: 'runner2 connected on new epoch' })
+
+  // Reject detached pre-lock-turnover send with a non-drop 400 error.
+  rejectOldSend(Object.assign(new Error('400 bad request'), { status: 400 }))
+  await s.rt.imWhenIdle()
+
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'ready', 'stale-epoch rejected send must NOT resurface error in sendStatuses/failedSends')
+})
+
+test('R5-P2a-2: runner stopped before lock turnover does not write stale sent quotes after lock regain', async (t) => {
+  let quoteSendEntered
+  const atQuoteSend = new Promise(resolve => { quoteSendEntered = resolve })
+  let resolveQuoteSend
+  const quoteSendGate = new Promise(resolve => { resolveQuoteSend = resolve })
+
+  const adapter = makeFakeAdapter({
+    quote: true,
+    onSend: async (record, connIndex) => {
+      if (connIndex === 1 && record.text === 'pre-lock-quote') {
+        quoteSendEntered()
+        await quoteSendGate
+        return { messageId: 'stale-quote-id' }
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => resolveQuoteSend?.())
+
+  const conn = await s.addConn()
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hello')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'pre-lock-quote' }] } })
+  await atQuoteSend
+
+  // Stop runner1 normally (non-lock-change -> runner.dropOnLockChange === false) while send is still in flight.
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+
+  // Undergo lock loss + lock regain (advancing runtimeEpoch) and re-enable on the new epoch.
+  stealLock(s.home)
+  await s.rt.refresh()
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await waitFor(() => s.fake.connects === 2 && s.rt.imStatusView()[conn.id]?.state === 'ready', { label: 'runner2 connected on new epoch' })
+
+  // Resolve detached pre-lock-turnover send with a quote messageId.
+  resolveQuoteSend()
+  await s.rt.imWhenIdle()
+  await delay(80)
+
+  if (existsSync(runtimeFile)) {
+    const disk = JSON.parse(readFileSync(runtimeFile, 'utf8'))
+    const sentForChat = disk.sent?.['dm-u1'] ?? []
+    assert.equal(
+      sentForChat.some(entry => entry.ids?.includes('stale-quote-id')),
+      false,
+      'stale-epoch resolved send must NOT write sent quote record into the new epoch runtime',
+    )
+  }
+})
+
+test('R5-P2b: im-retry stops stale runner and syncs when status is still ready after silent disk lock loss', async (t) => {
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (record.text === 'will-fail-perm') {
+        throw Object.assign(new Error('400 permanent send failure'), { permanent: true })
+      }
+      return { messageId: record.messageId }
+    },
+  })
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hi')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'will-fail-perm' }] } })
+  await waitFor(() => s.rt.imStatusView()[conn.id]?.state === 'error', { label: 'permanent send failure retained in failedSends' })
+  assert.equal(s.fake.stopped, 0)
+
+  // Host B steals state.lock on disk while Host A's adapter status is still 'ready' (before refresh()).
+  stealLock(s.home)
+  const sendsBeforeRetry = s.fake.sent.length
+
+  await s.rt.imEndpoint('im-retry', { id: conn.id })
+  await s.rt.imWhenIdle()
+
+  assert.equal(s.fake.stopped, 1, 'im-retry must stop the stale runner when write lease is lost')
+  assert.equal(s.fake.sent.length, sendsBeforeRetry, 'im-retry must NOT send through a dead-lease runner')
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'off', 'im-retry must transition to off instead of getting stuck in retrying')
+})
+
+test('R5-P2c: inbound file upload rejects with staleRunner if write lease is lost before env.uploadFile', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  let uploadCalls = 0
+  const origGet = s.ctx.get
+  s.ctx.get = (name) => {
+    if (name === 'fileUploads') {
+      return {
+        uploadStream: async () => {
+          uploadCalls += 1
+          return { receiptId: 'rcpt-1' }
+        },
+      }
+    }
+    return origGet(name)
+  }
+
+  // Simulate silent disk lock loss right after checkPriorImAdmission() / assertInboundWriteLease(),
+  // during the pre-upload await window (chatOf -> quotedText -> envFor).
+  const origChatOf = s.rt.chatOf
+  let loseLockOnce = true
+  s.rt.chatOf = (...args) => {
+    if (loseLockOnce) {
+      loseLockOnce = false
+      stealLock(s.home)
+    }
+    return origChatOf(...args)
+  }
+  t.after(() => {
+    s.ctx.get = origGet
+    s.rt.chatOf = origChatOf
+  })
+
+  const sentBefore = s.fake.sent.length
+  await assert.rejects(
+    () => s.dm('u1', 'attach this', {
+      messageId: 'm-upload-lock-loss',
+      files: [{ name: 'doc.txt', data: Buffer.from('hello') }],
+    }),
+    err => err?.staleRunner === true,
+    'inbound message must reject with staleRunner when lock is lost before env.uploadFile',
+  )
+  await s.rt.imWhenIdle()
+
+  assert.equal(uploadCalls, 0, 'env.uploadFile must NOT execute after write lease is lost')
+  assert.equal(s.fake.sent.length, sentBefore, 'noFile fallback message must NOT be sent after write lease is lost')
+  assert.equal(s.prompts.length, 0, 'prompt must NOT be admitted after write lease is lost')
 })
