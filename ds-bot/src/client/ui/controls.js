@@ -268,11 +268,11 @@ export const CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
-.bt-collapse{display:grid;grid-template-rows:0fr;opacity:0;transition:${spring(SPRING_SLIDE, 'grid-template-rows')},opacity .15s ease}
+.bt-collapse{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax(0,1fr);transition:${spring(SPRING_SLIDE, 'grid-template-rows')},opacity .15s ease}
 .bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
 .bt-collapse:not([data-open]){pointer-events:none}
-.bt-collapse-in{min-height:0;overflow:hidden}
-.bt-collapse[data-settled]>.bt-collapse-in{overflow:visible}
+.bt-collapse-in{min-width:0;min-height:0;overflow:hidden}
+.bt-collapse[data-settled]>.bt-collapse-in{min-width:0;overflow:visible}
 body[data-bt-effects=off] .bt-collapse{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
 `

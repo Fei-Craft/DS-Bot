@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion } from './effects.js'
 import { SPRING_SHAPE, SPRING_SLIDE } from './springs.js'
 
@@ -130,7 +130,7 @@ export function useMorph(box, key, { width: morphWidth = false, curve = morphWid
         node,
         observer: null,
         scroller,
-        scrollerChecked: Boolean(node),
+        scrollerChecked: Boolean(node?.isConnected),
         releaseScroll: scroller ? retainScrollTracker(scroller) : null,
       })
       if (!node || typeof ResizeObserver !== 'function') return
@@ -280,7 +280,10 @@ export function Collapse({ open, className = '', innerClassName = '', children }
     const timer = setTimeout(() => setSettled(true), ms)
     return () => clearTimeout(timer)
   }, [open])
-  if (!shown) return null
+  if (!shown) {
+    last.current = null
+    return null
+  }
   const closing = !open
   return h('div', {
     ref: (node) => {

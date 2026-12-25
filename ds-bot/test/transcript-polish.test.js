@@ -579,10 +579,28 @@ test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bo
 test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGroup, DeepViewRow Collapse, and non-redundant clockTitle', () => {
   // Collapse CSS and --bt-spring-slide live in eager CONTROLS_CSS / UI_CSS, never solely in lazy model-menu.js.
   assert.match(CONTROLS_CSS, /--bt-spring-slide:/)
-  assert.match(CONTROLS_CSS, /\.bt-collapse\{display:grid;grid-template-rows:0fr;opacity:0/)
+  assert.match(CONTROLS_CSS, /\.bt-collapse\{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax\(0,1fr\)/)
+  assert.match(CONTROLS_CSS, /\.bt-collapse-in\{min-width:0;min-height:0;overflow:hidden\}/)
+  assert.match(CONTROLS_CSS, /\.bt-collapse\[data-settled\]>\.bt-collapse-in\{min-width:0;overflow:visible\}/)
   assert.match(UI_CSS, /\.bt-collapse\[data-open\]\{grid-template-rows:1fr;opacity:1\}/)
-  // Hovering an open collapsible settings row never overrides its rotated chevron.
+  // Hovering an open collapsible settings row never overrides its rotated chevron,
+  // and .bt-collapse-chevron follows .bt-chevron so its spring transition is not overwritten.
   assert.match(SHELL_CSS, /button\.bt-set-row:hover \.bt-chevron:not\(\.bt-collapse-chevron\)/)
+  assert.ok(
+    SHELL_CSS.indexOf('\n.bt-collapse-chevron{') > SHELL_CSS.indexOf('\n.bt-chevron{'),
+    '.bt-collapse-chevron must come after .bt-chevron so its spring transition wins',
+  )
+  // List-mode EventGroup min-width yields during active width morphing.
+  assert.match(CONVERSATION_CSS, /\.bt-event-group\[data-open\]\[data-mode=list\]:not\(\[data-morph\]\)\{min-width:min\(280px,100%\)\}/)
+  // ::details-content rules stay isolated inside @supports so unsupported browsers never drop legacy transition:none rules.
+  const turnErrDetailsLines = TURN_ERROR_CSS.split('\n').filter(line => line.includes('::details-content'))
+  assert.ok(turnErrDetailsLines.length >= 1, 'expected @supports ::details-content block in TURN_ERROR_CSS')
+  for (const line of turnErrDetailsLines) {
+    assert.match(line, /^@supports selector\(::details-content\)\{/, `::details-content must stay inside @supports: ${line}`)
+  }
+  assert.match(TURN_ERROR_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.bt-fail-tech-chev\{transition:none\}\}/)
+  assert.match(TURN_ERROR_CSS, /body\[data-bt-effects=off\] \.bt-fail-tech-chev\{transition:none\}/)
+  assert.match(TURN_ERROR_CSS, /@supports selector\(::details-content\)\{[^\n]*body\[data-bt-effects=off\] \.bt-fail-tech::details-content\{transition:none\}@media \(prefers-reduced-motion:reduce\)\{\.bt-fail-tech::details-content\{transition:none\}\}\}/)
 
   // EventGroup supports Escape key collapse while open.
   stateSlots.clear()

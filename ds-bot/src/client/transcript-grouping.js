@@ -373,18 +373,22 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     }
   }
 
-  const toggle = () => setOpen((prev) => {
-    const next = !prev
+  const toggle = () => {
+    const next = !open
     if (next) {
       justOpenedRef.current = true
     } else {
-      const width = rootRef.current?.offsetWidth ?? 0
+      const morphW = Number.parseFloat(rootRef.current?.style?.getPropertyValue?.('--bt-morph-w') || '')
+      const width = (Number.isFinite(morphW) && morphW > 0 ? morphW : 0)
+        || scrollRef.current?.offsetWidth
+        || rootRef.current?.offsetWidth
+        || 0
       const headHeight = toggleRef.current?.offsetHeight ?? 28
       closingRef.current = { width, headHeight: headHeight > 0 ? headHeight : 28 }
     }
     persistOpen(next)
-    return next
-  })
+    setOpen(next)
+  }
 
   const onKeyDown = (event) => {
     if (event.key !== 'Escape' || !open) return

@@ -1231,7 +1231,7 @@ body:has(.dsb-classic-conversation[inert])>.bt-reading{display:none}
 .dsb-classic-stat-dl dd{margin:0;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;text-align:right}
 /* Official DSH borderless 24px tool rows & bounded 150px IN/OUT sections inside Classic Agent. */
 .dsb-classic-chat .dsb-tool{max-width:100%;margin:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible}
-.dsb-classic-chat .dsb-tool[data-error]{box-shadow:none}
+.dsb-classic-chat .dsb-tool[data-open]:not([data-error]),.dsb-classic-chat .dsb-tool[data-error]{box-shadow:none}
 .dsb-classic-chat .dsb-tool-head{min-height:24px;padding:0;gap:6px;font-size:calc(var(--bt-content-fs,14px) - 1px);line-height:24px;color:var(--bt-ink-3);transition:color .1s ease}
 .dsb-classic-chat .dsb-tool-head:hover:not(:disabled){background:transparent;color:var(--bt-ink-2)}
 .dsb-classic-chat .dsb-tool-head:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
@@ -1400,7 +1400,7 @@ button.dsb-plug-row:hover .dsb-plug-chev{color:var(--bt-ink-2)}
 
 /* Collapsible Engine diagnostics section under Settings → Plugins → Advanced. */
 .dsb-diag-section{margin-top:8px}
-.dsb-diag-body{display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);min-width:0}
+.dsb-diag-body{display:flex;flex-direction:column;min-width:0}
 .dsb-diag-body>.bt-error,.dsb-diag-body>.dsb-engine-notice{margin:10px 16px 0}
 .dsb-diag-body>.dsb-engine-loading,.dsb-diag-body>.dsb-engine-empty{padding:14px 16px}
 .dsb-diag-item{display:flex;flex-direction:column;min-width:0}
