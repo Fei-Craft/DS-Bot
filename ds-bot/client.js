@@ -36833,8 +36833,8 @@ function* decalPolys(paint) {
     from = paint.ends[k];
   }
 }
-function drawShapes(ctx, shapes, ink2, confetti = []) {
-  ctx.fillStyle = ink2;
+function drawShapes(ctx, shapes, ink, confetti = []) {
+  ctx.fillStyle = ink;
   ctx.beginPath();
   for (const loop2 of shapes.body) smoothLoop(ctx, loop2);
   ctx.fill("nonzero");
@@ -36851,18 +36851,18 @@ function drawShapes(ctx, shapes, ink2, confetti = []) {
   ctx.globalCompositeOperation = "source-over";
   if (shapes.accent?.kind === "confetti") {
     ctx.globalCompositeOperation = "destination-over";
-    drawConfetti(ctx, shapes.accent, [ink2, ...confetti]);
+    drawConfetti(ctx, shapes.accent, [ink, ...confetti]);
     ctx.globalCompositeOperation = "source-over";
   }
   if (shapes.eyes.length > 0) {
     ctx.globalCompositeOperation = "destination-out";
-    ctx.fillStyle = ink2;
+    ctx.fillStyle = ink;
     ctx.beginPath();
     for (const eye2 of shapes.eyes) polygon(ctx, eye2);
     ctx.fill("nonzero");
     ctx.globalCompositeOperation = "source-over";
   }
-  if (shapes.accent && shapes.accent.kind !== "confetti") drawAccent(ctx, shapes.accent, ink2, shapes.offset);
+  if (shapes.accent && shapes.accent.kind !== "confetti") drawAccent(ctx, shapes.accent, ink, shapes.offset);
 }
 var CONFETTI = 18;
 function drawConfetti(ctx, accent, colors) {
@@ -36907,12 +36907,12 @@ function drawBurst(ctx, t2, seed, colors) {
   ctx.restore();
 }
 var wave = (t2) => 0.5 - 0.5 * Math.cos(t2 * Math.PI * 2);
-function drawAccent(ctx, accent, ink2, [ox, oy]) {
+function drawAccent(ctx, accent, ink, [ox, oy]) {
   const { kind, t: t2 } = accent;
   ctx.save();
   ctx.translate(ox * 0.5, oy * 0.5);
-  ctx.fillStyle = ink2;
-  ctx.strokeStyle = ink2;
+  ctx.fillStyle = ink;
+  ctx.strokeStyle = ink;
   if (kind === "dots") {
     const dots = [[90, 19, 2.7], [98, 13, 3.5], [107, 6, 4.4]];
     dots.forEach(([x, y, r], index) => {
@@ -42796,8 +42796,8 @@ var DANGER_DARK = "#ff6b72";
 var accentInk = (accent) => contrast("#ffffff", accent) >= 4.2 ? "#ffffff" : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : "#ffffff";
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
 var darkAccent = (accent) => {
-  const ink2 = ACCENT_INKS.find((id) => INKS[id][0] === accent);
-  return ink2 === void 0 ? accent : INKS[ink2][1];
+  const ink = ACCENT_INKS.find((id) => INKS[id][0] === accent);
+  return ink === void 0 ? accent : INKS[ink][1];
 };
 var accentIn = (theme, modeName, accent) => (modeName === "dark" ? darkAccent(accent) : accent) ?? theme[modeName].accent;
 function resolveInkColor(color, dark, fallback = "gray") {
@@ -42911,11 +42911,11 @@ var hexOfHsl = (h133, s, l) => {
 };
 var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
 var TEXT_TARGET = 7;
-var readableOn = (ink2, canvas) => {
+var readableOn = (ink, canvas) => {
   const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
-  if (contrast(ink2, canvas) >= TEXT_TARGET) return ink2;
+  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
   for (let step = 1; step <= 6; step += 1) {
-    const moved = toward(ink2, pure, step / 6);
+    const moved = toward(ink, pure, step / 6);
     if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
   }
   return pure;
@@ -47339,7 +47339,7 @@ function DeepViewRow({
   hasBody = false,
   showChevron = true,
   collapsible = true,
-  tone: tone2 = void 0,
+  tone = void 0,
   className = "",
   headClassName = "",
   headTitle = void 0,
@@ -47381,7 +47381,7 @@ function DeepViewRow({
       "data-phase": phase,
       "data-error": isError || void 0,
       "data-open": expanded ? "" : void 0,
-      "data-tone": tone2,
+      "data-tone": tone,
       ...dataAttrs
     },
     headerAction ? (0, import_react7.createElement)(
@@ -52315,8 +52315,8 @@ function agentAvatar(engine) {
   if (logo?.kind === "image") return { image: logo.src };
   const badge = badgeOf(engine);
   if (badge === void 0) return void 0;
-  const [glyph, ink2] = badge;
-  const mark2 = logo?.kind === "path" ? `<rect width="64" height="64" rx="16" fill="${INKS.black[1]}"/><g transform="translate(14 14) scale(1.5)"><path d="${logo.d}" fill="#${logo.hex}"/></g>` : `<rect width="64" height="64" rx="16" fill="${INKS[ink2][0]}"/><text x="32" y="41" text-anchor="middle" font-size="26" font-weight="700" fill="${INKS.black[1]}" font-family="system-ui,sans-serif">${glyph}</text>`;
+  const [glyph, ink] = badge;
+  const mark2 = logo?.kind === "path" ? `<rect width="64" height="64" rx="16" fill="${INKS.black[1]}"/><g transform="translate(14 14) scale(1.5)"><path d="${logo.d}" fill="#${logo.hex}"/></g>` : `<rect width="64" height="64" rx="16" fill="${INKS[ink][0]}"/><text x="32" y="41" text-anchor="middle" font-size="26" font-weight="700" fill="${INKS.black[1]}" font-family="system-ui,sans-serif">${glyph}</text>`;
   const svg3 = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${mark2}</svg>`;
   return { image: `data:image/svg+xml;base64,${utf8ToBase64(svg3)}` };
 }
@@ -52343,7 +52343,7 @@ function AgentBadge({ engine, size = 15 }) {
   }
   const badge = badgeOf(engine);
   if (badge === void 0) return null;
-  const [glyph, ink2] = badge;
+  const [glyph, ink] = badge;
   return (0, import_react21.createElement)(
     "svg",
     {
@@ -52352,7 +52352,7 @@ function AgentBadge({ engine, size = 15 }) {
       viewBox: "0 0 20 20",
       className: "bt-agent-badge",
       "aria-hidden": true,
-      style: { ...style, color: inkFill(ink2) }
+      style: { ...style, color: inkFill(ink) }
     },
     (0, import_react21.createElement)("rect", { x: 1, y: 1, width: 18, height: 18, rx: 5, fill: "currentColor", fillOpacity: 0.16, stroke: "currentColor", strokeWidth: 1.4 }),
     (0, import_react21.createElement)("text", { x: 10, y: 13.6, textAnchor: "middle", fontSize: 7.5, fontWeight: 700, fill: "currentColor" }, glyph)
@@ -55691,18 +55691,18 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 `;
 
 // src/deep-view/react/theme-styles.js
-var tone = (name, source) => `
+var toneTokens = (name, source) => `
   --dvui-${name}-fg:${source}; --dvui-${name}-bg:color-mix(in srgb,${source} 8%,transparent); --dvui-${name}-border:color-mix(in srgb,${source} 30%,transparent);`;
-var ink = (state) => `color-mix(in srgb,var(--dsw-alias-state-${state}-primary) 60%,var(--dsw-alias-label-primary))`;
-var SERIES = ["tangerine", "green", "violet", "sky", "rose", "yellow", "cyan"];
+var toneInk = (state) => `color-mix(in srgb,var(--dsw-alias-state-${state}-primary) 60%,var(--dsw-alias-label-primary))`;
+var CHART_SERIES = ["tangerine", "green", "violet", "sky", "rose", "yellow", "cyan"];
 var FALLBACK_INKS = ["#f97316", "#16a34a", "#7c3aed", "#0284c7", "#e11d48", "#ca8a04", "#0891b2"];
 var themeStyles = `
 .dvui-root {
-  color-scheme: light;${tone("accent", "var(--dsw-alias-state-business-primary)")}${tone("info", "var(--dsw-alias-state-business-primary)")}${tone("good", "var(--dsw-alias-state-success-primary)")}${tone("warn", "var(--dsw-alias-state-warn-primary)")}${tone("bad", "var(--dsw-alias-state-error-primary)")}
-  --dvui-good-ink:${ink("success")}; --dvui-warn-ink:${ink("warn")};
+  color-scheme: light;${toneTokens("accent", "var(--dsw-alias-state-business-primary)")}${toneTokens("info", "var(--dsw-alias-state-business-primary)")}${toneTokens("good", "var(--dsw-alias-state-success-primary)")}${toneTokens("warn", "var(--dsw-alias-state-warn-primary)")}${toneTokens("bad", "var(--dsw-alias-state-error-primary)")}
+  --dvui-good-ink:${toneInk("success")}; --dvui-warn-ink:${toneInk("warn")};
   --dvui-neutral-fg:var(--dsw-alias-label-tertiary); --dvui-neutral-bg:var(--dsw-alias-bg-layer-2); --dvui-neutral-border:var(--dsw-alias-border-l2);
   --dvui-chart-1:var(--dsw-alias-state-business-primary);
-  ${SERIES.map((name, index) => `--dvui-chart-${index + 2}:var(--bt-ink-${name},var(--dv-ink-${name},${FALLBACK_INKS[index]}));`).join(" ")}
+  ${CHART_SERIES.map((name, index) => `--dvui-chart-${index + 2}:var(--bt-ink-${name},var(--dv-ink-${name},${FALLBACK_INKS[index]}));`).join(" ")}
   --dvui-radius-card:16px; --dvui-radius-ctl:10px;
   --dvui-ease-out:cubic-bezier(.16,1,.3,1);
   --dvui-dur-fast:120ms; --dvui-dur:200ms;
@@ -59664,8 +59664,8 @@ function normalizeBadgeCell(cell) {
     if (key === "type") setOwn(next, "type", "badge");
     else if (key === "text" && isScalar(cell[key]) && typeof cell[key] !== "string") setOwn(next, "text", String(cell[key]));
     else if (key === "tone" && typeof cell[key] === "string") {
-      const tone2 = cell[key].trim().toLowerCase();
-      setOwn(next, "tone", Object.hasOwn(METRIC_TONE_ALIASES, tone2) ? METRIC_TONE_ALIASES[tone2] : tone2);
+      const tone = cell[key].trim().toLowerCase();
+      setOwn(next, "tone", Object.hasOwn(METRIC_TONE_ALIASES, tone) ? METRIC_TONE_ALIASES[tone] : tone);
     } else setOwn(next, key, cell[key]);
   }
   return next;
@@ -59706,8 +59706,8 @@ function normalizeComponent(out, depth, state) {
       if (out.tone === "default" || out.tone === "neutral") delete out.tone;
       else if (out.tone === "secondary" || out.tone === "subtle") setOwn(out, "tone", "muted");
     } else if (type === "badge") {
-      const tone2 = out.tone.trim().toLowerCase();
-      setOwn(out, "tone", Object.hasOwn(METRIC_TONE_ALIASES, tone2) ? METRIC_TONE_ALIASES[tone2] : tone2);
+      const tone = out.tone.trim().toLowerCase();
+      setOwn(out, "tone", Object.hasOwn(METRIC_TONE_ALIASES, tone) ? METRIC_TONE_ALIASES[tone] : tone);
     }
   }
   const needsAutoId = NEEDS_AUTO_ID.has(type) || type === "chart" && out.kind === "scatter";
@@ -67488,8 +67488,8 @@ function WidgetTable({ node, lookup, Markdown, labels: labels2, ask, t: t2 }) {
   }), ask ? /* @__PURE__ */ import_react40.default.createElement("th", { scope: "col", className: "dvui-ask-cell" }) : null)), /* @__PURE__ */ import_react40.default.createElement("tbody", null, order.map((rowIndex) => /* @__PURE__ */ import_react40.default.createElement("tr", { key: rowIndex, "data-highlight": highlight.has(rowIndex) ? "" : void 0 }, columns2.map((column, index) => /* @__PURE__ */ import_react40.default.createElement("td", { key: column.key ?? index, className: cellClass(index) }, renderCell(rawRows[rowIndex][index], column, index))), ask ? /* @__PURE__ */ import_react40.default.createElement("td", { className: "dvui-ask-cell" }, /* @__PURE__ */ import_react40.default.createElement(AskButton, { ask, element: rowElement(rawRows[rowIndex]), t: t2 })) : null))))), caption !== "" ? /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-caption" }, caption) : null);
 }
 function WidgetProgress({ node, lookup, t: t2 }) {
-  const tone2 = resolve(node.tone, lookup);
-  const toneAttr = TONES2.includes(String(tone2)) ? String(tone2) : void 0;
+  const tone = resolve(node.tone, lookup);
+  const toneAttr = TONES2.includes(String(tone)) ? String(tone) : void 0;
   const right = node.valueLabel !== void 0 ? asText(resolve(node.valueLabel, lookup, "")) : void 0;
   if (Array.isArray(node.segments) && node.segments.length > 0) {
     const parts = node.segments.map((segment) => ({
@@ -67563,7 +67563,7 @@ function useMetricCountUp(value, enabled) {
   return shown;
 }
 function WidgetMetric({ node, lookup, t: t2 = english, noMotion = false }) {
-  const tone2 = resolve(node.tone, lookup);
+  const tone = resolve(node.tone, lookup);
   const caption = node.caption === void 0 ? "" : asText(resolve(node.caption, lookup, ""));
   const resolved = resolve(node.value, lookup, "—");
   const unit = node.unit === void 0 ? "" : asText(resolve(node.unit, lookup, ""));
@@ -67587,11 +67587,11 @@ function WidgetMetric({ node, lookup, t: t2 = english, noMotion = false }) {
   const targetValue = node.target === void 0 ? void 0 : resolve(node.target, lookup, void 0);
   const target = typeof targetValue === "number" && Number.isFinite(targetValue) ? targetValue : void 0;
   const attainment = target !== void 0 && numeric2 && target !== 0 ? Math.round(resolved / target * 100) : void 0;
-  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-metric dv-widget-metric", "data-tone": TONES2.includes(String(tone2)) ? String(tone2) : void 0 }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-label dv-widget-metric-label" }, node.label), /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-value dv-widget-metric-value" }, display), delta !== void 0 ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-delta", "data-tone": deltaTone }, /* @__PURE__ */ import_react40.default.createElement("span", { "aria-hidden": "true" }, delta > 0 ? "▲" : delta < 0 ? "▼" : "■"), formatNumber(Math.abs(delta)), deltaLabel !== "" ? ` ${deltaLabel}` : "") : null, trendParts !== null ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-trend" }, /* @__PURE__ */ import_react40.default.createElement("svg", { viewBox: "0 0 120 44", role: "img", "aria-label": t2("Trend") }, trendParts)) : null, target !== void 0 ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-target" }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-target-bar" }, /* @__PURE__ */ import_react40.default.createElement("i", { style: { width: `${Math.max(0, Math.min(100, attainment ?? 0))}%` } })), /* @__PURE__ */ import_react40.default.createElement("span", null, attainment === void 0 ? `${formatNumber(target)}${unit ? ` ${unit}` : ""}` : t2("{percent}% of {target}", { percent: attainment, target: `${formatNumber(target)}${unit ? ` ${unit}` : ""}` }))) : null, caption !== "" ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-caption" }, caption) : null);
+  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-metric dv-widget-metric", "data-tone": TONES2.includes(String(tone)) ? String(tone) : void 0 }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-label dv-widget-metric-label" }, node.label), /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-value dv-widget-metric-value" }, display), delta !== void 0 ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-delta", "data-tone": deltaTone }, /* @__PURE__ */ import_react40.default.createElement("span", { "aria-hidden": "true" }, delta > 0 ? "▲" : delta < 0 ? "▼" : "■"), formatNumber(Math.abs(delta)), deltaLabel !== "" ? ` ${deltaLabel}` : "") : null, trendParts !== null ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-trend" }, /* @__PURE__ */ import_react40.default.createElement("svg", { viewBox: "0 0 120 44", role: "img", "aria-label": t2("Trend") }, trendParts)) : null, target !== void 0 ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-target" }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-metric-target-bar" }, /* @__PURE__ */ import_react40.default.createElement("i", { style: { width: `${Math.max(0, Math.min(100, attainment ?? 0))}%` } })), /* @__PURE__ */ import_react40.default.createElement("span", null, attainment === void 0 ? `${formatNumber(target)}${unit ? ` ${unit}` : ""}` : t2("{percent}% of {target}", { percent: attainment, target: `${formatNumber(target)}${unit ? ` ${unit}` : ""}` }))) : null, caption !== "" ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-caption" }, caption) : null);
 }
 function WidgetCallout({ node, lookup, Markdown, labels: labels2 }) {
-  const tone2 = resolve(node.tone, lookup);
-  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-callout dv-view-callout", "data-tone": CALLOUT_TONES2.includes(String(tone2)) ? String(tone2) : "info" }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-callout-icon", "aria-hidden": "true" }, /* @__PURE__ */ import_react40.default.createElement(InfoIcon2, null)), /* @__PURE__ */ import_react40.default.createElement("div", null, /* @__PURE__ */ import_react40.default.createElement(Markdown, { text: asText(resolve(node.text, lookup, "")), labels: labels2, variant: "compact" })));
+  const tone = resolve(node.tone, lookup);
+  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-callout dv-view-callout", "data-tone": CALLOUT_TONES2.includes(String(tone)) ? String(tone) : "info" }, /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-callout-icon", "aria-hidden": "true" }, /* @__PURE__ */ import_react40.default.createElement(InfoIcon2, null)), /* @__PURE__ */ import_react40.default.createElement("div", null, /* @__PURE__ */ import_react40.default.createElement(Markdown, { text: asText(resolve(node.text, lookup, "")), labels: labels2, variant: "compact" })));
 }
 function sourceHost(url) {
   try {
@@ -67832,8 +67832,8 @@ function TextInput({ node, ctx }) {
   return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-input-row" }, /* @__PURE__ */ import_react40.default.createElement(InputHead, { id, label: node.label }), node.multiline === true ? /* @__PURE__ */ import_react40.default.createElement("textarea", { ...shared2, rows: Math.min(10, Math.max(3, (value.match(/\n/g)?.length ?? 0) + 1)) }) : /* @__PURE__ */ import_react40.default.createElement("input", { ...shared2, type: "text" }));
 }
 function BadgeNode({ node, lookup }) {
-  const tone2 = resolve(node.tone, lookup);
-  return /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-badge", "data-tone": typeof tone2 === "string" && BADGE_TONES2.has(tone2) ? tone2 : void 0 }, asText(resolve(node.text, lookup, "")));
+  const tone = resolve(node.tone, lookup);
+  return /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-badge", "data-tone": typeof tone === "string" && BADGE_TONES2.has(tone) ? tone : void 0 }, asText(resolve(node.text, lookup, "")));
 }
 function CardImage({ src, alt, caption, t: t2, resolveImage }) {
   const remote = /^https:\/\//i.test(src);
@@ -76175,7 +76175,7 @@ function ThemeCard({ id, theme, current: current2, dark, pick: pick2, disabled =
 }
 function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay }) {
   const [accent, pickAccent, dropAccent] = useResting(value ?? fallback, pick2, delay);
-  const custom = value !== null && !ACCENT_INKS.some((ink2) => INKS[ink2][0] === value);
+  const custom = value !== null && !ACCENT_INKS.some((ink) => INKS[ink][0] === value);
   const choose = (next) => {
     if (disabled) return;
     dropAccent();
@@ -76185,16 +76185,16 @@ function AccentSwatches({ value, fallback, disabled = false, pick: pick2, delay 
     "div",
     { className: "bt-swatches" },
     (0, import_react58.createElement)("button", { type: "button", className: "bt-swatch bt-swatch-default", disabled, title: t("Theme accent"), "aria-label": t("Theme accent"), "aria-pressed": value === null, onClick: () => choose(null) }),
-    ACCENT_INKS.map((ink2) => (0, import_react58.createElement)("button", {
-      key: ink2,
+    ACCENT_INKS.map((ink) => (0, import_react58.createElement)("button", {
+      key: ink,
       type: "button",
       className: "bt-swatch",
       disabled,
-      title: t(capitalize(ink2)),
-      "aria-label": t(capitalize(ink2)),
-      "aria-pressed": value === INKS[ink2][0],
-      style: { background: `var(--bt-ink-${ink2})` },
-      onClick: () => choose(INKS[ink2][0])
+      title: t(capitalize(ink)),
+      "aria-label": t(capitalize(ink)),
+      "aria-pressed": value === INKS[ink][0],
+      style: { background: `var(--bt-ink-${ink})` },
+      onClick: () => choose(INKS[ink][0])
     })),
     (0, import_react58.createElement)(
       "label",
@@ -88206,14 +88206,14 @@ function ErrorToast({ useUi, actions }) {
     return () => clearTimeout(gone);
   }, [toast?.token, leaving]);
   if (!toast) return null;
-  const tone2 = toast.tone ?? "error";
-  const isError = tone2 === "error";
+  const tone = toast.tone ?? "error";
+  const isError = tone === "error";
   return (0, import_react77.createElement)(
     "div",
     {
       className: "bt-toast",
       role: isError ? "alert" : "status",
-      "data-tone": isError ? void 0 : tone2,
+      "data-tone": isError ? void 0 : tone,
       "data-leaving": leaving || void 0,
       onMouseEnter: () => setPaused(true),
       onMouseLeave: () => setPaused(false),
@@ -89112,7 +89112,7 @@ function MeterRow({ entry, now: now3, datetime, percent: percent3, reserveReset 
   const label = windowLabel(entry);
   const disabled = entry.disabled === true;
   const fraction = disabled ? null : entry.remainingFraction;
-  const tone2 = quotaTone(fraction, disabled);
+  const tone = quotaTone(fraction, disabled);
   const pct = fraction === null ? null : Math.round(fraction * 100);
   const valueText2 = disabled ? t("Paused") : fraction === null ? "—" : fraction === 0 ? "0%" : percent3.format(fraction);
   const valueLabel = fraction === null && !disabled ? t("Remaining quota unknown") : void 0;
@@ -89121,7 +89121,7 @@ function MeterRow({ entry, now: now3, datetime, percent: percent3, reserveReset 
   const barWidth = fraction === null ? 0 : Math.min(100, Math.max(0, Math.round(fraction * 100)));
   return (0, import_react80.createElement)(
     "div",
-    { className: "bt-la-q-meter", "data-tone": tone2 },
+    { className: "bt-la-q-meter", "data-tone": tone },
     (0, import_react80.createElement)("span", { className: "bt-la-q-name" }, label),
     (0, import_react80.createElement)(
       "span",
@@ -98591,7 +98591,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
   const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
-  const tone2 = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
+  const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
     "div",
@@ -98599,8 +98599,8 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
       className: "bt-plg-tile",
       "data-active": isActive ? "" : void 0,
       "data-fresh": fresh ? "" : void 0,
-      "data-error": tone2 === "error" ? "" : void 0,
-      "data-warn": tone2 === "warn" ? "" : void 0
+      "data-error": tone === "error" ? "" : void 0,
+      "data-warn": tone === "warn" ? "" : void 0
     },
     (0, import_react99.createElement)(
       "button",
@@ -101518,7 +101518,7 @@ var XML_ATTR = {
   strokeMiterlimit: "stroke-miterlimit"
 };
 var escapeXml = (value) => String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-function nodeToXml(node, ink2, prefix) {
+function nodeToXml(node, ink, prefix) {
   const [tag, attrs, ...kids] = node;
   let attrStr = "";
   if (attrs) {
@@ -101527,17 +101527,17 @@ function nodeToXml(node, ink2, prefix) {
       let value = String(raw);
       if (key === "id" && prefix) value = prefix + value;
       else if (prefix && value.startsWith("url(#") && value.endsWith(")")) value = `url(#${prefix}${value.slice(5)}`;
-      if (value === "currentColor") value = ink2;
+      if (value === "currentColor") value = ink;
       attrStr += ` ${XML_ATTR[key] ?? key}="${escapeXml(value)}"`;
     }
   }
   if (kids.length === 0) return `<${tag}${attrStr}/>`;
-  return `<${tag}${attrStr}>${kids.map((child) => nodeToXml(child, ink2, prefix)).join("")}</${tag}>`;
+  return `<${tag}${attrStr}>${kids.map((child) => nodeToXml(child, ink, prefix)).join("")}</${tag}>`;
 }
-function providerSvgXml(id, { ink: ink2 = "#141414", prefix = "" } = {}) {
+function providerSvgXml(id, { ink = "#141414", prefix = "" } = {}) {
   const spec = providerLogoSpec(id);
   if (!spec || spec.kind !== "svg") return null;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${escapeXml(spec.viewBox)}" fill="none">${spec.nodes.map((node) => nodeToXml(node, ink2, prefix)).join("")}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${escapeXml(spec.viewBox)}" fill="none">${spec.nodes.map((node) => nodeToXml(node, ink, prefix)).join("")}</svg>`;
 }
 
 // src/client/provider-logos.js
@@ -105657,8 +105657,8 @@ function Team({ roster, actions, onNavigate }) {
     )
   );
 }
-function Chip({ tone: tone2, children }) {
-  return (0, import_react108.createElement)("span", { className: "bt-ov-chip", "data-tone": tone2 || void 0 }, tone2 === "ok" ? (0, import_react108.createElement)("span", { className: "bt-ov-chip-dot", "aria-hidden": true }) : null, children);
+function Chip({ tone, children }) {
+  return (0, import_react108.createElement)("span", { className: "bt-ov-chip", "data-tone": tone || void 0 }, tone === "ok" ? (0, import_react108.createElement)("span", { className: "bt-ov-chip-dot", "aria-hidden": true }) : null, children);
 }
 function Tile({ icon: Icon, title, onOpen, value, unit, children, extra = null, wide = false }) {
   return (0, import_react108.createElement)(
@@ -107205,15 +107205,15 @@ function ModelColorSwatches({ value, defaultInk, onPick }) {
       "aria-pressed": !value,
       onClick: () => onPick(null)
     }),
-    MODEL_INKS.map((ink2) => (0, import_react110.createElement)("button", {
-      key: ink2,
+    MODEL_INKS.map((ink) => (0, import_react110.createElement)("button", {
+      key: ink,
       type: "button",
       className: "bt-swatch bt-us-swatch",
-      title: t(capitalize3(ink2)),
-      "aria-label": t(capitalize3(ink2)),
-      "aria-pressed": value === ink2,
-      style: { background: `var(--bt-ink-${ink2})` },
-      onClick: () => onPick(ink2)
+      title: t(capitalize3(ink)),
+      "aria-label": t(capitalize3(ink)),
+      "aria-pressed": value === ink,
+      style: { background: `var(--bt-ink-${ink})` },
+      onClick: () => onPick(ink)
     })),
     (0, import_react110.createElement)(
       "label",
