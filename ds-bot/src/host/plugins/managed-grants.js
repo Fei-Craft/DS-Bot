@@ -33,26 +33,34 @@ export function createManagedGrants(rt, managedStore, kills) {
   const dirHoldKey = (sourceId, botId) => JSON.stringify([sourceId, botId])
   const holdDataDir = (sourceId, botId) => {
     const key = dirHoldKey(sourceId, botId)
-    dataDirHolders.set(key, (dataDirHolders.get(key) ?? 0) + 1)
+    const entry = dataDirHolders.get(key) ?? { count: 0, created: false, keep: false }
+    entry.count += 1
+    dataDirHolders.set(key, entry)
+    return entry
   }
-  async function releaseHeldDataDir(record, botId, remove) {
+  async function releaseHeldDataDir(record, botId, keep) {
     const key = dirHoldKey(record.sourceId, botId)
-    const remaining = (dataDirHolders.get(key) ?? 1) - 1
-    if (remaining > 0) dataDirHolders.set(key, remaining)
-    else dataDirHolders.delete(key)
-    if (!remove || remaining > 0) return
+    const entry = dataDirHolders.get(key) ?? { count: 1, created: false, keep: false }
+    entry.count -= 1
+    entry.keep ||= keep
+    if (entry.count > 0) { dataDirHolders.set(key, entry); return }
+    dataDirHolders.delete(key)
+    if (!entry.created || entry.keep) return
     const inflight = granting.get(record.sourceId)
     if (inflight) await inflight.promise.catch(() => {})
-    if ((dataDirHolders.get(key) ?? 0) > 0 || granting.has(record.sourceId)) return
+    if ((dataDirHolders.get(key)?.count ?? 0) > 0 || granting.has(record.sourceId)) return
     const live = records.find(r => r.sourceId === record.sourceId) ?? record
     await releaseDirectory(live, botId).catch(() => {})
   }
   const reviews = new Map()
   const changing = new Set()
+  const unverified = new WeakSet()
   let records = []
   // Teams without managed installs need no extra disk wait during Agent startup.
   let hasRead = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
-  let resumed = hasRead && rt.readOnly() === undefined
+  // rt.readOnly() is not finalized until rt.load(); writable recovery is proven only by resume().
+  let resumed = false
+  let resumeFailed = false
   let loading
   let epoch = 0
   let stopped = false
@@ -72,7 +80,23 @@ export function createManagedGrants(rt, managedStore, kills) {
       next = recover
         ? await managedStore(rt.teamWriteLease()).resume(terminated, message => rt.warn?.(message)) : await store.list()
     } catch (error) {
-      if (recover) rt.warn?.('ds-bot: managed plugin recovery failed; access remains disabled')
+      if (recover) {
+        rt.warn?.('ds-bot: managed plugin recovery failed; access remains disabled')
+        resumed = false
+        resumeFailed = true
+        // Keep source identities visible in the library with access disabled, and retry
+        // resume() on the next refresh/ready() instead of hiding installed packages.
+        try {
+          const fallback = await store.list()
+          if (before === epoch) {
+            records = fallback
+            hasRead = true
+          }
+          return records
+        } catch {
+          throw error
+        }
+      }
       if (before === epoch) {
         records = []
         hasRead = false
@@ -80,8 +104,12 @@ export function createManagedGrants(rt, managedStore, kills) {
       }
       throw error
     }
-    if (recover) resumed = true
+    if (recover) {
+      resumed = true
+      resumeFailed = false
+    }
     if (before === epoch) {
+      if (rt.readOnly() !== undefined) resumed = false
       records = next.map(item => changing.has(item.sourceId)
         ? records.find(r => r.sourceId === item.sourceId) ?? item : item)
       hasRead = true
@@ -98,7 +126,7 @@ export function createManagedGrants(rt, managedStore, kills) {
   function enabled(record, key, botId) {
     const live = records.find(r => r.sourceId === record.sourceId)
     const denial = pending.get(record.sourceId)
-    return !stopped && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
+    return !stopped && !resumeFailed && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
       rt.readOnly() === undefined && !!rt.botOf(botId) &&
       live.generation === record.generation && live.fingerprint === record.fingerprint && !terminated(live) &&
       !denial?.blocks(key, botId) && live.grants.some(g => matches(g, key, botId))
@@ -174,16 +202,17 @@ export function createManagedGrants(rt, managedStore, kills) {
     let created = false
     if (item.type === 'mcp') {
       rt.assertTeamWriteLease(lease, 'managed plugin data')
-      holdDataDir(record.sourceId, botId)
+      const entry = holdDataDir(record.sourceId, botId)
       let transfer = false
       try {
         const checked = await checkedDataDirectory(record, botId, true)
         created = checked.created
+        if (created) entry.created = true
         result = await describeManagedMcp(store, item.key, checked.dir, binding)
         if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
         if (!preview) transfer = true
       } finally {
-        if (!transfer) await releaseHeldDataDir(record, botId, created)
+        if (!transfer) await releaseHeldDataDir(record, botId, false)
       }
       return { target: result.target, purpose: result.purpose, created: created && !preview, holdingDataDir: !preview }
     }
@@ -262,13 +291,15 @@ export function createManagedGrants(rt, managedStore, kills) {
         }
       } finally {
         pending.delete(sourceId)
-        await notify(sourceId)
+        await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed notify after denial failed: %s', error?.message ?? error))
       }
       if (cleanupError) throw cleanupError
     } else {
       granting.get(sourceId).resolve(next)
       granting.delete(sourceId)
-      if (!pending.has(sourceId)) await notify(sourceId)
+      // The grant is already committed and enabled; a failed mount cleanup must not
+      // report the grant itself as failed.
+      if (!pending.has(sourceId)) await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-grant notify failed: %s', error?.message ?? error))
     }
     return { managed: view() }
   }
@@ -315,6 +346,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       await cleanup
       if (!next) next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
       const current = next ?? { ...record, grants: [], pendingCleanup: true }
+      if (!next) unverified.add(current)
       epoch++
       records = records.map(r => r.sourceId === sourceId ? current : r)
       changing.delete(sourceId)
@@ -337,6 +369,9 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (!records.some(r => r.sourceId === sourceId)) {
       await rt.load()
       await refresh()
+    } else if (unverified.has(records.find(r => r.sourceId === sourceId))) {
+      // The last lifecycle read failed; prefer current disk state before judging retries.
+      await refresh().catch(() => {})
     }
     const record = records.find(r => r.sourceId === sourceId)
     const failed = pending.get(sourceId)
@@ -369,7 +404,9 @@ export function createManagedGrants(rt, managedStore, kills) {
       const writing = granting.get(sourceId)
       const current = writing ? await writing.promise : record
       if (current.pendingCleanup === true || current.transition) {
-        denial.retry = denialInput(current, denial)
+        // An unverified fallback record has empty grants only because list() failed:
+        // keep the pre-wait grants so a single-Bot revoke does not wipe sibling Bots.
+        denial.retry = denialInput(unverified.has(current) ? record : current, denial)
         refuse('Managed plugin denial is active but has not been saved')
       }
       if (current.removed || current.pendingCleanup ||
@@ -412,7 +449,7 @@ export function createManagedGrants(rt, managedStore, kills) {
         }
       }
     } finally {
-      if (holdingDataDir) await releaseHeldDataDir(record, botId, created && !committed)
+      if (holdingDataDir) await releaseHeldDataDir(record, botId, committed)
     }
   }
 

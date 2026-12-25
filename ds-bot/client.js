@@ -98713,7 +98713,7 @@ function DelayedLoading({ children }) {
 // src/shared/managed-mcp-operations.js
 var managedToolPrefix = (name) => "mcp__" + name + "__";
 function isManagedToolAlias(name, alias) {
-  return typeof alias === "string" && /^[A-Za-z0-9_-]+$/u.test(alias) && managedToolPrefix(name).length + alias.length <= 64;
+  return typeof alias === "string" && /^[A-Za-z0-9_-]+$/u.test(alias) && !alias.startsWith(managedToolPrefix(name)) && managedToolPrefix(name).length + alias.length <= 64;
 }
 function isManagedMcpOperation(name, operation) {
   if (typeof operation !== "string") return false;

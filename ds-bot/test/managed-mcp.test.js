@@ -319,6 +319,19 @@ for (const transport of ['stdio', 'streamable-http']) {
   })
 }
 
+test('describeManagedMcp rejects connector bindings and prefixed tool aliases are not valid grants', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  const store = createManagedInstallStore({ root: f.root, assertWritable() {} })
+  const [installed] = await store.list()
+  await assert.rejects(describeManagedMcp(store, installed.components[0].key, join(f.directory, '..', 'data'),
+    { kind: 'connector', id: 'github', field: 'Authorization', purpose: 'connector' }))
+  const { isManagedToolAlias, isManagedMcpOperation } = await import('../src/shared/managed-mcp-operations.js')
+  assert.equal(isManagedToolAlias('notes', 'lookup'), true)
+  assert.equal(isManagedToolAlias('notes', 'mcp__notes__lookup'), false)
+  assert.equal(isManagedMcpOperation('notes', 'tools/call:mcp__notes__lookup'), false)
+})
+
 test('fresh grants reconnect while old requests and live handles remain stale', async t => {
   const { server, requests } = await endpoint(t)
   const f = await fixture(t, server)

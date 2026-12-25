@@ -34,6 +34,22 @@ for (const version of ['1.0.0', '1.1.0']) {
   })
 }
 
+test('executable bit changes the fingerprint and matches staged snapshot mode', { skip: process.platform === 'win32' }, async t => {
+  const { chmod } = await import('node:fs/promises')
+  const root = await fixture(t)
+  const program = join(root, 'server')
+  await writeFile(program, '#!/bin/sh\n')
+  await chmod(program, 0o600)
+  const plain = (await previewPluginDirectory(root)).fingerprint
+  await chmod(program, 0o700)
+  const executable = (await previewPluginDirectory(root)).fingerprint
+  assert.notEqual(executable, plain)
+  const snapshot = join(dirname(root), 'snapshot')
+  await mkdir(snapshot)
+  await stagePlugin(root, snapshot)
+  assert.equal((await previewPluginDirectory(snapshot)).fingerprint, executable)
+})
+
 test('preview and snapshot agree on filenames containing control characters', async t => {
   const root = await fixture(t)
   const snapshot = join(dirname(root), 'snapshot')

@@ -41,7 +41,8 @@ export async function describeManagedMcp(store, component, dataDirectory, bindin
   const config = await resolveManagedMcp(resolved, dataDirectory, { allowMissingDataCwd: true })
   if (binding) {
     if (Object.keys(binding).some(key => !['kind', 'id', 'field', 'purpose'].includes(key))) throw denied()
-    if (!['secret', 'connector'].includes(binding.kind) || !text(binding.id) || !text(binding.purpose)) throw denied()
+    // Only secret bindings can be resolved and injected by the mount path today.
+    if (binding.kind !== 'secret' || !text(binding.id) || !text(binding.purpose)) throw denied()
     assertBindingField(config, binding.field)
   }
   const purpose = binding ? JSON.stringify([binding.kind, binding.id, binding.field, binding.purpose]) : 'anonymous'

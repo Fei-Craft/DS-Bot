@@ -214,38 +214,47 @@ test('startup preserves fallback copies when ownership, the lease or the committ
   assert.deepEqual(await readdir(old), [])
 })
 
-test('directory sync gates deletion, not offline loading, and failed cleanup can resume', { skip: process.platform === 'win32' }, async t => {
+test('unsupported directory sync is a no-op while real sync errors still gate deletion until resume', { skip: process.platform === 'win32' }, async t => {
   const { root, store, record, candidate, open } = await fixture(t)
   const healthy = await store.install(await candidate('1', 'other'))
   const handle = await openFile(root, 'r')
   const prototype = Object.getPrototypeOf(handle)
   await handle.close()
   const sync = prototype.sync
-  let attempts = 0
+  let code = 'EINVAL'
   const failure = t.mock.method(prototype, 'sync', async function () {
     if (!(await this.stat()).isDirectory()) return sync.call(this)
-    attempts++
-    throw Object.assign(new Error('directory sync unsupported'), { code: 'EINVAL' })
+    throw Object.assign(new Error('directory sync failed'), { code })
   })
-  assert.deepEqual(await open().resume(() => false), [record, healthy])
-  assert.equal(attempts, 0)
+  // Unsupported directory fsync (NFS/FUSE EINVAL) must not block update or cleanup.
+  const updated = await store.change(change(record, 'update-managed', await candidate('2')))
+  assert.equal(updated.pendingCleanup, undefined)
+  assert.deepEqual(updated.grants, [])
   const old = join(root, record.snapshot)
-  await assert.rejects(store.change(change(record, 'update-managed', await candidate('2'))), { code: 'EINVAL' })
-  const [pending] = await store.list()
-  assert.equal(pending.pendingCleanup.discard, record.snapshot)
-  assert.deepEqual(pending.grants, [])
-  const warnings = []
-  assert.deepEqual(await open().resume(() => false, message => warnings.push(message)), [pending, healthy])
-  assert.equal(attempts, 2)
-  assert.ok(warnings.some(message => message.includes('cleanup remains pending')))
-  assert.deepEqual(await store.list(), [pending, healthy])
-  assert.ok((await readdir(old)).includes('plugin.json'))
+  await assert.rejects(readdir(old), { code: 'ENOENT' })
   failure.mock.restore()
+
+  // A real fsync error on pending deletion still gates removal and can be resumed later.
+  const orphan = await mkdtemp(join(root, 'snapshot-'))
+  await writeFile(join(orphan, 'keep'), 'old')
+  const [currentRecord] = await store.list()
+  currentRecord.pendingCleanup = { discard: basename(orphan) }
+  currentRecord.grants = []
+  await writeFile(join(root, 'index.json'), JSON.stringify({ format: 1, records: [currentRecord] }))
+  const failSync = t.mock.method(prototype, 'sync', async function () {
+    if (!(await this.stat()).isDirectory()) return sync.call(this)
+    throw Object.assign(new Error('disk IO error'), { code: 'EIO' })
+  })
+  const warnings = []
+  const [pending] = await open().resume(() => false, message => warnings.push(message))
+  assert.equal(pending.pendingCleanup?.discard, basename(orphan))
+  assert.ok(warnings.some(message => message.includes('cleanup remains pending')))
+  assert.ok((await readdir(orphan)).includes('keep'))
+  failSync.mock.restore()
   const [restored] = await open().resume(() => false)
   assert.equal(restored.pendingCleanup, undefined)
-  assert.equal(restored.snapshot, pending.snapshot)
   assert.deepEqual(restored.grants, [])
-  await assert.rejects(readdir(old), { code: 'ENOENT' })
+  await assert.rejects(readdir(orphan), { code: 'ENOENT' })
 })
 
 test('startup reports a failed cleanup index write and retries without resurrecting grants', async t => {

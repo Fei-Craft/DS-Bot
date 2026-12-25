@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
 import { previewPluginDirectory } from './preview-directory.js'
+import { syncDir } from '../files.js'
 import { stagePlugin } from './managed-snapshot.js'
 import { createManagedStorage, legacyDataBots, validateStorage } from './managed-storage.js'
 import { canonicalParentPath, isManagedPath } from './managed-path.js'
@@ -143,6 +144,9 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
       assertWritable()
       check?.()
       await rename(temp, index)
+      // Persist the directory entry for index.json before callers release the lock or
+      // remove the old snapshot, so a power loss cannot resurrect prior grants.
+      await syncDir(root)
     } catch (error) {
       await rm(temp, { force: true })
       throw error

@@ -1,7 +1,8 @@
 export const managedToolPrefix = name => 'mcp__' + name + '__'
 
 export function isManagedToolAlias(name, alias) {
-  return typeof alias === 'string' && /^[A-Za-z0-9_-]+$/u.test(alias) && managedToolPrefix(name).length + alias.length <= 64
+  return typeof alias === 'string' && /^[A-Za-z0-9_-]+$/u.test(alias) &&
+    !alias.startsWith(managedToolPrefix(name)) && managedToolPrefix(name).length + alias.length <= 64
 }
 
 export function isManagedMcpOperation(name, operation) {

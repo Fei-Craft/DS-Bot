@@ -612,7 +612,9 @@ export function install(rt) {
     }
     if (changed) {
       killListGeneration += 1
-      await Promise.all(managed.records().map(record => grants.notify(record.sourceId)))
+      // Kill-list application is a non-throwing path; isolate per-source cleanup errors.
+      await Promise.all(managed.records().map(record => grants.notify(record.sourceId)
+        .catch(error => rt.warn?.('ds-bot: managed notify after kill-list update failed: %s', error?.message ?? error))))
     }
     return changed
   }

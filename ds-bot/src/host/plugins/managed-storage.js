@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, open, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { syncDir } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { isManagedPath } from './managed-path.js'
 
@@ -63,14 +64,11 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     return async path => {
       if (!await directory(path)) return
       // Only a real deletion depends on the preceding index rename being durable.
+      // syncDir treats filesystems that cannot fsync directories (EINVAL etc.) as a
+      // documented no-op while still propagating real permission and I/O errors.
       if (!durable) {
         assertWritable()
-        const dir = await open(root, 'r')
-        try {
-          await dir.sync()
-        } finally {
-          await dir.close()
-        }
+        await syncDir(root)
         durable = true
       }
       assertWritable()

@@ -67,7 +67,10 @@ export async function previewPluginDirectory(path, signal, onMcp) {
         const manifest = MANIFEST.test(key)
         if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw new Error('Plugin size limit exceeded')
         const bytes = await readEntry(full, stat)
-        hash.update(JSON.stringify(['file', key, bytes.length])).update(bytes)
+        // Keep non-executable digests unchanged while binding the user-exec bit that
+        // stagePlugin preserves (0o700 vs 0o600) into the fingerprint.
+        const header = (stat.mode & 0o100) !== 0 ? ['file', key, bytes.length, 'exec'] : ['file', key, bytes.length]
+        hash.update(JSON.stringify(header)).update(bytes)
         files.set(key, manifest ? bytes : null)
       }
     }
