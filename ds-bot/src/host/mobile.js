@@ -17,7 +17,7 @@ import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
 import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
-import { readSessionEventsPage, serviceOf } from './services.js'
+import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { textOf } from './text.js'
 import { hourKeys } from './usage.js'
@@ -1953,7 +1953,7 @@ export function install(rt) {
           }
         }
       }
-      if (typeof ctx.sessionController?.page !== 'function') continue
+      if (!hasSessionEventsReader(ctx.sessionController)) continue
       const throughSeq = await throughSeqOf(targetId)
       if (throughSeq !== undefined && throughSeq < 0) continue
       let beforeSeq
@@ -1965,7 +1965,7 @@ export function install(rt) {
         const signal = AbortSignal.timeout(Math.min(HISTORY_TIMEOUT_MS, remainingMs))
         let page
         try {
-          page = await ctx.sessionController.page({
+          page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: targetId },
             ...(throughSeq !== undefined ? { throughSeq } : {}),
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
