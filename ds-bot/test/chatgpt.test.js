@@ -6,7 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as dshLlm from '@deepseek-ai/dsh-llm'
 import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { stableCacheKey } from '../src/host/cache-key.js'
-import { install as installChatGPT, appChatGPTRequest } from '../src/host/chatgpt.js'
+import { install as installChatGPT, appChatGPTRequest, isPiAiProviderForContext } from '../src/host/chatgpt.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
 import { install as installChannel } from '../src/host/channel.js'
@@ -788,4 +788,36 @@ test('isPiAiProvider memoizes across fresh Cordis service proxy wrappers', () =>
   assert.equal(rt.isPiAiProvider('openai'), true)
   assert.equal(rt.isPiAiProvider('neartoken'), false)
   assert.equal(describeCalls, 1, 'fresh Cordis service proxies must unwrap to the same underlying target and hit the cache')
+})
+
+test('isPiAiProvider stays fail-closed for dormant catalog entries without settings service and guards disposed ctx.llm reads', () => {
+  // Without settings service (startup/reload window or headless host), a dormant
+  // pi-ai catalog entry (`declared: false`) claimed by a third-party adapter must
+  // NOT be misclassified as active pi-ai, while a declared pi-ai route stays active.
+  const headlessCtx = {
+    on() {},
+    get: () => undefined,
+    llm: {
+      listProviders: () => [{ id: 'openai' }, { id: 'custom-gw' }],
+      listConfigurableProviders: () => [
+        { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+        { provider: 'custom-gw', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'custom-gw'], declared: true },
+      ],
+    },
+  }
+  const rt = { ctx: headlessCtx, isLocalAgentRoute: () => false }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(rt.isPiAiProvider('openai'), false, 'dormant catalog entry without settings stays fail-closed')
+  assert.equal(rt.isPiAiProvider('custom-gw'), true, 'declared active pi-ai route stays recognized without settings')
+
+  // Disposed / uninjected Cordis context whose direct `.llm` getter throws must not throw.
+  const disposedCtx = {
+    on() {},
+    get() { throw new Error('context disposed') },
+    get llm() { throw new Error('cannot get property "llm" without inject') },
+  }
+  const disposedRt = { ctx: disposedCtx, isLocalAgentRoute: () => false }
+  installChatGPT(disposedRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(disposedRt.isPiAiProvider('openai'), false)
+  assert.equal(isPiAiProviderForContext(disposedCtx, 'openai'), false)
 })

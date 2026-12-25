@@ -177,14 +177,12 @@ export function sessionComplete(ctx, exec, rt) {
     const isPiAi = typeof rt?.isPiAiProvider === 'function'
       ? rt.isPiAiProvider(header.config.provider) === true
       : isPiAiProviderForContext(ctx, header.config.provider)
-    const callSessionId = isPiAi || sessionId === ''
-      ? cacheSessionId
-      : sessionId
+    const callSessionId = isPiAi ? cacheSessionId : (sessionId === '' ? undefined : sessionId)
     const callOptions = {
       ...header.config,
       messages: requestMessages,
       tools: driverTools(tools),
-      sessionId: callSessionId,
+      ...(callSessionId === undefined ? {} : { sessionId: callSessionId }),
       signal: exec.signal,
     }
     const assembler = await (rt?.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt?.config?.llmRetryBackoff }))

@@ -1252,7 +1252,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   const realOwnerSessionId = typeof owner.sessionId === 'string' && owner.sessionId !== ''
     ? owner.sessionId
     : (typeof owner.ownerSessionId === 'string' && owner.ownerSessionId !== '' ? owner.ownerSessionId : undefined)
-  const reviewSessionId = rt.isPiAiProvider?.(route.provider) === true || realOwnerSessionId === undefined
+  const reviewSessionId = rt.isPiAiProvider?.(route.provider) === true
     ? stableCacheKey('approval', ownerSessionId, request.callId ?? owner.sessionId ?? 'review')
     : realOwnerSessionId
   let messages = [createUserMessage({ content: [{ type: 'text', text: firstInput.text }], source: { kind: 'user' } })]
@@ -1264,7 +1264,8 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
     const assembler = new BlockAssembler()
     try {
       for await (const chunk of rt.ctx.llm.stream({
-        ...route, system: REVIEW_SYSTEM, messages, tools: [], sessionId: reviewSessionId,
+        ...route, system: REVIEW_SYSTEM, messages, tools: [],
+        ...(reviewSessionId === undefined ? {} : { sessionId: reviewSessionId }),
         maxTokens: Math.min(info?.defaultMaxTokens ?? 8000, 8000), signal,
       })) assembler.push(chunk)
     } catch (error) {

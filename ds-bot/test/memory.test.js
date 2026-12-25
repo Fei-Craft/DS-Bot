@@ -3569,6 +3569,20 @@ test('a group memory call on a non-pi-ai adapter resolves the room active part s
   )
   assert.equal(reply, 'Group tidied.')
   assert.equal(requests[0].sessionId, 'room-part-2', 'group memory calls on non-pi-ai adapters must send the active room part sessionId')
+
+  // Without a real sessionId on a non-pi-ai adapter, omit sessionId rather than fabricating a synthetic h:... key.
+  const noSid = start({
+    configurableProviders: [{ provider: 'deepseek', settingsNs: 'ui-neartoken-provider', settingsPath: [] }],
+    replies: ['Done.'],
+  })
+  t.after(() => noSid.stop())
+  await noSid.rt.botShot(
+    noSid.rt.botOf('b3'),
+    'Summary.',
+    'Content.',
+    { sessionId: '', kind: 'memory', cacheKey: 'mem-nosid' },
+  )
+  assert.equal(Object.hasOwn(noSid.requests[0], 'sessionId'), false, 'non-pi-ai memory calls without a real sessionId omit sessionId')
 })
 
 function legacyGroupEvents(lines, { ptc = false } = {}) {

@@ -3194,7 +3194,7 @@ export function install(rt) {
     const rawSessionId = typeof tag?.sessionId === 'string' && tag.sessionId !== '' ? tag.sessionId : undefined
     const room = rawSessionId === undefined ? undefined : rt.roomOf?.(rawSessionId)
     const realSessionId = room === undefined ? rawSessionId : (rt.sessionOfRoom?.(room) ?? rawSessionId)
-    const cacheSessionId = rt.isPiAiProvider?.(route.provider) === true || realSessionId === undefined
+    const cacheSessionId = rt.isPiAiProvider?.(route.provider) === true
       ? (stableCacheKey(tag?.cacheKey) ?? realSessionId)
       : realSessionId
     let lastKind = 'stop'

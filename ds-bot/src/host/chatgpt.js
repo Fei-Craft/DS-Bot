@@ -35,7 +35,7 @@ function resolvePiAiNamespaces(ctx) {
 }
 
 function computePiAiProvidersForContext(ctx) {
-  const llm = ctx?.llm
+  const llm = serviceOf(ctx, 'llm')
   if (typeof llm?.listConfigurableProviders !== 'function') return { providers: new Set(), cacheable: true }
   let entries
   try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
@@ -55,10 +55,9 @@ function computePiAiProvidersForContext(ctx) {
   }
   if (candidatesByNs.size === 0) return { providers: new Set(), cacheable: true }
   const settings = serviceOf(ctx, 'settings')
-  const hasSettings = typeof settings?.describe === 'function'
   let described
   let cacheable = true
-  if (hasSettings) {
+  if (typeof settings?.describe === 'function') {
     try { described = settings.describe({ redactSecrets: true }) }
     catch {
       described = undefined
@@ -101,13 +100,10 @@ function computePiAiProvidersForContext(ctx) {
           }
         }
       }
-    } else if (!hasSettings) {
-      for (const entry of list) {
-        if (registeredProviders !== undefined ? registeredProviders.has(entry.provider) : entry.declared === true) {
-          active.add(entry.provider)
-        }
-      }
     } else {
+      // Without a readable settings section (startup/reload window or headless
+      // DSH without settings), only hand-declared pi-ai routes are guaranteed
+      // active; dormant catalog entries (`declared: false`) stay fail-closed.
       for (const entry of list) {
         if (entry.declared === true
           && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
@@ -221,7 +217,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     if (rt.isLocalAgentRoute?.(provider) === true) return false
     // Unwrap Cordis traceable service proxies so memoization hits across calls.
     const settings = unwrapService(serviceOf(rt.ctx, 'settings'))
-    const llm = unwrapService(rt.ctx?.llm)
+    const llm = unwrapService(serviceOf(rt.ctx, 'llm'))
     if (piAiProvidersCache === undefined || piAiProvidersSettings !== settings || piAiProvidersLlm !== llm) {
       const computed = computePiAiProvidersForContext(rt.ctx)
       if (!computed.cacheable) return computed.providers.has(provider)
