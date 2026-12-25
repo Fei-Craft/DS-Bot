@@ -1534,6 +1534,21 @@ test('validateReleaseNotes and filterReleaseCards validate interactive feature c
               preview: 'code-mode',
               platforms: ['mobile'],
             },
+            {
+              id: 'alpha-channel',
+              title: 'Alpha 抢先版',
+              summary: '抢先体验最新功能，随时可在关于中切回稳定版。',
+              preview: 'alpha-channel',
+              platforms: ['desktop', 'plugin', 'mobile'],
+              action: {
+                type: 'choice',
+                key: 'updateChannel',
+                options: [
+                  { value: 'stable', label: '保持稳定版', statusLabel: '当前稳定版' },
+                  { value: 'alpha', label: '切换 Alpha 版', statusLabel: '已切至 Alpha' },
+                ],
+              },
+            },
           ],
           items: ['全新设置窗现已上线'],
         },
@@ -1541,9 +1556,15 @@ test('validateReleaseNotes and filterReleaseCards validate interactive feature c
     },
   ])
   const picked = selectReleaseNotes(valid[0], 'zh-CN')
-  assert.equal(picked.cards.length, 2)
-  assert.deepEqual(filterReleaseCards(picked.cards, 'desktop').map(c => c.id), ['settings-layout'])
-  assert.deepEqual(filterReleaseCards(picked.cards, 'mobile').map(c => c.id), ['mobile-card'])
+  assert.equal(picked.cards.length, 3)
+  assert.deepEqual(filterReleaseCards(picked.cards, 'desktop').map(c => c.id), ['settings-layout', 'alpha-channel'])
+  assert.deepEqual(filterReleaseCards(picked.cards, 'mobile').map(c => c.id), ['mobile-card', 'alpha-channel'])
+
+  // Bundled v0.5.0 entry ships all 3 cards including alpha-channel in zh and en.
+  const bundled050 = getReleaseEntry('0.5.0', RELEASE_NOTES)
+  assert.ok(bundled050, 'bundled 0.5.0 entry exists')
+  assert.deepEqual(selectReleaseNotes(bundled050, 'zh')?.cards?.map(c => c.id), ['settings-layout', 'extensions-hub', 'alpha-channel'])
+  assert.deepEqual(selectReleaseNotes(bundled050, 'en')?.cards?.map(c => c.id), ['settings-layout', 'extensions-hub', 'alpha-channel'])
 
   // Rejects duplicate card ids, duplicate choice values, unknown platforms, jargon, and action cards scoped to mobile.
   assert.throws(() => validateReleaseNotes([{
@@ -1886,4 +1907,140 @@ test('teamActions.setPrefs updates local roster.prefs.settingsExpanded immediate
   assert.equal(roster.getSnapshot().prefs.settingsExpanded, true)
   releaseAfter()
   await pending
+})
+
+test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls back on error, and falls back to releases link outside packaged app', withDom(async ({ dom, root }) => {
+  const { ReleaseNotesDialog } = loadWithRealReact(await getUiBundleCode())
+  const channelCalls = []
+  let failSwitch = false
+  let setExternalChannel = null
+  const actions = {
+    setPrefs: async () => {},
+    openSettings: () => {},
+    setOwnAppUpdateChannel: async (next) => {
+      channelCalls.push(next)
+      if (failSwitch) throw new Error('ipc failed')
+      setExternalChannel?.(next)
+    },
+  }
+
+  function DesktopChannelHost({ initialChannel = 'stable', readOnly = false }) {
+    const [channel, setChannel] = React.useState(initialChannel)
+    setExternalChannel = setChannel
+    return React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: channel,
+      platform: 'desktop',
+      readOnly,
+      actions,
+      onClose: () => {},
+    })
+  }
+
+  await act(async () => { root.render(React.createElement(DesktopChannelHost)) })
+  const slides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(slides.length, 3, 'v0.5.0 desktop dialog renders all 3 feature cards')
+  const alphaSlide = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  assert.ok(alphaSlide, 'alpha-channel slide is present')
+
+  // Advance to card 3.
+  const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
+  await act(async () => { nextBtn.click() })
+  await act(async () => { nextBtn.click() })
+  assert.equal(alphaSlide.getAttribute('data-active'), 'true')
+
+  const preview = alphaSlide.querySelector('.bt-rn-preview-channel')
+  assert.ok(preview, 'AlphaChannelPreview renders')
+  assert.equal(preview.getAttribute('data-mode'), 'stable')
+  assert.equal(alphaSlide.querySelector('.bt-rn-mini-ch-ver').textContent, 'v0.5.0')
+  assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Stable')
+
+  // Switch Stable -> Alpha persists via setOwnAppUpdateChannel and morphs preview.
+  const [stableBtn, alphaBtn] = [...alphaSlide.querySelectorAll('.bt-rn-card-seg button')]
+  await act(async () => { alphaBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(channelCalls, ['alpha'])
+  assert.equal(preview.getAttribute('data-mode'), 'alpha')
+  assert.equal(alphaSlide.querySelector('.bt-rn-mini-ch-ver').textContent, 'v0.5.0-alpha')
+  assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Alpha')
+
+  // Failure on switching back rolls back to authoritative 'alpha' and shows inline alert.
+  failSwitch = true
+  await act(async () => { stableBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(preview.getAttribute('data-mode'), 'alpha')
+  assert.ok(alphaSlide.querySelector('.bt-rn-card-error'))
+
+  // Successful switch back to Stable.
+  failSwitch = false
+  await act(async () => { stableBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(channelCalls, ['alpha', 'stable', 'stable'])
+  assert.equal(preview.getAttribute('data-mode'), 'stable')
+  assert.equal(alphaSlide.querySelector('.bt-rn-card-status').textContent, 'On Stable')
+
+  // Read-only desktop window shows real channel state with disabled controls.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: 'alpha',
+      platform: 'desktop',
+      readOnly: true,
+      actions,
+      onClose: () => {},
+    }))
+  })
+  const roAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  assert.equal(roAlpha.querySelector('.bt-rn-preview-channel').getAttribute('data-mode'), 'alpha')
+  for (const btn of roAlpha.querySelectorAll('.bt-rn-card-seg button')) {
+    assert.equal(btn.disabled, true)
+  }
+
+  // Outside packaged desktop (plugin / unpackaged, updateChannel === null):
+  // showcases Alpha preview and offers a safe View releases link instead of dead buttons.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      notesUrl: 'javascript:alert(1)',
+      releases: RELEASE_NOTES,
+      prefs: { settingsExpanded: false },
+      updateChannel: null,
+      platform: 'plugin',
+      actions,
+      onClose: () => {},
+    }))
+  })
+  const pluginAlpha = dom.window.document.querySelector('.bt-rn-slide[data-card-id="alpha-channel"]')
+  assert.equal(pluginAlpha.querySelector('.bt-rn-preview-channel').getAttribute('data-mode'), 'alpha')
+  assert.equal(pluginAlpha.querySelector('.bt-rn-card-seg'), null, 'no dead Segmented control outside packaged desktop')
+  assert.equal(pluginAlpha.querySelector('.bt-rn-card-status'), null, 'no misleading channel status pill outside packaged desktop')
+  const fallbackLink = pluginAlpha.querySelector('a.bt-rn-card-cta-link')
+  assert.ok(fallbackLink, 'fallback View releases link renders')
+  assert.equal(fallbackLink.getAttribute('href'), 'https://github.com/Fei-Craft/DS-Bot/releases')
+}))
+
+test('createUpdateController.setOwnAppUpdateChannel updates local ownApp immediately from returned state', async () => {
+  const { createUpdateController } = await import('../src/client/team-core/actions.js')
+  const update = makeStore({ source: 'app', ownApp: { phase: 'current', channel: 'stable', autoUpdate: true } })
+  const calls = []
+  const controller = createUpdateController({
+    call: async () => null,
+    update,
+    getAppUpdates: () => null,
+    getOwnAppUpdates: () => ({
+      setChannel: async (channel) => {
+        calls.push(channel)
+        return { phase: 'checking', channel, autoUpdate: true }
+      },
+    }),
+  })
+  const next = await controller.actions.setOwnAppUpdateChannel('alpha')
+  assert.deepEqual(calls, ['alpha'])
+  assert.equal(next.channel, 'alpha')
+  assert.equal(update.getSnapshot().ownApp.channel, 'alpha')
+  assert.equal(update.getSnapshot().ownApp.phase, 'checking')
 })

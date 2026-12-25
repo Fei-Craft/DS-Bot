@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   cleanSemver,
@@ -8,11 +8,13 @@ import {
   safeHttpsUrl,
   selectReleaseNotes,
 } from '../../../ds-bot/src/shared/release-notes.js'
+import { saveUpdateChannel, useAppUpdate } from '../team/app-update-store.ts'
 import { currentAppVersion } from '../team/app-version.ts'
 import {
   closeMobileReleaseNotes,
   useMobileReleaseNotes,
   type MobileReleaseFeatureCard,
+  type MobileReleaseFeatureChoiceAction,
   type MobileReleaseNotesEntry,
   type MobileReleaseSponsorNote,
 } from '../team/release-notes.ts'
@@ -20,6 +22,17 @@ import { getLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
 const RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
+
+function isUpdateChannelAction(action: unknown): action is MobileReleaseFeatureChoiceAction {
+  return (
+    action !== null
+    && typeof action === 'object'
+    && (action as { type?: unknown }).type === 'choice'
+    && (action as { key?: unknown }).key === 'updateChannel'
+    && Array.isArray((action as { options?: unknown }).options)
+    && (action as { options: unknown[] }).options.length >= 2
+  )
+}
 
 function activeLocale(): string {
   const pref = getLang()
@@ -40,14 +53,62 @@ export function ReleaseNotesModal({
 } = {}) {
   const { p } = useTheme()
   const modal = useMobileReleaseNotes()
+  const appUpdate = useAppUpdate()
   const locale = activeLocale()
   const current = cleanSemver(modal.current ?? currentAppVersion())
   const ownsModal = host === 'all' || modal.mode === host
 
   const [linkError, setLinkError] = useState('')
+  const [pendingChannel, setPendingChannel] = useState<'stable' | 'alpha' | null>(null)
+  const [savingChannel, setSavingChannel] = useState(false)
+  const [channelError, setChannelError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   useEffect(() => {
     setLinkError('')
+    setPendingChannel(null)
+    setSavingChannel(false)
+    setChannelError('')
   }, [modal.open, current])
+  useEffect(() => {
+    if (pendingChannel !== null && appUpdate.channel === pendingChannel) {
+      setPendingChannel(null)
+    }
+  }, [pendingChannel, appUpdate.channel])
+
+  const liveChannel: 'stable' | 'alpha' = appUpdate.channel === 'alpha' ? 'alpha' : 'stable'
+  const displayChannel: 'stable' | 'alpha' = pendingChannel ?? liveChannel
+  const switchChannel = async (rawValue: string) => {
+    if (!appUpdate.supported || savingChannel) return
+    const next: 'stable' | 'alpha' = rawValue === 'alpha' ? 'alpha' : 'stable'
+    if (next === displayChannel) return
+    const prevPending = pendingChannel
+    setChannelError('')
+    setPendingChannel(next)
+    setSavingChannel(true)
+    try {
+      const res = await saveUpdateChannel(next)
+      if (res?.ok) {
+        void appUpdate.check()
+      }
+      if (!mountedRef.current) return
+      if (!res?.ok) {
+        setPendingChannel(prevPending)
+        setChannelError(t('Could not save. Try again.'))
+      } else {
+        setPendingChannel(null)
+      }
+    } catch {
+      if (!mountedRef.current) return
+      setPendingChannel(prevPending)
+      setChannelError(t('Could not save. Try again.'))
+    } finally {
+      if (mountedRef.current) setSavingChannel(false)
+    }
+  }
 
   // Clear a manual modal if its hosting screen unmounts while open (e.g. closing the Settings sheet).
   useEffect(() => () => {
@@ -84,7 +145,7 @@ export function ReleaseNotesModal({
   const cards = useMemo(
     () => (block?.cards
       ? (filterReleaseCards(block.cards, 'mobile') as Array<MobileReleaseFeatureCard & { action?: unknown }>)
-          .filter(card => card.action === undefined)
+          .filter(card => card.action === undefined || isUpdateChannelAction(card.action))
       : []),
     [block],
   )
@@ -139,20 +200,63 @@ export function ReleaseNotesModal({
                   <View style={styles.featureWrap}>
                     {(() => {
                       const activeCard = cards[Math.min(cardIndex, cards.length - 1)]
+                      const channelAction = isUpdateChannelAction(activeCard.action) ? activeCard.action : null
+                      const canSwitchChannel = Boolean(channelAction && appUpdate.supported)
+                      const previewMode: 'stable' | 'alpha' = canSwitchChannel ? displayChannel : 'alpha'
+                      const channelStatus = canSwitchChannel && channelAction
+                        ? (channelAction.options.find(opt => opt.value === displayChannel)?.statusLabel ?? '')
+                        : ''
                       return (
                         <View style={[styles.featureCard, { backgroundColor: p.sidebar, borderColor: p.line2 }]}>
                           <View style={[styles.featurePreview, { backgroundColor: p.main, borderBottomColor: p.line }]}>
-                            <View style={[styles.featurePreviewSurface, { backgroundColor: p.card, borderColor: p.line2 }]}>
-                              <View style={[styles.featurePreviewDot, { backgroundColor: p.accent }]} />
-                              <View style={styles.featurePreviewLines}>
-                                <View style={[styles.featurePreviewBar, { backgroundColor: p.line2, width: '68%' }]} />
-                                <View style={[styles.featurePreviewBar, { backgroundColor: p.line, width: '44%' }]} />
+                            {activeCard.preview === 'alpha-channel' ? (
+                              <View style={[styles.channelPreviewGrid, { borderColor: p.line2, backgroundColor: p.card }]}>
+                                {(['stable', 'alpha'] as const).map(track => {
+                                  const selected = previewMode === track
+                                  const accentColor = track === 'alpha' ? p.accent : p.green
+                                  return (
+                                    <View
+                                      key={track}
+                                      style={[
+                                        styles.channelPreviewTile,
+                                        {
+                                          borderColor: selected ? accentColor : p.line,
+                                          backgroundColor: p.main,
+                                          opacity: selected ? 1 : 0.72,
+                                        },
+                                      ]}
+                                    >
+                                      <View style={styles.channelPreviewHead}>
+                                        <View style={[styles.channelPreviewDot, { backgroundColor: accentColor }]} />
+                                        <Text style={[styles.channelPreviewName, { color: p.ink }]}>
+                                          {track === 'alpha' ? t('Alpha') : t('Stable')}
+                                        </Text>
+                                      </View>
+                                      <Text numberOfLines={1} style={[styles.channelPreviewSub, { color: p.ink2 }]}>
+                                        {track === 'alpha' ? t('Early features') : t('Tested releases')}
+                                      </Text>
+                                    </View>
+                                  )
+                                })}
                               </View>
-                            </View>
+                            ) : (
+                              <View style={[styles.featurePreviewSurface, { backgroundColor: p.card, borderColor: p.line2 }]}>
+                                <View style={[styles.featurePreviewDot, { backgroundColor: p.accent }]} />
+                                <View style={styles.featurePreviewLines}>
+                                  <View style={[styles.featurePreviewBar, { backgroundColor: p.line2, width: '68%' }]} />
+                                  <View style={[styles.featurePreviewBar, { backgroundColor: p.line, width: '44%' }]} />
+                                </View>
+                              </View>
+                            )}
                           </View>
                           <View style={styles.featureBody}>
                             <View style={styles.featureTop}>
                               <Text style={[styles.featureTitle, { color: p.ink }]}>{activeCard.title}</Text>
+                              {channelStatus ? (
+                                <View style={[styles.featureStatus, { backgroundColor: p.tagBg }]}>
+                                  <Text style={[styles.featureStatusText, { color: p.green }]}>{channelStatus}</Text>
+                                </View>
+                              ) : null}
                               {cards.length > 1 ? (
                                 <View style={styles.featureNav}>
                                   <Pressable
@@ -179,6 +283,36 @@ export function ReleaseNotesModal({
                                 {activeCard.summary}
                               </Text>
                             ) : null}
+                            {canSwitchChannel && channelAction ? (
+                              <View style={[styles.featureSeg, { backgroundColor: p.hover }]}>
+                                {channelAction.options.map(option => {
+                                  const selected = displayChannel === option.value
+                                  return (
+                                    <Pressable
+                                      key={option.value}
+                                      accessibilityRole="button"
+                                      accessibilityState={{ selected, disabled: savingChannel }}
+                                      disabled={savingChannel}
+                                      onPress={() => void switchChannel(option.value)}
+                                      style={[styles.featureSegBtn, selected && { backgroundColor: p.card }]}
+                                    >
+                                      <Text style={[styles.featureSegText, { color: selected ? p.ink : p.ink2, fontWeight: selected ? '600' : '400' }]}>
+                                        {option.label}
+                                      </Text>
+                                    </Pressable>
+                                  )
+                                })}
+                              </View>
+                            ) : channelAction ? (
+                              <Pressable
+                                accessibilityRole="link"
+                                onPress={() => openExternal(RELEASES_URL)}
+                                style={({ pressed }) => [styles.sponsorLink, pressed && { opacity: 0.7 }]}
+                              >
+                                <Text style={[styles.sponsorLinkText, { color: p.accent }]}>{`${t('View releases')} ↗`}</Text>
+                              </Pressable>
+                            ) : null}
+                            {channelError ? <Text style={[type.caption, { color: p.danger }]}>{channelError}</Text> : null}
                           </View>
                         </View>
                       )
@@ -313,8 +447,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   featurePreview: {
-    height: 76,
+    minHeight: 76,
     paddingHorizontal: 18,
+    paddingVertical: 10,
     alignItems: 'center',
     justifyContent: 'center',
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -343,6 +478,42 @@ const styles = StyleSheet.create({
     height: 5,
     borderRadius: 999,
   },
+  channelPreviewGrid: {
+    width: '100%',
+    maxWidth: 280,
+    flexDirection: 'row',
+    gap: 8,
+    padding: 8,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  channelPreviewTile: {
+    flex: 1,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    gap: 3,
+  },
+  channelPreviewHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  channelPreviewDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  channelPreviewName: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '600',
+  },
+  channelPreviewSub: {
+    fontSize: 10,
+    lineHeight: 13,
+  },
   featureBody: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -360,9 +531,38 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     fontWeight: '600',
   },
+  featureStatus: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+  },
+  featureStatusText: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '500',
+  },
   featureSummary: {
     fontSize: 12,
     lineHeight: 18,
+  },
+  featureSeg: {
+    flexDirection: 'row',
+    borderRadius: radius.pill,
+    padding: 2,
+    gap: 2,
+    marginTop: 4,
+  },
+  featureSegBtn: {
+    flex: 1,
+    borderRadius: radius.pill,
+    minHeight: 32,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  featureSegText: {
+    fontSize: 12,
+    lineHeight: 16,
   },
   featureNav: {
     flexDirection: 'row',

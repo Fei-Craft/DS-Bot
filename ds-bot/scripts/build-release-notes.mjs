@@ -33,6 +33,7 @@ const MAX_CARD_TITLE_CHARS = { zh: 20, default: 48 }
 const MAX_CARD_SUMMARY_CHARS = { zh: 36, default: 96 }
 const MAX_CARD_LABEL_CHARS = { zh: 16, default: 32 }
 const FEATURE_PLATFORM_SET = new Set(FEATURE_PLATFORMS)
+const MOBILE_SUPPORTED_CHOICE_KEYS = new Set(['updateChannel'])
 // Internal implementation jargon, OS/syscall errors, and dev-only terms that must never
 // appear in user-facing in-app "What's new" notes (keep developer detail in CHANGELOG.md).
 const DISALLOWED_USER_JARGON = [
@@ -421,8 +422,9 @@ function normalizeCards(raw, label) {
     }
     if (item.action !== undefined) {
       card.action = normalizeFeatureAction(item.action, `${itemLabel}.action`)
-      // Mobile release-notes modal currently renders visual cards without interactive desktop actions.
-      if (!card.platforms || card.platforms.includes('mobile')) {
+      const supportsMobile = card.action.type === 'choice' && MOBILE_SUPPORTED_CHOICE_KEYS.has(card.action.key)
+      // Mobile release-notes modal only executes allowlisted cross-platform choice actions.
+      if (!supportsMobile && (!card.platforms || card.platforms.includes('mobile'))) {
         throw new Error(`${itemLabel}.action is only supported on desktop/plugin cards; scope platforms to ["desktop", "plugin"]`)
       }
     }

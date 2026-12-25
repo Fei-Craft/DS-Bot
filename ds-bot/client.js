@@ -977,6 +977,9 @@ var init_zh = __esm({
       "Feature highlights": "功能亮点",
       "Previous feature": "上一个功能",
       "Next feature": "下一个功能",
+      "Tested releases": "正式发布，稳步更新",
+      "Early features": "抢先体验新功能",
+      "View releases": "查看发布页",
       "Agent preset": "Agent 预设",
       "Agent preset: {preset}": "Agent 预设：{preset}",
       "DSH default": "DSH 默认",
@@ -4592,6 +4595,9 @@ var init_ja = __esm({
       "Feature highlights": "注目の新機能",
       "Previous feature": "前の機能",
       "Next feature": "次の機能",
+      "Tested releases": "検証済みの安定版",
+      "Early features": "新機能をいち早く体験",
+      "View releases": "リリース一覧",
       "Agent preset": "Agent プリセット",
       "Agent preset: {preset}": "Agent プリセット: {preset}",
       "DSH default": "DSH の既定値",
@@ -9322,6 +9328,9 @@ var init_ko = __esm({
       "Feature highlights": "주요 기능",
       "Previous feature": "이전 기능",
       "Next feature": "다음 기능",
+      "Tested releases": "검증된 정식 릴리스",
+      "Early features": "새 기능 미리 체험",
+      "View releases": "릴리스 보기",
       "Agent preset": "Agent 프리셋",
       "Agent preset: {preset}": "Agent 프리셋: {preset}",
       "DSH default": "DSH 기본값",
@@ -14097,6 +14106,9 @@ var init_es = __esm({
       "Feature highlights": "Funciones destacadas",
       "Previous feature": "Función anterior",
       "Next feature": "Función siguiente",
+      "Tested releases": "Versiones estables probadas",
+      "Early features": "Novedades por adelantado",
+      "View releases": "Ver versiones",
       "Agent preset": "Preajuste de Agent",
       "Agent preset: {preset}": "Preajuste de Agent: {preset}",
       "DSH default": "Predeterminado de DSH",
@@ -18872,6 +18884,9 @@ var init_fr = __esm({
       "Feature highlights": "Nouveautés clés",
       "Previous feature": "Fonctionnalité précédente",
       "Next feature": "Fonctionnalité suivante",
+      "Tested releases": "Versions stables testées",
+      "Early features": "Nouveautés en avant-première",
+      "View releases": "Voir les versions",
       "Agent preset": "Préréglage Agent",
       "Agent preset: {preset}": "Préréglage Agent : {preset}",
       "DSH default": "Par défaut DSH",
@@ -23602,6 +23617,9 @@ var init_de = __esm({
       "Feature highlights": "Funktions-Highlights",
       "Previous feature": "Vorherige Funktion",
       "Next feature": "Nächste Funktion",
+      "Tested releases": "Geprüfte stabile Versionen",
+      "Early features": "Neue Funktionen vorab",
+      "View releases": "Releases ansehen",
       "Agent preset": "Agent-Voreinstellung",
       "Agent preset: {preset}": "Agent-Voreinstellung: {preset}",
       "DSH default": "DSH-Standard",
@@ -41921,7 +41939,11 @@ function createUpdateController({
       await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true);
     },
     setOwnAppUpdateChannel: async (channel3) => {
-      await getOwnAppUpdates()?.setChannel?.(channel3);
+      const next = await getOwnAppUpdates()?.setChannel?.(channel3);
+      if (next && typeof next === "object") {
+        update.set((previous) => ({ ...previous, ownApp: next }));
+      }
+      return next;
     }
   };
   return { actions, start };
@@ -113232,645 +113254,6 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
   });
 }
 
-// src/client/release-notes-cards.js
-var import_react117 = require("react");
-init_i18n();
-var FEATURE_ACTION_REGISTRY = Object.freeze({
-  settingsLayout: {
-    kind: "choice",
-    read: (prefs) => prefs?.settingsExpanded === true ? "legacy" : "intent",
-    write: (value, actions) => actions.setPrefs({ settingsExpanded: value === "legacy" })
-  },
-  enterToSend: {
-    kind: "toggle",
-    read: (prefs) => prefs?.enterToSend !== false,
-    write: (on2, actions) => actions.setPrefs({ enterToSend: Boolean(on2) })
-  },
-  memoryAutoRecall: {
-    kind: "toggle",
-    read: (prefs) => prefs?.memoryAutoRecall !== false,
-    write: (on2, actions) => actions.setPrefs({ memoryAutoRecall: Boolean(on2) })
-  }
-});
-var styleMountCount = 0;
-var disposeStyles = null;
-function useReleaseNotesCardsStyles() {
-  (0, import_react117.useLayoutEffect)(() => {
-    if (typeof document === "undefined" || !document.head) return void 0;
-    if (styleMountCount === 0) {
-      disposeStyles = installCompiledStyles(RELEASE_NOTES_CARDS_CSS, "release-notes-cards");
-    }
-    styleMountCount += 1;
-    return () => {
-      styleMountCount = Math.max(0, styleMountCount - 1);
-      if (styleMountCount === 0 && disposeStyles) {
-        disposeStyles();
-        disposeStyles = null;
-      }
-    };
-  }, []);
-}
-function MiniAppSkeleton() {
-  return (0, import_react117.createElement)(
-    "div",
-    { className: "bt-rn-mini-app", "aria-hidden": true },
-    (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-mini-app-side" },
-      (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w70" }),
-      (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" }),
-      (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w64" })
-    ),
-    (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-mini-app-main" },
-      (0, import_react117.createElement)("span", { className: "bt-rn-skel-bubble" }),
-      (0, import_react117.createElement)("span", { className: "bt-rn-skel-bubble bt-rn-skel-bubble-me" }),
-      (0, import_react117.createElement)("span", { className: "bt-rn-skel-bubble bt-rn-skel-bubble-short" })
-    )
-  );
-}
-function SettingsLayoutPreview({ value }) {
-  const mode = value === "legacy" ? "legacy" : "intent";
-  return (0, import_react117.createElement)(
-    "div",
-    { className: "bt-rn-preview bt-rn-preview-settings", "data-mode": mode, "aria-hidden": true },
-    (0, import_react117.createElement)(MiniAppSkeleton),
-    (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-mini-surface" },
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-mini-intent" },
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-intent-bar" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-intent-ico" }, (0, import_react117.createElement)(SearchIcon)),
-          (0, import_react117.createElement)(
-            "span",
-            { className: "bt-rn-mini-intent-text" },
-            t("Switch to dark mode and enable Code Mode"),
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-caret" })
-          ),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-send" }, (0, import_react117.createElement)(ArrowUpIcon))
-        ),
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-chips" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip bt-rn-mini-chip-on" }, t("Direct apply")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Appearance")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Models")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Extensions"))
-        )
-      ),
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-mini-legacy" },
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-legacy-nav" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row bt-rn-mini-nav-on" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("General")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("Appearance")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("Models")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("Extensions")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("About"))
-        ),
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-legacy-body" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-sec-title" }, t("General")),
-          (0, import_react117.createElement)(
-            "div",
-            { className: "bt-rn-mini-row" },
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-row-label" }, t("Always open full settings")),
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-sw bt-rn-mini-sw-on" })
-          ),
-          (0, import_react117.createElement)(
-            "div",
-            { className: "bt-rn-mini-row" },
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-row-label" }, t("Automatic updates")),
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-sw bt-rn-mini-sw-on" })
-          ),
-          (0, import_react117.createElement)(
-            "div",
-            { className: "bt-rn-mini-row" },
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-row-label" }, t("Enter sends message")),
-            (0, import_react117.createElement)("span", { className: "bt-rn-mini-sw" })
-          )
-        )
-      )
-    )
-  );
-}
-function ExtensionsHubPreview() {
-  const tiles = [
-    { tone: "accent", active: true },
-    { tone: "green", active: true },
-    { tone: "star", active: false },
-    { tone: "muted", active: false }
-  ];
-  return (0, import_react117.createElement)(
-    "div",
-    { className: "bt-rn-preview bt-rn-preview-ext", "aria-hidden": true },
-    (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-mini-ext" },
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-mini-ext-head" },
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-ext-search" },
-          (0, import_react117.createElement)(SearchIcon),
-          (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" }),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-kbd" }, "⌘K")
-        ),
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-ext-tabs" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip bt-rn-mini-chip-on" }, t("Plugins")),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Connectors"))
-        )
-      ),
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-mini-ext-grid" },
-        tiles.map((tile, idx) => (0, import_react117.createElement)(
-          "div",
-          { key: idx, className: "bt-rn-mini-ext-tile" },
-          (0, import_react117.createElement)("span", { className: `bt-rn-mini-ext-badge bt-rn-tone-${tile.tone}` }),
-          (0, import_react117.createElement)(
-            "div",
-            { className: "bt-rn-mini-ext-lines" },
-            (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w70" }),
-            (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" })
-          ),
-          (0, import_react117.createElement)("span", { className: tile.active ? "bt-rn-mini-ext-state bt-rn-mini-ext-state-on" : "bt-rn-mini-ext-state" })
-        ))
-      )
-    )
-  );
-}
-function CodeModePreview() {
-  return (0, import_react117.createElement)(
-    "div",
-    { className: "bt-rn-preview bt-rn-preview-code", "aria-hidden": true },
-    (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-mini-code-wrap" },
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-mini-code-pane" },
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-code-bar" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-ext-state bt-rn-mini-ext-state-on" }),
-          (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" })
-        ),
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-mini-code-lines" },
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-mini-code-accent" }),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-skel-w70" }),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-skel-w55" }),
-          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-mini-code-green" })
-        )
-      ),
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-mini-code-stack" },
-        (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-node" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot bt-rn-tone-accent" }), (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w70" })),
-        (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-node" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot bt-rn-tone-green" }), (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w64" })),
-        (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-node" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot bt-rn-tone-star" }), (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" }))
-      )
-    )
-  );
-}
-function FallbackPreview() {
-  return (0, import_react117.createElement)(
-    "div",
-    { className: "bt-rn-preview bt-rn-preview-fallback", "aria-hidden": true },
-    (0, import_react117.createElement)("div", { className: "bt-rn-mini-orb" })
-  );
-}
-var PREVIEW_RENDERERS = Object.freeze(Object.assign(/* @__PURE__ */ Object.create(null), {
-  "settings-layout": SettingsLayoutPreview,
-  "extensions-hub": ExtensionsHubPreview,
-  "code-mode": CodeModePreview
-}));
-function resolveActionBinding(action) {
-  if (!action || action.type === "navigate") return null;
-  if (!Object.prototype.hasOwnProperty.call(FEATURE_ACTION_REGISTRY, action.key)) return null;
-  const binding = FEATURE_ACTION_REGISTRY[action.key];
-  if (!binding || binding.kind !== action.type) return null;
-  return binding;
-}
-function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onClose }) {
-  const action = card.action ?? null;
-  const binding = resolveActionBinding(action);
-  const liveValue = (() => {
-    if (!action) return void 0;
-    if (binding) return binding.read(prefs);
-    if (action.type === "choice") return action.defaultValue ?? action.options[0]?.value;
-    if (action.type === "toggle") return action.defaultValue ?? false;
-    return void 0;
-  })();
-  const [pending, setPending] = (0, import_react117.useState)(null);
-  const [saving, setSaving] = (0, import_react117.useState)(false);
-  const [error, setError] = (0, import_react117.useState)("");
-  const mountedRef = (0, import_react117.useRef)(true);
-  (0, import_react117.useEffect)(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  (0, import_react117.useEffect)(() => {
-    if (pending === null) return;
-    if (pending.value === liveValue || pending.settled && prefs !== pending.prefsAtCommit) {
-      setPending(null);
-    }
-  }, [pending, liveValue, prefs]);
-  const displayValue = pending !== null ? pending.value : liveValue;
-  const canPersist = !readOnly && Boolean(binding) && typeof actions?.setPrefs === "function";
-  const canNavigate = !readOnly && action?.type === "navigate" && typeof actions?.openSettings === "function";
-  const commitValue = (nextValue) => {
-    if (leaving || !active || saving || !canPersist || nextValue === displayValue) return;
-    const previousPending = pending;
-    const commitToken = { value: nextValue, settled: false, prefsAtCommit: prefs };
-    setError("");
-    setPending(commitToken);
-    setSaving(true);
-    void Promise.resolve().then(() => binding.write(nextValue, actions)).then(() => {
-      if (!mountedRef.current) return;
-      setSaving(false);
-      setPending((cur) => cur === commitToken ? { ...cur, settled: true } : cur);
-    }).catch(() => {
-      if (!mountedRef.current) return;
-      setPending(previousPending);
-      setSaving(false);
-      setError(t("Could not save. Try again."));
-    });
-  };
-  const handleNavigate = () => {
-    if (leaving || !active || !canNavigate || action?.type !== "navigate") return;
-    onClose?.();
-    actions.openSettings(action.page, action.targetId);
-  };
-  const statusText4 = (() => {
-    if (!action || !binding) return "";
-    if (action.type === "choice") {
-      const matched = action.options.find((opt) => opt.value === displayValue);
-      return matched?.statusLabel ?? "";
-    }
-    if (action.type === "toggle") {
-      return displayValue ? action.onLabel ?? "" : action.offLabel ?? "";
-    }
-    return "";
-  })();
-  const Preview2 = Object.prototype.hasOwnProperty.call(PREVIEW_RENDERERS, card.preview) ? PREVIEW_RENDERERS[card.preview] : FallbackPreview;
-  const tabIndex = active ? void 0 : -1;
-  return (0, import_react117.createElement)(
-    "article",
-    {
-      className: "bt-rn-slide",
-      "data-card-id": card.id,
-      "data-active": active ? "true" : "false",
-      "aria-hidden": active ? void 0 : true
-    },
-    (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-stage" },
-      (0, import_react117.createElement)(Preview2, { value: displayValue, active }),
-      (0, import_react117.createElement)("div", { className: "bt-rn-stage-fade", "aria-hidden": true })
-    ),
-    (0, import_react117.createElement)(
-      "div",
-      { className: action?.type === "navigate" ? "bt-rn-card-panel bt-rn-card-panel-nav" : "bt-rn-card-panel" },
-      (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-card-top" },
-        (0, import_react117.createElement)(
-          "div",
-          { className: "bt-rn-card-copy" },
-          (0, import_react117.createElement)("h3", { className: "bt-rn-card-title" }, card.title),
-          card.summary ? (0, import_react117.createElement)("p", { className: "bt-rn-card-summary" }, card.summary) : null
-        ),
-        statusText4 ? (0, import_react117.createElement)("span", { className: "bt-rn-card-status" }, statusText4) : null,
-        action?.type === "navigate" ? (0, import_react117.createElement)("button", {
-          type: "button",
-          tabIndex,
-          className: "bt-soft bt-soft-sm bt-rn-card-cta",
-          disabled: !canNavigate,
-          onClick: handleNavigate
-        }, (0, import_react117.createElement)("span", null, action.label), (0, import_react117.createElement)(ArrowUpRightIcon)) : null
-      ),
-      action?.type === "choice" && binding ? (0, import_react117.createElement)(Segmented, {
-        label: card.title,
-        value: displayValue,
-        className: "bt-rn-card-seg"
-      }, action.options.map((option) => (0, import_react117.createElement)("button", {
-        key: option.value,
-        type: "button",
-        tabIndex,
-        "aria-pressed": displayValue === option.value,
-        disabled: !canPersist || saving,
-        onClick: () => commitValue(option.value)
-      }, option.label))) : null,
-      action?.type === "toggle" && binding ? (0, import_react117.createElement)(
-        "div",
-        { className: "bt-rn-card-toggle" },
-        (0, import_react117.createElement)(
-          "span",
-          { className: "bt-rn-card-toggle-label" },
-          displayValue ? action.onLabel || t("Enabled") : action.offLabel || t("Disabled")
-        ),
-        (0, import_react117.createElement)(Switch, {
-          label: card.title,
-          on: Boolean(displayValue),
-          disabled: !active || !canPersist || saving,
-          onChange: (next) => commitValue(Boolean(next))
-        })
-      ) : null,
-      error ? (0, import_react117.createElement)("p", { className: "bt-rn-card-error", role: "alert" }, error) : null
-    )
-  );
-}
-function ReleaseNotesCardCarousel({
-  cards = [],
-  leaving = false,
-  prefs = null,
-  readOnly = false,
-  actions = null,
-  onClose = null
-}) {
-  useReleaseNotesCardsStyles();
-  const count = cards.length;
-  const [index, setIndex] = (0, import_react117.useState)(0);
-  const safeIndex = count === 0 ? 0 : Math.min(index, count - 1);
-  const carouselRef = (0, import_react117.useRef)(null);
-  const dragRef = (0, import_react117.useRef)(null);
-  (0, import_react117.useEffect)(() => {
-    setIndex(0);
-  }, [count, cards[0]?.id]);
-  (0, import_react117.useEffect)(() => {
-    const root = carouselRef.current;
-    if (!root || typeof document === "undefined") return;
-    const activeEl = document.activeElement;
-    if (!activeEl || !root.contains(activeEl)) return;
-    const hiddenSlide = activeEl.closest?.('.bt-rn-slide[data-active="false"]');
-    if (!hiddenSlide) return;
-    const activeSlide = root.querySelector('.bt-rn-slide[data-active="true"]');
-    const nextFocusable = activeSlide?.querySelector("button:not(:disabled),a[href]");
-    if (nextFocusable && typeof nextFocusable.focus === "function") {
-      nextFocusable.focus({ preventScroll: true });
-    } else if (typeof root.focus === "function") {
-      root.focus({ preventScroll: true });
-    }
-  }, [safeIndex]);
-  if (count === 0) return null;
-  const hasMultiple = count > 1;
-  const canPrev = safeIndex > 0;
-  const canNext = safeIndex < count - 1;
-  const step = (delta) => {
-    if (leaving) return;
-    setIndex((current2) => Math.max(0, Math.min(count - 1, current2 + delta)));
-  };
-  const handleKeyDown = (event) => {
-    if (leaving || !hasMultiple) return;
-    const tag = event.target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (event.key === "ArrowLeft" && canPrev) {
-      event.preventDefault();
-      step(-1);
-    } else if (event.key === "ArrowRight" && canNext) {
-      event.preventDefault();
-      step(1);
-    }
-  };
-  const handlePointerDown = (event) => {
-    if (leaving || !hasMultiple) return;
-    if (event.button !== void 0 && event.button !== 0) return;
-    if (event.target?.closest?.("button,a,input,select,textarea")) return;
-    dragRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
-    if (event.pointerId !== void 0) {
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-      }
-    }
-  };
-  const clearDrag = (event) => {
-    const start = dragRef.current;
-    dragRef.current = null;
-    if (start?.pointerId !== void 0) {
-      try {
-        event?.currentTarget?.releasePointerCapture?.(start.pointerId);
-      } catch {
-      }
-    }
-    return start;
-  };
-  const handlePointerUp = (event) => {
-    const start = dragRef.current;
-    if (!start) return;
-    if (start.pointerId !== void 0 && event.pointerId !== void 0 && event.pointerId !== start.pointerId) return;
-    clearDrag(event);
-    if (leaving || !hasMultiple) return;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
-    if (dx < 0 && canNext) step(1);
-    else if (dx > 0 && canPrev) step(-1);
-  };
-  return (0, import_react117.createElement)(
-    "div",
-    {
-      ref: carouselRef,
-      tabIndex: -1,
-      className: "bt-rn-carousel-wrap",
-      role: "region",
-      "aria-roledescription": hasMultiple ? "carousel" : void 0,
-      "aria-label": t("Feature highlights"),
-      onKeyDown: handleKeyDown
-    },
-    (0, import_react117.createElement)(
-      "div",
-      {
-        className: "bt-rn-carousel",
-        onPointerDown: handlePointerDown,
-        onPointerUp: handlePointerUp,
-        onPointerCancel: clearDrag,
-        onLostPointerCapture: () => {
-          dragRef.current = null;
-        }
-      },
-      (0, import_react117.createElement)("div", {
-        className: "bt-rn-track",
-        style: { transform: `translate3d(-${safeIndex * 100}%, 0, 0)` }
-      }, cards.map((card, idx) => (0, import_react117.createElement)(FeatureCardSlide, {
-        key: card.id,
-        card,
-        active: idx === safeIndex,
-        leaving,
-        prefs,
-        readOnly,
-        actions,
-        onClose
-      }))),
-      hasMultiple ? (0, import_react117.createElement)("button", {
-        type: "button",
-        className: "bt-rn-nav bt-rn-nav-prev",
-        "aria-label": t("Previous feature"),
-        disabled: !canPrev,
-        onClick: () => step(-1)
-      }, (0, import_react117.createElement)(ChevronLeftIcon)) : null,
-      hasMultiple ? (0, import_react117.createElement)("button", {
-        type: "button",
-        className: "bt-rn-nav bt-rn-nav-next",
-        "aria-label": t("Next feature"),
-        disabled: !canNext,
-        onClick: () => step(1)
-      }, (0, import_react117.createElement)(ChevronRightIcon)) : null
-    ),
-    hasMultiple ? (0, import_react117.createElement)(
-      "div",
-      { className: "bt-rn-dots", role: "group", "aria-label": t("Feature highlights") },
-      cards.map((card, idx) => (0, import_react117.createElement)("button", {
-        key: card.id,
-        type: "button",
-        className: "bt-rn-dot-btn",
-        "aria-label": t("Slide {current} of {total}", { current: idx + 1, total: count }),
-        "aria-current": idx === safeIndex ? "true" : void 0,
-        onClick: () => {
-          if (!leaving) setIndex(idx);
-        }
-      }, (0, import_react117.createElement)("span", { className: "bt-rn-dot-pill", "aria-hidden": true })))
-    ) : null
-  );
-}
-var RELEASE_NOTES_CARDS_CSS = `
-.bt-rn-dialog-rich{width:min(516px,100%)}
-.bt-rn-carousel-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
-.bt-rn-carousel{position:relative;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:hidden;touch-action:pan-y}
-.bt-rn-track{display:flex;width:100%;will-change:transform;transition:${spring(SPRING_SLIDE, "transform")}}
-.bt-rn-slide{flex:0 0 100%;width:100%;min-width:0;display:flex;flex-direction:column;background:var(--bt-card)}
-.bt-rn-stage{position:relative;height:178px;overflow:hidden;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 90% at 50% 0%,color-mix(in srgb,var(--bt-accent) 13%,transparent),transparent 68%),linear-gradient(180deg,color-mix(in srgb,var(--bt-sidebar) 65%,var(--bt-main)),var(--bt-sidebar))}
-.bt-rn-stage::before{content:"";position:absolute;inset:0;background-image:radial-gradient(color-mix(in srgb,var(--bt-ink) 12%,transparent) 1px,transparent 1px);background-size:16px 16px;opacity:.52;pointer-events:none}
-.bt-rn-stage-fade{position:absolute;inset:auto 0 0 0;height:38px;background:linear-gradient(180deg,transparent,var(--bt-card));pointer-events:none;z-index:3}
-.bt-rn-preview{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:12px 44px 16px}
-.bt-rn-mini-app{position:absolute;inset:14px 18px 0;border-radius:10px 10px 0 0;border:1px solid var(--bt-line);border-bottom:none;background:color-mix(in srgb,var(--bt-main) 72%,transparent);display:grid;grid-template-columns:58px 1fr;opacity:.62;pointer-events:none}
-.bt-rn-mini-app-side{border-right:1px solid var(--bt-line);padding:10px 8px;display:flex;flex-direction:column;gap:6px}
-.bt-rn-mini-app-main{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
-.bt-rn-skel{display:block;height:5px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 13%,transparent)}
-.bt-rn-skel-w70{width:70%}
-.bt-rn-skel-w64{width:64%}
-.bt-rn-skel-w55{width:55%}
-.bt-rn-skel-bubble{display:block;height:16px;width:60%;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 7%,transparent)}
-.bt-rn-skel-bubble-me{align-self:flex-end;width:44%;background:color-mix(in srgb,var(--bt-accent) 16%,transparent)}
-.bt-rn-skel-bubble-short{width:46%}
-.bt-rn-mini-surface{position:relative;z-index:2;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:0 12px 30px rgba(0,0,0,.14),0 1px 2px rgba(0,0,0,.06);overflow:hidden;transition:${spring(SPRING_SHAPE, "width")},${spring(SPRING_SHAPE, "height")},${spring(SPRING_SHAPE, "border-radius")},${spring(SPRING_SHAPE, "transform")}}
-body[data-ds-dark-theme] .bt-rn-mini-surface{box-shadow:0 14px 36px rgba(0,0,0,.44),0 1px 2px rgba(0,0,0,.24)}
-.bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-surface{width:296px;height:78px;border-radius:16px;transform:translateY(-4px)}
-.bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface{width:348px;height:132px;border-radius:10px;transform:translateY(4px)}
-.bt-rn-mini-intent,.bt-rn-mini-legacy{position:absolute;inset:0;transition:opacity .2s ease,${spring(SPRING_SHAPE, "transform")}}
-.bt-rn-mini-intent{padding:10px 12px;display:flex;flex-direction:column;justify-content:space-between}
-.bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-intent{opacity:1;transform:scale(1)}
-.bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-intent{opacity:0;transform:scale(.96);pointer-events:none}
-.bt-rn-mini-intent-bar{display:flex;align-items:center;gap:8px}
-.bt-rn-mini-intent-ico{flex:none;width:18px;height:18px;border-radius:6px;background:var(--bt-accent-soft);color:var(--bt-accent);display:inline-flex;align-items:center;justify-content:center}
-.bt-rn-mini-intent-ico svg{width:11px;height:11px}
-.bt-rn-mini-intent-text{flex:1;min-width:0;font-size:11px;line-height:16px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-rn-mini-caret{display:inline-block;width:1.5px;height:11px;margin-left:1px;vertical-align:-2px;background:var(--bt-accent);animation:bt-rn-caret 1.1s steps(2,end) infinite}
-@keyframes bt-rn-caret{50%{opacity:0}}
-.bt-rn-mini-send{flex:none;width:20px;height:20px;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center}
-.bt-rn-mini-send svg{width:11px;height:11px}
-.bt-rn-mini-chips{display:flex;align-items:center;gap:5px;overflow:hidden}
-.bt-rn-mini-chip{flex:none;font-size:10px;line-height:14px;padding:2px 7px;border-radius:999px;background:var(--bt-sidebar);border:.5px solid var(--bt-line);color:var(--bt-ink-2);white-space:nowrap}
-.bt-rn-mini-chip-on{background:var(--bt-accent-soft);border-color:color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-accent);font-weight:500}
-.bt-rn-mini-legacy{display:grid;grid-template-columns:88px 1fr}
-.bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-legacy{opacity:1;transform:scale(1)}
-.bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-legacy{opacity:0;transform:scale(.96);pointer-events:none}
-.bt-rn-mini-legacy-nav{background:color-mix(in srgb,var(--bt-sidebar) 80%,var(--bt-card));border-right:1px solid var(--bt-line);padding:8px 6px;display:flex;flex-direction:column;gap:4px}
-.bt-rn-mini-nav-row{height:18px;padding:0 6px;border-radius:6px;display:flex;align-items:center;gap:5px;font-size:10px;line-height:14px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-rn-mini-nav-on{background:var(--bt-accent-soft);color:var(--bt-accent);font-weight:600}
-.bt-rn-mini-dot{flex:none;width:5px;height:5px;border-radius:999px;background:currentColor;opacity:.8}
-.bt-rn-mini-legacy-body{padding:9px 11px;display:flex;flex-direction:column;gap:6px;min-width:0}
-.bt-rn-mini-sec-title{font-size:10px;line-height:14px;font-weight:600;color:var(--bt-ink)}
-.bt-rn-mini-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;border:1px solid var(--bt-line);background:var(--bt-main)}
-.bt-rn-mini-row-label{font-size:10px;line-height:14px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-rn-mini-sw{flex:none;width:22px;height:12px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 18%,transparent);position:relative}
-.bt-rn-mini-sw::after{content:"";position:absolute;top:1.5px;left:1.5px;width:9px;height:9px;border-radius:999px;background:var(--bt-knob)}
-.bt-rn-mini-sw-on{background:var(--bt-accent)}
-.bt-rn-mini-sw-on::after{left:auto;right:1.5px}
-.bt-rn-mini-ext{position:relative;z-index:2;width:344px;border-radius:10px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 12px 30px rgba(0,0,0,.13);padding:10px 11px;display:flex;flex-direction:column;gap:9px}
-body[data-ds-dark-theme] .bt-rn-mini-ext{box-shadow:0 14px 34px rgba(0,0,0,.42)}
-.bt-rn-mini-ext-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.bt-rn-mini-ext-search{flex:1;min-width:0;height:22px;padding:0 7px;border-radius:6px;border:1px solid var(--bt-line);background:var(--bt-main);display:flex;align-items:center;gap:6px;color:var(--bt-ink-3)}
-.bt-rn-mini-ext-search svg{width:11px;height:11px;flex:none}
-.bt-rn-mini-kbd{margin-left:auto;font-family:var(--bt-mono);font-size:9px;line-height:12px;padding:1px 4px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink)}
-.bt-rn-mini-ext-tabs{display:flex;align-items:center;gap:4px;flex:none}
-.bt-rn-mini-ext-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-.bt-rn-mini-ext-tile{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-main)}
-.bt-rn-mini-ext-badge{flex:none;width:20px;height:20px;border-radius:6px}
-.bt-rn-tone-accent{background:color-mix(in srgb,var(--bt-accent) 20%,transparent);color:var(--bt-accent)}
-.bt-rn-tone-green{background:color-mix(in srgb,var(--bt-green) 20%,transparent);color:var(--bt-green)}
-.bt-rn-tone-star{background:color-mix(in srgb,var(--bt-star) 20%,transparent);color:var(--bt-star)}
-.bt-rn-tone-muted{background:var(--bt-tag-bg);color:var(--bt-ink-3)}
-.bt-rn-mini-ext-lines{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
-.bt-rn-mini-ext-state{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-line-2)}
-.bt-rn-mini-ext-state-on{background:var(--bt-green)}
-.bt-rn-mini-code-wrap{position:relative;z-index:2;width:344px;display:grid;grid-template-columns:1.15fr .85fr;gap:10px;align-items:center}
-.bt-rn-mini-code-pane{border-radius:10px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 10px 26px rgba(0,0,0,.12);padding:9px 10px;display:flex;flex-direction:column;gap:8px}
-.bt-rn-mini-code-bar{display:flex;align-items:center;gap:6px}
-.bt-rn-mini-code-lines{display:flex;flex-direction:column;gap:6px}
-.bt-rn-mini-code-line{display:block;height:5px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 14%,transparent)}
-.bt-rn-mini-code-accent{width:82%;background:color-mix(in srgb,var(--bt-accent) 45%,transparent)}
-.bt-rn-mini-code-green{width:64%;background:color-mix(in srgb,var(--bt-green) 42%,transparent)}
-.bt-rn-mini-code-stack{display:flex;flex-direction:column;gap:7px}
-.bt-rn-mini-code-node{display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-rn-mini-orb{width:64px;height:64px;border-radius:999px;background:radial-gradient(circle at 35% 35%,color-mix(in srgb,var(--bt-accent) 32%,transparent),color-mix(in srgb,var(--bt-accent) 8%,transparent));border:.5px solid color-mix(in srgb,var(--bt-accent) 26%,transparent)}
-.bt-rn-card-panel{flex:1;position:relative;z-index:4;padding:10px 14px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;background:var(--bt-card)}
-.bt-rn-card-panel-nav{justify-content:center}
-.bt-rn-card-top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
-.bt-rn-card-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-rn-card-title{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink)}
-.bt-rn-card-summary{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-rn-card-status{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink));white-space:nowrap}
-body[data-ds-dark-theme] .bt-rn-card-status{color:var(--bt-green)}
-.bt-rn-card-seg{width:100%}
-.bt-rn-card-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px;font-size:12.5px}
-.bt-rn-card-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:10px;background:var(--bt-sidebar);border:.5px solid var(--bt-line)}
-.bt-rn-card-toggle-label{font-size:13px;line-height:18px;color:var(--bt-ink)}
-.bt-rn-card-cta{flex:none;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 12px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-sidebar);color:var(--bt-ink);font-size:12.5px;font-weight:500;white-space:nowrap}
-.bt-rn-card-cta:hover:not(:disabled){background:var(--bt-hover)}
-.bt-rn-card-cta svg{width:13px;height:13px;flex:none}
-.bt-rn-card-error{margin:0;font-size:12px;line-height:16px;color:var(--bt-danger)}
-.bt-rn-nav{position:absolute;top:74px;z-index:5;width:30px;height:30px;padding:0;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-glass-bg);color:var(--bt-ink);box-shadow:var(--bt-btn-shadow);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .15s ease,opacity .15s ease,border-color .15s ease,${spring(SPRING_TAP, "scale")}}
-.bt-rn-nav-prev{left:10px}
-.bt-rn-nav-next{right:10px}
-.bt-rn-nav:hover:not(:disabled){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
-.bt-rn-nav:active:not(:disabled){scale:.94}
-.bt-rn-nav:disabled{opacity:.3;cursor:default}
-.bt-rn-nav:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-rn-dots{display:flex;align-items:center;justify-content:center;gap:2px}
-.bt-rn-dot-btn{appearance:none;border:0;background:transparent;padding:0;width:24px;height:20px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border-radius:999px}
-.bt-rn-dot-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-rn-dot-pill{display:block;width:6px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 20%,transparent);transition:background-color .18s ease,${spring(SPRING_SHAPE, "width")}}
-.bt-rn-dot-btn:hover .bt-rn-dot-pill{background:color-mix(in srgb,var(--bt-ink) 38%,transparent)}
-.bt-rn-dot-btn[aria-current=true] .bt-rn-dot-pill{width:20px;background:var(--bt-accent)}
-@media (max-width:480px){
-  .bt-rn-preview{padding:10px 36px 14px}
-  .bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-surface{width:240px}
-  .bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface,.bt-rn-mini-ext,.bt-rn-mini-code-wrap{width:270px}
-}
-body[data-bt-effects=reduced] .bt-rn-mini-caret{animation:none}
-@media (prefers-reduced-motion:reduce){
-  .bt-rn-track,.bt-rn-mini-surface,.bt-rn-mini-intent,.bt-rn-mini-legacy,.bt-rn-nav,.bt-rn-dot-pill{transition:none}
-  .bt-rn-mini-caret{animation:none}
-}
-`;
-
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
   {
@@ -113882,6 +113265,7 @@ var RELEASE_NOTES = [
           "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
           "代码模式默认开启，复杂多步任务更快更省额度",
           "插件与连接器整合为统一扩展目录，新增多家内置连接器",
+          "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
           "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
           "桌面端与长会话全面提速，修复多项稳定性和界面细节问题"
         ],
@@ -113926,6 +113310,33 @@ var RELEASE_NOTES = [
               "page": "plugins",
               "label": "打开扩展页"
             }
+          },
+          {
+            "id": "alpha-channel",
+            "title": "Alpha 抢先版",
+            "preview": "alpha-channel",
+            "summary": "抢先体验最新功能，随时可在关于中切回稳定版。",
+            "platforms": [
+              "desktop",
+              "plugin",
+              "mobile"
+            ],
+            "action": {
+              "type": "choice",
+              "key": "updateChannel",
+              "options": [
+                {
+                  "value": "stable",
+                  "label": "保持稳定版",
+                  "statusLabel": "当前稳定版"
+                },
+                {
+                  "value": "alpha",
+                  "label": "切换 Alpha 版",
+                  "statusLabel": "已切至 Alpha"
+                }
+              ]
+            }
           }
         ]
       },
@@ -113934,6 +113345,7 @@ var RELEASE_NOTES = [
           "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
           "Code Mode is now on by default for faster, lower-cost multi-step work",
           "Plugins and Connectors share one Extensions hub with new built-in connectors",
+          "Alpha preview channel is available in About to try upcoming features early",
           "MCP tools now load on demand to keep everyday conversations lighter",
           "Faster desktop rendering and long-session performance with stability fixes"
         ],
@@ -113977,6 +113389,33 @@ var RELEASE_NOTES = [
               "type": "navigate",
               "page": "plugins",
               "label": "Open Extensions"
+            }
+          },
+          {
+            "id": "alpha-channel",
+            "title": "Alpha preview",
+            "preview": "alpha-channel",
+            "summary": "Try new features early, and switch back to Stable anytime.",
+            "platforms": [
+              "desktop",
+              "plugin",
+              "mobile"
+            ],
+            "action": {
+              "type": "choice",
+              "key": "updateChannel",
+              "options": [
+                {
+                  "value": "stable",
+                  "label": "Stay on Stable",
+                  "statusLabel": "On Stable"
+                },
+                {
+                  "value": "alpha",
+                  "label": "Switch to Alpha",
+                  "statusLabel": "On Alpha"
+                }
+              ]
             }
           }
         ]
@@ -115301,6 +114740,791 @@ function selectReleaseNotes(entry, locale = "en") {
   return first ? { ...first, exact: false } : null;
 }
 
+// src/client/release-notes-cards.js
+var import_react117 = require("react");
+init_i18n();
+var FEATURE_ACTION_REGISTRY = Object.freeze({
+  settingsLayout: {
+    kind: "choice",
+    read: (ctx) => ctx?.prefs?.settingsExpanded === true ? "legacy" : "intent",
+    source: (ctx) => ctx?.prefs,
+    isAvailable: () => true,
+    canWrite: (_ctx, actions) => typeof actions?.setPrefs === "function",
+    write: (value, actions) => actions.setPrefs({ settingsExpanded: value === "legacy" })
+  },
+  updateChannel: {
+    kind: "choice",
+    read: (ctx) => ctx?.updateChannel === "alpha" ? "alpha" : "stable",
+    source: (ctx) => ctx?.updateChannel,
+    isAvailable: (ctx, actions) => (ctx?.updateChannel === "stable" || ctx?.updateChannel === "alpha") && typeof actions?.setOwnAppUpdateChannel === "function",
+    canWrite: (ctx, actions) => (ctx?.updateChannel === "stable" || ctx?.updateChannel === "alpha") && typeof actions?.setOwnAppUpdateChannel === "function",
+    write: (value, actions) => actions.setOwnAppUpdateChannel(value === "alpha" ? "alpha" : "stable"),
+    fallbackPreviewValue: "alpha",
+    fallbackLink: true
+  },
+  enterToSend: {
+    kind: "toggle",
+    read: (ctx) => ctx?.prefs?.enterToSend !== false,
+    source: (ctx) => ctx?.prefs,
+    isAvailable: () => true,
+    canWrite: (_ctx, actions) => typeof actions?.setPrefs === "function",
+    write: (on2, actions) => actions.setPrefs({ enterToSend: Boolean(on2) })
+  },
+  memoryAutoRecall: {
+    kind: "toggle",
+    read: (ctx) => ctx?.prefs?.memoryAutoRecall !== false,
+    source: (ctx) => ctx?.prefs,
+    isAvailable: () => true,
+    canWrite: (_ctx, actions) => typeof actions?.setPrefs === "function",
+    write: (on2, actions) => actions.setPrefs({ memoryAutoRecall: Boolean(on2) })
+  }
+});
+var styleMountCount = 0;
+var disposeStyles = null;
+function useReleaseNotesCardsStyles() {
+  (0, import_react117.useLayoutEffect)(() => {
+    if (typeof document === "undefined" || !document.head) return void 0;
+    if (styleMountCount === 0) {
+      disposeStyles = installCompiledStyles(RELEASE_NOTES_CARDS_CSS, "release-notes-cards");
+    }
+    styleMountCount += 1;
+    return () => {
+      styleMountCount = Math.max(0, styleMountCount - 1);
+      if (styleMountCount === 0 && disposeStyles) {
+        disposeStyles();
+        disposeStyles = null;
+      }
+    };
+  }, []);
+}
+function MiniAppSkeleton() {
+  return (0, import_react117.createElement)(
+    "div",
+    { className: "bt-rn-mini-app", "aria-hidden": true },
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-mini-app-side" },
+      (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w70" }),
+      (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" }),
+      (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w64" })
+    ),
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-mini-app-main" },
+      (0, import_react117.createElement)("span", { className: "bt-rn-skel-bubble" }),
+      (0, import_react117.createElement)("span", { className: "bt-rn-skel-bubble bt-rn-skel-bubble-me" }),
+      (0, import_react117.createElement)("span", { className: "bt-rn-skel-bubble bt-rn-skel-bubble-short" })
+    )
+  );
+}
+function SettingsLayoutPreview({ value }) {
+  const mode = value === "legacy" ? "legacy" : "intent";
+  return (0, import_react117.createElement)(
+    "div",
+    { className: "bt-rn-preview bt-rn-preview-settings", "data-mode": mode, "aria-hidden": true },
+    (0, import_react117.createElement)(MiniAppSkeleton),
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-mini-surface" },
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-intent" },
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-intent-bar" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-intent-ico" }, (0, import_react117.createElement)(SearchIcon)),
+          (0, import_react117.createElement)(
+            "span",
+            { className: "bt-rn-mini-intent-text" },
+            t("Switch to dark mode and enable Code Mode"),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-caret" })
+          ),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-send" }, (0, import_react117.createElement)(ArrowUpIcon))
+        ),
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-chips" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip bt-rn-mini-chip-on" }, t("Direct apply")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Appearance")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Models")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Extensions"))
+        )
+      ),
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-legacy" },
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-legacy-nav" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row bt-rn-mini-nav-on" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("General")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("Appearance")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("Models")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("Extensions")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-nav-row" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot" }), t("About"))
+        ),
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-legacy-body" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-sec-title" }, t("General")),
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-row" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-row-label" }, t("Always open full settings")),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-sw bt-rn-mini-sw-on" })
+          ),
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-row" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-row-label" }, t("Automatic updates")),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-sw bt-rn-mini-sw-on" })
+          ),
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-row" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-row-label" }, t("Enter sends message")),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-sw" })
+          )
+        )
+      )
+    )
+  );
+}
+function ExtensionsHubPreview() {
+  const tiles = [
+    { tone: "accent", active: true },
+    { tone: "green", active: true },
+    { tone: "star", active: false },
+    { tone: "muted", active: false }
+  ];
+  return (0, import_react117.createElement)(
+    "div",
+    { className: "bt-rn-preview bt-rn-preview-ext", "aria-hidden": true },
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-mini-ext" },
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-ext-head" },
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-ext-search" },
+          (0, import_react117.createElement)(SearchIcon),
+          (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" }),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-kbd" }, "⌘K")
+        ),
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-ext-tabs" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip bt-rn-mini-chip-on" }, t("Plugins")),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-chip" }, t("Connectors"))
+        )
+      ),
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-ext-grid" },
+        tiles.map((tile, idx) => (0, import_react117.createElement)(
+          "div",
+          { key: idx, className: "bt-rn-mini-ext-tile" },
+          (0, import_react117.createElement)("span", { className: `bt-rn-mini-ext-badge bt-rn-tone-${tile.tone}` }),
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-ext-lines" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w70" }),
+            (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" })
+          ),
+          (0, import_react117.createElement)("span", { className: tile.active ? "bt-rn-mini-ext-state bt-rn-mini-ext-state-on" : "bt-rn-mini-ext-state" })
+        ))
+      )
+    )
+  );
+}
+function CodeModePreview() {
+  return (0, import_react117.createElement)(
+    "div",
+    { className: "bt-rn-preview bt-rn-preview-code", "aria-hidden": true },
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-mini-code-wrap" },
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-code-pane" },
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-code-bar" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-ext-state bt-rn-mini-ext-state-on" }),
+          (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" })
+        ),
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-code-lines" },
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-mini-code-accent" }),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-skel-w70" }),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-skel-w55" }),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-line bt-rn-mini-code-green" })
+        )
+      ),
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-code-stack" },
+        (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-node" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot bt-rn-tone-accent" }), (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w70" })),
+        (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-node" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot bt-rn-tone-green" }), (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w64" })),
+        (0, import_react117.createElement)("span", { className: "bt-rn-mini-code-node" }, (0, import_react117.createElement)("span", { className: "bt-rn-mini-dot bt-rn-tone-star" }), (0, import_react117.createElement)("span", { className: "bt-rn-skel bt-rn-skel-w55" }))
+      )
+    )
+  );
+}
+function AlphaChannelPreview({ value, version: version2 }) {
+  const mode = value === "alpha" ? "alpha" : "stable";
+  const clean = typeof version2 === "string" && version2.trim() !== "" ? version2.trim().replace(/^v/u, "") : "0.5.0";
+  const core = clean.replace(/-.*$/u, "") || "0.5.0";
+  const badgeText = mode === "alpha" ? clean.includes("-alpha.") ? `v${clean}` : `v${core}-alpha` : `v${core}`;
+  return (0, import_react117.createElement)(
+    "div",
+    { className: "bt-rn-preview bt-rn-preview-channel", "data-mode": mode, "aria-hidden": true },
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-mini-channel" },
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-ch-head" },
+        (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-label" }, t("Update channel")),
+        (0, import_react117.createElement)("span", { className: `bt-rn-mini-ch-ver ${mode === "alpha" ? "bt-rn-mini-ch-ver-alpha" : "bt-rn-mini-ch-ver-stable"}` }, badgeText)
+      ),
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-mini-ch-grid" },
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-ch-tile", "data-track": "stable", "data-selected": mode === "stable" ? "true" : "false" },
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-ch-row" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-dot bt-rn-mini-ch-dot-stable" }),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-name" }, t("Stable")),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-check" })
+          ),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-desc" }, t("Tested releases")),
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-ch-rail" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-line" }),
+            (0, import_react117.createElement)(
+              "span",
+              { className: "bt-rn-mini-ch-nodes bt-rn-mini-ch-nodes-stable" },
+              (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-node" }),
+              (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-node bt-rn-mini-ch-node-head" })
+            )
+          )
+        ),
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-mini-ch-tile", "data-track": "alpha", "data-selected": mode === "alpha" ? "true" : "false" },
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-ch-row" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-dot bt-rn-mini-ch-dot-alpha" }),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-name" }, t("Alpha")),
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-check" })
+          ),
+          (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-desc" }, t("Early features")),
+          (0, import_react117.createElement)(
+            "div",
+            { className: "bt-rn-mini-ch-rail" },
+            (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-line bt-rn-mini-ch-line-alpha" }),
+            (0, import_react117.createElement)(
+              "span",
+              { className: "bt-rn-mini-ch-nodes bt-rn-mini-ch-nodes-alpha" },
+              (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-node" }),
+              (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-node" }),
+              (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-node" }),
+              (0, import_react117.createElement)("span", { className: "bt-rn-mini-ch-node bt-rn-mini-ch-node-head" })
+            )
+          )
+        )
+      )
+    )
+  );
+}
+function FallbackPreview() {
+  return (0, import_react117.createElement)(
+    "div",
+    { className: "bt-rn-preview bt-rn-preview-fallback", "aria-hidden": true },
+    (0, import_react117.createElement)("div", { className: "bt-rn-mini-orb" })
+  );
+}
+var PREVIEW_RENDERERS = Object.freeze(Object.assign(/* @__PURE__ */ Object.create(null), {
+  "settings-layout": SettingsLayoutPreview,
+  "extensions-hub": ExtensionsHubPreview,
+  "code-mode": CodeModePreview,
+  "alpha-channel": AlphaChannelPreview
+}));
+function resolveActionBinding(action) {
+  if (!action || action.type === "navigate") return null;
+  if (!Object.prototype.hasOwnProperty.call(FEATURE_ACTION_REGISTRY, action.key)) return null;
+  const binding = FEATURE_ACTION_REGISTRY[action.key];
+  if (!binding || binding.kind !== action.type) return null;
+  return binding;
+}
+function FeatureCardSlide({ card, version: version2, changelogHref, active, leaving, prefs, updateChannel, readOnly, actions, onClose }) {
+  const action = card.action ?? null;
+  const binding = resolveActionBinding(action);
+  const ctx = { prefs, updateChannel };
+  const bindingAvailable = binding ? typeof binding.isAvailable === "function" ? binding.isAvailable(ctx, actions) : true : false;
+  const authSource = binding?.source ? binding.source(ctx) : prefs;
+  const liveValue = (() => {
+    if (!action) return void 0;
+    if (binding && bindingAvailable) return binding.read(ctx);
+    if (binding && !bindingAvailable && binding.fallbackPreviewValue !== void 0) return binding.fallbackPreviewValue;
+    if (action.type === "choice") return action.defaultValue ?? action.options[0]?.value;
+    if (action.type === "toggle") return action.defaultValue ?? false;
+    return void 0;
+  })();
+  const [pending, setPending] = (0, import_react117.useState)(null);
+  const [saving, setSaving] = (0, import_react117.useState)(false);
+  const [error, setError] = (0, import_react117.useState)("");
+  const mountedRef = (0, import_react117.useRef)(true);
+  (0, import_react117.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react117.useEffect)(() => {
+    if (pending === null) return;
+    if (!bindingAvailable || pending.value === liveValue || pending.settled && authSource !== pending.sourceAtCommit) {
+      setPending(null);
+    }
+  }, [pending, bindingAvailable, liveValue, authSource]);
+  const displayValue = pending !== null ? pending.value : liveValue;
+  const canPersist = !readOnly && Boolean(binding) && bindingAvailable && (typeof binding.canWrite === "function" ? binding.canWrite(ctx, actions) : typeof actions?.setPrefs === "function");
+  const canNavigate = !readOnly && action?.type === "navigate" && typeof actions?.openSettings === "function";
+  const safeFallbackHref = safeHttpsUrl(changelogHref);
+  const showFallbackLink = Boolean(binding && !bindingAvailable && binding.fallbackLink === true && safeFallbackHref);
+  const showChoiceControl = action?.type === "choice" && Boolean(binding) && bindingAvailable;
+  const showToggleControl = action?.type === "toggle" && Boolean(binding) && bindingAvailable;
+  const commitValue = (nextValue) => {
+    if (leaving || !active || saving || !canPersist || nextValue === displayValue) return;
+    const previousPending = pending;
+    const commitToken = { value: nextValue, settled: false, sourceAtCommit: authSource };
+    setError("");
+    setPending(commitToken);
+    setSaving(true);
+    void Promise.resolve().then(() => binding.write(nextValue, actions)).then(() => {
+      if (!mountedRef.current) return;
+      setSaving(false);
+      setPending((cur) => cur === commitToken ? { ...cur, settled: true } : cur);
+    }).catch(() => {
+      if (!mountedRef.current) return;
+      setPending(previousPending);
+      setSaving(false);
+      setError(t("Could not save. Try again."));
+    });
+  };
+  const handleNavigate = () => {
+    if (leaving || !active || !canNavigate || action?.type !== "navigate") return;
+    onClose?.();
+    actions.openSettings(action.page, action.targetId);
+  };
+  const statusText4 = (() => {
+    if (!action || !binding || !bindingAvailable) return "";
+    if (action.type === "choice") {
+      const matched = action.options.find((opt) => opt.value === displayValue);
+      return matched?.statusLabel ?? "";
+    }
+    if (action.type === "toggle") {
+      return displayValue ? action.onLabel ?? "" : action.offLabel ?? "";
+    }
+    return "";
+  })();
+  const Preview2 = Object.prototype.hasOwnProperty.call(PREVIEW_RENDERERS, card.preview) ? PREVIEW_RENDERERS[card.preview] : FallbackPreview;
+  const tabIndex = active ? void 0 : -1;
+  return (0, import_react117.createElement)(
+    "article",
+    {
+      className: "bt-rn-slide",
+      "data-card-id": card.id,
+      "data-active": active ? "true" : "false",
+      "aria-hidden": active ? void 0 : true
+    },
+    (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-stage" },
+      (0, import_react117.createElement)(Preview2, { value: displayValue, active, version: version2 }),
+      (0, import_react117.createElement)("div", { className: "bt-rn-stage-fade", "aria-hidden": true })
+    ),
+    (0, import_react117.createElement)(
+      "div",
+      { className: action?.type === "navigate" || showFallbackLink ? "bt-rn-card-panel bt-rn-card-panel-nav" : "bt-rn-card-panel" },
+      (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-card-top" },
+        (0, import_react117.createElement)(
+          "div",
+          { className: "bt-rn-card-copy" },
+          (0, import_react117.createElement)("h3", { className: "bt-rn-card-title" }, card.title),
+          card.summary ? (0, import_react117.createElement)("p", { className: "bt-rn-card-summary" }, card.summary) : null
+        ),
+        statusText4 ? (0, import_react117.createElement)("span", { className: "bt-rn-card-status" }, statusText4) : null,
+        action?.type === "navigate" ? (0, import_react117.createElement)("button", {
+          type: "button",
+          tabIndex,
+          className: "bt-soft bt-soft-sm bt-rn-card-cta",
+          disabled: !canNavigate,
+          onClick: handleNavigate
+        }, (0, import_react117.createElement)("span", null, action.label), (0, import_react117.createElement)(ArrowUpRightIcon)) : null,
+        showFallbackLink ? (0, import_react117.createElement)("a", {
+          tabIndex,
+          className: "bt-soft bt-soft-sm bt-rn-card-cta bt-rn-card-cta-link",
+          href: safeFallbackHref,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          onClick: (event) => {
+            if (leaving || !active) event.preventDefault();
+          }
+        }, (0, import_react117.createElement)("span", null, t("View releases")), (0, import_react117.createElement)(ArrowUpRightIcon)) : null
+      ),
+      showChoiceControl ? (0, import_react117.createElement)(Segmented, {
+        label: card.title,
+        value: displayValue,
+        className: "bt-rn-card-seg"
+      }, action.options.map((option) => (0, import_react117.createElement)("button", {
+        key: option.value,
+        type: "button",
+        tabIndex,
+        "aria-pressed": displayValue === option.value,
+        disabled: !canPersist || saving,
+        onClick: () => commitValue(option.value)
+      }, option.label))) : null,
+      showToggleControl ? (0, import_react117.createElement)(
+        "div",
+        { className: "bt-rn-card-toggle" },
+        (0, import_react117.createElement)(
+          "span",
+          { className: "bt-rn-card-toggle-label" },
+          displayValue ? action.onLabel || t("Enabled") : action.offLabel || t("Disabled")
+        ),
+        (0, import_react117.createElement)(Switch, {
+          label: card.title,
+          on: Boolean(displayValue),
+          disabled: !active || !canPersist || saving,
+          onChange: (next) => commitValue(Boolean(next))
+        })
+      ) : null,
+      error ? (0, import_react117.createElement)("p", { className: "bt-rn-card-error", role: "alert" }, error) : null
+    )
+  );
+}
+function ReleaseNotesCardCarousel({
+  cards = [],
+  version: version2 = null,
+  changelogHref = null,
+  leaving = false,
+  prefs = null,
+  updateChannel = null,
+  readOnly = false,
+  actions = null,
+  onClose = null
+}) {
+  useReleaseNotesCardsStyles();
+  const count = cards.length;
+  const [index, setIndex] = (0, import_react117.useState)(0);
+  const safeIndex = count === 0 ? 0 : Math.min(index, count - 1);
+  const carouselRef = (0, import_react117.useRef)(null);
+  const dragRef = (0, import_react117.useRef)(null);
+  (0, import_react117.useEffect)(() => {
+    setIndex(0);
+  }, [count, cards[0]?.id]);
+  (0, import_react117.useEffect)(() => {
+    const root = carouselRef.current;
+    if (!root || typeof document === "undefined") return;
+    const activeEl = document.activeElement;
+    if (!activeEl || !root.contains(activeEl)) return;
+    const hiddenSlide = activeEl.closest?.('.bt-rn-slide[data-active="false"]');
+    if (!hiddenSlide) return;
+    const activeSlide = root.querySelector('.bt-rn-slide[data-active="true"]');
+    const nextFocusable = activeSlide?.querySelector("button:not(:disabled),a[href]");
+    if (nextFocusable && typeof nextFocusable.focus === "function") {
+      nextFocusable.focus({ preventScroll: true });
+    } else if (typeof root.focus === "function") {
+      root.focus({ preventScroll: true });
+    }
+  }, [safeIndex]);
+  if (count === 0) return null;
+  const hasMultiple = count > 1;
+  const canPrev = safeIndex > 0;
+  const canNext = safeIndex < count - 1;
+  const step = (delta) => {
+    if (leaving) return;
+    setIndex((current2) => Math.max(0, Math.min(count - 1, current2 + delta)));
+  };
+  const handleKeyDown = (event) => {
+    if (leaving || !hasMultiple) return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (event.key === "ArrowLeft" && canPrev) {
+      event.preventDefault();
+      step(-1);
+    } else if (event.key === "ArrowRight" && canNext) {
+      event.preventDefault();
+      step(1);
+    }
+  };
+  const handlePointerDown = (event) => {
+    if (leaving || !hasMultiple) return;
+    if (event.button !== void 0 && event.button !== 0) return;
+    if (event.target?.closest?.("button,a,input,select,textarea")) return;
+    dragRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    if (event.pointerId !== void 0) {
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+      }
+    }
+  };
+  const clearDrag = (event) => {
+    const start = dragRef.current;
+    dragRef.current = null;
+    if (start?.pointerId !== void 0) {
+      try {
+        event?.currentTarget?.releasePointerCapture?.(start.pointerId);
+      } catch {
+      }
+    }
+    return start;
+  };
+  const handlePointerUp = (event) => {
+    const start = dragRef.current;
+    if (!start) return;
+    if (start.pointerId !== void 0 && event.pointerId !== void 0 && event.pointerId !== start.pointerId) return;
+    clearDrag(event);
+    if (leaving || !hasMultiple) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+    if (dx < 0 && canNext) step(1);
+    else if (dx > 0 && canPrev) step(-1);
+  };
+  return (0, import_react117.createElement)(
+    "div",
+    {
+      ref: carouselRef,
+      tabIndex: -1,
+      className: "bt-rn-carousel-wrap",
+      role: "region",
+      "aria-roledescription": hasMultiple ? "carousel" : void 0,
+      "aria-label": t("Feature highlights"),
+      onKeyDown: handleKeyDown
+    },
+    (0, import_react117.createElement)(
+      "div",
+      {
+        className: "bt-rn-carousel",
+        onPointerDown: handlePointerDown,
+        onPointerUp: handlePointerUp,
+        onPointerCancel: clearDrag,
+        onLostPointerCapture: () => {
+          dragRef.current = null;
+        }
+      },
+      (0, import_react117.createElement)("div", {
+        className: "bt-rn-track",
+        style: { transform: `translate3d(-${safeIndex * 100}%, 0, 0)` }
+      }, cards.map((card, idx) => (0, import_react117.createElement)(FeatureCardSlide, {
+        key: card.id,
+        card,
+        version: version2,
+        changelogHref,
+        active: idx === safeIndex,
+        leaving,
+        prefs,
+        updateChannel,
+        readOnly,
+        actions,
+        onClose
+      }))),
+      hasMultiple ? (0, import_react117.createElement)("button", {
+        type: "button",
+        className: "bt-rn-nav bt-rn-nav-prev",
+        "aria-label": t("Previous feature"),
+        disabled: !canPrev,
+        onClick: () => step(-1)
+      }, (0, import_react117.createElement)(ChevronLeftIcon)) : null,
+      hasMultiple ? (0, import_react117.createElement)("button", {
+        type: "button",
+        className: "bt-rn-nav bt-rn-nav-next",
+        "aria-label": t("Next feature"),
+        disabled: !canNext,
+        onClick: () => step(1)
+      }, (0, import_react117.createElement)(ChevronRightIcon)) : null
+    ),
+    hasMultiple ? (0, import_react117.createElement)(
+      "div",
+      { className: "bt-rn-dots", role: "group", "aria-label": t("Feature highlights") },
+      cards.map((card, idx) => (0, import_react117.createElement)("button", {
+        key: card.id,
+        type: "button",
+        className: "bt-rn-dot-btn",
+        "aria-label": t("Slide {current} of {total}", { current: idx + 1, total: count }),
+        "aria-current": idx === safeIndex ? "true" : void 0,
+        onClick: () => {
+          if (!leaving) setIndex(idx);
+        }
+      }, (0, import_react117.createElement)("span", { className: "bt-rn-dot-pill", "aria-hidden": true })))
+    ) : null
+  );
+}
+var RELEASE_NOTES_CARDS_CSS = `
+.bt-rn-dialog-rich{width:min(516px,100%);max-height:min(700px,calc(100vh - 48px))}
+.bt-rn-carousel-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-rn-carousel{position:relative;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:hidden;touch-action:pan-y}
+.bt-rn-track{display:flex;width:100%;will-change:transform;transition:${spring(SPRING_SLIDE, "transform")}}
+.bt-rn-slide{flex:0 0 100%;width:100%;min-width:0;display:flex;flex-direction:column;background:var(--bt-card)}
+.bt-rn-stage{position:relative;height:178px;overflow:hidden;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 90% at 50% 0%,color-mix(in srgb,var(--bt-accent) 13%,transparent),transparent 68%),linear-gradient(180deg,color-mix(in srgb,var(--bt-sidebar) 65%,var(--bt-main)),var(--bt-sidebar))}
+.bt-rn-stage::before{content:"";position:absolute;inset:0;background-image:radial-gradient(color-mix(in srgb,var(--bt-ink) 12%,transparent) 1px,transparent 1px);background-size:16px 16px;opacity:.52;pointer-events:none}
+.bt-rn-stage-fade{position:absolute;inset:auto 0 0 0;height:38px;background:linear-gradient(180deg,transparent,var(--bt-card));pointer-events:none;z-index:3}
+.bt-rn-preview{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:12px 44px 16px}
+.bt-rn-mini-app{position:absolute;inset:14px 18px 0;border-radius:10px 10px 0 0;border:1px solid var(--bt-line);border-bottom:none;background:color-mix(in srgb,var(--bt-main) 72%,transparent);display:grid;grid-template-columns:58px 1fr;opacity:.62;pointer-events:none}
+.bt-rn-mini-app-side{border-right:1px solid var(--bt-line);padding:10px 8px;display:flex;flex-direction:column;gap:6px}
+.bt-rn-mini-app-main{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.bt-rn-skel{display:block;height:5px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 13%,transparent)}
+.bt-rn-skel-w70{width:70%}
+.bt-rn-skel-w64{width:64%}
+.bt-rn-skel-w55{width:55%}
+.bt-rn-skel-bubble{display:block;height:16px;width:60%;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 7%,transparent)}
+.bt-rn-skel-bubble-me{align-self:flex-end;width:44%;background:color-mix(in srgb,var(--bt-accent) 16%,transparent)}
+.bt-rn-skel-bubble-short{width:46%}
+.bt-rn-mini-surface{position:relative;z-index:2;background:var(--bt-card);border:.5px solid var(--bt-line-2);box-shadow:0 12px 30px rgba(0,0,0,.14),0 1px 2px rgba(0,0,0,.06);overflow:hidden;transition:${spring(SPRING_SHAPE, "width")},${spring(SPRING_SHAPE, "height")},${spring(SPRING_SHAPE, "border-radius")},${spring(SPRING_SHAPE, "transform")}}
+body[data-ds-dark-theme] .bt-rn-mini-surface{box-shadow:0 14px 36px rgba(0,0,0,.44),0 1px 2px rgba(0,0,0,.24)}
+.bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-surface{width:296px;height:78px;border-radius:16px;transform:translateY(-4px)}
+.bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface{width:348px;height:132px;border-radius:10px;transform:translateY(4px)}
+.bt-rn-mini-intent,.bt-rn-mini-legacy{position:absolute;inset:0;transition:opacity .2s ease,${spring(SPRING_SHAPE, "transform")}}
+.bt-rn-mini-intent{padding:10px 12px;display:flex;flex-direction:column;justify-content:space-between}
+.bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-intent{opacity:1;transform:scale(1)}
+.bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-intent{opacity:0;transform:scale(.96);pointer-events:none}
+.bt-rn-mini-intent-bar{display:flex;align-items:center;gap:8px}
+.bt-rn-mini-intent-ico{flex:none;width:18px;height:18px;border-radius:6px;background:var(--bt-accent-soft);color:var(--bt-accent);display:inline-flex;align-items:center;justify-content:center}
+.bt-rn-mini-intent-ico svg{width:11px;height:11px}
+.bt-rn-mini-intent-text{flex:1;min-width:0;font-size:11px;line-height:16px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-rn-mini-caret{display:inline-block;width:1.5px;height:11px;margin-left:1px;vertical-align:-2px;background:var(--bt-accent);animation:bt-rn-caret 1.1s steps(2,end) infinite}
+@keyframes bt-rn-caret{50%{opacity:0}}
+.bt-rn-mini-send{flex:none;width:20px;height:20px;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center}
+.bt-rn-mini-send svg{width:11px;height:11px}
+.bt-rn-mini-chips{display:flex;align-items:center;gap:5px;overflow:hidden}
+.bt-rn-mini-chip{flex:none;font-size:10px;line-height:14px;padding:2px 7px;border-radius:999px;background:var(--bt-sidebar);border:.5px solid var(--bt-line);color:var(--bt-ink-2);white-space:nowrap}
+.bt-rn-mini-chip-on{background:var(--bt-accent-soft);border-color:color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-accent);font-weight:500}
+.bt-rn-mini-legacy{display:grid;grid-template-columns:88px 1fr}
+.bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-legacy{opacity:1;transform:scale(1)}
+.bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-legacy{opacity:0;transform:scale(.96);pointer-events:none}
+.bt-rn-mini-legacy-nav{background:color-mix(in srgb,var(--bt-sidebar) 80%,var(--bt-card));border-right:1px solid var(--bt-line);padding:8px 6px;display:flex;flex-direction:column;gap:4px}
+.bt-rn-mini-nav-row{height:18px;padding:0 6px;border-radius:6px;display:flex;align-items:center;gap:5px;font-size:10px;line-height:14px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-rn-mini-nav-on{background:var(--bt-accent-soft);color:var(--bt-accent);font-weight:600}
+.bt-rn-mini-dot{flex:none;width:5px;height:5px;border-radius:999px;background:currentColor;opacity:.8}
+.bt-rn-mini-legacy-body{padding:9px 11px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.bt-rn-mini-sec-title{font-size:10px;line-height:14px;font-weight:600;color:var(--bt-ink)}
+.bt-rn-mini-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;border:1px solid var(--bt-line);background:var(--bt-main)}
+.bt-rn-mini-row-label{font-size:10px;line-height:14px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-rn-mini-sw{flex:none;width:22px;height:12px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 18%,transparent);position:relative}
+.bt-rn-mini-sw::after{content:"";position:absolute;top:1.5px;left:1.5px;width:9px;height:9px;border-radius:999px;background:var(--bt-knob)}
+.bt-rn-mini-sw-on{background:var(--bt-accent)}
+.bt-rn-mini-sw-on::after{left:auto;right:1.5px}
+.bt-rn-mini-ext{position:relative;z-index:2;width:344px;border-radius:10px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 12px 30px rgba(0,0,0,.13);padding:10px 11px;display:flex;flex-direction:column;gap:9px}
+body[data-ds-dark-theme] .bt-rn-mini-ext{box-shadow:0 14px 34px rgba(0,0,0,.42)}
+.bt-rn-mini-ext-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-rn-mini-ext-search{flex:1;min-width:0;height:22px;padding:0 7px;border-radius:6px;border:1px solid var(--bt-line);background:var(--bt-main);display:flex;align-items:center;gap:6px;color:var(--bt-ink-3)}
+.bt-rn-mini-ext-search svg{width:11px;height:11px;flex:none}
+.bt-rn-mini-kbd{margin-left:auto;font-family:var(--bt-mono);font-size:9px;line-height:12px;padding:1px 4px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink)}
+.bt-rn-mini-ext-tabs{display:flex;align-items:center;gap:4px;flex:none}
+.bt-rn-mini-ext-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.bt-rn-mini-ext-tile{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-main)}
+.bt-rn-mini-ext-badge{flex:none;width:20px;height:20px;border-radius:6px}
+.bt-rn-tone-accent{background:color-mix(in srgb,var(--bt-accent) 20%,transparent);color:var(--bt-accent)}
+.bt-rn-tone-green{background:color-mix(in srgb,var(--bt-green) 20%,transparent);color:var(--bt-green)}
+.bt-rn-tone-star{background:color-mix(in srgb,var(--bt-star) 20%,transparent);color:var(--bt-star)}
+.bt-rn-tone-muted{background:var(--bt-tag-bg);color:var(--bt-ink-3)}
+.bt-rn-mini-ext-lines{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.bt-rn-mini-ext-state{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-line-2)}
+.bt-rn-mini-ext-state-on{background:var(--bt-green)}
+.bt-rn-mini-code-wrap{position:relative;z-index:2;width:344px;display:grid;grid-template-columns:1.15fr .85fr;gap:10px;align-items:center}
+.bt-rn-mini-code-pane{border-radius:10px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 10px 26px rgba(0,0,0,.12);padding:9px 10px;display:flex;flex-direction:column;gap:8px}
+.bt-rn-mini-code-bar{display:flex;align-items:center;gap:6px}
+.bt-rn-mini-code-lines{display:flex;flex-direction:column;gap:6px}
+.bt-rn-mini-code-line{display:block;height:5px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 14%,transparent)}
+.bt-rn-mini-code-accent{width:82%;background:color-mix(in srgb,var(--bt-accent) 45%,transparent)}
+.bt-rn-mini-code-green{width:64%;background:color-mix(in srgb,var(--bt-green) 42%,transparent)}
+.bt-rn-mini-code-stack{display:flex;flex-direction:column;gap:7px}
+.bt-rn-mini-code-node{display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-rn-mini-channel{position:relative;z-index:2;width:344px;border-radius:10px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 12px 30px rgba(0,0,0,.13);padding:10px 11px;display:flex;flex-direction:column;gap:9px}
+body[data-ds-dark-theme] .bt-rn-mini-channel{box-shadow:0 14px 34px rgba(0,0,0,.42)}
+.bt-rn-mini-ch-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-rn-mini-ch-label{font-size:10.5px;line-height:14px;font-weight:600;color:var(--bt-ink)}
+.bt-rn-mini-ch-ver{font-family:var(--bt-mono);font-size:9.5px;line-height:14px;font-weight:500;padding:1px 7px;border-radius:999px;transition:background-color .2s ease,color .2s ease,border-color .2s ease}
+.bt-rn-mini-ch-ver-stable{background:color-mix(in srgb,var(--bt-green) 14%,transparent);border:.5px solid color-mix(in srgb,var(--bt-green) 30%,transparent);color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink))}
+body[data-ds-dark-theme] .bt-rn-mini-ch-ver-stable{color:var(--bt-green)}
+.bt-rn-mini-ch-ver-alpha{background:var(--bt-accent-soft);border:.5px solid color-mix(in srgb,var(--bt-accent) 32%,transparent);color:var(--bt-accent)}
+.bt-rn-mini-ch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bt-rn-mini-ch-tile{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-main);opacity:.72;transition:opacity .2s ease,border-color .2s ease,background-color .2s ease,${spring(SPRING_SHAPE, "transform")}}
+.bt-rn-mini-ch-tile[data-selected=true]{opacity:1;border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-accent) 6%,var(--bt-main));transform:translateY(-1px)}
+.bt-rn-mini-ch-tile[data-track=stable][data-selected=true]{border-color:color-mix(in srgb,var(--bt-green) 42%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-green) 5%,var(--bt-main))}
+.bt-rn-mini-ch-row{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-rn-mini-ch-dot{flex:none;width:6px;height:6px;border-radius:999px}
+.bt-rn-mini-ch-dot-stable{background:var(--bt-green)}
+.bt-rn-mini-ch-dot-alpha{background:var(--bt-accent)}
+.bt-rn-mini-ch-name{font-size:11px;line-height:14px;font-weight:600;color:var(--bt-ink);white-space:nowrap}
+.bt-rn-mini-ch-check{margin-left:auto;width:12px;height:12px;border-radius:999px;border:1px solid var(--bt-line-2);background:transparent;position:relative;transition:border-color .2s ease,background-color .2s ease}
+.bt-rn-mini-ch-tile[data-selected=true] .bt-rn-mini-ch-check{border-color:var(--bt-accent);background:var(--bt-accent)}
+.bt-rn-mini-ch-tile[data-track=stable][data-selected=true] .bt-rn-mini-ch-check{border-color:var(--bt-green);background:var(--bt-green)}
+.bt-rn-mini-ch-tile[data-selected=true] .bt-rn-mini-ch-check::after{content:"";position:absolute;inset:3px;border-radius:999px;background:var(--bt-accent-ink)}
+.bt-rn-mini-ch-desc{font-size:9.5px;line-height:13px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-rn-mini-ch-rail{position:relative;height:12px;display:flex;align-items:center;margin-top:1px}
+.bt-rn-mini-ch-line{position:absolute;inset:50% 4px auto;height:1.5px;transform:translateY(-50%);border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 14%,transparent)}
+.bt-rn-mini-ch-line-alpha{background:color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-rn-mini-ch-nodes{position:relative;z-index:1;width:100%;display:flex;align-items:center;justify-content:space-between;padding:0 2px}
+.bt-rn-mini-ch-node{width:5px;height:5px;border-radius:999px;background:var(--bt-line-2);border:1.5px solid var(--bt-main)}
+.bt-rn-mini-ch-nodes-stable .bt-rn-mini-ch-node-head{width:7px;height:7px;background:var(--bt-green)}
+.bt-rn-mini-ch-nodes-alpha .bt-rn-mini-ch-node{background:color-mix(in srgb,var(--bt-accent) 48%,var(--bt-line-2))}
+.bt-rn-mini-ch-nodes-alpha .bt-rn-mini-ch-node-head{width:7px;height:7px;background:var(--bt-accent);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-rn-mini-orb{width:64px;height:64px;border-radius:999px;background:radial-gradient(circle at 35% 35%,color-mix(in srgb,var(--bt-accent) 32%,transparent),color-mix(in srgb,var(--bt-accent) 8%,transparent));border:.5px solid color-mix(in srgb,var(--bt-accent) 26%,transparent)}
+.bt-rn-card-panel{flex:1;position:relative;z-index:4;padding:10px 14px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;background:var(--bt-card)}
+.bt-rn-card-panel-nav{justify-content:center}
+.bt-rn-card-top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.bt-rn-card-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-rn-card-title{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-rn-card-summary{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-rn-card-status{flex:none;align-self:flex-start;margin-top:1px;font-size:11px;line-height:16px;font-weight:500;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink));white-space:nowrap}
+body[data-ds-dark-theme] .bt-rn-card-status{color:var(--bt-green)}
+.bt-rn-card-seg{width:100%}
+.bt-rn-card-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px;font-size:12.5px}
+.bt-rn-card-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:10px;background:var(--bt-sidebar);border:.5px solid var(--bt-line)}
+.bt-rn-card-toggle-label{font-size:13px;line-height:18px;color:var(--bt-ink)}
+.bt-rn-card-cta{flex:none;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 12px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-sidebar);color:var(--bt-ink);font-size:12.5px;font-weight:500;white-space:nowrap;text-decoration:none}
+.bt-rn-card-cta:hover:not(:disabled){background:var(--bt-hover)}
+.bt-rn-card-cta svg{width:13px;height:13px;flex:none}
+.bt-rn-card-error{margin:0;font-size:12px;line-height:16px;color:var(--bt-danger)}
+.bt-rn-nav{position:absolute;top:74px;z-index:5;width:30px;height:30px;padding:0;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-glass-bg);color:var(--bt-ink);box-shadow:var(--bt-btn-shadow);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .15s ease,opacity .15s ease,border-color .15s ease,${spring(SPRING_TAP, "scale")}}
+.bt-rn-nav-prev{left:10px}
+.bt-rn-nav-next{right:10px}
+.bt-rn-nav:hover:not(:disabled){background:var(--bt-card);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
+.bt-rn-nav:active:not(:disabled){scale:.94}
+.bt-rn-nav:disabled{opacity:.3;cursor:default}
+.bt-rn-nav:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-rn-dots{display:flex;align-items:center;justify-content:center;gap:2px}
+.bt-rn-dot-btn{appearance:none;border:0;background:transparent;padding:0;width:24px;height:20px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border-radius:999px}
+.bt-rn-dot-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-rn-dot-pill{display:block;width:6px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 20%,transparent);transition:background-color .18s ease,${spring(SPRING_SHAPE, "width")}}
+.bt-rn-dot-btn:hover .bt-rn-dot-pill{background:color-mix(in srgb,var(--bt-ink) 38%,transparent)}
+.bt-rn-dot-btn[aria-current=true] .bt-rn-dot-pill{width:20px;background:var(--bt-accent)}
+@media (max-width:480px){
+  .bt-rn-preview{padding:10px 36px 14px}
+  .bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-surface{width:240px}
+  .bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface,.bt-rn-mini-ext,.bt-rn-mini-code-wrap,.bt-rn-mini-channel{width:270px}
+}
+body[data-bt-effects=reduced] .bt-rn-mini-caret{animation:none}
+@media (prefers-reduced-motion:reduce){
+  .bt-rn-track,.bt-rn-mini-surface,.bt-rn-mini-intent,.bt-rn-mini-legacy,.bt-rn-mini-ch-tile,.bt-rn-mini-ch-ver,.bt-rn-mini-ch-check,.bt-rn-nav,.bt-rn-dot-pill{transition:none}
+  .bt-rn-mini-caret{animation:none}
+}
+`;
+
 // src/client/release-notes-dialog.js
 var import_react118 = require("react");
 init_i18n();
@@ -115372,6 +115596,7 @@ function ReleaseNotesDialog({
   leaving = false,
   readOnly = false,
   prefs = null,
+  updateChannel = null,
   platform = "desktop",
   actions = null,
   onClose,
@@ -115484,8 +115709,11 @@ function ReleaseNotesDialog({
         block.intro ? (0, import_react118.createElement)("p", { className: "bt-rn-intro" }, block.intro) : null,
         cards.length > 0 ? (0, import_react118.createElement)(ReleaseNotesCardCarousel, {
           cards,
+          version: cleanCurrent,
+          changelogHref,
           leaving,
           prefs,
+          updateChannel,
           readOnly,
           actions,
           onClose
@@ -115956,6 +116184,7 @@ function SettingsShell(props) {
   const releaseNotes = useUi((state) => state.releaseNotes);
   const roster = useRoster((value) => value);
   const updateNotesUrl = useUpdate((value) => value?.notesUrl ?? null);
+  const updateChannel = useUpdate((value) => value?.source === "app" && typeof value?.ownApp?.channel === "string" ? value.ownApp.channel === "alpha" ? "alpha" : "stable" : null);
   const sections = useSections((rows2) => rows2);
   const items = useGeneralItems((rows2) => rows2);
   const steps = useOnboardingSteps((rows2) => rows2);
@@ -116057,6 +116286,7 @@ function SettingsShell(props) {
       leaving: rnLeaving,
       readOnly: Boolean(roster.readOnly),
       prefs: roster.prefs ?? null,
+      updateChannel,
       platform: "plugin",
       actions,
       onClose: () => actions.closeReleaseNotes?.()
@@ -131612,6 +131842,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const frameSnap = useReadFrame((value) => value);
   const pref = useReadSidebarPref((value) => value);
   const updateNotesUrl = useReadUpdate((value) => value?.notesUrl ?? null);
+  const updateChannel = useReadUpdate((value) => value?.source === "app" && typeof value?.ownApp?.channel === "string" ? value.ownApp.channel === "alpha" ? "alpha" : "stable" : null);
   const current2 = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const previous = (0, import_react154.useRef)(current2);
   (0, import_react154.useEffect)(() => {
@@ -131857,6 +132088,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       leaving: releaseNotesLeaving,
       readOnly: Boolean(roster.readOnly),
       prefs: roster.prefs ?? null,
+      updateChannel,
       platform: "plugin",
       actions,
       onClose: closeReleaseNotes

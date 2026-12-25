@@ -3,6 +3,7 @@
 // zero external assets, zero eager bundle cost) with an allowlisted real preference
 // control or settings deep-link.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { safeHttpsUrl } from '../shared/release-notes.js'
 import { t } from './i18n.js'
 import { ArrowUpIcon, ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from './motion.js'
@@ -14,17 +15,42 @@ import { Segmented, Switch } from './ui/controls.js'
 export const FEATURE_ACTION_REGISTRY = Object.freeze({
   settingsLayout: {
     kind: 'choice',
-    read: prefs => (prefs?.settingsExpanded === true ? 'legacy' : 'intent'),
+    read: ctx => (ctx?.prefs?.settingsExpanded === true ? 'legacy' : 'intent'),
+    source: ctx => ctx?.prefs,
+    isAvailable: () => true,
+    canWrite: (_ctx, actions) => typeof actions?.setPrefs === 'function',
     write: (value, actions) => actions.setPrefs({ settingsExpanded: value === 'legacy' }),
+  },
+  updateChannel: {
+    kind: 'choice',
+    read: ctx => (ctx?.updateChannel === 'alpha' ? 'alpha' : 'stable'),
+    source: ctx => ctx?.updateChannel,
+    isAvailable: (ctx, actions) => (
+      (ctx?.updateChannel === 'stable' || ctx?.updateChannel === 'alpha')
+      && typeof actions?.setOwnAppUpdateChannel === 'function'
+    ),
+    canWrite: (ctx, actions) => (
+      (ctx?.updateChannel === 'stable' || ctx?.updateChannel === 'alpha')
+      && typeof actions?.setOwnAppUpdateChannel === 'function'
+    ),
+    write: (value, actions) => actions.setOwnAppUpdateChannel(value === 'alpha' ? 'alpha' : 'stable'),
+    fallbackPreviewValue: 'alpha',
+    fallbackLink: true,
   },
   enterToSend: {
     kind: 'toggle',
-    read: prefs => prefs?.enterToSend !== false,
+    read: ctx => ctx?.prefs?.enterToSend !== false,
+    source: ctx => ctx?.prefs,
+    isAvailable: () => true,
+    canWrite: (_ctx, actions) => typeof actions?.setPrefs === 'function',
     write: (on, actions) => actions.setPrefs({ enterToSend: Boolean(on) }),
   },
   memoryAutoRecall: {
     kind: 'toggle',
-    read: prefs => prefs?.memoryAutoRecall !== false,
+    read: ctx => ctx?.prefs?.memoryAutoRecall !== false,
+    source: ctx => ctx?.prefs,
+    isAvailable: () => true,
+    canWrite: (_ctx, actions) => typeof actions?.setPrefs === 'function',
     write: (on, actions) => actions.setPrefs({ memoryAutoRecall: Boolean(on) }),
   },
 })
@@ -144,6 +170,45 @@ function CodeModePreview() {
         h('span', { className: 'bt-rn-mini-code-node' }, h('span', { className: 'bt-rn-mini-dot bt-rn-tone-star' }), h('span', { className: 'bt-rn-skel bt-rn-skel-w55' })))))
 }
 
+function AlphaChannelPreview({ value, version }) {
+  const mode = value === 'alpha' ? 'alpha' : 'stable'
+  const clean = typeof version === 'string' && version.trim() !== '' ? version.trim().replace(/^v/u, '') : '0.5.0'
+  const core = clean.replace(/-.*$/u, '') || '0.5.0'
+  const badgeText = mode === 'alpha'
+    ? (clean.includes('-alpha.') ? `v${clean}` : `v${core}-alpha`)
+    : `v${core}`
+  return h('div', { className: 'bt-rn-preview bt-rn-preview-channel', 'data-mode': mode, 'aria-hidden': true },
+    h('div', { className: 'bt-rn-mini-channel' },
+      h('div', { className: 'bt-rn-mini-ch-head' },
+        h('span', { className: 'bt-rn-mini-ch-label' }, t('Update channel')),
+        h('span', { className: `bt-rn-mini-ch-ver ${mode === 'alpha' ? 'bt-rn-mini-ch-ver-alpha' : 'bt-rn-mini-ch-ver-stable'}` }, badgeText)),
+      h('div', { className: 'bt-rn-mini-ch-grid' },
+        h('div', { className: 'bt-rn-mini-ch-tile', 'data-track': 'stable', 'data-selected': mode === 'stable' ? 'true' : 'false' },
+          h('div', { className: 'bt-rn-mini-ch-row' },
+            h('span', { className: 'bt-rn-mini-ch-dot bt-rn-mini-ch-dot-stable' }),
+            h('span', { className: 'bt-rn-mini-ch-name' }, t('Stable')),
+            h('span', { className: 'bt-rn-mini-ch-check' })),
+          h('span', { className: 'bt-rn-mini-ch-desc' }, t('Tested releases')),
+          h('div', { className: 'bt-rn-mini-ch-rail' },
+            h('span', { className: 'bt-rn-mini-ch-line' }),
+            h('span', { className: 'bt-rn-mini-ch-nodes bt-rn-mini-ch-nodes-stable' },
+              h('span', { className: 'bt-rn-mini-ch-node' }),
+              h('span', { className: 'bt-rn-mini-ch-node bt-rn-mini-ch-node-head' })))),
+        h('div', { className: 'bt-rn-mini-ch-tile', 'data-track': 'alpha', 'data-selected': mode === 'alpha' ? 'true' : 'false' },
+          h('div', { className: 'bt-rn-mini-ch-row' },
+            h('span', { className: 'bt-rn-mini-ch-dot bt-rn-mini-ch-dot-alpha' }),
+            h('span', { className: 'bt-rn-mini-ch-name' }, t('Alpha')),
+            h('span', { className: 'bt-rn-mini-ch-check' })),
+          h('span', { className: 'bt-rn-mini-ch-desc' }, t('Early features')),
+          h('div', { className: 'bt-rn-mini-ch-rail' },
+            h('span', { className: 'bt-rn-mini-ch-line bt-rn-mini-ch-line-alpha' }),
+            h('span', { className: 'bt-rn-mini-ch-nodes bt-rn-mini-ch-nodes-alpha' },
+              h('span', { className: 'bt-rn-mini-ch-node' }),
+              h('span', { className: 'bt-rn-mini-ch-node' }),
+              h('span', { className: 'bt-rn-mini-ch-node' }),
+              h('span', { className: 'bt-rn-mini-ch-node bt-rn-mini-ch-node-head' })))))))
+}
+
 function FallbackPreview() {
   return h('div', { className: 'bt-rn-preview bt-rn-preview-fallback', 'aria-hidden': true },
     h('div', { className: 'bt-rn-mini-orb' }))
@@ -153,6 +218,7 @@ const PREVIEW_RENDERERS = Object.freeze(Object.assign(Object.create(null), {
   'settings-layout': SettingsLayoutPreview,
   'extensions-hub': ExtensionsHubPreview,
   'code-mode': CodeModePreview,
+  'alpha-channel': AlphaChannelPreview,
 }))
 
 function resolveActionBinding(action) {
@@ -163,20 +229,26 @@ function resolveActionBinding(action) {
   return binding
 }
 
-function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onClose }) {
+function FeatureCardSlide({ card, version, changelogHref, active, leaving, prefs, updateChannel, readOnly, actions, onClose }) {
   const action = card.action ?? null
   const binding = resolveActionBinding(action)
+  const ctx = { prefs, updateChannel }
+  const bindingAvailable = binding
+    ? (typeof binding.isAvailable === 'function' ? binding.isAvailable(ctx, actions) : true)
+    : false
+  const authSource = binding?.source ? binding.source(ctx) : prefs
 
   const liveValue = (() => {
     if (!action) return undefined
-    if (binding) return binding.read(prefs)
+    if (binding && bindingAvailable) return binding.read(ctx)
+    if (binding && !bindingAvailable && binding.fallbackPreviewValue !== undefined) return binding.fallbackPreviewValue
     if (action.type === 'choice') return action.defaultValue ?? action.options[0]?.value
     if (action.type === 'toggle') return action.defaultValue ?? false
     return undefined
   })()
 
-  // Optimistic local state keeps the preview morph responsive while setPrefs persists,
-  // and relinquishes control as soon as an authoritative `prefs` update arrives after settle.
+  // Optimistic local state keeps the preview morph responsive while persistence runs,
+  // and relinquishes control as soon as an authoritative update arrives after settle.
   const [pending, setPending] = useState(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -186,22 +258,29 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
     return () => { mountedRef.current = false }
   }, [])
 
-  // Clear local override once authoritative `prefs` matches or updates after the write settles.
+  // Clear local override once authoritative state matches or updates after the write settles.
   useEffect(() => {
     if (pending === null) return
-    if (pending.value === liveValue || (pending.settled && prefs !== pending.prefsAtCommit)) {
+    if (!bindingAvailable || pending.value === liveValue || (pending.settled && authSource !== pending.sourceAtCommit)) {
       setPending(null)
     }
-  }, [pending, liveValue, prefs])
+  }, [pending, bindingAvailable, liveValue, authSource])
 
   const displayValue = pending !== null ? pending.value : liveValue
-  const canPersist = !readOnly && Boolean(binding) && typeof actions?.setPrefs === 'function'
+  const canPersist = !readOnly
+    && Boolean(binding)
+    && bindingAvailable
+    && (typeof binding.canWrite === 'function' ? binding.canWrite(ctx, actions) : typeof actions?.setPrefs === 'function')
   const canNavigate = !readOnly && action?.type === 'navigate' && typeof actions?.openSettings === 'function'
+  const safeFallbackHref = safeHttpsUrl(changelogHref)
+  const showFallbackLink = Boolean(binding && !bindingAvailable && binding.fallbackLink === true && safeFallbackHref)
+  const showChoiceControl = action?.type === 'choice' && Boolean(binding) && bindingAvailable
+  const showToggleControl = action?.type === 'toggle' && Boolean(binding) && bindingAvailable
 
   const commitValue = (nextValue) => {
     if (leaving || !active || saving || !canPersist || nextValue === displayValue) return
     const previousPending = pending
-    const commitToken = { value: nextValue, settled: false, prefsAtCommit: prefs }
+    const commitToken = { value: nextValue, settled: false, sourceAtCommit: authSource }
     setError('')
     setPending(commitToken)
     setSaving(true)
@@ -227,7 +306,7 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
   }
 
   const statusText = (() => {
-    if (!action || !binding) return ''
+    if (!action || !binding || !bindingAvailable) return ''
     if (action.type === 'choice') {
       const matched = action.options.find(opt => opt.value === displayValue)
       return matched?.statusLabel ?? ''
@@ -250,9 +329,9 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
     'aria-hidden': active ? undefined : true,
   },
   h('div', { className: 'bt-rn-stage' },
-    h(Preview, { value: displayValue, active }),
+    h(Preview, { value: displayValue, active, version }),
     h('div', { className: 'bt-rn-stage-fade', 'aria-hidden': true })),
-  h('div', { className: action?.type === 'navigate' ? 'bt-rn-card-panel bt-rn-card-panel-nav' : 'bt-rn-card-panel' },
+  h('div', { className: action?.type === 'navigate' || showFallbackLink ? 'bt-rn-card-panel bt-rn-card-panel-nav' : 'bt-rn-card-panel' },
     h('div', { className: 'bt-rn-card-top' },
       h('div', { className: 'bt-rn-card-copy' },
         h('h3', { className: 'bt-rn-card-title' }, card.title),
@@ -266,8 +345,18 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
             disabled: !canNavigate,
             onClick: handleNavigate,
           }, h('span', null, action.label), h(ArrowUpRightIcon))
+        : null,
+      showFallbackLink
+        ? h('a', {
+            tabIndex,
+            className: 'bt-soft bt-soft-sm bt-rn-card-cta bt-rn-card-cta-link',
+            href: safeFallbackHref,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            onClick: (event) => { if (leaving || !active) event.preventDefault() },
+          }, h('span', null, t('View releases')), h(ArrowUpRightIcon))
         : null),
-    action?.type === 'choice' && binding
+    showChoiceControl
       ? h(Segmented, {
           label: card.title,
           value: displayValue,
@@ -281,7 +370,7 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
           onClick: () => commitValue(option.value),
         }, option.label)))
       : null,
-    action?.type === 'toggle' && binding
+    showToggleControl
       ? h('div', { className: 'bt-rn-card-toggle' },
           h('span', { className: 'bt-rn-card-toggle-label' },
             displayValue ? (action.onLabel || t('Enabled')) : (action.offLabel || t('Disabled'))),
@@ -297,8 +386,11 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
 
 export function ReleaseNotesCardCarousel({
   cards = [],
+  version = null,
+  changelogHref = null,
   leaving = false,
   prefs = null,
+  updateChannel = null,
   readOnly = false,
   actions = null,
   onClose = null,
@@ -410,9 +502,12 @@ export function ReleaseNotesCardCarousel({
   }, cards.map((card, idx) => h(FeatureCardSlide, {
     key: card.id,
     card,
+    version,
+    changelogHref,
     active: idx === safeIndex,
     leaving,
     prefs,
+    updateChannel,
     readOnly,
     actions,
     onClose,
@@ -449,7 +544,7 @@ export function ReleaseNotesCardCarousel({
 }
 
 export const RELEASE_NOTES_CARDS_CSS = `
-.bt-rn-dialog-rich{width:min(516px,100%)}
+.bt-rn-dialog-rich{width:min(516px,100%);max-height:min(700px,calc(100vh - 48px))}
 .bt-rn-carousel-wrap{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-rn-carousel{position:relative;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:hidden;touch-action:pan-y}
 .bt-rn-track{display:flex;width:100%;will-change:transform;transition:${spring(SPRING_SLIDE, 'transform')}}
@@ -528,6 +623,36 @@ body[data-ds-dark-theme] .bt-rn-mini-ext{box-shadow:0 14px 34px rgba(0,0,0,.42)}
 .bt-rn-mini-code-green{width:64%;background:color-mix(in srgb,var(--bt-green) 42%,transparent)}
 .bt-rn-mini-code-stack{display:flex;flex-direction:column;gap:7px}
 .bt-rn-mini-code-node{display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-rn-mini-channel{position:relative;z-index:2;width:344px;border-radius:10px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 12px 30px rgba(0,0,0,.13);padding:10px 11px;display:flex;flex-direction:column;gap:9px}
+body[data-ds-dark-theme] .bt-rn-mini-channel{box-shadow:0 14px 34px rgba(0,0,0,.42)}
+.bt-rn-mini-ch-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-rn-mini-ch-label{font-size:10.5px;line-height:14px;font-weight:600;color:var(--bt-ink)}
+.bt-rn-mini-ch-ver{font-family:var(--bt-mono);font-size:9.5px;line-height:14px;font-weight:500;padding:1px 7px;border-radius:999px;transition:background-color .2s ease,color .2s ease,border-color .2s ease}
+.bt-rn-mini-ch-ver-stable{background:color-mix(in srgb,var(--bt-green) 14%,transparent);border:.5px solid color-mix(in srgb,var(--bt-green) 30%,transparent);color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink))}
+body[data-ds-dark-theme] .bt-rn-mini-ch-ver-stable{color:var(--bt-green)}
+.bt-rn-mini-ch-ver-alpha{background:var(--bt-accent-soft);border:.5px solid color-mix(in srgb,var(--bt-accent) 32%,transparent);color:var(--bt-accent)}
+.bt-rn-mini-ch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bt-rn-mini-ch-tile{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:8px;border:1px solid var(--bt-line);background:var(--bt-main);opacity:.72;transition:opacity .2s ease,border-color .2s ease,background-color .2s ease,${spring(SPRING_SHAPE, 'transform')}}
+.bt-rn-mini-ch-tile[data-selected=true]{opacity:1;border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-accent) 6%,var(--bt-main));transform:translateY(-1px)}
+.bt-rn-mini-ch-tile[data-track=stable][data-selected=true]{border-color:color-mix(in srgb,var(--bt-green) 42%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-green) 5%,var(--bt-main))}
+.bt-rn-mini-ch-row{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-rn-mini-ch-dot{flex:none;width:6px;height:6px;border-radius:999px}
+.bt-rn-mini-ch-dot-stable{background:var(--bt-green)}
+.bt-rn-mini-ch-dot-alpha{background:var(--bt-accent)}
+.bt-rn-mini-ch-name{font-size:11px;line-height:14px;font-weight:600;color:var(--bt-ink);white-space:nowrap}
+.bt-rn-mini-ch-check{margin-left:auto;width:12px;height:12px;border-radius:999px;border:1px solid var(--bt-line-2);background:transparent;position:relative;transition:border-color .2s ease,background-color .2s ease}
+.bt-rn-mini-ch-tile[data-selected=true] .bt-rn-mini-ch-check{border-color:var(--bt-accent);background:var(--bt-accent)}
+.bt-rn-mini-ch-tile[data-track=stable][data-selected=true] .bt-rn-mini-ch-check{border-color:var(--bt-green);background:var(--bt-green)}
+.bt-rn-mini-ch-tile[data-selected=true] .bt-rn-mini-ch-check::after{content:"";position:absolute;inset:3px;border-radius:999px;background:var(--bt-accent-ink)}
+.bt-rn-mini-ch-desc{font-size:9.5px;line-height:13px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-rn-mini-ch-rail{position:relative;height:12px;display:flex;align-items:center;margin-top:1px}
+.bt-rn-mini-ch-line{position:absolute;inset:50% 4px auto;height:1.5px;transform:translateY(-50%);border-radius:999px;background:color-mix(in srgb,var(--bt-ink) 14%,transparent)}
+.bt-rn-mini-ch-line-alpha{background:color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-rn-mini-ch-nodes{position:relative;z-index:1;width:100%;display:flex;align-items:center;justify-content:space-between;padding:0 2px}
+.bt-rn-mini-ch-node{width:5px;height:5px;border-radius:999px;background:var(--bt-line-2);border:1.5px solid var(--bt-main)}
+.bt-rn-mini-ch-nodes-stable .bt-rn-mini-ch-node-head{width:7px;height:7px;background:var(--bt-green)}
+.bt-rn-mini-ch-nodes-alpha .bt-rn-mini-ch-node{background:color-mix(in srgb,var(--bt-accent) 48%,var(--bt-line-2))}
+.bt-rn-mini-ch-nodes-alpha .bt-rn-mini-ch-node-head{width:7px;height:7px;background:var(--bt-accent);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-rn-mini-orb{width:64px;height:64px;border-radius:999px;background:radial-gradient(circle at 35% 35%,color-mix(in srgb,var(--bt-accent) 32%,transparent),color-mix(in srgb,var(--bt-accent) 8%,transparent));border:.5px solid color-mix(in srgb,var(--bt-accent) 26%,transparent)}
 .bt-rn-card-panel{flex:1;position:relative;z-index:4;padding:10px 14px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;background:var(--bt-card)}
 .bt-rn-card-panel-nav{justify-content:center}
@@ -535,13 +660,13 @@ body[data-ds-dark-theme] .bt-rn-mini-ext{box-shadow:0 14px 34px rgba(0,0,0,.42)}
 .bt-rn-card-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-rn-card-title{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-rn-card-summary{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-rn-card-status{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink));white-space:nowrap}
+.bt-rn-card-status{flex:none;align-self:flex-start;margin-top:1px;font-size:11px;line-height:16px;font-weight:500;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:color-mix(in srgb,var(--bt-green) 76%,var(--bt-ink));white-space:nowrap}
 body[data-ds-dark-theme] .bt-rn-card-status{color:var(--bt-green)}
 .bt-rn-card-seg{width:100%}
 .bt-rn-card-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px;font-size:12.5px}
 .bt-rn-card-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:10px;background:var(--bt-sidebar);border:.5px solid var(--bt-line)}
 .bt-rn-card-toggle-label{font-size:13px;line-height:18px;color:var(--bt-ink)}
-.bt-rn-card-cta{flex:none;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 12px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-sidebar);color:var(--bt-ink);font-size:12.5px;font-weight:500;white-space:nowrap}
+.bt-rn-card-cta{flex:none;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 12px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-sidebar);color:var(--bt-ink);font-size:12.5px;font-weight:500;white-space:nowrap;text-decoration:none}
 .bt-rn-card-cta:hover:not(:disabled){background:var(--bt-hover)}
 .bt-rn-card-cta svg{width:13px;height:13px;flex:none}
 .bt-rn-card-error{margin:0;font-size:12px;line-height:16px;color:var(--bt-danger)}
@@ -561,11 +686,11 @@ body[data-ds-dark-theme] .bt-rn-card-status{color:var(--bt-green)}
 @media (max-width:480px){
   .bt-rn-preview{padding:10px 36px 14px}
   .bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-surface{width:240px}
-  .bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface,.bt-rn-mini-ext,.bt-rn-mini-code-wrap{width:270px}
+  .bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface,.bt-rn-mini-ext,.bt-rn-mini-code-wrap,.bt-rn-mini-channel{width:270px}
 }
 body[data-bt-effects=reduced] .bt-rn-mini-caret{animation:none}
 @media (prefers-reduced-motion:reduce){
-  .bt-rn-track,.bt-rn-mini-surface,.bt-rn-mini-intent,.bt-rn-mini-legacy,.bt-rn-nav,.bt-rn-dot-pill{transition:none}
+  .bt-rn-track,.bt-rn-mini-surface,.bt-rn-mini-intent,.bt-rn-mini-legacy,.bt-rn-mini-ch-tile,.bt-rn-mini-ch-ver,.bt-rn-mini-ch-check,.bt-rn-nav,.bt-rn-dot-pill{transition:none}
   .bt-rn-mini-caret{animation:none}
 }
 `

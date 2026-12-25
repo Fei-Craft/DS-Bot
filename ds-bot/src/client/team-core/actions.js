@@ -992,7 +992,13 @@ export function createUpdateController({
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
-    setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    setOwnAppUpdateChannel: async (channel) => {
+      const next = await getOwnAppUpdates()?.setChannel?.(channel)
+      if (next && typeof next === 'object') {
+        update.set(previous => ({ ...previous, ownApp: next }))
+      }
+      return next
+    },
   }
 
   return { actions, start }

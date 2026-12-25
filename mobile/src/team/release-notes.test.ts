@@ -42,6 +42,7 @@ before(async () => {
         specifier === '../storage'
         || specifier === 'react-native'
         || specifier === '../team/app-version.ts'
+        || specifier === '../team/app-update-store.ts'
         || specifier === './i18n.ts'
         || specifier === './tokens.ts'
       ) {
@@ -75,6 +76,25 @@ before(async () => {
       if (url === 'mock:rn:../team/app-version.ts') {
         return { format: 'module', shortCircuit: true, source: 'export const currentAppVersion = () => "0.3.10"' }
       }
+      if (url === 'mock:rn:../team/app-update-store.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const saveUpdateChannel = async (next) => {
+              const fn = globalThis.__rnAppUpdateMock?.saveUpdateChannel
+              if (fn) return await fn(next)
+              return { ok: true, value: next }
+            }
+            export const useAppUpdate = () => ({
+              supported: true,
+              channel: 'stable',
+              check: async () => {},
+              ...(globalThis.__rnAppUpdateMock?.state ?? {}),
+            })
+          `,
+        }
+      }
       if (url === 'mock:rn:./i18n.ts') {
         return {
           format: 'module',
@@ -93,7 +113,7 @@ before(async () => {
             export const radius = { tag: 4, card: 12, dialog: 16, pill: 999 }
             export const shadow = () => ({})
             export const type = { headerTitle: {}, caption: {}, small: {} }
-            export const useTheme = () => ({ dark: false, p: { main: '#fff', sidebar: '#fafafa', line: '#eee', line2: '#ddd', ink: '#111', ink2: '#444', ink3: '#888', hover: '#f5f5f5', accent: '#06f', accentInk: '#fff', tagBg: '#eee', tagInk: '#333', danger: '#e02135' } })
+            export const useTheme = () => ({ dark: false, p: { main: '#fff', sidebar: '#fafafa', card: '#fff', line: '#eee', line2: '#ddd', ink: '#111', ink2: '#444', ink3: '#888', hover: '#f5f5f5', accent: '#06f', accentInk: '#fff', green: '#00c972', tagBg: '#eee', tagInk: '#333', danger: '#e02135' } })
           `,
         }
       }
@@ -447,4 +467,101 @@ test('ReleaseNotesModal filters out desktop-only feature cards and renders mobil
   assert.match(text, /Pocket Sync/)
   assert.match(text, /Stay synced on the go\./)
   mod.closeMobileReleaseNotes()
+})
+
+test('ReleaseNotesModal renders bundled v0.5.0 alpha-channel card with interactive switch on Android and releases link when unsupported', async () => {
+  const React = await import('react')
+  const collectText = (node: unknown): string[] => {
+    if (node === null || node === undefined || typeof node === 'boolean') return []
+    if (typeof node === 'string' || typeof node === 'number') return [String(node)]
+    if (Array.isArray(node)) return node.flatMap(collectText)
+    if (typeof node === 'object') {
+      const el = node as { type?: unknown; props?: { children?: unknown }; children?: unknown }
+      if (typeof el.type === 'function') {
+        const rendered = (el.type as (p: unknown) => unknown)(el.props ?? {})
+        return collectText(rendered)
+      }
+      return [...collectText(el.props?.children), ...collectText(el.children)]
+    }
+    return []
+  }
+  const collectPressables = (node: unknown): Array<{ text: string; role?: string; onPress?: () => void }> => {
+    if (node === null || node === undefined || typeof node !== 'object') return []
+    if (Array.isArray(node)) return node.flatMap(collectPressables)
+    const el = node as { type?: unknown; props?: { accessibilityRole?: string; onPress?: () => void; children?: unknown }; children?: unknown }
+    if (typeof el.type === 'function') {
+      return collectPressables((el.type as (p: unknown) => unknown)(el.props ?? {}))
+    }
+    const own = el.type === 'Pressable'
+      ? [{ text: collectText(el.children ?? el.props?.children).join(' ').trim(), role: el.props?.accessibilityRole, onPress: el.props?.onPress }]
+      : []
+    return [...own, ...collectPressables(el.props?.children), ...collectPressables(el.children)]
+  }
+
+  const g = globalThis as Record<string, unknown>
+  const prevMock = g.__rnAppUpdateMock
+  const prevOpen = g.__rnReleaseNotesOpenUrl
+  const savedChannels: string[] = []
+  let checked = 0
+  const openedUrls: string[] = []
+  try {
+    g.__rnReleaseNotesOpenUrl = async (url: string) => { openedUrls.push(url) }
+    g.__rnAppUpdateMock = {
+      state: {
+        supported: true,
+        channel: 'stable',
+        check: async () => { checked += 1 },
+      },
+      saveUpdateChannel: async (next: string) => {
+        savedChannels.push(next)
+        return { ok: true, value: next }
+      },
+    }
+
+    let captured: unknown = null
+    mod.openMobileReleaseNotes({ mode: 'manual', current: '0.5.0' })
+    function CaptureAndroid() {
+      captured = modalMod.ReleaseNotesModal()
+      return null
+    }
+    renderToStaticMarkup(React.createElement(CaptureAndroid))
+    const androidText = collectText(captured).join(' ')
+    assert.doesNotMatch(androidText, /Redesigned settings/)
+    assert.doesNotMatch(androidText, /Unified Extensions/)
+    assert.match(androidText, /Alpha preview/)
+    assert.match(androidText, /On Stable/)
+    const pressables = collectPressables(captured)
+    const alphaBtn = pressables.find(p => p.text === 'Switch to Alpha')
+    assert.ok(alphaBtn, 'Android renders Switch to Alpha button')
+    alphaBtn.onPress?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(savedChannels, ['alpha'])
+    assert.equal(checked, 1)
+
+    // Non-Android / unsupported updater (e.g. iOS): shows Alpha card with View releases link and no channel switcher.
+    g.__rnAppUpdateMock = {
+      state: { supported: false, channel: 'stable', check: async () => {} },
+    }
+    captured = null
+    function CaptureIos() {
+      captured = modalMod.ReleaseNotesModal()
+      return null
+    }
+    renderToStaticMarkup(React.createElement(CaptureIos))
+    const iosText = collectText(captured).join(' ')
+    assert.match(iosText, /Alpha preview/)
+    assert.doesNotMatch(iosText, /Stay on Stable/)
+    assert.doesNotMatch(iosText, /On Stable/)
+    const iosPressables = collectPressables(captured)
+    const releasesLink = iosPressables.find(p => p.text.includes('View releases'))
+    assert.ok(releasesLink, 'iOS renders View releases external link')
+    releasesLink.onPress?.()
+    assert.deepEqual(openedUrls, ['https://github.com/Fei-Craft/DS-Bot/releases'])
+  } finally {
+    if (prevMock === undefined) delete g.__rnAppUpdateMock
+    else g.__rnAppUpdateMock = prevMock
+    if (prevOpen === undefined) delete g.__rnReleaseNotesOpenUrl
+    else g.__rnReleaseNotesOpenUrl = prevOpen
+    mod.closeMobileReleaseNotes()
+  }
 })

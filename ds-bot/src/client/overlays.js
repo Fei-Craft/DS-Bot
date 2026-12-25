@@ -47,6 +47,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const frameSnap = useReadFrame(value => value)
   const pref = useReadSidebarPref(value => value)
   const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
+  const updateChannel = useReadUpdate(value => (
+    value?.source === 'app' && typeof value?.ownApp?.channel === 'string'
+      ? (value.ownApp.channel === 'alpha' ? 'alpha' : 'stable')
+      : null
+  ))
   const current = useSessions(list => mainViewSessionOf(list)?.id ?? null)
   // An open panel follows the conversation in the main view. Only a change of the
   // main view moves it, so opening details for another id (Rename) is not undone.
@@ -282,6 +287,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       leaving: releaseNotesLeaving,
       readOnly: Boolean(roster.readOnly),
       prefs: roster.prefs ?? null,
+      updateChannel,
       platform: 'plugin',
       actions,
       onClose: closeReleaseNotes,

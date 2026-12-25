@@ -93,6 +93,7 @@ export function ReleaseNotesDialog({
   leaving = false,
   readOnly = false,
   prefs = null,
+  updateChannel = null,
   platform = 'desktop',
   actions = null,
   onClose,
@@ -207,8 +208,11 @@ export function ReleaseNotesDialog({
           cards.length > 0
             ? h(ReleaseNotesCardCarousel, {
                 cards,
+                version: cleanCurrent,
+                changelogHref,
                 leaving,
                 prefs,
+                updateChannel,
                 readOnly,
                 actions,
                 onClose,
