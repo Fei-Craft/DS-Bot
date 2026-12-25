@@ -654,7 +654,8 @@ export function install(rt) {
         )
       }
     } else if (explicitRouteMaxTokens !== undefined && parsed !== undefined && parsedReserve !== undefined
-      && parsedReserve > explicitRouteMaxTokens && parsed - parsedReserve >= MIN_LEARNED_WINDOW) {
+      && (parsedReserve > explicitRouteMaxTokens || parsed - explicitRouteMaxTokens < MIN_LEARNED_WINDOW)
+      && parsed - parsedReserve >= MIN_LEARNED_WINDOW) {
       // Gateway enforced/added a larger output reservation than the session's
       // explicit route.maxTokens: record the proven input ceiling scoped strictly
       // to that explicit maxTokens setting without polluting default sessions.
@@ -929,7 +930,7 @@ export function install(rt) {
       const inputEstimate = entry.inputEstimate
       const tightenByLimit = limitWindow !== undefined && (currentWindow === undefined || limitWindow < currentWindow)
       const windowAfterLimit = tightenByLimit ? limitWindow : currentWindow
-      const reserveAfterLimit = tightenByLimit && currentReserve >= windowAfterLimit
+      const reserveAfterLimit = tightenByLimit && windowAfterLimit - currentReserve < MIN_LEARNED_WINDOW
         ? Math.ceil(windowAfterLimit / 2)
         : currentReserve
       const usableAfterLimit = windowAfterLimit - reserveAfterLimit >= MIN_LEARNED_WINDOW

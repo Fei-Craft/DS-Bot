@@ -2097,6 +2097,36 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
     assert.equal(defaultWin.reserve, 4_000, 'default sibling session stays isolated from explicit-maxTokens override')
     assert.equal(defaultWin.inputCeiling, undefined)
     assert.equal(defaultWin.source, 'model-declared')
+
+    // When explicit route.maxTokens would fall back to half-window against a smaller gateway combined limit,
+    // still enforce the gateway's proven `parsed - parsedReserve` input ceiling.
+    const clampRoute = { provider: 'proxy-gw', model: 'm-64k', maxTokens: 65_536 }
+    cr.learnWindowCeiling(clampRoute, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: "This model's maximum context length is 65536 tokens. However, you requested 74152 tokens (25000 in the messages, 49152 in the completion).",
+      lastInputTokens: 25_000,
+    })
+    const clampLines = await cr.linesForSession({ id: 's-clamp', requestHeader: () => ({ config: clampRoute }) })
+    assert.equal(clampLines.window, 65_536)
+    assert.equal(clampLines.usable, 16_384, 'proven 16,384 cliff must override half-window fallback 32,768')
+
+    // When configured defaultMaxTokens is within MIN_LEARNED_WINDOW of tightened limitWindow,
+    // clamp it before applying the paired learned defaultReserve so resolveWindow exposes consistent reserve.
+    const ctxNear = fakeContext()
+    ctxNear.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 200_000 }, defaultMaxTokens: 65_000 }) }
+    const crNear = installContextRuntime({ ctx: ctxNear, config: { checkRatio: 0.8 }, state: {} })
+    const nearRoute = { provider: 'proxy-gw', model: 'm-near' }
+    crNear.learnWindowCeiling(nearRoute, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: "This model's maximum context length is 65536 tokens. However, you requested 70000 tokens (30000 in the messages, 40000 in the completion).",
+      lastInputTokens: 30_000,
+    })
+    const nearWin = await crNear.resolveWindow({ id: 's-near', requestHeader: () => ({ config: nearRoute }) })
+    assert.equal(nearWin.window, 65_536)
+    assert.equal(nearWin.reserve, 40_000)
+    assert.equal((await crNear.linesForSession({ id: 's-near', requestHeader: () => ({ config: nearRoute }) })).usable, 25_536)
   }
 
   // 4) Updating defaultMaxTokens in settings invalidates the learned entry for that provider without wiping siblings.
