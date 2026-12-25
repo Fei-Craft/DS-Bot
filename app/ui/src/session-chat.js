@@ -2129,18 +2129,6 @@ function countVisibleRows(rows, ctx) {
   return count
 }
 
-function countClassicVisibleRows(rows, ctx) {
-  let count = 0
-  for (const seg of groupClassicTurnRows(rows)) {
-    if (seg.kind === 'turn-process') {
-      if (seg.rows.some(row => isVisibleSessionRow(row, ctx))) count += 1
-    } else if (isVisibleSessionRow(seg.row, ctx)) {
-      count += 1
-    }
-  }
-  return count
-}
-
 export function SessionTranscript({
   log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, feed, readOnly = false, onOpenSubagent,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
@@ -3095,16 +3083,14 @@ export function SessionTranscript({
   // same persistent top slot so sliding `virtualLayout.start > 0` never unmounts loaded pages.
   const visibleRowCount = useMemo(() => {
     const ctx = { classic, showThinking, roster, sessionId, rooms: roster?.rooms }
-    if (!classic) {
-      return countVisibleRows(displayCommitted, ctx)
-        + countVisibleRows(rowParts.live, ctx)
-        + countVisibleRows(rowParts.pendingInbox, ctx)
-    }
-    const { settled, trailing } = splitClassicTrailingOpenTurn(displayCommitted, rowParts.live)
-    return countClassicVisibleRows(settled, ctx)
-      + (trailing.length === 0 && rowParts.live.length === 0 ? 0 : countClassicVisibleRows([...trailing, ...rowParts.live], ctx))
+    // Classic folds a turn's steps into one bar once its lazy chunk is in; until then the
+    // fallback renders every row, so counting rows one by one matches what is on screen.
+    const grouped = classic
+      ? ClassicGroupedRows.countVisible?.(displayCommitted, rowParts.live, row => isVisibleSessionRow(row, ctx)) ?? null
+      : null
+    return (grouped ?? countVisibleRows(displayCommitted, ctx) + countVisibleRows(rowParts.live, ctx))
       + countVisibleRows(rowParts.pendingInbox, ctx)
-  }, [displayCommitted, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
+  }, [displayCommitted, rowParts.live, rowParts.pendingInbox, classic, classicGroupingSettled, showThinking, roster, sessionId])
   const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
     && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
   const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || forceEarlierParts || visibleRowCount === 0
