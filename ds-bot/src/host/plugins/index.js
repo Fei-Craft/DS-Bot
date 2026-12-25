@@ -556,6 +556,10 @@ export function install(rt) {
   const hydrateCatalog = () => catalogManager.hydrate({ sources: pluginStore().sources })
   const peekCatalog = () => catalogManager.peek({ sources: pluginStore().sources })
 
+  // Only official/bundled registries may contribute global kill-list rules; any stale
+  // persisted entries from third-party custom sources are ignored on load and pruned.
+  const TRUSTED_KILL_LIST_SOURCES = new Set(['official', 'bundled'])
+
   // Kill-list circuit breaker: local, offline-first cache fed by the kill lists
   // embedded in registry documents. Evaluation never touches the network and never
   // blocks startup; an empty cache simply means nothing is killed yet.
@@ -570,15 +574,13 @@ export function install(rt) {
     assertWriteLease: typeof rt.assertTeamWriteLease === 'function'
       ? (lease) => rt.assertTeamWriteLease(lease, 'plugin kill-list cache')
       : undefined,
+    allowedSources: TRUSTED_KILL_LIST_SOURCES,
   })
 
   // Apply kill lists carried by one catalog snapshot. Returns true when genuinely new
   // or changed kill state landed, so callers can re-run reconciliation — fresh kills
   // must stop already-running plugins, not only future activations. Updates are
   // sequential per source to keep anti-rollback comparisons race-free.
-  // Only official/bundled registries may contribute global kill-list rules; any stale
-  // persisted entries from third-party custom sources are pruned automatically.
-  const TRUSTED_KILL_LIST_SOURCES = new Set(['official', 'bundled'])
   let killListGeneration = 0
   let lastReconciledKillGen = 0
   let lastReconciledCatalogInputsSig = null
@@ -8593,13 +8595,25 @@ function oversizedConsentMessage(hashError) {
   async function removeRegistrySource(sourceId) {
     return withHostMutation(async () => {
       ensureWritable()
+      const cleanId = String(sourceId ?? '').trim()
+      if (!cleanId) {
+        throw Object.assign(new Error('Registry source id is required.'), { code: 'bot/invalid' })
+      }
+      if (TRUSTED_KILL_LIST_SOURCES.has(cleanId.toLowerCase())) {
+        throw Object.assign(new Error(`Built-in registry source "${cleanId}" cannot be removed.`), { code: 'bot/refused' })
+      }
       await rt.load()
       const store = pluginStore()
-      store.sources = store.sources.filter(s => s.id !== sourceId)
-      const removedKill = await killListStore.removeSource(sourceId)
+      const hadSource = store.sources.some(s => s.id === cleanId)
+      if (hadSource) {
+        store.sources = store.sources.filter(s => s.id !== cleanId)
+      }
+      const removedKill = await killListStore.removeSource(cleanId)
       if (removedKill.removed) killListGeneration += 1
-      syncSignatureAfterStoreWrite(store)
-      await rt.save()
+      if (hadSource) {
+        syncSignatureAfterStoreWrite(store)
+        await rt.save()
+      }
       return buildPluginsView({ refreshCatalog: true })
     })
   }

@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { delimiter, join, posix, win32 } from 'node:path'
 import { test } from 'node:test'
-import { createCatalogManager, hasExecutable, resolveMcpPresetCommand } from '../src/host/plugins/catalog.js'
+import { CATALOG_RETRY_TTL_MS, createCatalogManager, hasExecutable, resolveMcpPresetCommand } from '../src/host/plugins/catalog.js'
 import {
   buildChildPath,
   childPathEntry,
@@ -575,8 +575,13 @@ test('an offline refresh after memory TTL expiry keeps the last complete snapsho
     assert.equal(expired.errors.length, 1, 'the failed refresh is still reported')
     assert.equal(expired.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'the expired in-memory complete catalog is retained instead of falling back to bundled-only')
-    assert.equal(expired.fetchedAt, first.fetchedAt, 'the fallback keeps its honest age so the next load retries')
+    assert.equal(expired.fetchedAt, first.fetchedAt, 'the fallback keeps its honest age for display')
 
+    // Within CATALOG_RETRY_TTL_MS, repeated non-forced loads honor cooldown without hammering the network.
+    const cooled = await manager.load()
+    assert.equal(cooled.entries.some(e => e.id === 'mcp:ttl-remote'), true)
+
+    time += CATALOG_RETRY_TTL_MS
     const secondOffline = await manager.load()
     assert.equal(secondOffline.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'repeated offline refreshes keep the same complete fallback instead of degrading later')
@@ -585,13 +590,15 @@ test('an offline refresh after memory TTL expiry keeps the last complete snapsho
     const fromDisk = await restarted.load()
     assert.equal(fromDisk.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'an expired complete disk snapshot is the offline fallback for a fresh manager')
+    time += CATALOG_RETRY_TTL_MS
     const secondFromDisk = await restarted.load()
     assert.equal(secondFromDisk.entries.some(e => e.id === 'mcp:ttl-remote'), true,
       'the disk fallback also survives repeated offline refreshes')
 
     online = true
+    time += CATALOG_RETRY_TTL_MS
     const recovered = await manager.load()
-    assert.equal(recovered.errors.length, 0, 'because the fallback stayed expired, recovery is retried immediately')
+    assert.equal(recovered.errors.length, 0, 'recovery is retried right after CATALOG_RETRY_TTL_MS without waiting 1 hour')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -2518,3 +2518,157 @@ test('R4-P2-5: lease-fenced writeSegmentNote, killListStore.persist, and catalog
     `catalogManager.writeDiskCache must commit via replaceFile(..., { sync: true }); saw: ${JSON.stringify(syncRenames)}`,
   )
 })
+
+// --- R5 Review Fixup #1 (P1) & #2 (P2): Protect trusted kill-list sources in removeRegistrySource & filter untrusted on load() ---
+
+test('R5-P1-1: plugins-source-remove refuses removing official/bundled sources and preserves official kill-list and anti-rollback watermark', async (t) => {
+  const newerIssuedAt = '2026-06-10T00:00:00.000Z'
+  const olderIssuedAt = '2026-06-01T00:00:00.000Z'
+  let serveOlder = false
+
+  const { rt, call, stop, home } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: serveOlder
+          ? { schemaVersion: 1, issuedAt: olderIssuedAt, entries: [] }
+          : {
+            schemaVersion: 1,
+            issuedAt: newerIssuedAt,
+            entries: [{ id: 'dsh:revoked-official-target', versions: '*', reason: 'official revocation' }],
+          },
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  let liveMounted = false
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:revoked-target',
+    name: 'Revoked Target',
+    packageName: 'revoked-official-target',
+    mount() {
+      liveMounted = true
+      return { dispose() { liveMounted = false } }
+    },
+  }))
+  const firstList = await call('plugins-list', { refresh: true })
+  assert.equal(firstList.ok, true)
+  assert.equal(liveMounted, false, 'official kill-list must block revoked plugin')
+
+  const killPath = join(home, 'plugin-kill-list.json')
+  const beforeDisk = JSON.parse(readFileSync(killPath, 'utf8'))
+  assert.equal(beforeDisk.sources.official?.issuedAt, newerIssuedAt)
+
+  // Attempting to remove 'official', ' official ', 'OFFICIAL', or 'bundled' MUST be refused
+  // and must leave the official kill-list and its anti-rollback watermark intact.
+  for (const id of ['official', ' official ', 'OFFICIAL', 'bundled', ' bundled ']) {
+    const res = await call('plugins-source-remove', { id })
+    assert.equal(res.ok, false, `plugins-source-remove(${JSON.stringify(id)}) must be refused`)
+    assert.equal(res.error?.code, 'bot/refused')
+  }
+
+  const afterDisk = JSON.parse(readFileSync(killPath, 'utf8'))
+  assert.deepEqual(afterDisk, beforeDisk, 'official kill-list on disk must stay unchanged')
+
+  // Anti-rollback watermark must still reject an older empty official kill-list.
+  serveOlder = true
+  await call('plugins-list', { refresh: true })
+  assert.equal(liveMounted, false, 'anti-rollback watermark must survive refused source removal and reject older empty kill-list')
+  assert.equal(JSON.parse(readFileSync(killPath, 'utf8')).sources.official?.issuedAt, newerIssuedAt)
+})
+
+test('R5-P2-2: killListStore with allowedSources ignores legacy untrusted sources immediately on cold load() and updateFromSource()', async (t) => {
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-r5-allowed-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+
+  writeFileSync(kCache, JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:really-bad', versions: '*', reason: 'official revocation' }],
+      },
+      'src-evil': {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:innocent-victim', versions: '*', reason: 'legacy untrusted DoS' }],
+      },
+    },
+  }, null, 2))
+
+  // 1. Direct unit test: load() immediately skips src-evil while keeping official active.
+  const store = createKillListStore({
+    cachePath: kCache,
+    allowedSources: new Set(['official', 'bundled']),
+  })
+  await store.load()
+  assert.equal(store.evaluate({ id: 'dsh:innocent-victim' }), null, 'legacy untrusted src-evil must NOT enter perSource on load()')
+  assert.ok(store.evaluate({ id: 'dsh:really-bad' }), 'official revocation must remain active on load()')
+
+  const rejectedUpdate = await store.updateFromSource('src-evil', {
+    schemaVersion: 1,
+    issuedAt: '2026-06-02T00:00:00.000Z',
+    entries: [{ id: 'dsh:innocent-victim', versions: '*', reason: 'untrusted update' }],
+  })
+  assert.equal(rejectedUpdate.applied, false)
+  assert.equal(store.evaluate({ id: 'dsh:innocent-victim' }), null)
+
+  // Pruning still cleans the dropped legacy entry off disk.
+  const pruned = await store.pruneSources(['official', 'bundled'])
+  assert.equal(pruned.removed, true)
+  const persisted = JSON.parse(readFileSync(kCache, 'utf8'))
+  assert.equal(persisted.sources['src-evil'], undefined)
+  assert.ok(persisted.sources.official)
+
+  // 2. End-to-end runtime cold start (offline, before any catalog fetch): legacy src-evil on disk
+  //    must NOT kill innocent native plugin even on the very first reconcile!
+  const { rt, stop, home } = startRuntime({
+    config: { ownWindow: true },
+  })
+  t.after(stop)
+  writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:really-bad', versions: '*', reason: 'official revocation' }],
+      },
+      'src-evil': {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:innocent-victim', versions: '*', reason: 'legacy untrusted DoS' }],
+      },
+    },
+  }))
+  await rt.load()
+  let innocentMounted = false
+  let badMounted = false
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:innocent',
+    name: 'Innocent',
+    packageName: 'innocent-victim',
+    mount() {
+      innocentMounted = true
+      return { dispose() { innocentMounted = false } }
+    },
+  }))
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:bad',
+    name: 'Bad',
+    packageName: 'really-bad',
+    mount() {
+      badMounted = true
+      return { dispose() { badMounted = false } }
+    },
+  }))
+  await rt.reconcilePlugins()
+  assert.equal(innocentMounted, true, 'cold-start runtime must ignore legacy untrusted src-evil on load()')
+  assert.equal(badMounted, false, 'cold-start runtime must still enforce official revocation on load()')
+})

@@ -159,9 +159,19 @@ export function createKillListStore({
   writable = true,
   captureWriteLease = null,
   assertWriteLease = null,
+  allowedSources = null,
 } = {}) {
   /** @type {Map<string, { schemaVersion: 1, issuedAt: string, issuedAtMs: number, entries: object[] }>} */
   const perSource = new Map()
+  const allowedSet = allowedSources instanceof Set || Array.isArray(allowedSources)
+    ? new Set([...allowedSources].map(id => String(id ?? '').trim().toLowerCase()).filter(Boolean))
+    : null
+  const isAllowedSource = (sourceId) => {
+    if (!allowedSet) return true
+    const clean = String(sourceId ?? '').trim().toLowerCase()
+    return clean !== '' && allowedSet.has(clean)
+  }
+  const droppedDisallowedOnLoad = new Set()
   let loadPromise = null
   let loaded = false
   let writeChain = Promise.resolve()
@@ -178,6 +188,11 @@ export function createKillListStore({
           const parsed = JSON.parse(text)
           if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1 || typeof parsed.sources !== 'object') return
           for (const [sourceId, doc] of Object.entries(parsed.sources)) {
+            const cleanId = String(sourceId ?? '').trim()
+            if (!isAllowedSource(cleanId)) {
+              if (cleanId) droppedDisallowedOnLoad.add(cleanId)
+              continue
+            }
             try {
               perSource.set(sourceId, validateKillListDocument(doc, { now: () => Number.POSITIVE_INFINITY }))
             } catch { /* a corrupt per-source entry is dropped, the rest survives */ }
@@ -250,8 +265,10 @@ export function createKillListStore({
     const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim()
-    if (!id || !perSource.has(id)) return { removed: false }
-    perSource.delete(id)
+    if (!id) return { removed: false }
+    const removedMemory = perSource.delete(id)
+    const removedLegacyDisk = droppedDisallowedOnLoad.delete(id)
+    if (!removedMemory && !removedLegacyDisk) return { removed: false }
     await persist(lease)
     return { removed: true }
   }
@@ -276,6 +293,12 @@ export function createKillListStore({
         removedCount += 1
       }
     }
+    for (const id of droppedDisallowedOnLoad) {
+      if (!keep.has(id)) {
+        droppedDisallowedOnLoad.delete(id)
+        removedCount += 1
+      }
+    }
     if (removedCount > 0) await persist(lease)
     return { removed: removedCount > 0, removedCount }
   }
@@ -291,6 +314,9 @@ export function createKillListStore({
     const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim() || 'unknown'
+    if (!isAllowedSource(id)) {
+      return { applied: false, reason: 'untrusted-source' }
+    }
     let doc
     try {
       doc = validateKillListDocument(rawDoc, { now })
