@@ -926,8 +926,8 @@ export function install(rt) {
     }
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
-      : ['off', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
-      : (() => { throw new Error('Choose codeMode "off", "hybrid", "script", or "code-only"') })()
+      : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
+      : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1677,7 +1677,7 @@ export function install(rt) {
       state.rooms[id] = room
       await rt.save()
       // A new Session starts on DSH's default, which may be a model no longer served.
-      await rt.selectRoomSession(id)
+      await rt.selectRoomSession(id, room)
       // The Session was resolved before the group owned it, so its relay tool lands now.
       const roomAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(id)
       if (roomAgent !== undefined) rt.hideBotUnusedTools?.(roomAgent)

@@ -825,6 +825,19 @@ export function createApiAuth(rt) {
     return entry ? publicTokenMeta(entry) : undefined
   }
 
+  // Live principal lookup by keyId for cold-restart recovery and deferred
+  // retries of persisted principal-scoped events: re-checks token existence,
+  // revocation, pause, expiry, scopes, and current target authorization.
+  function principalByKeyId(keyId) {
+    const id = String(keyId ?? '').trim()
+    if (id === '') return null
+    syncTokensIfChangedSync()
+    const current = tokens.find(item => item.keyId === id)
+    if (current === undefined || current.revoked === true || current.paused === true) return null
+    if (typeof current.expiresAt === 'number' && Date.now() >= current.expiresAt) return null
+    return buildPrincipal(current)
+  }
+
   // DNS rebinding & cross-site browser protection: refuse requests carrying a web Origin
   // header, and when bound to loopback require Host to name a loopback address.
   function checkRequestOrigin(req) {
@@ -1404,6 +1417,7 @@ export function createApiAuth(rt) {
     revokeToken,
     listTokens,
     tokenById,
+    principalByKeyId,
     reloadTokens,
     reloadTokensAsync,
     onTokenChange,
