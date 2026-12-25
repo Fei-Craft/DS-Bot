@@ -6698,3 +6698,208 @@ test('#3337: Telegram bound group reply survives workspace instruction load/refr
   await s.flush()
   assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
 })
+
+test('P1-05: zero-wake visible post_to_group never leaks to stale IM group origin and preserves same-IM / in-round progress delivery', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops IM', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const tool = (name, args, sessionId) => s.rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  room.sessions = { ...room.sessions, a: 'ga', b: 'gb' }
+  s.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  s.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+
+  // Ensure the room ledger has an anchor so pure `visible` posts take the zero-wake fast path.
+  s.rt.ledger.append(`group-${room.id}`, { event: 'anchor', id: 'anchor-p105', from: 1, time: Date.now() })
+  await s.rt.ledger.written?.(`group-${room.id}`)
+
+  // 1) Stale/live g1 origin on anchored room + zero-wake Desktop/Web post_to_group notice -> must drop origin BEFORE drawLine!
+  await gm(s, 'u1', 'hello ops')
+  s.imTurn('r1')
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.fake.sent.length = 0
+  s.agentOf(roomSid).lastFollowup = undefined
+  assert.equal(s.rt.roomHasImOrigin('r1'), true)
+
+  const webNotice = await tool('post_to_group', { group: 'Ops', message: 'Desktop private zero-wake notice', intent: 'notice', report_back: false }, 'a')
+  assert.match(webNotice, /Posted in "Ops" as a notice/)
+  await s.flush()
+  assert.equal(s.agentOf(roomSid).lastFollowup, undefined, 'zero-wake notice must not wake the room Session')
+  assert.ok(room.log.some(line => line.text.includes('Desktop private zero-wake notice')), 'zero-wake notice must still land in room log')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'zero-wake Desktop post_to_group must drop stale IM group origin')
+  assert.deepEqual(s.fake.sent, [], 'zero-wake Desktop post_to_group must never leak to IM group')
+
+  // 2) Cross-chat IM DM (dm-u1) zero-wake post_to_group on anchored room with live g1 origin -> must NOT leak to g1!
+  await gm(s, 'u1', 'back in g1')
+  s.imTurn('r1')
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'send notice to ops')
+  const dmReq = s.prompts.at(-1).requestId
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: dmReq }, content: [{ type: 'text', text: 'send notice to ops' }] })
+  s.fake.sent.length = 0
+  await tool('post_to_group', { group: 'Ops', message: 'DM-only private zero-wake notice', report_back: false }, 'a')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'cross-chat DM zero-wake post_to_group must drop g1 origin')
+  assert.deepEqual(s.fake.sent, [], 'cross-chat DM zero-wake post_to_group must never leak to g1')
+
+  // 3) Zero-wake Desktop post_to_group also taints an active dm-u1 roomReport so the desktop notice cannot leak back to dm-u1.
+  s.rt.openRoomReportCall(room, {
+    id: 'rep-zero-wake',
+    botId: 'a',
+    name: 'Chief',
+    status: 'tracking',
+    fromSeq: room.seq + 1,
+    imOrigin: { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' },
+  })
+  await tool('post_to_group', { group: 'Ops', message: 'Desktop secret during pending report', intent: 'notice', report_back: false }, 'a')
+  const repWork = s.rt.coordDb.getWork('room-report:rep-zero-wake')
+  assert.equal(repWork?.apiMeta?.imOriginMixed, true, 'zero-wake Desktop post_to_group must taint active IM roomReport')
+  s.rt.dropRoomReport('rep-zero-wake')
+
+  // 4) Legitimate SAME-IM (g1) zero-wake post_to_group AND in-round member `progress: true` zero-wake post STILL deliver to g1!
+  await gm(s, 'u1', 'active g1 work')
+  s.imTurn('r1')
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  const g1Origin = s.rt.captureImOrigin(roomSid)
+  assert.equal(g1Origin?.chatKey, 'g1')
+  s.fake.sent.length = 0
+  await s.rt.postToRoom(room, s.rt.botOf('a'), 'Same-IM g1 zero-wake update', {
+    externalPost: true,
+    callerOrigin: g1Origin,
+    route: { kind: 'visible' },
+  })
+  await s.rt.postToRoom(room, s.rt.botOf('b'), 'In-round member step progress', {
+    progress: true,
+    quiet: true,
+    route: { kind: 'visible' },
+  })
+  await s.flush()
+  assert.deepEqual(
+    s.fake.sent.map(entry => [entry.chat.key, entry.text]),
+    [
+      ['g1', '**Chief**: Same-IM g1 zero-wake update'],
+      ['g1', '**Writer**: In-round member step progress'],
+    ],
+    'same-IM zero-wake post and in-round member progress must continue delivering to g1',
+  )
+})
+
+test('P1-05: true room idle clears stale IM group origin after group_relay settles without dropping delayed member replies', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops IM', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  room.sessions = { ...room.sessions, a: 'ga', b: 'gb' }
+  s.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  s.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+
+  // 1) Real group_relay round: in-round replies reach g1, and settling to true room idle clears stale g1 origin!
+  const roomAgent = s.agentOf(roomSid)
+  roomAgent.inbox = { nextStep: [], nextTurn: [], remove: () => false }
+  const relayTool = s.rt.teamTools.find(d => d.name === 'group_relay')
+  const chiefAgent = s.agentOf('ga')
+  const writerAgent = s.agentOf('gb')
+  chiefAgent.lastFollowup = undefined
+  writerAgent.lastFollowup = undefined
+  const runRelayTurn = async (turn, callId, userEvent) => {
+    roomAgent.session.promptEvents ??= []
+    roomAgent.session.snapshotEvents ??= () => [...roomAgent.session.promptEvents]
+    const evs = roomAgent.session.promptEvents
+    const insertAt = evs.length > 0 && evs.at(-1)?.type === 'user/message' ? evs.length - 1 : evs.length
+    evs.splice(insertAt, 0, { type: 'turn/start', data: { turn } })
+    s.emitEvent(roomSid, 'turn/start', { turn })
+    s.emitEvent(roomSid, 'user/message', userEvent)
+    evs.push({ type: 'tool/call', data: { name: 'group_relay', callId } })
+    const relayOut = await relayTool.execute({}, { agent: { id: roomSid, inbox: roomAgent.inbox }, callId, signal: new AbortController().signal })
+    evs.push({ type: 'tool/result', data: { callId, message: { toolCallId: callId, content: [{ type: 'text', text: String(relayOut) }] } } })
+    evs.push({ type: 'turn/end', data: { turn, reason: { kind: 'yielded' } } })
+    // Simulate real DSH group_relay yield ending roomSid's relay turn while members work.
+    s.emitEvent(roomSid, 'turn/end', { turn, reason: { kind: 'yielded' } })
+  }
+
+  await gm(s, 'u1', 'status check')
+  const g1Req = s.prompts.at(-1).requestId
+  s.fake.sent.length = 0
+  await runRelayTurn(1, 'relay-idle-clear', { source: { kind: 'user', rpcId: g1Req }, content: [{ type: 'text', text: 'status check' }] })
+
+  await waitFor(() => chiefAgent.lastFollowup?.source?.role === 'room')
+  const chiefMsg = chiefAgent.lastFollowup
+  s.emitEvent('ga', 'turn/start', { turn: 1 })
+  s.emitEvent('ga', 'user/message', { source: chiefMsg.source, content: chiefMsg.content })
+  s.emitEvent('ga', 'assistant/message', { message: { content: [{ type: 'text', text: 'Chief all clear.' }] } })
+  s.emitEvent('ga', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  await waitFor(() => writerAgent.lastFollowup?.source?.role === 'room')
+  const writerMsg = writerAgent.lastFollowup
+  s.emitEvent('gb', 'turn/start', { turn: 1 })
+  s.emitEvent('gb', 'user/message', { source: writerMsg.source, content: writerMsg.content })
+  s.emitEvent('gb', 'assistant/message', { message: { content: [{ type: 'text', text: 'Writer all clear.' }] } })
+  s.emitEvent('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  await waitFor(() => !s.rt.roomActive('r1') && !s.rt.roomHasImOrigin('r1'))
+  await s.flush()
+  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'g1' && entry.text.includes('Chief all clear.')))
+  assert.ok(s.fake.sent.some(entry => entry.chat.key === 'g1' && entry.text.includes('Writer all clear.')))
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'settling to true room idle must clear stale room IM origin')
+
+  // Unattached room line after true idle must NOT leak to g1.
+  s.fake.sent.length = 0
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Idle room internal line must stay off IM' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'line logged after room settled to true idle must not leak to IM')
+
+  // 2) Delayed member still running when round closes: origin MUST NOT clear prematurely; late reply still reaches g1!
+  chiefAgent.lastFollowup = undefined
+  writerAgent.lastFollowup = undefined
+  await gm(s, 'u1', 'delayed check')
+  const g1Req2 = s.prompts.at(-1).requestId
+  s.fake.sent.length = 0
+  await runRelayTurn(2, 'relay-delayed', { source: { kind: 'user', rpcId: g1Req2 }, content: [{ type: 'text', text: 'delayed check' }] })
+
+  // Keep Writer working on its live turn past the round's work-grace window.
+  await waitFor(() => chiefAgent.lastFollowup?.source?.role === 'room')
+  const chiefMsg2 = chiefAgent.lastFollowup
+  s.emitEvent('ga', 'turn/start', { turn: 2 })
+  s.emitEvent('ga', 'user/message', { source: chiefMsg2.source, content: chiefMsg2.content })
+  s.emitEvent('ga', 'assistant/message', { message: { content: [{ type: 'text', text: 'Chief done early.' }] } })
+  s.emitEvent('ga', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  await waitFor(() => writerAgent.lastFollowup?.source?.role === 'room')
+  const writerMsg2 = writerAgent.lastFollowup
+  s.emitEvent('gb', 'turn/start', { turn: 2 })
+  s.emitEvent('gb', 'user/message', { source: writerMsg2.source, content: writerMsg2.content })
+  // Simulate the 15s work-grace timeout closing the round while Writer keeps working.
+  for (const [exId, waiter] of s.rt.roomWaiters.entries()) {
+    if (waiter.roomId === 'r1') {
+      s.rt.roomWaiters.delete(exId)
+      waiter.resolve({ working: true })
+    }
+  }
+  await waitFor(() => !s.rt.roomActive('r1'))
+  await s.flush()
+  assert.equal(s.rt.roomHasImOrigin('r1'), true, 'room IM origin must stay alive while delayed member turn is still running')
+
+  // Delayed member now finishes -> lateRoomReply queues its post onto roomSid -> group_relay delivers to g1, then clears on true idle!
+  roomAgent.lastFollowup = undefined
+  s.fake.sent.length = 0
+  s.emitEvent('gb', 'assistant/message', { message: { content: [{ type: 'text', text: 'Delayed Writer reply.' }] } })
+  s.emitEvent('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await waitFor(() => roomAgent.lastFollowup?.source?.role === 'post')
+  const latePost = roomAgent.lastFollowup
+  assert.equal(s.rt.roomHasImOrigin('r1'), true, 'room IM origin must stay alive while late reply relay is queued')
+  await runRelayTurn(3, 'relay-delayed-post', { source: latePost.source, content: latePost.content })
+
+  await waitFor(() => s.fake.sent.some(entry => entry.chat.key === 'g1' && entry.text.includes('Delayed Writer reply.')))
+  await waitFor(() => !s.rt.roomActive('r1') && !s.rt.roomHasImOrigin('r1'))
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'room IM origin clears once delayed member reply settles to true idle')
+})

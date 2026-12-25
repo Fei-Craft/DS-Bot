@@ -698,3 +698,220 @@ test('R21-P1-1: room-originated mode:notify targeting bot:a enforces groupVaultU
   assert.ok(scopeCalls.some(sc => sc?.roomId === 'r1'), 'meta.roomId fallback must pass roomId to redactGroupVaultScope')
   assert.equal(s.fake.sent.some(m => m.text.includes('GROUP_SECRET_BOT_NOTIFY_777')), false)
 })
+
+test('P1-05: group proactive delivery blocks cross-channel leaks across zero-wake post_to_group (Path A), active round post_to_group (Path B), non-IM task-report (Path C), and true idle settlement', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: true, events: true })
+
+  const tool = (name, args, sessionId) => s.rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  s.rt.ledger.append(`group-${room.id}`, { event: 'anchor', id: 'anchor-proactive-p105', from: 1, time: Date.now() })
+  await s.rt.ledger.written?.(`group-${room.id}`)
+
+  // Path B: External post_to_group entering an active proactive round must cancel proactiveTurns + taint proactiveTainted.
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-path-b' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nNightly check' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const runningRound = { roomId: 'r1', slots: [], nudge: () => {}, closed: false, abort: new AbortController(), passed: [], failed: [], started: [] }
+  s.rt.roomProgress.set('live-proactive-r1', runningRound)
+  await tool('post_to_group', { group: 'Ops', message: '@Writer Secret desktop payroll review', report_back: false }, 'a')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Payroll reply must not push to IM.' })
+  s.rt.roomProgress.delete('live-proactive-r1')
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'Path B: Desktop post_to_group during active proactive round must never leak to IM')
+
+  // Path B (cross-chat IM DM): IM DM post_to_group into active proactive round must also cancel proactive push!
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: SOURCE_KIND, role: 'event', eventId: 'ev-path-b-dm' },
+    content: [{ type: 'text', text: '[External Event] Deploy started' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await s.fake.handlers.onMessage({
+    chat: { key: 'dm-u1', kind: 'direct', title: 'Alice' },
+    sender: { id: 'u1', name: 'Alice' },
+    text: 'private dm question for ops',
+  })
+  const dmReq = s.prompts.at(-1).requestId
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: dmReq }, content: [{ type: 'text', text: 'private dm question for ops' }] })
+  s.rt.roomProgress.set('live-proactive-r1-dm', { ...runningRound, abort: new AbortController() })
+  await tool('post_to_group', { group: 'Ops', message: '@Writer DM secret entering proactive round', report_back: false }, 'a')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'DM secret reply must stay off g1.' })
+  s.rt.roomProgress.delete('live-proactive-r1-dm')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'Path B: cross-chat IM DM post_to_group during active proactive round must not leak to g1')
+
+  // Path A: Zero-wake visible post_to_group on an anchored room after/during proactive turn must cancel proactiveTurns before drawLine.
+  s.emitEvent(roomSid, 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-path-a' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nHealth check' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await tool('post_to_group', { group: 'Ops', message: 'Desktop zero-wake notice during proactive', intent: 'notice', report_back: false }, 'a')
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'Path A: zero-wake Desktop post_to_group must not inherit stale/active proactiveTurns')
+
+  // Legitimate in-round member `progress: true` zero-wake post during a proactive round STILL pushes to g1!
+  s.emitEvent(roomSid, 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-progress-ok' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nProgress check' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await s.rt.postToRoom(room, s.rt.botOf('b'), 'Proactive member step progress', {
+    progress: true,
+    quiet: true,
+    route: { kind: 'visible' },
+  })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Proactive member step progress')), {
+    label: 'in-round member progress must still push during a clean proactive round',
+  })
+
+  // Path C: Non-IM background task-report arriving on member after/during a proactive round must drop proactiveTurns!
+  s.fake.sent.length = 0
+  s.rt.botOf('a').tasks = [{
+    id: 'desktop-bg-task',
+    title: 'Desktop private build',
+    roomId: 'r1',
+    from: 'g_a',
+    sessionId: 'bg-desktop-1',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  }]
+  s.emitEvent(roomSid, 'turn/start', { turn: 5 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-path-c' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nMorning standup' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  s.emitEvent('g_a', 'turn/start', { turn: 1 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'desktop-bg-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] Desktop secret task finished' }],
+  })
+  s.emitEvent('g_a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.emitEvent(roomSid, 'turn/start', { turn: 6 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'post', roomId: 'r1' },
+    content: [{ type: 'text', text: 'Desktop secret task summary' }],
+  })
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Desktop secret task output must stay off IM.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'Path C: non-IM background task-report must clear stale proactiveTurns and never leak to IM')
+
+  // Path C (reverse order): non-IM task-report BEFORE a schedule joins an active round must taint proactiveTainted.
+  const origRoomActive = s.rt.roomActive
+  s.rt.roomActive = id => id === 'r1'
+  s.emitEvent('g_a', 'turn/start', { turn: 2 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'desktop-bg-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] Desktop secret task 2' }],
+  })
+  s.emitEvent(roomSid, 'turn/start', { turn: 7 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-join-desktop-task' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nJoining active desktop task round' }],
+  })
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Mixed desktop task + schedule reply must stay off IM.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  s.emitEvent('g_a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  s.rt.roomActive = origRoomActive
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'schedule joining an active desktop task-report round must not arm proactive push')
+
+  // Path C (cross-IM task-report during active proactive round): an unrelated IM task-report joining an active proactive round cancels proactive push.
+  s.rt.botOf('a').tasks.push({
+    id: 'dm-bg-task',
+    title: 'DM private task',
+    roomId: 'r1',
+    from: 'g_a',
+    sessionId: 'bg-dm-1',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: s.conn.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' },
+  })
+  s.emitEvent(roomSid, 'turn/start', { turn: 8 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-active-im-task' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nActive proactive check' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+  s.rt.roomActive = id => id === 'r1'
+  s.emitEvent('g_a', 'turn/start', { turn: 3 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'dm-bg-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] DM task finished during proactive round' }],
+  })
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'DM task result must not push to proactive g1.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  s.rt.roomActive = origRoomActive
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'unrelated IM task-report arriving during active proactive round must cancel proactive push')
+
+  // Real group_relay proactive round: delivers during round, clears stale proactiveTurns on true idle, and next clean round still works!
+  const roomAgent = (await s.ctx.sessionController.resolveAgent(roomSid)).agent
+  const chiefAgent = (await s.ctx.sessionController.resolveAgent('g_a')).agent
+  const writerAgent = (await s.ctx.sessionController.resolveAgent('g_b')).agent
+  const relayTool = s.rt.teamTools.find(d => d.name === 'group_relay')
+  chiefAgent.lastFollowup = undefined
+  writerAgent.lastFollowup = undefined
+
+  s.emitEvent(roomSid, 'turn/start', { turn: 9 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-real-round' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nReal round standup' }],
+  })
+  await relayTool.execute({}, { agent: { id: roomSid, inbox: roomAgent.inbox }, callId: 'relay-proactive-idle', signal: new AbortController().signal })
+  s.emitEvent(roomSid, 'turn/end', { turn: 9, reason: { kind: 'yielded' } })
+
+  await waitFor(() => chiefAgent.lastFollowup?.source?.role === 'room', { label: 'chief called in proactive round' })
+  const cMsg = chiefAgent.lastFollowup
+  s.emitEvent('g_a', 'turn/start', { turn: 4 })
+  s.emitEvent('g_a', 'user/message', { source: cMsg.source, content: cMsg.content })
+  s.emitEvent('g_a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Standup green from Chief.' }] } })
+  s.emitEvent('g_a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+
+  await waitFor(() => writerAgent.lastFollowup?.source?.role === 'room', { label: 'writer called in proactive round' })
+  const wMsg = writerAgent.lastFollowup
+  s.emitEvent('g_b', 'turn/start', { turn: 1 })
+  s.emitEvent('g_b', 'user/message', { source: wMsg.source, content: wMsg.content })
+  s.emitEvent('g_b', 'assistant/message', { message: { content: [{ type: 'text', text: 'Standup green from Writer.' }] } })
+  s.emitEvent('g_b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  await waitFor(() => s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('Standup green from Writer.')), {
+    label: 'clean proactive group_relay round pushes to g1',
+  })
+  await waitFor(() => !s.rt.roomActive('r1'), { label: 'proactive round finishes' })
+  await delay(40)
+
+  // After settling to true idle, stale proactiveTurns is cleared so an unattached logRoom never leaks.
+  s.fake.sent.length = 0
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Post-idle internal note must not push proactively.' })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'true room idle must clear stale proactiveTurns')
+
+  // A subsequent clean proactive event turn still delivers normally!
+  s.emitEvent(roomSid, 'turn/start', { turn: 10 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: SOURCE_KIND, role: 'event', eventId: 'ev-clean-after-idle' },
+    content: [{ type: 'text', text: '[External Event] Release tagged' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 10, reason: { kind: 'completed' } })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Release tagged cleanly.' })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Release tagged cleanly.')), {
+    label: 'subsequent clean proactive turn delivers normally',
+  })
+})

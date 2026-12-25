@@ -1443,6 +1443,9 @@ export function install(rt) {
     }
   }
   const clearImOrigin = (sessionId) => {
+    const endingOrigin = originOf(sessionId)
+    if (endingOrigin !== undefined) stopTypingFor(endingOrigin.conn, endingOrigin.chatKey, endingOrigin.chat)
+    pendingReset.delete(sessionId)
     resetOrigin(sessionId)
     detachHeldOrigin(sessionId)
     const room = rt.roomOf(sessionId)
@@ -1463,6 +1466,8 @@ export function install(rt) {
         roomWebRounds.add(room.id)
       }
     } else {
+      proactiveTurns.delete(roomSid)
+      proactiveTainted.add(roomSid)
       roomWebRounds.add(room.id)
     }
   }
@@ -1555,6 +1560,9 @@ export function install(rt) {
       claimOrigin(roomSid, saved.connId, saved.chatKey, saved.senderId, saved.binding)
     } else if (live !== undefined && !sameImChat(live, saved)) {
       dropOrigin(roomSid)
+    } else if (proactiveTurns.has(roomSid)) {
+      proactiveTurns.delete(roomSid)
+      proactiveTainted.add(roomSid)
     }
   }
   // The Session a Bot writes into now, for a card that carries no Session of its own.
@@ -5217,13 +5225,18 @@ export function install(rt) {
         } else if (live !== undefined && !sameImChat(live, saved)) {
           // A different IM chat currently owns the room; mix so neither chat sees the other's report.
           dropOrigin(roomSid)
+        } else if (proactiveTurns.has(roomSid)) {
+          proactiveTurns.delete(roomSid)
+          proactiveTainted.add(roomSid)
         }
       } else {
         const hadOrigin = origins.has(roomSid)
+        const hadProactive = proactiveTurns.has(roomSid)
         const hadActiveWeb = dropWhenUnsaved && hasActiveWebWork(room, sessionId)
         if (!hadOrigin) nonImTurn.add(sessionId)
         roomWebRounds.add(room.id)
-        if (saved !== undefined || hadOrigin || hadActiveWeb) {
+        proactiveTainted.add(roomSid)
+        if (saved !== undefined || hadOrigin || hadProactive || hadActiveWeb) {
           dropOrigin(roomSid)
         }
       }

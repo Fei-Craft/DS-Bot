@@ -8665,6 +8665,62 @@ export function install(rt) {
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
+  const pendingIdleOriginClear = new Set()
+  const isRoomTrulyIdle = (room, { ignoreRoomTurn = false } = {}) => {
+    if (room === undefined || disposed || rt.roomOf(room.id) !== room) return false
+    if (runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
+    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return false
+    if ((rt.roomInbox.get(room.id)?.length ?? 0) > 0 || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
+    if (hasPendingRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return false
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      if ((byRoom.get(room.id)?.length ?? 0) > 0) return false
+    }
+    for (const waiter of rt.roomWaiters.values()) {
+      if (waiter.roomId === room.id) return false
+    }
+    if (hasActiveRoomCalls(room.id)) return false
+    if (roomReports.isRoomWorking(room) || roomReports.listActiveReports(room.id).length > 0) return false
+    const roomSid = rt.sessionOfRoom(room)
+    if (roomSid !== undefined) {
+      if (!ignoreRoomTurn) {
+        if (isLiveSessionWorkSignal(roomSid)) return false
+        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+        if (roomAgent?.status !== undefined && roomAgent.status !== 'idle') return false
+      } else {
+        if (rt.isSwitchingPart?.(roomSid) === true || rt.isHandingOff?.(roomSid) === true) return false
+        if ((rt.runningJobs?.(roomSid)?.length ?? 0) > 0) return false
+        if (rt.waitsForApproval?.(roomSid) === true || rt.hasPendingApproval?.(roomSid) === true) return false
+        if (rt.hasSubagents?.(roomSid) === true) return false
+        if (rt.state?.questions?.[roomSid] !== undefined || rt.state?.views?.[roomSid] !== undefined) return false
+        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+        if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
+      }
+    }
+    for (const botId of room.members) {
+      if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return false
+      if (activeInRoom(room, botId)) return false
+      const sid = room.sessions?.[botId]
+      if (sid !== undefined && (retryingRoomSessions.has(sid) || isLiveSessionWorkSignal(sid))) return false
+    }
+    for (const [sid, owner] of rt.groupOwners) {
+      if (owner.roomId === room.id && (retryingRoomSessions.has(sid) || isLiveSessionWorkSignal(sid))) return false
+    }
+    if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)) return false
+    return true
+  }
+  const clearRoomImOriginIfIdle = (room) => {
+    if (room === undefined) return
+    if (isRoomTrulyIdle(room)) {
+      pendingIdleOriginClear.delete(room.id)
+      rt.clearImOrigin?.(rt.sessionOfRoom(room))
+      return
+    }
+    // A fast/zero-member round (e.g. a late visible post) can settle before the room's own
+    // `group_relay` turn emits `turn/end`; defer the idle clear until that turn finishes.
+    if (isRoomTrulyIdle(room, { ignoreRoomTurn: true })) {
+      pendingIdleOriginClear.add(room.id)
+    }
+  }
   // A post whose line landed after its round closed waits here for the next round, which
   // opens right away when nothing else is running. The line is already on the book, so the
   // post carries `logged` and the relay says it without numbering it again.
@@ -9188,6 +9244,7 @@ export function install(rt) {
     }
     adoptedRoomMonitors.clear()
     laterPosts.clear()
+    pendingIdleOriginClear.clear()
     roomStopGen.clear()
     inFlightRoomDrains.clear()
     pendingSessionHandovers.clear()
@@ -9288,6 +9345,7 @@ export function install(rt) {
   }
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
+    pendingIdleOriginClear.delete(room.id)
     const { batch, rest } = splitRoundBatch(queued)
     if (rest.length > 0) {
       laterPosts.set(room.id, [...rest, ...(laterPosts.get(room.id) ?? [])])
@@ -9985,7 +10043,9 @@ export function install(rt) {
             clearPendingRoomLedgerRetry(room.id)
           }
           rt.publishFeed?.('live', {})
-          void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+          void settleRoomReports(room.id)
+            .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+            .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
       }
     }
@@ -10690,6 +10750,10 @@ export function install(rt) {
         sayUnsaved(room, error)
         return undefined
       }
+      if (openingBotPost) {
+        rt.taintRoomImOrigin?.(room.id, postOrigin)
+        applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId })
+      }
       drawLine(room, record)
       try {
         await rt.save()
@@ -10822,6 +10886,7 @@ export function install(rt) {
     finalizeLateTurnDelivery(info?.exchangeId)
     enterLate(room.id)
     let keepExplicit = false
+    let settledRoomWork = info?.role === 'room'
     const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
     try {
       // Held step narration publishes strictly BEFORE the final reply (#2731): the flush
@@ -10850,6 +10915,7 @@ export function install(rt) {
         return
       }
       const workId = activeWorkIdForSession(sessionId, info)
+      if (workId !== undefined) settledRoomWork = true
       const handle = writableDb()
       const hasBg = rt.hasSubagents?.(sessionId) === true || rt.hasRoomTasks?.(room.id, member.id) === true
       const hasChildrenAtEntry = hasPendingChildWork(workId)
@@ -11069,7 +11135,9 @@ export function install(rt) {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (!keepExplicit && info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
       leaveLate(room.id)
-      void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      void settleRoomReports(room.id)
+        .then(() => { if (settledRoomWork) clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+        .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     }
   }
   rt.lateRoomReply = lateRoomReply
@@ -12456,7 +12524,9 @@ export function install(rt) {
       }
     }
     if (goalParkSave !== undefined) await attempt(() => goalParkSave)
-    void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+    void settleRoomReports(room.id)
+      .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+      .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     if (failures.length > 0) throw failures[0]
     return round || stopped || cancelledDispatches > 0
     } finally {
@@ -12506,9 +12576,11 @@ export function install(rt) {
     }
     clearPresented(room.id, member.id)
     enterLate(room.id)
+    let settledRoomWork = info?.role === 'room'
     try {
       finishExternalInviteExchange(info?.exchangeId, 'failed')
       const workId = activeWorkIdForSession(sessionId, info)
+      if (workId !== undefined) settledRoomWork = true
       const beforeWork = workId !== undefined ? writableDb()?.getWork(workId) : undefined
       if (beforeWork !== undefined && (TERMINAL_STATUSES.has(beforeWork.status) || isHeldRoomStatus(beforeWork.status))) {
         return
@@ -12533,7 +12605,9 @@ export function install(rt) {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
       leaveLate(room.id)
-      void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      void settleRoomReports(room.id)
+        .then(() => { if (settledRoomWork) clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+        .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     }
   }
   rt.lateRoomFailure = lateRoomFailure
@@ -14045,6 +14119,9 @@ export function install(rt) {
           if (pendingHandovers.size === 0) pendingSessionHandovers.delete(room.id)
         }
         handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent: ctx.get?.('agents')?.get?.(sid) })
+        if (pendingIdleOriginClear.delete(room.id)) {
+          queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(room.id)))
+        }
       }
       wakeSessionTurnWaiters(sid)
       return
@@ -14168,8 +14245,12 @@ export function install(rt) {
       wakeSessionTurnWaiters(sid)
     }
     if (status !== 'idle') return
+    const idleRoomId = roomIdForAgent(agent)
+    if (idleRoomId !== undefined && pendingIdleOriginClear.delete(idleRoomId)) {
+      queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(idleRoomId)))
+    }
     if (!rewakeAfterStrippedPreStep.delete(sid)) return
-    wakePendingRoomAgentInbox(roomIdForAgent(agent), agent)
+    wakePendingRoomAgentInbox(idleRoomId, agent)
   })
 
   // Commit Point B: mutual-exclusion gate on DSH's `agent/pre-step` boundary for group room
