@@ -22,6 +22,14 @@ function failResult(code, message, extra = {}) {
   }
 }
 
+function alreadyInstalledMessage(item) {
+  const label = `${item.name} (${item.packageName || item.id})`
+  if (item.removable === false) {
+    return `${label} is already installed and cannot be removed from this profile. Call set_bundle to enable/disable it (or manage it in Engine Settings), or run "npx ds-bot doctor" to check for stale profile pins.`
+  }
+  return `${label} is already installed. Call remove_bundle first to reinstall, or set_bundle to enable/disable it.`
+}
+
 function parsePagination(args) {
   const offset = args.offset ?? 0
   const limit = args.limit ?? 25
@@ -558,18 +566,18 @@ export function installPluginManagerBridge(rt, api) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
       }
       if (item && api.isBundleInstalled(item.packageName)) {
-        return failResult(
-          'already-installed',
-          `${item.name} (${item.packageName || item.id}) is already installed. Call remove_bundle first to reinstall, or set_bundle to enable/disable it.`,
-        )
+        return failResult('already-installed', alreadyInstalledMessage(item))
       }
       if (!item) {
         if (specPkg && api.isBundleInstalled(specPkg)) {
           const already = view.plugins.find(p => p.packageName === specPkg)
           if (already) {
+            return failResult('already-installed', alreadyInstalledMessage(already))
+          }
+          if (api.isSystemPackage?.(specPkg)) {
             return failResult(
               'already-installed',
-              `${already.name} (${already.packageName || already.id}) is already installed. Call remove_bundle first to reinstall, or set_bundle to enable/disable it.`,
+              `"${specPkg}" is already installed as a host-managed bundle and cannot be reinstalled here. Manage it in Engine Settings or run "npx ds-bot doctor" to check for stale profile pins.`,
             )
           }
         }
@@ -652,6 +660,21 @@ export function installPluginManagerBridge(rt, api) {
             pendingBuilds: error.details.pendingBuilds,
             nextStep: `Ask the user whether to allow the install scripts of ${error.details.pendingBuilds.join(', ')}; if they approve, retry install_bundle with approvedBuilds: ${JSON.stringify(error.details.pendingBuilds)}.`,
           })
+        }
+        const upstreamCode = error?.upstreamCode || error?.details?.upstreamCode || null
+        if (upstreamCode === 'already-installed') {
+          const targetLabel = item?.packageName || specPkg || installSpec
+          const systemPkg = Boolean(
+            (targetLabel && api.isSystemPackage?.(targetLabel))
+            || (specPkg && api.isSystemPackage?.(specPkg)),
+          )
+          const detail = error?.message && error.message !== 'already-installed'
+            ? ` (${error.message})`
+            : ''
+          const hint = systemPkg
+            ? `"${targetLabel}" is already installed as a host-managed bundle${detail} and cannot be reinstalled here. Manage it in Engine Settings or run "npx ds-bot doctor" to check for stale profile pins.`
+            : `"${targetLabel}" is already installed${detail}. Call set_bundle to enable/disable it (or manage it in Engine Settings), or run "npx ds-bot doctor" to check for stale profile pins.`
+          return failResult('already-installed', hint)
         }
         return failResult('operation-error', error?.message || 'Plugin installation failed.')
       }
