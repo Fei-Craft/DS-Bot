@@ -31484,10 +31484,10 @@ function SidebarRailPreview({ columnRef }) {
     const focus = (event) => {
       const row2 = rowAt(event.target);
       if (row2?.matches(":focus-visible")) choose(row2, "keyboard");
-      else if (input === "keyboard" && !column.contains(event.target)) close();
+      else if (input === "keyboard") close();
     };
     const blur = (event) => {
-      if (input === "keyboard" && rowAt(event.target) === anchor) close();
+      if (input === "keyboard" && rowAt(event.target) === anchor && !rowAt(event.relatedTarget)) close();
     };
     const cancelPending = (event) => {
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;

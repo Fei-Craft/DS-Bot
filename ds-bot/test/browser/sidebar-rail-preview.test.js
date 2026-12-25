@@ -150,6 +150,32 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     assert.equal(await room.getAttribute('title'), 'Project Sync (renamed)')
   })
 
+  await t.test('Tab between adjacent rows switches the preview without starting its exit animation', async () => {
+    const page = await openRail({ reducedMotion: 'no-preference' })
+    const chief = page.getByRole('button', { name: /Chief/ })
+    await tabTo(page, chief)
+    const card = page.getByRole('tooltip')
+    await card.getByText('Team lead').waitFor()
+    const original = await card.elementHandle()
+    await original.evaluate(node => {
+      window.exits = 0
+      new MutationObserver(records => { window.exits += records.length })
+        .observe(node, { attributeFilter: ['data-leaving'] })
+    })
+
+    await page.keyboard.press('Tab')
+    await page.waitForFunction(() => document.activeElement?.matches('[data-rail-preview][aria-describedby]'))
+    assert.equal(await chief.getAttribute('aria-describedby'), null)
+    assert.equal(await original.evaluate(node => node.isConnected && node.id === document.activeElement.getAttribute('aria-describedby')), true)
+    assert.equal(await page.evaluate(() => window.exits), 0)
+    await page.keyboard.press('Shift+Tab')
+    await card.getByText('Team lead').waitFor()
+    assert.equal(await page.evaluate(() => window.exits), 0)
+    await page.getByRole('button', { name: 'Outside' }).focus()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(await chief.getAttribute('aria-describedby'), null)
+  })
+
   await t.test('Tab describes the focused row, Escape dismisses and Enter still opens it', async () => {
     const page = await openRail()
     const chief = page.getByRole('button', { name: /Chief/ })
