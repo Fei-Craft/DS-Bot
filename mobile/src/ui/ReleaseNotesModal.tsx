@@ -63,18 +63,21 @@ export function ReleaseNotesModal({
   const [savingChannel, setSavingChannel] = useState(false)
   const [channelError, setChannelError] = useState('')
   const mountedRef = useRef(true)
+  const inFlightChannelRef = useRef(0)
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
   useEffect(() => {
     setLinkError('')
-    setPendingChannel(null)
-    setSavingChannel(false)
     setChannelError('')
+    if (inFlightChannelRef.current === 0) {
+      setPendingChannel(null)
+      setSavingChannel(false)
+    }
   }, [modal.open, current])
   useEffect(() => {
-    if (pendingChannel !== null && appUpdate.channel === pendingChannel) {
+    if (pendingChannel !== null && inFlightChannelRef.current === 0 && appUpdate.channel === pendingChannel) {
       setPendingChannel(null)
     }
   }, [pendingChannel, appUpdate.channel])
@@ -82,10 +85,11 @@ export function ReleaseNotesModal({
   const liveChannel: 'stable' | 'alpha' = appUpdate.channel === 'alpha' ? 'alpha' : 'stable'
   const displayChannel: 'stable' | 'alpha' = pendingChannel ?? liveChannel
   const switchChannel = async (rawValue: string) => {
-    if (!appUpdate.supported || savingChannel) return
+    if (!appUpdate.supported || savingChannel || inFlightChannelRef.current > 0) return
     const next: 'stable' | 'alpha' = rawValue === 'alpha' ? 'alpha' : 'stable'
     if (next === displayChannel) return
     const prevPending = pendingChannel
+    inFlightChannelRef.current += 1
     setChannelError('')
     setPendingChannel(next)
     setSavingChannel(true)
@@ -106,7 +110,8 @@ export function ReleaseNotesModal({
       setPendingChannel(prevPending)
       setChannelError(t('Could not save. Try again.'))
     } finally {
-      if (mountedRef.current) setSavingChannel(false)
+      inFlightChannelRef.current = Math.max(0, inFlightChannelRef.current - 1)
+      if (mountedRef.current && inFlightChannelRef.current === 0) setSavingChannel(false)
     }
   }
 

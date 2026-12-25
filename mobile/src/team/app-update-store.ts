@@ -83,6 +83,8 @@ let bootChecked = false
 let checkGen = 0
 let activeCheckGen = 0
 let downloadGen = 0
+let channelGen = 0
+let channelWriteTail: Promise<void> = Promise.resolve()
 const listeners = new Set<() => void>()
 
 function emit(patch: Partial<AppUpdateState>): void {
@@ -97,6 +99,8 @@ export function resetAppUpdateStoreForTest(overrides: Partial<AppUpdateState> = 
   checkGen = 0
   activeCheckGen = 0
   downloadGen = 0
+  channelGen = 0
+  channelWriteTail = Promise.resolve()
   const version = overrides.currentVersion ?? currentAppVersion()
   state = {
     supported: Platform.OS === 'android' && isAndroidUpdaterAvailable(),
@@ -385,13 +389,22 @@ export async function saveUpdateMirror(raw: string): Promise<{ ok: boolean; valu
 export async function saveUpdateChannel(next: UpdateChannel): Promise<{ ok: boolean; value?: UpdateChannel }> {
   const normalized = normalizeUpdateChannel(next)
   if (normalized === null) return { ok: false }
+  const gen = ++channelGen
   checkGen += 1
   activeCheckGen = 0
   if (state.phase === 'downloading') {
     downloadGen += 1
     await cancelApkDownload().catch(() => {})
+    if (gen !== channelGen) return { ok: false }
   }
-  await writePrefs({ updateChannel: normalized })
+  const write = channelWriteTail.then(async () => {
+    if (gen !== channelGen) return false
+    await writePrefs({ updateChannel: normalized })
+    return gen === channelGen
+  })
+  channelWriteTail = write.then(() => undefined, () => undefined)
+  const committed = await write
+  if (!committed) return { ok: false }
   lastEtag = undefined
   persistSnapshot(null)
   if (state.phase !== 'installing') {

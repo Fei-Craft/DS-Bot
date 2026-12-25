@@ -2021,6 +2021,11 @@ test('ReleaseNotesDialog alpha-channel card switches channel on desktop, rolls b
   const fallbackLink = pluginAlpha.querySelector('a.bt-rn-card-cta-link')
   assert.ok(fallbackLink, 'fallback View releases link renders')
   assert.equal(fallbackLink.getAttribute('href'), 'https://github.com/Fei-Craft/DS-Bot/releases')
+
+  // Injected stylesheet disables animations & transitions when body[data-bt-effects=off].
+  const cardStyleText = [...dom.window.document.head.querySelectorAll('style')].map(s => s.textContent).join('\n')
+  assert.match(cardStyleText, /body\[data-bt-effects=off\]\s+\.bt-rn-mini-caret\{animation:none\}/)
+  assert.match(cardStyleText, /body\[data-bt-effects=off\]\s+\.bt-rn-track[\s\S]*\{transition:none\}/)
 }))
 
 test('createUpdateController.setOwnAppUpdateChannel updates local ownApp immediately from returned state', async () => {

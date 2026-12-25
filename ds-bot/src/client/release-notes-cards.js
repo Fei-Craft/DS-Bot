@@ -688,7 +688,8 @@ body[data-ds-dark-theme] .bt-rn-card-status{color:var(--bt-green)}
   .bt-rn-preview-settings[data-mode=intent] .bt-rn-mini-surface{width:240px}
   .bt-rn-preview-settings[data-mode=legacy] .bt-rn-mini-surface,.bt-rn-mini-ext,.bt-rn-mini-code-wrap,.bt-rn-mini-channel{width:270px}
 }
-body[data-bt-effects=reduced] .bt-rn-mini-caret{animation:none}
+body[data-bt-effects=reduced] .bt-rn-mini-caret,body[data-bt-effects=off] .bt-rn-mini-caret{animation:none}
+body[data-bt-effects=off] .bt-rn-track,body[data-bt-effects=off] .bt-rn-mini-surface,body[data-bt-effects=off] .bt-rn-mini-intent,body[data-bt-effects=off] .bt-rn-mini-legacy,body[data-bt-effects=off] .bt-rn-mini-ch-tile,body[data-bt-effects=off] .bt-rn-mini-ch-ver,body[data-bt-effects=off] .bt-rn-mini-ch-check,body[data-bt-effects=off] .bt-rn-nav,body[data-bt-effects=off] .bt-rn-dot-pill{transition:none}
 @media (prefers-reduced-motion:reduce){
   .bt-rn-track,.bt-rn-mini-surface,.bt-rn-mini-intent,.bt-rn-mini-legacy,.bt-rn-mini-ch-tile,.bt-rn-mini-ch-ver,.bt-rn-mini-ch-check,.bt-rn-nav,.bt-rn-dot-pill{transition:none}
   .bt-rn-mini-caret{animation:none}
