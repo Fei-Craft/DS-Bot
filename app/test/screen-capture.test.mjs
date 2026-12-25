@@ -11,13 +11,19 @@ import {
 
 function makeFakeImage(width, height, pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), { jpegBytes = null } = {}) {
   const crops = []
-  return {
+  const resizes = []
+  const img = {
     crops,
+    resizes,
     isEmpty: () => false,
     getSize: () => ({ width, height }),
     toDataURL: () => `data:image/png;base64,${pngBytes.toString('base64')}`,
     ...(jpegBytes ? { toJPEG: () => jpegBytes } : {}),
     toPNG: () => pngBytes,
+    resize(opts) {
+      resizes.push(opts)
+      return makeFakeImage(opts.width, opts.height, pngBytes, { jpegBytes })
+    },
     crop(rect) {
       crops.push(rect)
       return {
@@ -27,6 +33,7 @@ function makeFakeImage(width, height, pngBytes = Buffer.from([137, 80, 78, 71, 1
       }
     },
   }
+  return img
 }
 
 function makeFakeEnv({
@@ -40,6 +47,7 @@ function makeFakeEnv({
   mainMinimized = false,
   mainFullScreen = false,
   autoLeaveFullScreen = false,
+  throwOnSetFullScreen = false,
   fullScreenExitTimeoutMs = 1000,
 } = {}) {
   const windows = []
@@ -64,6 +72,9 @@ function makeFakeEnv({
     setFullScreen(flag) {
       mainWin.fullScreenCalls.push(flag)
       mainEventLog.push(`setFullScreen:${flag}`)
+      if (throwOnSetFullScreen && flag === false) {
+        throw new Error('setFullScreen failed')
+      }
       mainWin.fullScreen = Boolean(flag)
       if (!flag && autoLeaveFullScreen) {
         queueMicrotask(() => mainWin.emit('leave-full-screen'))
@@ -461,7 +472,7 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
   assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'x11' }), false)
   assert.equal(isWaylandSession('darwin', { WAYLAND_DISPLAY: 'wayland-0' }), false)
 
-  // 1. Portal cancel returning empty sources does not hide main window and returns canceled
+  // 1. Portal cancel returning empty sources hides main window before getSources and restores it on cancel
   let mainHiddenDuringPortal = null
   const cancelEmptyEnv = makeFakeEnv({
     platform: 'linux',
@@ -472,12 +483,13 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
     },
   })
   const emptyRes = await cancelEmptyEnv.controller.capture()
-  assert.equal(mainHiddenDuringPortal, false, 'main window must stay visible while xdg-desktop-portal is open')
+  assert.equal(mainHiddenDuringPortal, true, 'main window must hide before getSources on Wayland so it is not captured')
   assert.deepEqual(emptyRes, { ok: false, canceled: true })
-  assert.equal(cancelEmptyEnv.mainWin.hides, 0)
-  assert.equal(cancelEmptyEnv.mainWin.shows, 0)
+  assert.equal(cancelEmptyEnv.mainWin.hides, 1)
+  assert.equal(cancelEmptyEnv.mainWin.shows, 1, 'main window must be restored when portal cancels')
+  assert.equal(cancelEmptyEnv.mainWin.focuses, 1)
 
-  // 2. Portal cancel throwing dismissal error returns canceled
+  // 2. Portal cancel throwing dismissal error returns canceled and restores main window
   const cancelThrowEnv = makeFakeEnv({
     platform: 'linux',
     env: { WAYLAND_DISPLAY: 'wayland-0' },
@@ -485,13 +497,15 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
   })
   const throwRes = await cancelThrowEnv.controller.capture()
   assert.deepEqual(throwRes, { ok: false, canceled: true })
-  assert.equal(cancelThrowEnv.mainWin.hides, 0)
+  assert.equal(cancelThrowEnv.mainWin.hides, 1)
+  assert.equal(cancelThrowEnv.mainWin.shows, 1)
 
-  // 3. Portal success opens a single fullscreen overlay without client-side setBounds
-  //    and requests only the active display's native physical resolution (not a combined bounding box)
+  // 3. Portal success hides main window before getSources, opens a single fullscreen overlay
+  //    without client-side setBounds, and normalizes stretched multi-display thumbnails to
+  //    the portal-chosen display's native physical resolution
   const displays = [
-    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.5 },
-    { id: 2, bounds: { x: 1920, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.5 },
   ]
   const okEnv = makeFakeEnv({
     displays,
@@ -499,11 +513,13 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
     env: { XDG_SESSION_TYPE: 'wayland' },
     shouldUseDarkColors: true,
     getSources: async (opts) => {
-      assert.equal(okEnv.mainWin.hides, 0, 'main window must not be hidden before portal completes')
-      assert.deepEqual(opts.thumbnailSize, { width: 2880, height: 1620 }, 'Wayland must request active display physical size, not maxW x maxH')
+      assert.equal(okEnv.mainWin.hides, 1, 'main window must be hidden before getSources on Wayland')
+      assert.deepEqual(opts.thumbnailSize, { width: 2880, height: 1800 }, 'Wayland requests max physical size across displays so larger monitors are not downscaled')
+      // Simulate user picking Display 2 (1920x1080@1.5x = 2880x1620) in portal while Electron
+      // returns a thumbnail scaled to opts.thumbnailSize (2880x1800)
       return [{
-        id: 'screen:1:0',
-        display_id: '1',
+        id: 'screen:2:0',
+        display_id: '2',
         thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height),
       }]
     },
@@ -518,7 +534,7 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
   assert.equal(win.options.fullscreenable, true)
   assert.equal(win.options.x, undefined)
   assert.equal(win.setBoundsCalls.length, 0, 'Wayland must not call setBounds across monitors')
-  assert.equal(okEnv.mainWin.hides, 1, 'main window hides once portal succeeds')
+  assert.equal(okEnv.mainWin.hides, 1)
 
   okEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
     sender: win.webContents,
@@ -526,12 +542,15 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
   })
   assert.equal(win.sent[0][1].theme, 'dark')
 
+  // Selecting 400x300 DIP on Display 2 (1920x1080@1.5x) must crop unstretched 600x450 physical pixels
   okEnv.ipcListeners.get('ds-bot:screen-capture:confirm')(
     { sender: win.webContents, senderFrame: win.webContents.mainFrame },
-    { x: 10, y: 20, width: 100, height: 80, viewportWidth: 1920, viewportHeight: 1080 },
+    { x: 100, y: 100, width: 400, height: 300, viewportWidth: 1920, viewportHeight: 1080 },
   )
   const okRes = await okPromise
   assert.equal(okRes.ok, true)
+  assert.equal(okRes.width, 600, 'Wayland crop width must match Display 2 native 1.5x pixels without stretching')
+  assert.equal(okRes.height, 450, 'Wayland crop height must match Display 2 native 1.5x pixels without stretching')
   assert.equal(okEnv.mainWin.shows, 1)
   assert.equal(okEnv.mainWin.focuses, 1)
 })
@@ -602,26 +621,71 @@ test('macOS native fullscreen main window exits fullscreen before hide and resto
   assert.equal(env.mainWin.fullScreen, true)
 })
 
-test('disposing during macOS fullscreen exit cancels cleanly without hiding and restores fullscreen', async () => {
-  const env = makeFakeEnv({
+test('macOS fullscreen exit timeout or setFullScreen error aborts without hiding fullscreen window', async () => {
+  // 1. Timeout before leave-full-screen fires
+  const timeoutEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 15,
+  })
+  const timeoutRes = await timeoutEnv.controller.capture()
+  assert.deepEqual(timeoutRes, { ok: false, error: 'fullscreen-exit-failed' })
+  assert.equal(timeoutEnv.mainWin.hides, 0, 'must not hide when fullscreen exit times out')
+  assert.equal(timeoutEnv.getSourceOptionsHistory().length, 0, 'must not capture when fullscreen exit times out')
+  assert.deepEqual(timeoutEnv.mainWin.fullScreenCalls, [false, true])
+
+  // 2. setFullScreen(false) throws
+  const throwEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    throwOnSetFullScreen: true,
+    fullScreenExitTimeoutMs: 5000,
+  })
+  const throwRes = await throwEnv.controller.capture()
+  assert.deepEqual(throwRes, { ok: false, error: 'fullscreen-exit-failed' })
+  assert.equal(throwEnv.mainWin.hides, 0, 'must not hide when setFullScreen(false) throws')
+  assert.equal(throwEnv.getSourceOptionsHistory().length, 0)
+  assert.deepEqual(throwEnv.mainWin.fullScreenCalls, [false], 'must not re-enter fullscreen when exit threw')
+})
+
+test('dispose() during quit tears down cleanly without re-showing, focusing, or re-fullscreening main window', async () => {
+  // 1. Dispose mid-fullscreen-exit
+  const fsEnv = makeFakeEnv({
     platform: 'darwin',
     mainFullScreen: true,
     autoLeaveFullScreen: false,
     fullScreenExitTimeoutMs: 5000,
   })
-
-  const capturePromise = env.controller.capture()
+  const fsPromise = fsEnv.controller.capture()
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(env.mainWin.fullScreenCalls, [false])
-  assert.equal(env.mainWin.hides, 0)
+  assert.deepEqual(fsEnv.mainWin.fullScreenCalls, [false])
+  assert.equal(fsEnv.mainWin.hides, 0)
 
-  env.controller.dispose()
-  const result = await capturePromise
-  assert.deepEqual(result, { ok: false, canceled: true })
-  assert.equal(env.mainWin.hides, 0, 'must not hide after session was disposed mid-fullscreen-exit')
-  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true])
+  fsEnv.controller.dispose()
+  const fsResult = await fsPromise
+  assert.deepEqual(fsResult, { ok: false, canceled: true })
+  assert.equal(fsEnv.mainWin.hides, 0, 'must not hide after session was disposed mid-fullscreen-exit')
+  assert.equal(fsEnv.mainWin.shows, 0, 'dispose must not show main window during quit')
+  assert.equal(fsEnv.mainWin.focuses, 0, 'dispose must not focus main window during quit')
+  assert.deepEqual(fsEnv.mainWin.fullScreenCalls, [false], 'dispose must not re-enter fullscreen during quit')
 
-  // Emitting late leave-full-screen must not hide the restored window
-  env.mainWin.emit('leave-full-screen')
-  assert.equal(env.mainWin.hides, 0)
+  // Emitting late leave-full-screen must not hide the window
+  fsEnv.mainWin.emit('leave-full-screen')
+  assert.equal(fsEnv.mainWin.hides, 0)
+
+  // 2. Dispose while overlays are open and main window is hidden
+  const activeEnv = makeFakeEnv({ platform: 'darwin' })
+  const activePromise = activeEnv.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(activeEnv.windows.length, 1)
+  assert.equal(activeEnv.mainWin.hides, 1)
+
+  activeEnv.controller.dispose()
+  const activeResult = await activePromise
+  assert.deepEqual(activeResult, { ok: false, canceled: true })
+  assert.equal(activeEnv.windows[0].destroyed, true, 'dispose must destroy open overlays')
+  assert.equal(activeEnv.mainWin.shows, 0, 'dispose must not re-show hidden main window on quit')
+  assert.equal(activeEnv.mainWin.focuses, 0, 'dispose must not re-focus main window on quit')
 })

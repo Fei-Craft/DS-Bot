@@ -291,3 +291,164 @@ test('ComposerPlus inline fallback passes localized labels and surfaces permissi
   assert.match(notices[0][0], /Screen Recording/)
   assert.equal(notices[0][1]?.tone, 'warn')
 })
+
+test('ComposerVoice toggleMic catches lazy speech chunk rejection and surfaces dictation notice', async () => {
+  const { outputFiles: voiceOut } = await build({
+    stdin: {
+      contents: `export { ComposerVoice } from '../ds-bot/src/client/composer.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'voice-chunk-reject-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /\/speech\.js$/ }, () => ({ path: 'speech-reject.js', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^speech-reject\.js$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const startHostDictation = () => Promise.reject(new Error('ChunkLoadError: speech.js failed'))
+            export const completeHostDictation = () => Promise.resolve()
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /(dsh-primitives|primitives)\.js$/ }, () => ({ path: 'primitives.js', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^primitives\.js$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const fileExtension = name => String(name ?? '').split('.').pop() ?? ''
+            export const fileSizeText = bytes => String(bytes) + ' B'
+            export const writeClipboard = async () => true
+            export const FishLogo = () => null
+            export const MarkdownText = () => null
+            export const JsonBlock = () => null
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+
+  const notices = []
+  let fiber = { index: 0, slots: [] }
+  const react = {
+    Component: class { constructor(props) { this.props = props; this.state = {} } },
+    Fragment: 'fragment',
+    memo: fn => fn,
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
+    useState: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { value: typeof initial === 'function' ? initial() : initial }
+      const cell = fiber.slots[idx]
+      return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    },
+    useRef: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { current: initial }
+      return fiber.slots[idx]
+    },
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'id-v',
+    useSyncExternalStore: (_sub, snap) => snap(),
+    createContext: value => ({ _default: value, Provider: ({ children }) => children }),
+    useContext: ctx => ctx?._default,
+  }
+  const mod = { exports: {} }
+  runInNewContext(voiceOut[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: id => (id === 'react' ? react : {}),
+    window: { dsBotApp: {}, addEventListener() {}, removeEventListener() {} },
+    document: { body: {}, documentElement: {}, querySelector: () => null },
+    console,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+  })
+
+  const tree = mod.exports.ComposerVoice({
+    sessionId: 'bot-1',
+    inputActions: {},
+    useUi: sel => sel({ voice: null, quote: null, draft: null }),
+    useRoster: sel => sel({ byId: {}, bots: [] }),
+    actions: {
+      speech: () => ({}),
+      hasPluginMic: () => false,
+      notice: (msg, opts) => { notices.push([msg, opts]) },
+      clearQuote: () => {},
+      clearDraftInsert: () => {},
+      openVoice: () => {},
+    },
+  })
+  const micBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-mic')[0]
+  assert.ok(micBtn, 'Mic button renders')
+  micBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(notices.length, 1, 'Chunk load rejection must surface a notice instead of failing silently')
+  assert.equal(notices[0][0], "Couldn't start dictation")
+  assert.equal(notices[0][1]?.tone, 'warn')
+})
+
+test('runScreenCapture forwards chunk load failure to onError and onFinally without unhandled rejection', async () => {
+  const { outputFiles: capOut } = await build({
+    stdin: {
+      contents: `export { runScreenCapture } from '../ds-bot/src/client/composer.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'capture-chunk-reject-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /\/screen-capture-client\.js$/ }, () => ({ path: 'capture-reject.js', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^capture-reject\.js$/, namespace: 'stub' }, () => ({
+          contents: `throw new Error('ChunkLoadError: screen-capture-client failed')`,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /(dsh-primitives|primitives)\.js$/ }, () => ({ path: 'primitives.js', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^primitives\.js$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const fileExtension = name => String(name ?? '').split('.').pop() ?? ''
+            export const fileSizeText = bytes => String(bytes) + ' B'
+            export const writeClipboard = async () => true
+            export const FishLogo = () => null
+            export const MarkdownText = () => null
+            export const JsonBlock = () => null
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  const mod = { exports: {} }
+  runInNewContext(capOut[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: () => ({}),
+    window: {},
+    console,
+  })
+  const errors = []
+  let finallyCalled = 0
+  await mod.exports.runScreenCapture({
+    onError: msg => errors.push(msg),
+    onFinally: () => { finallyCalled += 1 },
+  })
+  assert.deepEqual(errors, ['Couldn’t capture screen'])
+  assert.equal(finallyCalled, 1)
+})
+

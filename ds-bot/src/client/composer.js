@@ -308,7 +308,13 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         hostTimer.current = setTimeout(() => { finishHostDictation(true) }, limitMs)
       },
       onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
-    }).finally(() => { if (mounted.current && hostGen.current === gen) setHostBusy(false) })
+    })
+      .catch((error) => {
+        if (!mounted.current || hostGen.current !== gen) return
+        const kind = error?.kind
+        actions.notice?.(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"), { tone: 'warn' })
+      })
+      .finally(() => { if (mounted.current && hostGen.current === gen) setHostBusy(false) })
   }
   const finishDictation = () => {
     if (dictation.listening) { dictation.stop(); return }
@@ -443,7 +449,30 @@ export function menuIcons(roster) {
   }
 }
 
-export const runScreenCapture = (...args) => import('./screen-capture-client.js').then(m => m.runScreenCapture(...args))
+let screenCaptureMod = null
+let screenCaptureAttempt = 0
+export const runScreenCapture = async (options = {}) => {
+  try {
+    if (!screenCaptureMod) {
+      try {
+        screenCaptureMod = await import('./screen-capture-client.js')
+      } catch (err) {
+        screenCaptureAttempt += 1
+        const match = String(err?.message ?? '').match(/(?:https?|dsh-app|file):\/\/[^\s'")]+screen-capture-client[^\s'")]+/i)
+        if (match) {
+          const sep = match[0].includes('?') ? '&' : '?'
+          screenCaptureMod = await import(/* @vite-ignore */ `${match[0]}${sep}retry=${screenCaptureAttempt}`)
+        } else {
+          throw err
+        }
+      }
+    }
+    return await screenCaptureMod.runScreenCapture(options)
+  } catch {
+    options?.onError?.(t('Couldn’t capture screen'))
+    options?.onFinally?.()
+  }
+}
 
 // The composer's "+" in a Bot's chat or a group chat: add files, reference another
 // chat, or set a scheduled task for this chat. It stands in for the shell's command

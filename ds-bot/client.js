@@ -120972,6 +120972,10 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
         }, limitMs);
       },
       onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
+    }).catch((error) => {
+      if (!mounted2.current || hostGen.current !== gen) return;
+      const kind = error?.kind;
+      actions.notice?.(kind === "blocked" ? t("Microphone access is blocked") : t("Couldn't start dictation"), { tone: "warn" });
     }).finally(() => {
       if (mounted2.current && hostGen.current === gen) setHostBusy(false);
     });
@@ -121120,7 +121124,33 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-var runScreenCapture2 = (...args) => Promise.resolve().then(() => (init_screen_capture_client(), screen_capture_client_exports)).then((m) => m.runScreenCapture(...args));
+var screenCaptureMod = null;
+var screenCaptureAttempt = 0;
+var runScreenCapture2 = async (options = {}) => {
+  try {
+    if (!screenCaptureMod) {
+      try {
+        screenCaptureMod = await Promise.resolve().then(() => (init_screen_capture_client(), screen_capture_client_exports));
+      } catch (err) {
+        screenCaptureAttempt += 1;
+        const match = String(err?.message ?? "").match(/(?:https?|dsh-app|file):\/\/[^\s'")]+screen-capture-client[^\s'")]+/i);
+        if (match) {
+          const sep = match[0].includes("?") ? "&" : "?";
+          screenCaptureMod = await import(
+            /* @vite-ignore */
+            `${match[0]}${sep}retry=${screenCaptureAttempt}`
+          );
+        } else {
+          throw err;
+        }
+      }
+    }
+    return await screenCaptureMod.runScreenCapture(options);
+  } catch {
+    options?.onError?.(t("Couldn’t capture screen"));
+    options?.onFinally?.();
+  }
+};
 function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen, disabled = false }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);

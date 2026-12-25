@@ -268,7 +268,7 @@ export function createScreenCapture({
       labels,
       theme,
       overlays: [],
-      finish(result) {
+      finish(result, { restore = true } = {}) {
         if (settled) return
         settled = true
         const cancelHide = cancelPendingHide
@@ -278,56 +278,61 @@ export function createScreenCapture({
         session.overlays = []
         if (active === session) active = null
         closeOverlays(closing)
-        restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
+        if (restore) restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
         resolveSession(result)
       },
     }
     active = session
 
     try {
-      // On Linux Wayland, desktopCapturer.getSources() triggers an xdg-desktop-portal
-      // picker dialog; avoid hiding the app window before the user interacts with it.
-      if (wasVisible && !wayland) {
+      if (wasVisible) {
         if (wasFullScreen) {
           // A macOS native fullscreen window leaves an empty black space when hidden
           // directly; leave fullscreen first and wait for `leave-full-screen` before hiding.
-          await new Promise((resolve) => {
+          const exitedFullScreen = await new Promise((resolve) => {
             let done = false
             let timer = null
-            const complete = () => {
+            const complete = (exited) => {
               if (done) return
               done = true
               if (timer !== null) {
                 clearTimeout(timer)
                 timer = null
               }
-              if (cancelPendingHide === complete) cancelPendingHide = null
+              if (cancelPendingHide === cancel) cancelPendingHide = null
               try { mainWin.removeListener?.('leave-full-screen', onLeave) } catch {}
-              resolve()
+              resolve(exited)
             }
-            const onLeave = () => { complete() }
-            cancelPendingHide = complete
+            const cancel = () => { complete(false) }
+            const onLeave = () => { complete(true) }
+            cancelPendingHide = cancel
             if (typeof mainWin.once === 'function') {
               try { mainWin.once('leave-full-screen', onLeave) } catch {}
               if (fullScreenExitTimeoutMs > 0) {
-                timer = setTimeout(complete, fullScreenExitTimeoutMs)
-                timer.unref?.()
+                timer = setTimeout(() => { complete(false) }, fullScreenExitTimeoutMs)
               }
               try {
                 mainWin.setFullScreen?.(false)
                 didExitFullScreen = true
               } catch {
-                complete()
+                complete(false)
               }
             } else {
+              let threw = false
               try {
                 mainWin.setFullScreen?.(false)
                 didExitFullScreen = true
-              } catch {}
-              complete()
+              } catch {
+                threw = true
+              }
+              complete(!threw && !mainWin.isFullScreen?.())
             }
           })
           if (settled) return await sessionPromise
+          if (!exitedFullScreen || mainWin.isFullScreen?.()) {
+            session.finish({ ok: false, error: 'fullscreen-exit-failed' })
+            return await sessionPromise
+          }
         }
         if (!mainWin.isDestroyed?.()) {
           try {
@@ -355,13 +360,21 @@ export function createScreenCapture({
 
       const matched = []
       if (wayland) {
-        // On Wayland, request only once using the active display's native physical size
-        // (avoiding a mixed multi-monitor bounding box that would stretch the portal source).
+        // On Wayland, desktopCapturer.getSources() opens xdg-desktop-portal once and the
+        // user may pick any connected monitor. Request the max physical bounding size across
+        // all displays so larger monitors are not downscaled, then normalize to the chosen
+        // display's native physical resolution if the returned thumbnail was stretched.
+        let maxPhysW = activeDisplayInfo.physicalSize.width
+        let maxPhysH = activeDisplayInfo.physicalSize.height
+        for (const info of displayInfos) {
+          maxPhysW = Math.max(maxPhysW, info.physicalSize.width)
+          maxPhysH = Math.max(maxPhysH, info.physicalSize.height)
+        }
         let sources
         try {
           sources = await desktopCapturer.getSources({
             types: ['screen'],
-            thumbnailSize: activeDisplayInfo.physicalSize,
+            thumbnailSize: { width: maxPhysW, height: maxPhysH },
             fetchWindowIcons: false,
           })
         } catch (error) {
@@ -382,15 +395,30 @@ export function createScreenCapture({
 
         const source = sources.find(s => s?.thumbnail && !s.thumbnail.isEmpty?.())
         if (source) {
-          const matchedInfo = (source.display_id !== undefined && String(source.display_id) !== ''
+          const matchedById = source.display_id !== undefined && String(source.display_id) !== ''
             ? displayInfos.find(d => d.displayId === String(source.display_id))
-            : null) ?? activeDisplayInfo
+            : null
+          const matchedInfo = matchedById ?? activeDisplayInfo
+          let image = source.thumbnail
+          if (matchedById && typeof image.getSize === 'function' && typeof image.resize === 'function') {
+            const imgSize = image.getSize()
+            if (imgSize.width !== matchedInfo.physicalSize.width || imgSize.height !== matchedInfo.physicalSize.height) {
+              try {
+                const resized = image.resize({
+                  width: matchedInfo.physicalSize.width,
+                  height: matchedInfo.physicalSize.height,
+                  quality: 'best',
+                })
+                if (resized && !resized.isEmpty?.()) image = resized
+              } catch {}
+            }
+          }
           matched.push({
             displayId: matchedInfo.displayId,
             bounds: matchedInfo.bounds,
             scaleFactor: matchedInfo.scaleFactor,
-            image: source.thumbnail,
-            dataUrl: previewDataUrlOf(source.thumbnail),
+            image,
+            dataUrl: previewDataUrlOf(image),
           })
         }
       } else {
@@ -461,15 +489,9 @@ export function createScreenCapture({
       }
 
       // On Wayland, compositors disallow client-side multi-monitor x/y positioning
-      // and xdg-desktop-portal grants a single chosen screen; hide mainWin now and
-      // open a single fullscreen overlay for the captured screen.
+      // and xdg-desktop-portal grants a single chosen screen; open a single fullscreen
+      // overlay for the captured screen.
       const overlayTargets = wayland ? matched.slice(0, 1) : matched
-      if (wayland && wasVisible) {
-        try {
-          mainWin.hide?.()
-          didHideMain = true
-        } catch {}
-      }
 
       const focusDisplayId = wayland ? overlayTargets[0].displayId : activeDisplayInfo.displayId
 
@@ -555,7 +577,7 @@ export function createScreenCapture({
     capture,
     isActive: () => active !== null,
     dispose() {
-      active?.finish({ ok: false, canceled: true })
+      active?.finish({ ok: false, canceled: true }, { restore: false })
     },
   }
 }
