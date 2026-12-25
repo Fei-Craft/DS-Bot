@@ -445,7 +445,7 @@ export function install(rt) {
   const adoptionActivationRetryAttempts = new Map()
   /** @type {Map<string, {gen:number, refs:number}>} per-session permanent-release generation for in-flight adoption/retry guards */
   const activeSessionGenerations = new Map()
-  /** @type {Set<string>} sessions permanently released while a live Agent was still executing a committed/admitted turn */
+  /** @type {Set<string>} sessions permanently released while a live Agent still owns a running or admitted/queued turn */
   const deferredReleaseSessions = new Set()
 
   const acquireSessionGeneration = (sessionId) => {
@@ -858,10 +858,10 @@ export function install(rt) {
     if (byTurn.size > 80) byTurn.delete(byTurn.keys().next().value)
   }
 
-  const isDeliveryQueuedInLiveInbox = (sessionId, active) => {
+  const isDeliveryQueuedInLiveInbox = (sessionId, active, agent) => {
     const deliveryKey = typeof active === 'string' ? active : active?.deliveryKey
     if (typeof deliveryKey !== 'string' || deliveryKey === '') return false
-    const inbox = serviceOf(ctx, 'agents')?.get?.(sessionId)?.inbox
+    const inbox = (agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId))?.inbox
     if (!inbox) return false
     const claim = typeof active === 'object' ? active : activeClaims.get(sessionId)
     for (const bucket of [inbox.nextStep, inbox.nextTurn]) {
@@ -1450,13 +1450,18 @@ export function install(rt) {
   //   disturbing claims already moved to another session or work-scoped / self-cleaning
   //   in-flight maps (`inFlightColdObservations`, `adoptionChains`,
   //   `pendingContinuationFlushes`, `pendingCommittedNoteFlushes`).
-  // - If a permanently released session still has a live running DSH `Agent` executing a
-  //   committed or freshly admitted turn (for example, external `workspace/session-archived`,
-  //   which does not dispose live Agents), defer clearing ONLY that live turn's ownership
-  //   claim (`activeClaims`/`activeWorkClaims`) and open `turnDeliveryEvidence` until the
-  //   turn terminates (`notifyTurnLifecycle`), is aborted (`abortWorkExecution`), or its
-  //   `Agent` disposes (`agent/disposed`), so `abortWorkExecution` preserves cancellation
-  //   authority and never leaves a zombie runaway Agent.
+  // - If a permanently released session still has a live DSH `Agent` executing a committed
+  //   turn or holding an admitted/queued turn (for example, external
+  //   `workspace/session-archived`, which does not dispose live Agents), immediately clear
+  //   unrelated claims and scheduling state (note cache, held adoptions, retry timers) while
+  //   deferring cleanup of that retained turn's ownership claim
+  //   (`activeClaims`/`activeWorkClaims`), open `turnDeliveryEvidence`, and live-turn
+  //   auxiliary maps (`fallbackYieldedSessions`, `recentFallbackYieldTurns`,
+  //   `pendingFallbackNoteAcks`, `turnObservedUserMessages`, `latestObservedTurn`,
+  //   `preStepAcceptedContinuations`) until the retained turn terminates
+  //   (`notifyTurnLifecycle`), is aborted (`abortWorkExecution`), or its `Agent` disposes
+  //   (`agent/disposed`), so live turn settlement and `abortWorkExecution` preserve full
+  //   semantics and cancellation authority without leaving a zombie runaway Agent.
   function clearSessionClaims(sessionId, { keepClaim } = {}) {
     const activeClaim = activeClaims.get(sessionId)
     if (activeClaim !== undefined && activeClaim !== keepClaim) {
@@ -1473,7 +1478,8 @@ export function install(rt) {
     }
   }
 
-  function clearSessionAuxiliaryState(sessionId) {
+  function clearSessionSchedulingState(sessionId) {
+    invalidateSessionNoteEventCache(sessionId)
     const heldTimer = heldAdoptionRetryTimers.get(sessionId)
     if (heldTimer !== undefined) {
       clearTimeout(heldTimer)
@@ -1497,7 +1503,9 @@ export function install(rt) {
         adoptionActivationRetryAttempts.delete(workId)
       }
     }
+  }
 
+  function clearSessionLiveTurnAuxiliaryState(sessionId) {
     fallbackYieldedSessions.delete(sessionId)
     recentFallbackYieldTurns.delete(sessionId)
     pendingFallbackNoteAcks.delete(sessionId)
@@ -1509,9 +1517,9 @@ export function install(rt) {
   function finalizeDeferredSessionRelease(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     deferredReleaseSessions.delete(sessionId)
-    invalidateSessionNoteEventCache(sessionId)
     clearSessionClaims(sessionId)
-    clearSessionAuxiliaryState(sessionId)
+    clearSessionSchedulingState(sessionId)
+    clearSessionLiveTurnAuxiliaryState(sessionId)
     turnDeliveryEvidence.delete(sessionId)
   }
 
@@ -1523,83 +1531,94 @@ export function install(rt) {
     invalidateSessionGeneration(sessionId)
 
     const liveAgent = agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId)
-    const liveAgentRunning = liveAgent?.status === 'running'
+    const liveTurnActive = liveAgent !== undefined
+      && (liveAgent.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined)
     let retainClaim
     let retainTurnEvidence = false
 
-    if (liveAgentRunning) {
+    if (liveAgent !== undefined) {
       let coordDb
       try {
         coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
       } catch {
         coordDb = undefined
       }
-      const dbReadable = coordDb && !coordDb.isClosed?.()
+      const dbReadable = Boolean(coordDb && !coordDb.isClosed?.())
 
       const activeClaim = activeClaims.get(sessionId)
       if (activeClaim !== undefined) {
-        let claimWork
-        let claimWorkReadable = false
-        if (dbReadable) {
-          try {
-            claimWork = coordDb.getWork(activeClaim.workId)
-            claimWorkReadable = true
-          } catch {
-            // Fail closed on transient DB read errors so an actively running turn
-            // retains cancellation authority until turn end.
+        const queuedForLiveAgent = activeClaim.pendingDispatchedTurnBind === true
+          || (activeClaim.admitted === true && isDeliveryQueuedInLiveInbox(sessionId, activeClaim, liveAgent))
+        if (liveTurnActive || queuedForLiveAgent) {
+          let claimWork
+          let claimWorkReadable = false
+          if (dbReadable) {
+            try {
+              claimWork = coordDb.getWork(activeClaim.workId)
+              claimWorkReadable = true
+            } catch {
+              // Fail closed on transient DB read errors so an actively running or
+              // admitted/queued turn retains cancellation authority until turn end.
+            }
           }
-        }
-        const isTerminalWork = claimWorkReadable
-          && (claimWork === undefined || ['done', 'failed', 'stopped'].includes(claimWork.status))
-        const claimStillRelevant = !isTerminalWork || stoppingWorkIds.has(activeClaim.workId)
-        const hasCommittedEvidence = hasOpenTurnDeliveryEvidence(sessionId, activeClaim.deliveryKey)
-        if (claimStillRelevant && (hasCommittedEvidence || activeClaim.admitted === true || activeClaim.pendingDispatchedTurnBind === true)) {
-          retainClaim = activeClaim
-          retainTurnEvidence = true
+          const isTerminalWork = claimWorkReadable
+            && (claimWork === undefined || ['done', 'failed', 'stopped'].includes(claimWork.status))
+          const claimStillRelevant = !isTerminalWork || stoppingWorkIds.has(activeClaim.workId)
+          const hasCommittedEvidence = hasOpenTurnDeliveryEvidence(sessionId, activeClaim.deliveryKey)
+          if (claimStillRelevant && (queuedForLiveAgent || hasCommittedEvidence || activeClaim.admitted === true)) {
+            retainClaim = activeClaim
+            retainTurnEvidence = true
+          }
         }
       }
 
       // Also preserve open `turnDeliveryEvidence` when a live direct/group-dispatch or
       // durable-only running/stopping work on this session matches an open turn key.
-      if (!retainTurnEvidence && turnDeliveryEvidence.has(sessionId) && dbReadable) {
-        try {
-          const worksOnSession = typeof coordDb.listWorksBySessionId === 'function'
-            ? coordDb.listWorksBySessionId(sessionId, { activeOnly: true, limit: null })
-            : (() => {
-                const single = coordDb.getWorkBySessionId?.(sessionId)
-                return single ? [single] : []
-              })()
-          for (const w of worksOnSession) {
-            if (!w || ['done', 'failed', 'stopped'].includes(w.status)) continue
-            if (typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey !== ''
-              && hasOpenTurnDeliveryEvidence(sessionId, w.activeDeliveryKey)) {
-              retainTurnEvidence = true
-              break
-            }
-          }
-          if (!retainTurnEvidence && stoppingWorkIds.size > 0) {
-            for (const stoppingWorkId of stoppingWorkIds.keys()) {
-              const w = coordDb.getWork(stoppingWorkId)
-              if (w && w.sessionId === sessionId
-                && typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey !== ''
+      if (liveTurnActive && !retainTurnEvidence && turnDeliveryEvidence.has(sessionId)) {
+        if (!dbReadable) {
+          // Fail closed when coordDb cannot be opened, consistent with DB-read errors.
+          retainTurnEvidence = true
+        } else {
+          try {
+            const worksOnSession = typeof coordDb.listWorksBySessionId === 'function'
+              ? coordDb.listWorksBySessionId(sessionId, { activeOnly: true, limit: null })
+              : (() => {
+                  const single = coordDb.getWorkBySessionId?.(sessionId)
+                  return single ? [single] : []
+                })()
+            for (const w of worksOnSession) {
+              if (!w || ['done', 'failed', 'stopped'].includes(w.status)) continue
+              if (typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey !== ''
                 && hasOpenTurnDeliveryEvidence(sessionId, w.activeDeliveryKey)) {
                 retainTurnEvidence = true
                 break
               }
             }
+            if (!retainTurnEvidence && stoppingWorkIds.size > 0) {
+              for (const stoppingWorkId of stoppingWorkIds.keys()) {
+                const w = coordDb.getWork(stoppingWorkId)
+                if (w && w.sessionId === sessionId
+                  && typeof w.activeDeliveryKey === 'string' && w.activeDeliveryKey !== ''
+                  && hasOpenTurnDeliveryEvidence(sessionId, w.activeDeliveryKey)) {
+                  retainTurnEvidence = true
+                  break
+                }
+              }
+            }
+          } catch {
+            retainTurnEvidence = true
           }
-        } catch {
-          retainTurnEvidence = true
         }
       }
     }
 
     if (retainClaim !== undefined || retainTurnEvidence) {
       deferredReleaseSessions.add(sessionId)
-      // Clear unrelated claims, held adoptions, retry timers, and auxiliary state at once
-      // without triggering `retryHeldAdoptions(sessionId)` on the retired session.
+      // Clear unrelated claims, note cache, held adoptions, and retry timers at once
+      // without triggering `retryHeldAdoptions(sessionId)` on the retired session,
+      // while preserving live-turn auxiliary maps until the retained turn finalizes.
       clearSessionClaims(sessionId, { keepClaim: retainClaim })
-      clearSessionAuxiliaryState(sessionId)
+      clearSessionSchedulingState(sessionId)
       return
     }
 
@@ -6738,6 +6757,18 @@ export function install(rt) {
     type === 'turn/ended' || type === 'turn/yielded' || type === 'turn/failed' || type === 'turn/aborted'
   )
 
+  const hasOpenDirectTurnEvidenceOnLiveAgent = (sessionId, endedTurn) => {
+    const byTurn = turnDeliveryEvidence.get(sessionId)
+    if (byTurn === undefined || byTurn.size === 0) return false
+    const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    if (liveAgent === undefined) return false
+    if (liveAgent.status !== 'running' && rt.live?.get?.(sessionId)?.turn === undefined) return false
+    for (const evidenceTurn of byTurn.keys()) {
+      if (evidenceTurn !== endedTurn) return true
+    }
+    return false
+  }
+
   // Normalized turn lifecycle handler invoked by `turns.js`.
   function notifyTurnLifecycle(event) {
     const sessionId = event?.sessionId
@@ -6746,7 +6777,9 @@ export function install(rt) {
       notifyTurnLifecycleInner(event)
     } finally {
       if (terminal && typeof sessionId === 'string' && sessionId !== '' && deferredReleaseSessions.has(sessionId)) {
-        finalizeDeferredSessionRelease(sessionId)
+        if (activeClaims.get(sessionId) === undefined && !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, event?.turn)) {
+          finalizeDeferredSessionRelease(sessionId)
+        }
       }
     }
   }

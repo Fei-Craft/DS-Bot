@@ -27,7 +27,7 @@ function makeHome() {
   return dir
 }
 
-function makeFakeAgent(sessionId, { status = 'idle', log = [], capabilities = {}, appendNote } = {}) {
+function makeFakeAgent(sessionId, { status = 'idle', log = [], capabilities = {}, appendNote, queueInInbox = false } = {}) {
   const followups = []
   const steers = []
   const cancelled = []
@@ -36,29 +36,40 @@ function makeFakeAgent(sessionId, { status = 'idle', log = [], capabilities = {}
     get seq() { return log.length },
     eventAt(index) { return log[index] },
   }
+  const inbox = {
+    nextStep: [],
+    nextTurn: [],
+    remove(id) {
+      for (const list of [this.nextStep, this.nextTurn]) {
+        const at = list.findIndex(m => m.id === id)
+        if (at !== -1) {
+          list.splice(at, 1)
+          return true
+        }
+      }
+      return false
+    },
+  }
   return {
     id: sessionId,
     status,
     session,
     log,
-    inbox: {
-      nextStep: [],
-      nextTurn: [],
-      remove(id) {
-        for (const list of [this.nextStep, this.nextTurn]) {
-          const at = list.findIndex(m => m.id === id)
-          if (at !== -1) {
-            list.splice(at, 1)
-            return true
-          }
-        }
-        return false
-      },
-    },
+    inbox,
     capabilities,
     ...(typeof appendNote === 'function' ? { appendNote } : {}),
-    followup(msg, opts) { followups.push({ msg, opts }) },
-    steer(msg, opts) { steers.push({ msg, opts }) },
+    followup(msg, opts) {
+      followups.push({ msg, opts })
+      if (queueInInbox) {
+        inbox.nextTurn.push({ id: `inbox-turn-${followups.length}`, content: msg?.content, source: msg?.source })
+      }
+    },
+    steer(msg, opts) {
+      steers.push({ msg, opts })
+      if (queueInInbox) {
+        inbox.nextStep.push({ id: `inbox-step-${steers.length}`, content: msg?.content, source: msg?.source })
+      }
+    },
     followups,
     steers,
     cancelled,
@@ -1052,6 +1063,565 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     // and blocks stale turn-2 seeding.
     rt.seedAdoptedLiveTurnEvidence('sess-task-unarch', 'dk-stale-after-unarch', { status: 'running', consumed: true, turn: 2 })
     assert.equal(unarchLiveEntry.turn, -1, 'unarchiving before turn/ended must cancel deferred release so latestObservedTurn stays intact')
+  })
+
+  it('preserves deferred activeClaims and direct turnDeliveryEvidence across unrelated or user Turn 1 end until Turn 2 finalizes', async () => {
+    const agentParked = makeFakeAgent('sess-p1-parked', { status: 'running', queueInInbox: true })
+    const agentHandback = makeFakeAgent('sess-p1-handback', { status: 'running', queueInInbox: true })
+    const agentDirectLive = makeFakeAgent('sess-p1-direct-live', { status: 'running' })
+    const agentDirectTerm = makeFakeAgent('sess-p1-direct-term', { status: 'running' })
+    const agents = new Map([
+      ['sess-p1-parked', agentParked],
+      ['sess-p1-handback', agentHandback],
+      ['sess-p1-direct-live', agentDirectLive],
+      ['sess-p1-direct-term', agentDirectTerm],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    const probeHasOpenEvidence = async (sessionId, deliveryKey, turn, agent) => {
+      const cancelsBefore = agent.cancelled.length
+      const { work: probe } = createStrandedRunningWork(rt.coordDb, {
+        botId: `probe-${sessionId}-${Date.now()}-${Math.random()}`,
+        sessionId,
+        deliveryKey,
+        withUnreadFollowUp: false,
+      })
+      rt.coordDb.recordActiveTurn(probe.workId, turn, { claimToken: probe.claimToken })
+      await rt.abortWorkExecution(probe.workId, { reason: 'evidence-probe' })
+      return agent.cancelled.length > cancelsBefore
+    }
+
+    const enqueueTaskWork = (botId, sessionId, payload) => {
+      const { work } = rt.coordDb.createWork({ botId, kind: 'task', sessionId, priority: 'interactive' })
+      rt.coordDb.receiveMessage({
+        workId: work.workId,
+        kind: 'request',
+        bodyPreview: payload.text,
+        payload,
+        wake: true,
+      })
+      return work
+    }
+
+    // 1. W1 parked in live inbox while User Turn 1 ends (deliveryStillParked === true):
+    //    activeClaims / activeWorkClaims survive Turn 1 turn/ended, then settle & finalize cleanly on Turn 2 turn/ended.
+    const wParked = enqueueTaskWork('b-p1-parked', 'sess-p1-parked', { text: 'parked for turn 2' })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p1-parked', turn: 1 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p1-parked',
+      turn: 1,
+      source: { kind: 'user', rpcId: 'user-turn-1' },
+    })
+    await rt.kickScheduler({ workId: wParked.workId })
+    assert.equal(agentParked.inbox.nextTurn.length, 1, 'W1 should be parked in live inbox')
+    const parkedMsg = agentParked.inbox.nextTurn[0]
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p1-parked' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p1-parked'), true)
+    assert.equal(rt.hasActiveWorkClaim(wParked.workId), true)
+
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p1-parked',
+      turn: 1,
+      reasonKind: 'completed',
+      isUserTurn: true,
+      hadUserMessage: true,
+    })
+    assert.equal(rt.coordDb.getWork(wParked.workId).status, 'running', 'User Turn 1 end must not settle parked W1')
+    assert.equal(rt.hasActiveSessionClaim('sess-p1-parked'), true, 'activeClaims must survive User Turn 1 end while W1 is parked')
+    assert.equal(rt.hasActiveWorkClaim(wParked.workId), true, 'activeWorkClaims must survive User Turn 1 end while W1 is parked')
+
+    // Turn 2 consumes W1 from inbox and completes.
+    agentParked.inbox.remove(parkedMsg.id)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p1-parked', turn: 2 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p1-parked',
+      turn: 2,
+      source: parkedMsg.source,
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p1-parked',
+      turn: 2,
+      reasonKind: 'completed',
+      isUserTurn: false,
+      hadUserMessage: true,
+      text: 'parked W1 completed',
+    })
+    assert.equal(rt.coordDb.getWork(wParked.workId).status, 'done', 'W1 should settle cleanly on Turn 2')
+    assert.equal(rt.hasActiveSessionClaim('sess-p1-parked'), false, 'activeClaims must finalize after Turn 2')
+    assert.equal(rt.hasActiveWorkClaim(wParked.workId), false, 'activeWorkClaims must finalize after Turn 2')
+    assert.equal(
+      await probeHasOpenEvidence('sess-p1-parked', parkedMsg.source.idempotencyKey, 2, agentParked),
+      false,
+      'turnDeliveryEvidence must be cleared after Turn 2 finalization',
+    )
+    const parkedLive = { turn: -1 }
+    rt.live = new Map([['sess-p1-parked', parkedLive]])
+    rt.seedAdoptedLiveTurnEvidence('sess-p1-parked', 'dk-after-parked', { status: 'running', consumed: true, turn: 1 })
+    assert.equal(parkedLive.turn, 1, 'latestObservedTurn must be cleared after Turn 2 finalization')
+    rt.live = undefined
+
+    // 2. W1 steered into User Turn 1 and handed back for Turn 2 (event.isUserTurn === true):
+    //    claim survives User Turn 1 end, keeps Turn 2 ownership/cancel authority, and finalizes cleanly on Turn 2 end.
+    const wHandback = enqueueTaskWork('b-p1-handback', 'sess-p1-handback', { text: 'steered handback', steer: true })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p1-handback', turn: 1 })
+    await rt.kickScheduler({ workId: wHandback.workId })
+    assert.equal(agentHandback.steers.length, 1)
+    const steeredMsg = agentHandback.steers[0].msg
+    agentHandback.inbox.nextStep.length = 0
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p1-handback',
+      turn: 1,
+      source: steeredMsg.source,
+    })
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p1-handback' })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p1-handback',
+      turn: 1,
+      reasonKind: 'completed',
+      isUserTurn: true,
+      hadUserMessage: true,
+    })
+    assert.equal(rt.coordDb.getWork(wHandback.workId).status, 'running', 'User Turn 1 handback must leave W1 running for Turn 2')
+    assert.equal(rt.hasActiveSessionClaim('sess-p1-handback'), true, 'activeClaims must survive isUserTurn handback')
+    assert.equal(rt.hasActiveWorkClaim(wHandback.workId), true, 'activeWorkClaims must survive isUserTurn handback')
+
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p1-handback', turn: 2 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p1-handback',
+      turn: 2,
+      source: steeredMsg.source,
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p1-handback',
+      turn: 2,
+      reasonKind: 'completed',
+      isUserTurn: false,
+      hadUserMessage: true,
+      text: 'handback W1 completed',
+    })
+    assert.equal(rt.coordDb.getWork(wHandback.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p1-handback'), false)
+    assert.equal(rt.hasActiveWorkClaim(wHandback.workId), false)
+    assert.equal(
+      await probeHasOpenEvidence('sess-p1-handback', steeredMsg.source.idempotencyKey, 2, agentHandback),
+      false,
+      'handback turnDeliveryEvidence must clear after Turn 2 finalization',
+    )
+
+    // 3. Direct/group-dispatch turnDeliveryEvidence (no activeClaim):
+    //    unrelated Turn 5 end preserves live Turn 6 evidence on a running agent, while a terminated agent finalizes cleanly.
+    const { work: wDirectLive } = rt.coordDb.createWork({
+      botId: 'b-direct-live',
+      kind: 'room_work',
+      sessionId: 'sess-p1-direct-live',
+    })
+    rt.coordDb.recordDirectDeliveryAttempt({
+      workId: wDirectLive.workId,
+      idempotencyKey: 'dk-direct-live-6',
+      sessionId: 'sess-p1-direct-live',
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p1-direct-live', turn: 6 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p1-direct-live',
+      turn: 6,
+      source: { idempotencyKey: 'dk-direct-live-6' },
+    })
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p1-direct-live' })
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p1-direct-live', turn: 5, reasonKind: 'completed' })
+
+    // Turn 6 direct evidence must still authorize cancellation on the running agent.
+    await rt.abortWorkExecution(wDirectLive.workId, { reason: 'stop live direct work' })
+    assert.equal(agentDirectLive.cancelled.length, 1, 'unrelated Turn 5 end must not wipe active Turn 6 direct turnDeliveryEvidence')
+    assert.equal(
+      await probeHasOpenEvidence('sess-p1-direct-live', 'dk-direct-live-6', 6, agentDirectLive),
+      false,
+      'abortWorkExecution must finalize deferred direct turnDeliveryEvidence cleanly',
+    )
+
+    const { work: wDirectTerm } = rt.coordDb.createWork({
+      botId: 'b-direct-term',
+      kind: 'room_work',
+      sessionId: 'sess-p1-direct-term',
+    })
+    rt.coordDb.recordDirectDeliveryAttempt({
+      workId: wDirectTerm.workId,
+      idempotencyKey: 'dk-direct-term-6',
+      sessionId: 'sess-p1-direct-term',
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p1-direct-term', turn: 6 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p1-direct-term',
+      turn: 6,
+      source: { idempotencyKey: 'dk-direct-term-6' },
+    })
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p1-direct-term' })
+    agentDirectTerm.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p1-direct-term', turn: 5, reasonKind: 'completed' })
+    agentDirectTerm.status = 'running'
+    assert.equal(
+      await probeHasOpenEvidence('sess-p1-direct-term', 'dk-direct-term-6', 6, agentDirectTerm),
+      false,
+      'terminated agent must finalize deferred direct turnDeliveryEvidence without leaking',
+    )
+  })
+
+  it('preserves live-turn auxiliary maps across deferred release through turn/ended and wipes them on finalization', async () => {
+    const agentYield = makeFakeAgent('sess-p12-yield', { status: 'running' })
+    const agentObs = makeFakeAgent('sess-p12-obs', { status: 'running' })
+    const agents = new Map([
+      ['sess-p12-yield', agentYield],
+      ['sess-p12-obs', agentObs],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    // 1. fallbackYieldedSessions + latestObservedTurn survive deferred release while scheduling state clears immediately.
+    const { work: wYield } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p12-yield',
+      sessionId: 'sess-p12-yield',
+      deliveryKey: 'dk-p12-yield',
+      withUnreadFollowUp: false,
+    })
+    assert.equal((await rt.adoptActiveDelivery(wYield, 'sess-p12-yield', { status: 'running', consumed: true, turn: 4 })).adopted, true)
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p12-yield', turn: 4 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p12-yield',
+      turn: 4,
+      source: { idempotencyKey: 'dk-p12-yield' },
+    })
+    const { work: wHeld } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-p12-held',
+      sessionId: 'sess-p12-yield',
+      deliveryKey: 'dk-p12-held',
+    })
+    assert.equal((await rt.adoptActiveDelivery(wHeld, 'sess-p12-yield', { status: 'queued', consumed: false })).held, true)
+
+    rt.yieldToolTurn({ sessionId: 'sess-p12-yield' }, 'ask_back')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-yield' })
+
+    // Scheduling state must clear immediately, while live-turn auxiliary maps stay intact during the running turn.
+    assert.notEqual(rt.recoverStrandedRunningWork(wHeld.workId).reason, 'in_flight', 'held adoptions must clear immediately on deferred release')
+    assert.equal(rt.wasFallbackYielded('sess-p12-yield', 4), true, 'fallbackYieldedSessions must survive deferred release while turn is running')
+    const preStepMidTurn = await ctx.runHook(
+      'agent/pre-step',
+      { agent: agentYield, step: 2, messages: [{ role: 'user', content: 'continue' }] },
+      async () => ({ kind: 'continue', messages: [{ role: 'user', content: 'continue' }] }),
+    )
+    assert.deepEqual(preStepMidTurn, { kind: 'enter', messages: [] }, 'pre-step D4 yield guard must stay active during deferred release')
+
+    const midLive = { turn: -1 }
+    rt.live = new Map([['sess-p12-yield', midLive]])
+    rt.seedAdoptedLiveTurnEvidence('sess-p12-yield', 'dk-stale-mid', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(midLive.turn, -1, 'latestObservedTurn must survive deferred release to block stale turn-2 seeding mid-turn')
+    rt.live = undefined
+
+    // Finishing turn 4 must settle wYield as yielded (NOT done) and then wipe all live-turn auxiliary state.
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p12-yield',
+      turn: 4,
+      reasonKind: 'completed',
+      text: 'asked user a clarifying question',
+    })
+    assert.equal(rt.coordDb.getWork(wYield.workId).status, 'idle', 'D4 fallback yield must settle work as yielded (idle), NOT done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-yield'), false)
+    assert.equal(rt.hasActiveWorkClaim(wYield.workId), false)
+    assert.equal(rt.wasFallbackYielded('sess-p12-yield', 4), false, 'finalization must clear fallbackYieldedSessions and recentFallbackYieldTurns')
+
+    const postLive = { turn: -1 }
+    rt.live = new Map([['sess-p12-yield', postLive]])
+    rt.seedAdoptedLiveTurnEvidence('sess-p12-yield', 'dk-after-yield-final', { status: 'running', consumed: true, turn: 2 })
+    assert.equal(postLive.turn, 2, 'finalization must clear latestObservedTurn cleanly')
+    rt.live = undefined
+
+    // 2. turnObservedUserMessages survives deferred release so an unrelated user turn ending without
+    //    hadUserMessage still recognizes a committed user message and does not prematurely release W1.
+    const { work: wObs } = rt.coordDb.createWork({
+      botId: 'b-p12-obs',
+      kind: 'task',
+      sessionId: 'sess-p12-obs',
+      priority: 'interactive',
+    })
+    rt.coordDb.receiveMessage({
+      workId: wObs.workId,
+      kind: 'request',
+      bodyPreview: 'obs work',
+      payload: { text: 'obs work' },
+      wake: true,
+    })
+    await rt.kickScheduler({ workId: wObs.workId })
+    const obsSentSource = agentObs.followups[0].msg.source
+    // Plain user message with no idempotencyKey populates ONLY turnObservedUserMessages (not turnDeliveryEvidence).
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p12-obs', turn: 3 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p12-obs',
+      turn: 3,
+      source: { kind: 'user' },
+    })
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p12-obs' })
+    // User turn 3 ends with hadUserMessage omitted/false and empty inbox: only turnObservedUserMessages keeps W1 alive.
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p12-obs',
+      turn: 3,
+      reasonKind: 'completed',
+      isUserTurn: true,
+      hadUserMessage: false,
+    })
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-obs'), true, 'turnObservedUserMessages must survive deferred release and protect W1 on Turn 3 end')
+    assert.equal(rt.hasActiveWorkClaim(wObs.workId), true)
+
+    // W1 then runs on Turn 4 and finalizes cleanly.
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p12-obs', turn: 4 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p12-obs',
+      turn: 4,
+      source: obsSentSource,
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p12-obs',
+      turn: 4,
+      reasonKind: 'completed',
+      isUserTurn: false,
+      hadUserMessage: true,
+      text: 'obs work done',
+    })
+    assert.equal(rt.coordDb.getWork(wObs.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p12-obs'), false)
+    assert.equal(rt.hasActiveWorkClaim(wObs.workId), false)
+  })
+
+  it('retains admitted queued and pending-dispatched claims on idle live agents across permanent release while clearing truly idle sessions immediately', async () => {
+    const agentQueuedAbort = makeFakeAgent('sess-p13-queued-abort', { status: 'idle', queueInInbox: true })
+    const agentQueuedSettle = makeFakeAgent('sess-p13-queued-settle', { status: 'idle', queueInInbox: true })
+    const agentPendingBind = makeFakeAgent('sess-p13-pending-bind', { status: 'idle' })
+    const agentPendingDispose = makeFakeAgent('sess-p13-pending-disp', { status: 'idle' })
+    const agentTrulyIdle = makeFakeAgent('sess-p13-truly-idle', { status: 'idle', queueInInbox: false })
+    const agents = new Map([
+      ['sess-p13-queued-abort', agentQueuedAbort],
+      ['sess-p13-queued-settle', agentQueuedSettle],
+      ['sess-p13-pending-bind', agentPendingBind],
+      ['sess-p13-pending-disp', agentPendingDispose],
+      ['sess-p13-truly-idle', agentTrulyIdle],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    const enqueueTaskWork = (botId, sessionId, text) => {
+      const { work } = rt.coordDb.createWork({ botId, kind: 'task', sessionId, priority: 'interactive' })
+      rt.coordDb.receiveMessage({
+        workId: work.workId,
+        kind: 'request',
+        bodyPreview: text,
+        payload: { text },
+        wake: true,
+      })
+      return work
+    }
+
+    // 1. Admitted & queued in live inbox while agent.status is still 'idle' -> retained so abortWorkExecution can cancel once running.
+    const wQueuedAbort = enqueueTaskWork('b-p13-qa', 'sess-p13-queued-abort', 'queued abort')
+    await rt.kickScheduler({ workId: wQueuedAbort.workId })
+    assert.equal(agentQueuedAbort.status, 'idle')
+    assert.equal(agentQueuedAbort.inbox.nextTurn.length, 1)
+    const qaMsg = agentQueuedAbort.inbox.nextTurn[0]
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-queued-abort' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-queued-abort'), true, 'admitted queued delivery on idle live agent must be retained')
+    assert.equal(rt.hasActiveWorkClaim(wQueuedAbort.workId), true)
+
+    // Agent now flips running and commits the queued turn; abortWorkExecution must cancel it and finalize cleanly.
+    agentQueuedAbort.inbox.remove(qaMsg.id)
+    agentQueuedAbort.status = 'running'
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p13-queued-abort', turn: 1 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p13-queued-abort',
+      turn: 1,
+      source: qaMsg.source,
+    })
+    await rt.abortWorkExecution(wQueuedAbort.workId, { reason: 'cancel admitted queued turn' })
+    assert.equal(agentQueuedAbort.cancelled.length, 1, 'abortWorkExecution must cancel retained admitted queued turn')
+    assert.equal(rt.coordDb.getWork(wQueuedAbort.workId).status, 'stopped')
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-queued-abort'), false)
+    assert.equal(rt.hasActiveWorkClaim(wQueuedAbort.workId), false)
+
+    // 2. Admitted & queued in live inbox while agent.status is still 'idle' -> subsequent turn runs and settles cleanly.
+    const wQueuedSettle = enqueueTaskWork('b-p13-qs', 'sess-p13-queued-settle', 'queued settle')
+    await rt.kickScheduler({ workId: wQueuedSettle.workId })
+    assert.equal(agentQueuedSettle.status, 'idle')
+    assert.equal(agentQueuedSettle.inbox.nextTurn.length, 1)
+    const qsMsg = agentQueuedSettle.inbox.nextTurn[0]
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-queued-settle' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-queued-settle'), true)
+    assert.equal(rt.hasActiveWorkClaim(wQueuedSettle.workId), true)
+
+    agentQueuedSettle.inbox.remove(qsMsg.id)
+    agentQueuedSettle.status = 'running'
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p13-queued-settle', turn: 1 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p13-queued-settle',
+      turn: 1,
+      source: qsMsg.source,
+    })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p13-queued-settle',
+      turn: 1,
+      reasonKind: 'completed',
+      isUserTurn: false,
+      hadUserMessage: true,
+      text: 'queued turn done',
+    })
+    assert.equal(rt.coordDb.getWork(wQueuedSettle.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-queued-settle'), false)
+    assert.equal(rt.hasActiveWorkClaim(wQueuedSettle.workId), false)
+
+    // 3. pendingDispatchedTurnBind === true on idle live agent -> retained until turn binds & settles (or agent disposes).
+    const makeWaitingWork = (botId, sessionId) => {
+      const { work } = rt.coordDb.createWork({ botId, kind: 'task', sessionId, priority: 'interactive' })
+      rt.coordDb.parkWaiting(work.workId)
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'waiting')
+      return work
+    }
+    const wPendingBind = makeWaitingWork('b-p13-pb', 'sess-p13-pending-bind')
+    const pendingClaim = rt.adoptDispatchedSessionContinuation('sess-p13-pending-bind', {
+      workId: wPendingBind.workId,
+      childSessionId: 'child-sess-1',
+    })
+    assert.ok(pendingClaim)
+    assert.equal(pendingClaim.pendingDispatchedTurnBind, true)
+
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-pending-bind' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-pending-bind'), true, 'pendingDispatchedTurnBind claim on idle live agent must be retained')
+    assert.equal(rt.hasActiveWorkClaim(wPendingBind.workId), true)
+
+    agentPendingBind.status = 'running'
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p13-pending-bind', turn: 3 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/ended',
+      sessionId: 'sess-p13-pending-bind',
+      turn: 3,
+      reasonKind: 'completed',
+      isUserTurn: false,
+      hadUserMessage: true,
+      text: 'dispatched receipt done',
+    })
+    assert.equal(rt.coordDb.getWork(wPendingBind.workId).status, 'done')
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-pending-bind'), false)
+    assert.equal(rt.hasActiveWorkClaim(wPendingBind.workId), false)
+
+    // Disposing the idle live agent before turn start cleans up deferred pendingDispatchedTurnBind claim.
+    const wPendingDisp = makeWaitingWork('b-p13-pd', 'sess-p13-pending-disp')
+    assert.ok(rt.adoptDispatchedSessionContinuation('sess-p13-pending-disp', {
+      workId: wPendingDisp.workId,
+      childSessionId: 'child-sess-2',
+    }))
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-pending-disp' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-pending-disp'), true)
+    ctx.emit('agent/disposed', { agent: agentPendingDispose })
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-pending-disp'), false)
+    assert.equal(rt.hasActiveWorkClaim(wPendingDisp.workId), false)
+
+    // 4. Truly idle archived session with NO queued delivery in inbox clears immediately.
+    const wTrulyIdle = enqueueTaskWork('b-p13-idle', 'sess-p13-truly-idle', 'already drained')
+    await rt.kickScheduler({ workId: wTrulyIdle.workId })
+    assert.equal(agentTrulyIdle.status, 'idle')
+    assert.equal(agentTrulyIdle.inbox.nextTurn.length, 0)
+    assert.equal(agentTrulyIdle.inbox.nextStep.length, 0)
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-truly-idle' })
+    assert.equal(rt.hasActiveSessionClaim('sess-p13-truly-idle'), false, 'truly idle session with empty inbox must clear activeClaims immediately')
+    assert.equal(rt.hasActiveWorkClaim(wTrulyIdle.workId), false, 'truly idle session with empty inbox must clear activeWorkClaims immediately')
+  })
+
+  it('fails closed and retains live direct turnDeliveryEvidence when coordDb cannot be opened during permanent release', async () => {
+    const agentThrow = makeFakeAgent('sess-p2-db-throw', { status: 'running' })
+    const agentNull = makeFakeAgent('sess-p2-db-null', { status: 'running' })
+    const agents = new Map([
+      ['sess-p2-db-throw', agentThrow],
+      ['sess-p2-db-null', agentNull],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+
+    // 1. existingCoordDb() throws a transient DB-open error during workspace/session-archived.
+    const { work: wThrow } = rt.coordDb.createWork({
+      botId: 'b-p2-throw',
+      kind: 'room_work',
+      sessionId: 'sess-p2-db-throw',
+    })
+    rt.coordDb.recordDirectDeliveryAttempt({
+      workId: wThrow.workId,
+      idempotencyKey: 'dk-p2-throw',
+      sessionId: 'sess-p2-db-throw',
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p2-db-throw', turn: 5 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p2-db-throw',
+      turn: 5,
+      source: { idempotencyKey: 'dk-p2-throw' },
+    })
+
+    const origExisting = rt.existingCoordDb
+    rt.existingCoordDb = () => {
+      throw Object.assign(new Error('SQLITE_BUSY: unable to open database'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
+    }
+    try {
+      ctx.emit('workspace/session-archived', { sessionId: 'sess-p2-db-throw' })
+    } finally {
+      rt.existingCoordDb = origExisting
+    }
+
+    await rt.abortWorkExecution(wThrow.workId, { reason: 'stop after db-open throw' })
+    assert.equal(agentThrow.cancelled.length, 1, 'DB-open throw must fail closed and retain live turnDeliveryEvidence')
+    assert.equal(rt.coordDb.getWork(wThrow.workId).status, 'stopped')
+
+    // 2. existingCoordDb() returns null (openHandle({ propagateFatal: false }) open failure) during archive.
+    const { work: wNull } = rt.coordDb.createWork({
+      botId: 'b-p2-null',
+      kind: 'room_work',
+      sessionId: 'sess-p2-db-null',
+    })
+    rt.coordDb.recordDirectDeliveryAttempt({
+      workId: wNull.workId,
+      idempotencyKey: 'dk-p2-null',
+      sessionId: 'sess-p2-db-null',
+    })
+    rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p2-db-null', turn: 7 })
+    rt.notifyTurnLifecycle({
+      type: 'turn/user-message',
+      sessionId: 'sess-p2-db-null',
+      turn: 7,
+      source: { idempotencyKey: 'dk-p2-null' },
+    })
+
+    rt.existingCoordDb = () => null
+    try {
+      ctx.emit('workspace/session-archived', { sessionId: 'sess-p2-db-null' })
+    } finally {
+      rt.existingCoordDb = origExisting
+    }
+
+    await rt.abortWorkExecution(wNull.workId, { reason: 'stop after null db handle' })
+    assert.equal(agentNull.cancelled.length, 1, 'unreadable/null coordDb must fail closed and retain live turnDeliveryEvidence')
+    assert.equal(rt.coordDb.getWork(wNull.workId).status, 'stopped')
   })
 })
 
