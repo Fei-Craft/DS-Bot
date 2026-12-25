@@ -1205,6 +1205,28 @@ test('a Main Bot can propose and approve an update to a skill other Bots use', a
   assert.deepEqual(runtime.learningState().learned.m1, ['release-checks'])
 })
 
+test('deleting a skill retires its pending update without recording a user decision', async t => {
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], createdAt: 3 }
+  seed.bots.b2.capabilities = ['release-checks']
+  seed.capabilities.items['release-checks'] = skillItem('release-checks')
+  const runtime = await startRuntime({ seed, replies: [updateReleaseChecksReply], learningSeed: { learned: { b2: ['release-checks'] } }, config: { learningTimes: { tickMs: 100_000 } } })
+  t.after(() => runtime.stop())
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+  const proposal = Object.values(runtime.learningState().proposals ?? {})[0]
+  assert.equal(proposal?.action, 'update')
+
+  assert.equal((await runtime.call('capability-delete', { name: proposal.name })).ok, true)
+  assert.equal((await runtime.call('state')).value.learning?.b2, undefined)
+  const store = runtime.learningState()
+  assert.equal(store.proposals[proposal.id], undefined)
+  assert.equal(store.settled[proposal.id], undefined)
+  assert.deepEqual(store.declined, [])
+  const stale = await runtime.call('learning-answer', { id: proposal.id, approve: true })
+  assert.equal(stale.error.code, 'bot/stale')
+})
+
 test('a skill shared after its update was proposed fails approval cleanly at write time', async t => {
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], createdAt: 3 }
@@ -1220,6 +1242,9 @@ test('a skill shared after its update was proposed fails approval cleanly at wri
   // Another Bot starts using the skill after the card was issued: the write-time check
   // in capabilitySave blocks the approval, and the card stays open without a faked outcome.
   await runtime.call('bot-capability', { botId: 'b3', name: 'release-checks', attached: true })
+  const pending = async () => (await runtime.call('state')).value.learning.b2[0]
+  assert.equal((await pending()).approvalBlocked, true)
+  assert.equal(runtime.learningState().proposals[proposal.id].approvalBlocked, undefined, 'permission is not persisted')
   const blocked = await runtime.call('learning-answer', { id: proposal.id, approve: true })
   assert.equal(blocked.ok, false)
   assert.match(JSON.stringify(blocked), /Another Bot uses release-checks, so only a Main Bot can change it/)
@@ -1229,6 +1254,7 @@ test('a skill shared after its update was proposed fails approval cleanly at wri
 
   // Once the skill is private to the Bot again the same card approves.
   await runtime.call('bot-capability', { botId: 'b3', name: 'release-checks', attached: false })
+  assert.equal((await pending()).approvalBlocked, undefined)
   assert.equal((await runtime.call('learning-answer', { id: proposal.id, approve: true })).value?.applied, true)
   assert.equal(runtime.teamState().capabilities.items['release-checks'].content, 'Run the new release checks.')
 })
