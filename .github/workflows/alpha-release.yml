@@ -180,9 +180,15 @@ jobs:
 
               const logRange = prevAlphaSource ? `${prevAlphaSource}..${devSha}` : `${mainTag}..${devSha}`;
               let recentCommits = [];
+              let totalCommitCount = null;
               try {
                 const raw = execFileSync("git", ["log", "--no-merges", "--max-count=40", "--pretty=format:- `%h` %s", logRange], { encoding: "utf8" }).trim();
                 if (raw) recentCommits = raw.split(/\r?\n/u);
+              } catch {}
+              try {
+                const rawCount = execFileSync("git", ["rev-list", "--no-merges", "--count", logRange], { encoding: "utf8" }).trim();
+                const parsedCount = Number.parseInt(rawCount, 10);
+                if (Number.isInteger(parsedCount) && parsedCount >= 0) totalCommitCount = parsedCount;
               } catch {}
 
               let releaseNotes = [];
@@ -205,6 +211,7 @@ jobs:
                 prevAlphaTag,
                 buildAndroid,
                 recentCommits,
+                totalCommitCount,
                 releaseNotes,
               });
               writeFileSync(`${process.env.RUNNER_TEMP}/notes/alpha-notes.md`, body);

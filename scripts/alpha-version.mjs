@@ -45,10 +45,15 @@ export function parseAlphaVersion(raw) {
   }
 }
 
-function compareAlpha(a, b) {
+function compareStable(a, b) {
   if (a.major !== b.major) return a.major - b.major
   if (a.minor !== b.minor) return a.minor - b.minor
-  if (a.patch !== b.patch) return a.patch - b.patch
+  return a.patch - b.patch
+}
+
+function compareAlpha(a, b) {
+  const stableDiff = compareStable(a, b)
+  if (stableDiff !== 0) return stableDiff
   return a.number - b.number
 }
 
@@ -135,7 +140,152 @@ function normalizeReleaseLocaleBlock(raw) {
   return null
 }
 
-function findAlphaNotesEntry(version, releaseNotes) {
+const CJK_RE = /[\u3400-\u9fff]/u
+const COMMIT_PREFIX_RE = /^(?:[-*•]\s+)?(?:`?[0-9a-f]{7,40}`?\s+)?(.+)$/iu
+const CONVENTIONAL_RE = /^(feat|fix|perf|refactor|docs|style|test|build|ci|chore|revert)(?:\(([^)]+)\))?!?:\s*(.+)$/iu
+
+const ALPHA_SCOPE_LABELS = {
+  app: { zh: '桌面端', en: 'desktop app' },
+  desktop: { zh: '桌面端', en: 'desktop app' },
+  ui: { zh: '界面', en: 'UI' },
+  client: { zh: '界面', en: 'UI' },
+  frontend: { zh: '界面', en: 'UI' },
+  classic: { zh: '经典模式', en: 'Classic mode' },
+  'classic-agent': { zh: '经典模式', en: 'Classic mode' },
+  host: { zh: '宿主核心', en: 'host core' },
+  plugins: { zh: '插件', en: 'plugins' },
+  plugin: { zh: '插件', en: 'plugins' },
+  'code-mode': { zh: '代码模式', en: 'Code Mode' },
+  codemode: { zh: '代码模式', en: 'Code Mode' },
+  im: { zh: '聊天渠道', en: 'IM channels' },
+  feishu: { zh: '飞书', en: 'Feishu' },
+  wechat: { zh: '微信', en: 'WeChat' },
+  telegram: { zh: 'Telegram', en: 'Telegram' },
+  discord: { zh: 'Discord', en: 'Discord' },
+  slack: { zh: 'Slack', en: 'Slack' },
+  mobile: { zh: '手机端', en: 'mobile' },
+  android: { zh: '安卓端', en: 'Android' },
+  ios: { zh: 'iOS 端', en: 'iOS' },
+  phone: { zh: '手机远控', en: 'mobile remote' },
+  browser: { zh: '内置浏览器', en: 'built-in browser' },
+  'bot-browser': { zh: '内置浏览器', en: 'built-in browser' },
+  cua: { zh: '电脑操控', en: 'Computer Use' },
+  memory: { zh: '记忆', en: 'memory' },
+  events: { zh: '事件与监听', en: 'events & watches' },
+  watch: { zh: '事件与监听', en: 'events & watches' },
+  remote: { zh: '远控连接', en: 'remote link' },
+  link: { zh: '远控连接', en: 'remote link' },
+  relay: { zh: '远控连接', en: 'remote link' },
+  settings: { zh: '设置', en: 'settings' },
+  updates: { zh: '自动更新', en: 'auto-updates' },
+  updater: { zh: '自动更新', en: 'auto-updates' },
+  'release-notes': { zh: '更新日志', en: 'release notes' },
+  security: { zh: '安全', en: 'security' },
+  auth: { zh: '登录鉴权', en: 'authentication' },
+  i18n: { zh: '多语言', en: 'localization' },
+  locale: { zh: '多语言', en: 'localization' },
+  mcp: { zh: 'MCP 与连接器', en: 'MCP & connectors' },
+  connectors: { zh: '连接器', en: 'connectors' },
+  connector: { zh: '连接器', en: 'connectors' },
+  'x-connector': { zh: 'X 连接器', en: 'X connector' },
+  voice: { zh: '语音', en: 'voice' },
+  tts: { zh: '语音', en: 'voice' },
+  asr: { zh: '语音', en: 'voice' },
+  skills: { zh: '技能', en: 'skills' },
+  skill: { zh: '技能', en: 'skills' },
+  context: { zh: '上下文管理', en: 'context' },
+  'cold-cache': { zh: '缓存优化', en: 'prompt caching' },
+  router: { zh: 'Bot 路由', en: 'Bot router' },
+  sessions: { zh: '会话', en: 'sessions' },
+  session: { zh: '会话', en: 'sessions' },
+  'session-chat': { zh: '聊天界面', en: 'chat UI' },
+  handoffs: { zh: '多 Bot 协作', en: 'Bot collaboration' },
+  ledger: { zh: '消息存储', en: 'message storage' },
+  quota: { zh: '额度配额', en: 'quota' },
+  'local-agents': { zh: '本地 Agent', en: 'local agents' },
+  docker: { zh: 'Docker', en: 'Docker' },
+  'live-preview': { zh: '实时预览', en: 'live preview' },
+  ci: { zh: '测试与构建', en: 'CI & build', internal: true },
+  test: { zh: '测试与构建', en: 'tests & build', internal: true },
+  tests: { zh: '测试与构建', en: 'tests & build', internal: true },
+  durability: { zh: '稳定性测试', en: 'durability tests', internal: true },
+  bench: { zh: '性能基准', en: 'benchmarks', internal: true },
+  dev: { zh: '开发工具', en: 'dev tooling', internal: true },
+}
+
+function cleanCommitTitle(raw) {
+  let text = String(raw ?? '').trim()
+  while (/\s*(?:\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)|（(?:[^（）]*?(?:#\d+|@\w+|reverts?\b)[^（）]*)）)\s*$/iu.test(text)) {
+    text = text.replace(/\s*(?:\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)|（(?:[^（）]*?(?:#\d+|@\w+|reverts?\b)[^（）]*)）)\s*$/iu, '')
+  }
+  return text.replace(/\s+/gu, ' ').trim()
+}
+
+/**
+ * Deterministically classify recent `dev` commits into bilingual summary metadata so
+ * Alpha releases always present clear Chinese + English highlights even before the
+ * next stable entry is authored in `release-notes.json`.
+ */
+export function summarizeAlphaCommits(recentCommits = []) {
+  const counts = { feat: 0, fix: 0, perf: 0, improve: 0, docs: 0, maint: 0 }
+  const userScopes = new Map()
+  const internalScopes = new Map()
+  const zhSubjects = []
+  let total = 0
+
+  for (const rawLine of Array.isArray(recentCommits) ? recentCommits : []) {
+    const trimmed = String(rawLine ?? '').trim()
+    if (trimmed === '') continue
+    const stripped = COMMIT_PREFIX_RE.exec(trimmed)?.[1]?.trim() ?? ''
+    if (stripped === '') continue
+    total += 1
+
+    const conv = CONVENTIONAL_RE.exec(stripped)
+    let subject = stripped
+    if (conv !== null) {
+      const type = conv[1].toLowerCase()
+      const scopeRaw = conv[2] ?? ''
+      subject = conv[3].trim()
+      if (type === 'feat') counts.feat += 1
+      else if (type === 'fix' || type === 'revert') counts.fix += 1
+      else if (type === 'perf') counts.perf += 1
+      else if (type === 'refactor' || type === 'style') counts.improve += 1
+      else if (type === 'docs') counts.docs += 1
+      else counts.maint += 1
+
+      if (scopeRaw) {
+        for (const part of scopeRaw.split(/[,/]/u)) {
+          const key = part.trim().toLowerCase()
+          if (!key) continue
+          const mapped = ALPHA_SCOPE_LABELS[key]
+          if (mapped) {
+            const bucket = mapped.internal ? internalScopes : userScopes
+            const prev = bucket.get(mapped.zh)
+            if (prev) prev.count += 1
+            else bucket.set(mapped.zh, { zh: mapped.zh, en: mapped.en, count: 1 })
+          }
+        }
+      }
+    }
+
+    if (CJK_RE.test(subject)) {
+      const cleaned = cleanCommitTitle(subject)
+      if (cleaned && !zhSubjects.includes(cleaned) && zhSubjects.length < 2) {
+        zhSubjects.push(cleaned)
+      }
+    }
+  }
+
+  const primaryScopes = userScopes.size > 0 ? userScopes : internalScopes
+  const areas = [...primaryScopes.values()]
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5)
+    .map(({ zh, en }) => ({ zh, en }))
+
+  return { total, counts, areas, zhSubjects }
+}
+
+function findAlphaNotesEntry(version, releaseNotes, mainTag = '') {
   if (!Array.isArray(releaseNotes)) return null
   const parsed = parseAlphaVersion(version)
   const clean = parsed ? parsed.version : String(version ?? '').trim().replace(/^v/u, '')
@@ -143,18 +293,54 @@ function findAlphaNotesEntry(version, releaseNotes) {
   const exact = releaseNotes.find(entry => String(entry?.version ?? '').trim().replace(/^v/u, '') === clean)
   if (exact) return exact
   if (parsed) {
-    return releaseNotes.find(entry => String(entry?.version ?? '').trim().replace(/^v/u, '') === parsed.core) ?? null
+    const coreMatch = releaseNotes.find(entry => String(entry?.version ?? '').trim().replace(/^v/u, '') === parsed.core)
+    if (coreMatch) return coreMatch
+  }
+  const mainStable = parseStableVersion(mainTag)
+  if (mainStable !== null) {
+    let bestEntry = null
+    let bestVer = null
+    for (const entry of releaseNotes) {
+      const entryStable = parseStableVersion(entry?.version)
+      if (entryStable === null || compareStable(entryStable, mainStable) <= 0) continue
+      if (bestVer === null || compareStable(entryStable, bestVer) > 0) {
+        bestVer = entryStable
+        bestEntry = entry
+      }
+    }
+    if (bestEntry) return bestEntry
   }
   return null
 }
 
+function formatZhBreakdown(counts) {
+  const parts = []
+  if (counts.feat > 0) parts.push(`${counts.feat} 项新功能`)
+  if (counts.fix > 0) parts.push(`${counts.fix} 项问题修复`)
+  if (counts.perf > 0) parts.push(`${counts.perf} 项性能优化`)
+  if (counts.improve > 0) parts.push(`${counts.improve} 项体验与结构优化`)
+  if (counts.docs > 0) parts.push(`${counts.docs} 项文档更新`)
+  if (counts.maint > 0) parts.push(`${counts.maint} 项测试与工程维护`)
+  return parts.join('、')
+}
+
+function formatEnBreakdown(counts) {
+  const plural = (n, singular, pluralWord) => `${n} ${n === 1 ? singular : pluralWord}`
+  const parts = []
+  if (counts.feat > 0) parts.push(plural(counts.feat, 'feature', 'features'))
+  if (counts.fix > 0) parts.push(plural(counts.fix, 'fix', 'fixes'))
+  if (counts.perf > 0) parts.push(plural(counts.perf, 'performance improvement', 'performance improvements'))
+  if (counts.improve > 0) parts.push(plural(counts.improve, 'improvement', 'improvements'))
+  if (counts.docs > 0) parts.push(plural(counts.docs, 'doc update', 'doc updates'))
+  if (counts.maint > 0) parts.push(plural(counts.maint, 'test & maintenance update', 'tests & maintenance updates'))
+  return parts.join(', ')
+}
+
 /**
  * Format the Alpha GitHub Pre-release body (below the downloads table).
- * When `releaseNotes` (e.g. `ds-bot/src/shared/release-notes.json`) contains a matching
- * exact prerelease entry or base release entry (e.g. `0.4.10` for `0.4.10-alpha.4`),
- * human-readable bilingual highlights are rendered first so both GitHub visitors and the
- * desktop pre-update prompt see plain-language notes, with build metadata & commit hashes
- * tucked inside a collapsible `<details>` section.
+ * Always produces bilingual (Chinese + English) sections and tucks build metadata
+ * and raw commit logs inside a collapsible `<details>` block so desktop pre-update
+ * prompts show localized, human-readable summaries instead of raw build metadata.
  */
 export function formatAlphaReleaseNotes({
   version,
@@ -164,11 +350,12 @@ export function formatAlphaReleaseNotes({
   prevAlphaTag = '',
   buildAndroid = false,
   recentCommits = [],
+  totalCommitCount = null,
   releaseNotes = [],
 }) {
   const marker = formatAlphaSourceMarker(devSha)
   const cleanVersion = String(version ?? '').trim().replace(/^v/u, '')
-  const entry = findAlphaNotesEntry(cleanVersion, releaseNotes)
+  const entry = findAlphaNotesEntry(cleanVersion, releaseNotes, mainTag)
   const zh = entry ? normalizeReleaseLocaleBlock(entry.notes?.zh) : null
   const en = entry ? normalizeReleaseLocaleBlock(entry.notes?.en) : null
   const hasHighlights = Boolean(zh || en)
@@ -183,42 +370,86 @@ export function formatAlphaReleaseNotes({
   const lines = [
     marker,
     '',
+    `> **Alpha 预览版**（基于 \`dev\` @ \`${shortSha}\` 构建）：在「设置 → 关于 → 更新通道」中切换为 **Alpha** 即可自动接收更新，不影响稳定版用户。`,
+    '>',
     `> **Alpha pre-release** built from \`dev\` @ \`${shortSha}\`. Enable **Alpha** in Settings → About → Update channel to receive automatic Alpha updates; stable users are unaffected.`,
     '',
   ]
 
+  const commitSummary = summarizeAlphaCommits(recentCommits)
+  const shownCount = Number.isInteger(totalCommitCount) && totalCommitCount >= commitSummary.total
+    ? totalCommitCount
+    : commitSummary.total
+
   if (hasHighlights) {
     const entryVer = String(entry.version ?? '').trim().replace(/^v/u, '')
-    lines.push(`### 更新亮点 / Highlights (v${entryVer})`)
     if (zh) {
-      lines.push('')
+      lines.push(`### 更新亮点 (v${entryVer})`, '')
       if (zh.intro) lines.push(zh.intro, '')
       for (const item of zh.items) lines.push(`- ${item}`)
     }
     if (en) {
-      lines.push('')
+      if (zh) lines.push('')
+      lines.push(`### Highlights (v${entryVer})`, '')
       if (en.intro) lines.push(en.intro, '')
       for (const item of en.items) lines.push(`- ${item}`)
     }
-    lines.push(
-      '',
-      '<details>',
-      `<summary>构建信息与提交记录 / Build details &amp; commits since ${baseLabel} (${recentCommits.length})</summary>`,
-      '',
-      ...metaLines,
-      '',
-      ...commitLines,
-      '',
-      '</details>',
-    )
   } else {
-    lines.push(
-      ...metaLines,
-      '',
-      `### Changes since ${baseLabel}`,
-      ...commitLines,
-    )
+    const zhBreakdown = formatZhBreakdown(commitSummary.counts)
+    const enBreakdown = formatEnBreakdown(commitSummary.counts)
+    const classifiedCount = Object.values(commitSummary.counts).reduce((sum, n) => sum + n, 0)
+    const partial = shownCount > commitSummary.total || classifiedCount < commitSummary.total
+    const zhDetail = zhBreakdown
+      ? (shownCount > commitSummary.total && commitSummary.total > 0
+        ? `（最近 ${commitSummary.total} 项含 ${zhBreakdown}）`
+        : (partial ? `（含 ${zhBreakdown}）` : `（${zhBreakdown}）`))
+      : ''
+    const enDetail = enBreakdown
+      ? (shownCount > commitSummary.total && commitSummary.total > 0
+        ? ` (latest ${commitSummary.total} include ${enBreakdown})`
+        : (partial ? ` (including ${enBreakdown})` : ` (${enBreakdown})`))
+      : ''
+    lines.push('### 更新说明（Alpha 预览版）', '')
+    if (shownCount === 0) {
+      lines.push(`- 基于 \`${shortSha}\` 触发重构建，相对 \`${baseLabel}\` 无新增代码提交`)
+    } else {
+      lines.push(`- 相对 \`${baseLabel}\` 包含 ${shownCount} 项开发更新${zhDetail}`)
+      if (commitSummary.areas.length > 0) {
+        lines.push(`- 主要涉及：${commitSummary.areas.map(area => area.zh).join('、')}`)
+      }
+      for (const zhItem of commitSummary.zhSubjects) {
+        lines.push(`- ${zhItem}`)
+      }
+    }
+    if (buildAndroid) {
+      lines.push('- 同步包含重新构建的 Android 安装包')
+    }
+
+    lines.push('', '### Alpha Preview Notes', '')
+    if (shownCount === 0) {
+      lines.push(`- Manual rebuild from \`${shortSha}\` with no new commits since \`${baseLabel}\``)
+    } else {
+      lines.push(`- ${shownCount} ${shownCount === 1 ? 'development commit' : 'development commits'} since \`${baseLabel}\`${enDetail}`)
+      if (commitSummary.areas.length > 0) {
+        lines.push(`- Areas updated: ${commitSummary.areas.map(area => area.en).join(', ')}`)
+      }
+    }
+    if (buildAndroid) {
+      lines.push('- Includes a rebuilt Android APK')
+    }
   }
+
+  lines.push(
+    '',
+    '<details>',
+    `<summary>构建信息与提交记录 / Build details &amp; commits since ${baseLabel} (${shownCount})</summary>`,
+    '',
+    ...metaLines,
+    '',
+    ...commitLines,
+    '',
+    '</details>',
+  )
 
   return `${lines.join('\n')}\n`
 }

@@ -12,6 +12,7 @@ import {
   parseAlphaVersion,
   parseStableVersion,
   stampAlphaVersion,
+  summarizeAlphaCommits,
 } from '../../scripts/alpha-version.mjs'
 
 describe('scripts/alpha-version.mjs', () => {
@@ -130,7 +131,7 @@ describe('scripts/alpha-version.mjs', () => {
       },
     ]
 
-    // Base fallback: 0.4.10-alpha.4 picks up 0.4.10 highlights and puts commits inside <details>.
+    // Base fallback: 0.4.10-alpha.4 picks up 0.4.10 highlights in separate zh/en sections and puts commits inside <details>.
     const body = formatAlphaReleaseNotes({
       version: '0.4.10-alpha.4',
       devSha,
@@ -142,11 +143,14 @@ describe('scripts/alpha-version.mjs', () => {
       releaseNotes,
     })
     assert.equal(parseAlphaSourceSha(body), devSha)
-    assert.match(body, /### 更新亮点 \/ Highlights \(v0\.4\.10\)/u)
+    assert.match(body, /Alpha 预览版/u)
+    assert.match(body, /### 更新亮点 \(v0\.4\.10\)/u)
+    assert.match(body, /### Highlights \(v0\.4\.10\)/u)
     assert.match(body, /- 新增代码模式/u)
     assert.match(body, /- Added Live Preview/u)
     assert.match(body, /<details>/u)
-    assert.ok(body.indexOf('- 新增代码模式') < body.indexOf('<details>'), 'highlights must appear before collapsible build details')
+    assert.ok(body.indexOf('- 新增代码模式') < body.indexOf('### Highlights (v0.4.10)'), 'zh highlights must precede en highlights')
+    assert.ok(body.indexOf('- Added Live Preview') < body.indexOf('<details>'), 'highlights must appear before collapsible build details')
     assert.match(body, /`abc123456` fix: sample commit/u)
 
     // Exact prerelease match wins over base release.
@@ -160,24 +164,126 @@ describe('scripts/alpha-version.mjs', () => {
       recentCommits: [],
       releaseNotes,
     })
-    assert.match(exactBody, /### 更新亮点 \/ Highlights \(v0\.4\.10-alpha\.5\)/u)
+    assert.match(exactBody, /### 更新亮点 \(v0\.4\.10-alpha\.5\)/u)
+    assert.match(exactBody, /### Highlights \(v0\.4\.10-alpha\.5\)/u)
     assert.match(exactBody, /- alpha\.5 专属亮点/u)
     assert.doesNotMatch(exactBody, /- 新增代码模式/u)
 
-    // When no matching release-notes entry exists, falls back cleanly to commit-list format.
-    const fallbackBody = formatAlphaReleaseNotes({
-      version: '0.4.11-alpha.1',
+    // Upcoming major/minor cycle (e.g. dev targeting 0.5.0 while main is v0.4.15 -> 0.4.16-alpha.10):
+    // reuses the upcoming 0.5.0 entry strictly above mainTag, never an older/equal stable entry.
+    const upcomingNotes = [
+      {
+        version: '0.5.0',
+        date: '2026-12-30',
+        notes: {
+          zh: { items: ['全新设置页与代码模式 v3'] },
+          en: { items: ['Redesigned Settings and Code Mode v3'] },
+        },
+      },
+      {
+        version: '0.4.15',
+        date: '2026-12-20',
+        notes: {
+          zh: { items: ['旧版 0.4.15 亮点'] },
+          en: { items: ['Old 0.4.15 highlight'] },
+        },
+      },
+    ]
+    const upcomingBody = formatAlphaReleaseNotes({
+      version: '0.4.16-alpha.10',
       devSha,
       shortSha: '6eb1a663',
-      mainTag: 'v0.4.10',
-      prevAlphaTag: '',
+      mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.9',
       buildAndroid: false,
-      recentCommits: ['- `def987654` feat: next cycle'],
-      releaseNotes,
+      recentCommits: ['- `def987654` fix(ui): polish dialog'],
+      releaseNotes: upcomingNotes,
+    })
+    assert.match(upcomingBody, /### 更新亮点 \(v0\.5\.0\)/u)
+    assert.match(upcomingBody, /- 全新设置页与代码模式 v3/u)
+    assert.doesNotMatch(upcomingBody, /旧版 0\.4\.15 亮点/u)
+
+    // When no matching release-notes entry exists above mainTag, falls back cleanly to a
+    // bilingual Alpha summary with build metadata and raw commits tucked inside <details>.
+    const fallbackBody = formatAlphaReleaseNotes({
+      version: '0.4.16-alpha.10',
+      devSha,
+      shortSha: '6eb1a663',
+      mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.9',
+      buildAndroid: true,
+      recentCommits: [
+        '- `def987654` feat(code-mode): layered execution',
+        '- `111222333` fix(plugins): tighten restart mask',
+        '- `444555666` fix(ui): 修复设置页高亮错位 (#4600)',
+        '- `777888999` test(memory): deflake async write test',
+      ],
+      releaseNotes: upcomingNotes.filter(item => item.version === '0.4.15'),
     })
     assert.equal(parseAlphaSourceSha(fallbackBody), devSha)
-    assert.doesNotMatch(fallbackBody, /更新亮点/u)
-    assert.match(fallbackBody, /### Changes since v0\.4\.10/u)
-    assert.match(fallbackBody, /`def987654` feat: next cycle/u)
+    assert.doesNotMatch(fallbackBody, /旧版 0\.4\.15 亮点/u)
+    assert.match(fallbackBody, /### 更新说明（Alpha 预览版）/u)
+    assert.match(fallbackBody, /- 相对 `v0\.4\.16-alpha\.9` 包含 4 项开发更新（1 项新功能、2 项问题修复、1 项测试与工程维护）/u)
+    assert.match(fallbackBody, /- 主要涉及：代码模式、插件、界面/u)
+    assert.match(fallbackBody, /- 修复设置页高亮错位$/mu)
+    assert.match(fallbackBody, /- 同步包含重新构建的 Android 安装包/u)
+    assert.match(fallbackBody, /### Alpha Preview Notes/u)
+    assert.match(fallbackBody, /- 4 development commits since `v0\.4\.16-alpha\.9` \(1 feature, 2 fixes, 1 test & maintenance update\)/u)
+    assert.match(fallbackBody, /- Areas updated: Code Mode, plugins, UI/u)
+    assert.match(fallbackBody, /- Includes a rebuilt Android APK/u)
+    assert.ok(fallbackBody.indexOf('### 更新说明（Alpha 预览版）') < fallbackBody.indexOf('<details>'))
+    assert.ok(fallbackBody.indexOf('- **Version**:') > fallbackBody.indexOf('<details>'), 'build metadata must stay inside <details>')
+    assert.match(fallbackBody, /`def987654` feat\(code-mode\): layered execution/u)
+
+    // Truncated commit window (>40 commits) reports totalCommitCount honestly alongside sampled breakdown.
+    const truncatedBody = formatAlphaReleaseNotes({
+      version: '0.4.16-alpha.11',
+      devSha,
+      shortSha: '6eb1a663',
+      mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.10',
+      buildAndroid: false,
+      recentCommits: ['- `aaa111222` fix(host): guard timer', '- `bbb333444` feat(im): send files'],
+      totalCommitCount: 52,
+      releaseNotes: [],
+    })
+    assert.match(truncatedBody, /包含 52 项开发更新（最近 2 项含 1 项新功能、1 项问题修复）/u)
+    assert.match(truncatedBody, /52 development commits since `v0\.4\.16-alpha\.10` \(latest 2 include 1 feature, 1 fix\)/u)
+    assert.doesNotMatch(truncatedBody, /同步包含重新构建的 Android 安装包/u)
+
+    // Mixed conventional + freeform commits use "含 / including" so counts stay accurate.
+    const mixedBody = formatAlphaReleaseNotes({
+      version: '0.4.16-alpha.12',
+      devSha,
+      shortSha: '6eb1a663',
+      mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.11',
+      buildAndroid: false,
+      recentCommits: [
+        '- `aaa111222` fix(host): guard timer',
+        '- `bbb333444` Keep script output intact when switching modes',
+      ],
+      releaseNotes: [],
+    })
+    assert.match(mixedBody, /包含 2 项开发更新（含 1 项问题修复）/u)
+    assert.match(mixedBody, /2 development commits since `v0\.4\.16-alpha\.11` \(including 1 fix\)/u)
+
+    // Forced rebuild with 0 commits produces clean bilingual copy.
+    const emptyBody = formatAlphaReleaseNotes({
+      version: '0.4.16-alpha.12',
+      devSha,
+      shortSha: '6eb1a663',
+      mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.11',
+      buildAndroid: false,
+      recentCommits: [],
+      releaseNotes: [],
+    })
+    assert.match(emptyBody, /无新增代码提交/u)
+    assert.match(emptyBody, /no new commits since `v0\.4\.16-alpha\.11`/u)
+
+    // Pure internal scopes only appear when no user-facing scopes exist.
+    const internalOnly = summarizeAlphaCommits(['- `abc1234` test(ci): stabilize runner'])
+    assert.deepEqual(internalOnly.areas, [{ zh: '测试与构建', en: 'CI & build' }])
   })
 })
