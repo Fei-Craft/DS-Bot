@@ -49,7 +49,7 @@ import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
-import { serviceOf } from './services.js'
+import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { pageThinkingMs } from './thinking.js'
@@ -812,11 +812,35 @@ export function install(rt) {
     controller.abort(new Error('user input arrived during idle compaction'))
     return true
   }
+  const isFreshUserGroupRelay = (sessionId, message) => {
+    const source = message?.source
+    if (source == null || source.kind !== SOURCE_KIND || source.form !== 'relay' || source.role !== 'room' || source.userOriginated !== true) {
+      return false
+    }
+    if (typeof source.roomId !== 'string' || source.roomId.trim() === '') return false
+    if (typeof source.exchangeId !== 'string' || source.exchangeId.trim() === '') return false
+    if (rt.groupOwners?.get?.(sessionId)?.roomId !== source.roomId) return false
+    if (source.silent === true
+      || source.handoff === true
+      || source.resume === true
+      || source.resumed === true
+      || source.resumedUpstream === true
+      || source.deferred === true
+      || source.retried === true
+      || source.abandoned === true
+      || source.replayed === true) {
+      return false
+    }
+    if (textOf(message?.content) === PAUSE_NOTE) return false
+    return true
+  }
   ctx.on?.('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !idleCompactions.has(id)) return
     const kind = message?.source?.kind
-    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule') cancelIdleCompaction(id)
+    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule' || isFreshUserGroupRelay(id, message)) {
+      cancelIdleCompaction(id)
+    }
   })
   ctx.effect?.(() => () => {
     for (const controller of idleCompactions.values()) {
@@ -6489,22 +6513,32 @@ export function install(rt) {
           // was idle are never replaced with a stale or uncallable `skill("...")` stub.
           const candidateSkillNames = collectCandidateSkillNames(agent.session, { beforeSeq: cutoff })
           const liveSkillContents = new Map()
-          const skillTool = typeof ctx.tools?.get === 'function' ? ctx.tools.get('skill', agent) : undefined
-          const skillToolAvailable = typeof ctx.tools?.get !== 'function' || skillTool !== undefined
+          const serviceOf = (name) => {
+            try {
+              const viaGet = typeof ctx.get === 'function' ? ctx.get(name) : undefined
+              if (viaGet !== undefined) return viaGet
+            } catch {}
+            try { return ctx[name] } catch { return undefined }
+          }
+          const toolsSvc = serviceOf('tools')
+          const skillsSvc = serviceOf('skills')
+          const wdSvc = serviceOf('workingDirectory')
+          const skillTool = typeof toolsSvc?.get === 'function' ? toolsSvc.get('skill', agent) : undefined
+          const skillToolAvailable = typeof toolsSvc?.get !== 'function' || skillTool !== undefined
           if (
             candidateSkillNames.size > 0
             && skillToolAvailable
-            && typeof ctx.skills?.snapshot === 'function'
-            && typeof ctx.skills?.get === 'function'
+            && typeof skillsSvc?.snapshot === 'function'
+            && typeof skillsSvc?.get === 'function'
           ) {
             try {
-              const cwd = typeof ctx.workingDirectory?.ensure === 'function'
-                ? await ctx.workingDirectory.ensure(agent, payload.signal)
-                : (typeof ctx.workingDirectory?.get === 'function'
-                    ? ctx.workingDirectory.get(agent.session)
+              const cwd = typeof wdSvc?.ensure === 'function'
+                ? await wdSvc.ensure(agent, payload.signal)
+                : (typeof wdSvc?.get === 'function'
+                    ? wdSvc.get(agent.session)
                     : agent.session.header?.cwd)
               const lookup = { cwd, signal: payload.signal, scope: agent }
-              const snap = await ctx.skills.snapshot(lookup)
+              const snap = await skillsSvc.snapshot(lookup)
               if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
               if (snap?.complete === true && Array.isArray(snap.skills)) {
                 const reloadableNames = snap.skills
@@ -6512,17 +6546,18 @@ export function install(rt) {
                   .map(s => s.name)
                 for (const skillName of reloadableNames) {
                   try {
-                    const def = await ctx.skills.get(skillName, lookup)
+                    const def = await skillsSvc.get(skillName, lookup)
                     if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
                     if (def === undefined || def.name !== skillName || def.invocation?.modelInvocable !== true || typeof def.content !== 'string') {
                       continue
                     }
                     let rendered
                     if (typeof skillTool?.output?.render === 'function') {
+                      const hasResourceBase = def.resourceBase !== null && typeof def.resourceBase === 'object'
                       const value = {
                         name: def.name,
                         provider: def.provider,
-                        ...(def.resourceBase !== undefined ? { resourceBase: { ...def.resourceBase } } : {}),
+                        ...(hasResourceBase ? { resourceBase: { ...def.resourceBase } } : {}),
                         content: def.content,
                       }
                       const blocks = skillTool.output.render({ name: def.name }, value)
@@ -6879,8 +6914,7 @@ export function install(rt) {
     }
   }
 
-  ctx.on('agent/request-error', async (payload, next) => {
-    const failure = payload.failure
+  onAgentRequestFailure(ctx, async (payload, next, { failure }) => {
     if (!STUCK_CODES.includes(failure?.code)) return next()
     const decided = await next()
     if (decided !== undefined || payload.signal?.aborted) return decided
@@ -6913,9 +6947,9 @@ export function install(rt) {
     return lines !== undefined && tokens !== undefined && tokens >= lines.hard
   }
 
-  ctx.on('agent/request-error', async (payload, next) => {
+  onAgentRequestFailure(ctx, async (payload, next, { failure }) => {
     if (payload.signal?.aborted) return next()
-    const code = payload.failure?.code
+    const code = failure?.code
     if (code === 'LOCAL_AGENT_SESSION_LOST') {
       await rt.load()
       const { agent } = payload
@@ -6934,7 +6968,7 @@ export function install(rt) {
     // turn with HTTP 400 for orphan tool_use / missing tool_result / mismatched tool_call_id.
     // Runs ahead of dsh-llm-retry so broken payloads are never retried blindly, and bounds
     // recovery to 1 attempt per turn via toolHistoryRecovered to prevent infinite loops.
-    if (isOrphanToolUseError(payload.failure)) {
+    if (isOrphanToolUseError(failure)) {
       await rt.load()
       const { agent } = payload
       if (!rt.isBotSession(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || localPart(agent.session)) return next()
@@ -6955,27 +6989,27 @@ export function install(rt) {
         rt.warn(
           'ds-bot: %s still rejected for orphan tool_use / mismatched tool_result after clean-part recovery (%s); stopping recovery to avoid a loop',
           agent.id,
-          String(payload.failure?.message ?? payload.failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
+          String(failure?.message ?? failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
         )
         return undefined
       }
       rt.warn(
         'ds-bot: %s rejected for orphan tool_use / mismatched tool_result (%s); rotating to a clean fresh part',
         agent.id,
-        String(payload.failure?.message ?? payload.failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
+        String(failure?.message ?? failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
       )
       const entry = rt.liveOf(agent.id)
       const started = startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], toolHistoryRepair: true, hard: true })
       if (started !== false) entry.switched = true
       return undefined
     }
-    const normalizedCode = payload.failure === undefined || payload.failure === null ? code : normalizeFailureCode(payload.failure)
+    const normalizedCode = failure === undefined || failure === null ? code : normalizeFailureCode(failure)
     if (code !== OVERFLOW && code !== REQUEST_TOO_LARGE && code !== 'INVALID_REQUEST'
       && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE) return next()
     await rt.load()
     const { agent } = payload
-    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || !await overflowed(agent, payload.failure)) return next()
-    if (isSizeError(payload.failure)) {
+    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || !await overflowed(agent, failure)) return next()
+    if (isSizeError(failure)) {
       const route = agent.session?.requestHeader?.()?.config
       if (route?.provider && route?.model) {
         const captured = inFlightRouteEpoch.get(agent.id)
@@ -6983,10 +7017,10 @@ export function install(rt) {
         const currentLines = await contextLines(agent.session).catch(() => undefined)
         const isLocal = localPart(agent.session)
         contextRuntime.learnWindowCeiling?.(route, {
-          error: payload.failure,
-          code: payload.failure?.code,
-          status: payload.failure?.status ?? payload.failure?.statusCode,
-          message: payload.failure?.message,
+          error: failure,
+          code: failure?.code,
+          status: failure?.status ?? failure?.statusCode,
+          message: failure?.message,
           lastInputTokens: isLocal ? undefined : tokensOf(agent.session),
           currentHard: currentLines?.hard,
           currentWindowSource: currentLines?.source,

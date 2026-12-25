@@ -257,6 +257,7 @@ const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(val
 export class LocalAgentAdapter extends LlmAdapter {
   // deps: {rt, findExecutable, spawnEngine(kind,route,engine), record(sessionId),
   //        saveRecord, dropRecord, presetFor(sessionId), toolsFor(options), signInHint(route),
+  //        primeVersionForBase(baseRoute),
   //        usedModels(route), savedWindow(route,model), saveWindow(route,model,size),
   //        setTimeout, clearTimeout}
   // setTimeout/clearTimeout are an optional clock for the idle watchdog alone,
@@ -862,8 +863,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         pendingContext.push(entry)
       }
     }
+    if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const live = {
       sessionId, route, spec, engine, secrets, secretsStale: false, dead: false,
+      _signInVersion: () => this.deps.versionForBase?.(spec.baseRoute ?? route),
       record: sameRouteRecord,
       cliSessionId: sameRouteRecord?.cliSessionId,
       handed: sameRouteRecord?.handedId,
@@ -4929,6 +4932,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     // successfully may only clear a cooldown when none fresher was written since
     // this attempt started.
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(route) : undefined
+    const signInVersion = () => this.deps.versionForBase?.(spec.baseRoute ?? route)
+    if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
     const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
@@ -4949,10 +4954,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         system: spec.kind === 'claude' ? system : undefined,
       }).catch((error) => {
         effectiveSignal.throwIfAborted()
-        throw toLlmError(error, { spec, route })
+        throw toLlmError(error, { spec, route, _signInVersion: signInVersion })
       })
       effectiveSignal.throwIfAborted()
-      const side = { state: 'running', pending: new Map(), spec, route }
+      const side = { state: 'running', pending: new Map(), spec, route, _signInVersion: signInVersion }
       // A decision needs no long thinking: the least the model offers, when it lists any.
       const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
       const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
@@ -4964,7 +4969,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
-      const llmError = toLlmError(error, { spec, route })
+      const llmError = toLlmError(error, { spec, route, _signInVersion: signInVersion })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
@@ -5266,7 +5271,8 @@ function toLlmError(error, live) {
   const genericRequest = /^(?:invalid_request(?:_error)?|bad_request|http_400)$/i.test(code)
   const normalized = code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
     : inputBlocked && (code === 'LOCAL_AGENT_ERROR' || genericRequest) ? INPUT_CONTENT_BLOCKED : code
-  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
+  const signInVersion = typeof live?._signInVersion === 'function' ? live._signInVersion() : undefined
+  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin, { version: signInVersion }) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
   const rpcCode = normalized === 'LOCAL_AGENT_ERROR' && typeof error?.code === 'number' ? ` (JSON-RPC ${error.code})` : ''
   const retryAfterMs = error?.providerRetryAfterMs ?? error?.retryAfterMs
   const llmError = new LlmError(`${text}${rpcCode}${hint}`, normalized, status === undefined ? {} : { status })
