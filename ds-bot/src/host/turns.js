@@ -3355,6 +3355,13 @@ export function install(rt) {
             }
             if (activity[id] === undefined) setActivity(id, 'thinking')
           }
+        } else if (entry.turn !== undefined && source?.kind === 'tool-jobs' && source.form === 'notice'
+          && !entry.suppressedToolJobs && bare(entry.info)) {
+          entry.opened = true
+          entry.answers = true
+          unmarkExchangeTurn(id, entry.turn)
+          entry.info = undefined
+          if (activity[id] === undefined) setActivity(id, 'thinking')
         } else if (isHumanUserInput && Number.isInteger(event.data?.turn) && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
           unmarkExchangeTurn(id, event.data.turn)
         }
