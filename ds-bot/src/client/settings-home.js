@@ -1,9 +1,12 @@
 // The way into Settings: one window (settings-intent.js) that opens as its input alone, or on
 // a settings page when a direct route asks for one. Once the pages are open they stay until
 // Settings closes.
-import { createElement as h, useCallback, useMemo, useRef, useState } from 'react'
+import { createElement as h, memo, useCallback, useMemo, useRef, useState } from 'react'
 import { dshPages, settingsPageAvailable, SettingsPages } from './settings.js'
 import { SettingsIntent } from './settings-intent.js'
+
+const memoize = fn => (typeof memo === 'function' ? memo(fn) : fn)
+const MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages)
 
 // `guide` is an old name of the front page; `general` without a target is what a bare
 // openSettings() meant before there was one.
@@ -32,7 +35,7 @@ export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving =
   return h(SettingsIntent, {
     context, useUpdate, leaving, frameRef, pagesRef, onOpen: open, onClose: close,
     pages: opened || direct
-      ? ({ covered, leave, deviceSaves, onFit }) => h(SettingsPages, { deviceSaves, onFit, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close })
+      ? ({ covered, leave, deviceSaves }) => h(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close })
       : null,
   })
 }

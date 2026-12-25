@@ -368,21 +368,18 @@ test('store startup load() and read-only adoption call rt.ledger.preload with ac
     home,
     statePath,
     warn: () => {},
-    autoRoomName: () => 'Auto',
-    retitleRoom: async () => {},
-    keepGroupLine: (_id, line) => line,
-    ledger: {
-      preload: async (books) => {
-        preloadCalls.push(books)
-        return 0
-      },
-    },
   }
   installStore(rt)
+  installLedger(rt)
+  const origPreload = rt.ledger.preload
+  rt.ledger.preload = async (books) => {
+    preloadCalls.push(books)
+    return origPreload(books)
+  }
   await rt.load()
   await delay(10)
 
-  assert.ok(preloadCalls.length >= 1, 'store.load() must schedule rt.ledger.preload')
+  assert.ok(preloadCalls.length >= 1, 'store.load() must schedule ledger.preload via store subscription')
   const warmed = preloadCalls[0]
   const now = new Date()
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
@@ -398,7 +395,7 @@ test('openAsync and preload have active callers across store, routes, groups, de
     const src = readFileSync(join(root, relPath), 'utf8')
     assert.match(src, pattern, `${relPath} must contain ${pattern}`)
   }
-  check('src/host/store.js', /rt\.ledger\.preload\(/)
+  check('src/host/ledger.js', /ledger\.preload\(/)
   check('src/host/api/routes.js', /rt\.ledger(?:\?)?\.openAsync\(/)
   check('src/host/groups.js', /rt\.ledger(?:\?)?\.openAsync\(/)
   check('src/host/groups.js', /rt\.ledger(?:\?)?\.hasBookAsync/)
@@ -547,11 +544,8 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
     home,
     statePath,
     warn: () => {},
-    autoRoomName: () => 'Auto',
-    retitleRoom: async () => {},
-    keepGroupLine: (_id, line) => line,
-    readOnly: () => undefined,
   }
+  installStore(rt)
   installLedger(rt)
   const origPreload = rt.ledger.preload
   rt.ledger.preload = (bookNames) => {
@@ -560,7 +554,6 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
     preloadPromises.push(p)
     return p
   }
-  installStore(rt)
   await rt.load()
   await Promise.all(preloadPromises)
 
