@@ -2179,4 +2179,53 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   host2.emit('b', 'assistant/message', assistantText('Completed reused worker work cleanly.'))
   host2.emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   await settled(() => host2.rt.coordDb.getWork(wReuseId).status === 'done')
+
+  // 4) R21-P1: Adopting `#W1`'s receipt clears `stoppedSubagentParents` / tool-job suppression, AND
+  //    a concurrent `#W2` dispatched receipt arriving mid-turn breaks after persisting to SQLite
+  //    without falling through to `stoppedSubagentParents` suppression and aborting `#W1`.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Concurrent work A after subagent stop', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && m.source.coordWorkId !== wReuseId))
+  const wAMsg = h2Followups().findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== wReuseId)
+  const wAId = wAMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 5 })
+  host2.emit('b', 'user/message', { content: wAMsg.content, source: wAMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wA', name: 'create_session', arguments: '{"title":"wA-child"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wA', content: [{ type: 'text', text: '{"session_id":"wA-child-1"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on wA-child-1.'))
+  host2.emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Concurrent work B after subagent stop', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && ![wReuseId, wAId].includes(m.source.coordWorkId)))
+  const wBMsg = h2Followups().findLast(m => m.source?.coordWorkId && ![wReuseId, wAId].includes(m.source.coordWorkId))
+  const wBId = wBMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 6 })
+  host2.emit('b', 'user/message', { content: wBMsg.content, source: wBMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wB', name: 'create_session', arguments: '{"title":"wB-child"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wB', content: [{ type: 'text', text: '{"session_id":"wB-child-1"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on wB-child-1.'))
+  host2.emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+
+  // Seed `stoppedSubagentParents` on session 'b' via `stopSubagents('b')`.
+  host2.emit('b', 'subagent/catalog', { childId: 'prior-sub-1', label: 'old subagent' })
+  await host2.rt.stopSubagents('b')
+
+  const cancelsBeforeConcurrent = host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  host2.emit('b', 'turn/start', { turn: 7 })
+  // wA-child-1 adopts `#W_A` (clearing stoppedSubagentParents).
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'wA-child-1 receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'wA-child-1' },
+  })
+  assert.equal(host2.rt.coordDb.getWork(wAId).status, 'running')
+  // While `#W_A` is running, wB-child-1 arrives for `#W_B` -> must persist to `#W_B` inbox and NOT cancel `#W_A`.
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'wB-child-1 receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'wB-child-1' },
+  })
+  assert.equal(host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length, cancelsBeforeConcurrent, 'concurrent #W_B receipt must NOT abort active #W_A turn')
+  host2.emit('b', 'assistant/message', assistantText('Finished W_A cleanly.'))
+  host2.emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await settled(() => host2.rt.coordDb.getWork(wAId).status === 'done')
+  assert.equal(host2.rt.coordDb.getWork(wAId).status, 'done')
+  assert.ok(host2.rt.coordDb.listInbox(wBId).some(m => /wB-child-1 receipt/.test(m.payload?.renderedText ?? m.bodyPreview ?? '')))
 })

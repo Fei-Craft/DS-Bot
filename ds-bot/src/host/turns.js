@@ -4454,6 +4454,11 @@ export function install(rt) {
             // Only stamp `dispatchedWorkId` when this turn actually owns `settledRecord.workId`,
             // never onto an unrelated foreground user turn or another work's turn.
             if (alreadyRunningThisWork || dispatchedReceiptAdopted) {
+              if (dispatchedReceiptAdopted) {
+                stoppedSubagentParents.delete(id)
+                clearToolJobSuppression(id)
+                if (entry.turn === undefined) entry.pendingSuppressedDispatchedReceipt = false
+              }
               if (entry.turn === undefined) entry.pendingDispatchedWorkId = settledRecord.workId
               else entry.dispatchedWorkId = settledRecord.workId
               if (entry.turn !== undefined) {
@@ -4486,8 +4491,11 @@ export function install(rt) {
                   markExchangeTurn(id, entry.turn)
                   cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
                 }
-                break
               }
+              // Verified dispatched receipt is already persisted to SQLite inbox; never fall
+              // through into `subagent-settled` / `agent-message` suppression and abort an
+              // active adopted or user turn.
+              break
             }
           }
         }
