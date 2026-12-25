@@ -4655,9 +4655,9 @@ export function install(rt) {
         }
         if (work.kind !== 'foreground' && hasWorkExternalWaits(work, sessionIds)) busyWorkIds.add(work.workId)
       } catch {
-        // Fail closed for just this work: a failed external check never unstars or wakes it.
+        // Fail closed for just this work: a failed external check never unstars or wakes it
+        // without blocking healthy sibling works sharing the same sessionId.
         busyWorkIds.add(work.workId)
-        if (typeof work.sessionId === 'string' && work.sessionId !== '') busySessionIds.add(work.sessionId)
       }
     }
     return { busySessionIds, busyWorkIds }
@@ -7368,9 +7368,11 @@ export function install(rt) {
         if (recorded.sessionId === sessionId) continue
         const baseSaved = Array.isArray(recorded.subagentIds) ? recorded.subagentIds : []
         const savedIds = [...new Set([...baseSaved, ...historicalSubagentIds])]
-        if (savedIds.length === 0) continue
-        const excludedIds = workId ? closedSubagentsFor({ workId }, recorded.sessionId) : undefined
-        const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+        if (!workId && savedIds.length === 0) continue
+        // Do not pass closedSubagentsFor on cancel: stopWork above already cancelled this
+        // work's own open `call` waits, and subagentsForWork/stopSubagents still filter
+        // strictly by `info.workId === workId` so other works' or user-owned children stay safe.
+        const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
         if (childIds.length === 0) continue
         for (const childId of childIds) stoppedElsewhere.add(childId)
         await rt.stopSubagents?.(recorded.sessionId, { workId, childIds }).catch(() => {})
@@ -7400,8 +7402,7 @@ export function install(rt) {
             .filter(record => record.sessionId === sessionId)
             .flatMap(record => Array.isArray(record.subagentIds) ? record.subagentIds : [])
           const savedIds = [...new Set([...saved, ...historicalSubagentIds])]
-          const excludedIds = closedSubagentsFor({ workId }, sessionId)
-          const childIds = (rt.subagentsForWork?.(sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+          const childIds = (rt.subagentsForWork?.(sessionId, workId, { savedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
           if (childIds.length > 0) {
             await rt.stopSubagents?.(sessionId, { workId, childIds }).catch((error) => {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })

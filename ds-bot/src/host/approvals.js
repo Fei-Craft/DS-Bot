@@ -208,6 +208,17 @@ export function install(rt) {
     const db = writableCoordDb()
     if (!db) return undefined
     try {
+      // Attribute subagent approvals to the subagent's own owning work rather than
+      // whichever unrelated work happens to be running on the parent session.
+      if (owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId && typeof rt.subagentOwnerWorkId === 'function') {
+        const subWorkId = rt.subagentOwnerWorkId(owner.sessionId)
+        if (subWorkId === null) return undefined
+        if (typeof subWorkId === 'string' && subWorkId !== '') {
+          const bySub = db.getWork(subWorkId)
+          if (bySub && !TERMINAL_WORK_STATUSES.has(bySub.status)) return bySub
+          return undefined
+        }
+      }
       if (owner.taskId !== undefined && owner.archived !== true) {
         const byTask = db.getWork(`task:${owner.taskId}`) ?? db.getWork(owner.taskId)
         if (byTask && !TERMINAL_WORK_STATUSES.has(byTask.status)) return byTask

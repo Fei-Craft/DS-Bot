@@ -1699,9 +1699,19 @@ export function openCoordinationDb({
 
   // Foreground results queue independently of external activity. Relay and API rows
   // have their own recovery paths outside the scheduler sweep.
-  const waitingOnExternalActivity = work => work.status === 'waiting' && work.kind !== 'foreground' && !isGroupRelayWork(work)
-    && work.api_run_id === null && work.origin_kind !== 'request_dedup'
-    && (hasWorkExternalWaits?.(mapWork(work)) ?? hasRecordedExternalActivity(work))
+  const waitingOnExternalActivity = (work) => {
+    if (work.status !== 'waiting' || work.kind === 'foreground' || isGroupRelayWork(work)
+      || work.api_run_id !== null || work.origin_kind === 'request_dedup') {
+      return false
+    }
+    if (hasWorkExternalWaits === undefined) return hasRecordedExternalActivity(work)
+    try {
+      return Boolean(hasWorkExternalWaits(mapWork(work)))
+    } catch (error) {
+      onWarn?.('coordination-db: external wait check failed for %s: %s', work.work_id, error?.message ?? error)
+      return true
+    }
+  }
 
   // Wakes a schedulable work (`waiting`, `idle`, or already `queued` whose `ready` row may
   // be missing or at lower priority) inside an active write transaction. Returns `'woken'`

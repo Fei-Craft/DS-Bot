@@ -393,6 +393,11 @@ export function install(rt) {
   const subagentsByParent = new Map()
   const stoppedRoomBackgroundTurns = new Map()
   const sessionJobs = new Map()
+  // Bounded per-session origin map for outer `run_code` / `cua_run_code` calls so nested
+  // `tools.bash` / `tools.pwsh` jobs registered after backgrounding, `step/end`, or `turn/end`
+  // keep their originating `{ turn, workId, room }` attribution.
+  /** @type {Map<string, Map<string, {turn:number|undefined, workId:string|undefined, room:boolean}>>} */
+  const programCallOrigins = new Map()
   /** @type {Map<string, string>} childId -> parentSessionId */
   const subagentParent = new Map()
   // Subagent child IDs and parent Sessions whose subagents were stopped by the user;
@@ -633,6 +638,25 @@ export function install(rt) {
       }
     }
     return owned
+  }
+
+  const subagentOwnerWorkId = (childSessionId) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
+    let cur = childSessionId
+    const visited = new Set()
+    for (let depth = 0; depth < 16 && !visited.has(cur); depth += 1) {
+      visited.add(cur)
+      const parentId = subagentParent.get(cur) ?? subagentJobParents.get(cur)
+      if (parentId !== undefined) {
+        const info = subagentsByParent.get(parentId)?.get(cur)
+        if (info !== undefined && 'workId' in info) return info.workId
+        cur = parentId
+        continue
+      }
+      break
+    }
+    const subRunParent = rt.subWorkRun?.(childSessionId, new Set())?.parent
+    return typeof subRunParent === 'string' && subRunParent !== '' ? subRunParent : undefined
   }
 
   const subagentDoingOf = (id) => {
@@ -3009,13 +3033,26 @@ export function install(rt) {
     switch (event.type) {
       case 'job/registered': {
         const { owner, jobId, toolCall } = event.data ?? {}
-        const trackedCall = entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId) === true
-        if (owner !== id || entry.turn === undefined || typeof jobId !== 'string'
-          || (!trackedCall && entry.adopted !== true)) break
-        const workId = entry.info?.coordWorkId ?? (entry.info === undefined ? undefined : rt.workOf?.(entry.info))
+        if (owner !== id || typeof jobId !== 'string') break
+        const rootCallId = typeof toolCall?.rootCallId === 'string' ? toolCall.rootCallId : undefined
+        const callId = typeof toolCall?.callId === 'string' ? toolCall.callId : undefined
+        const trackedCall = (rootCallId !== undefined && entry.calls?.has(rootCallId) === true)
+          || (callId !== undefined && entry.calls?.has(callId) === true)
+        const origins = programCallOrigins.get(id)
+        const programOrigin = (rootCallId !== undefined ? origins?.get(rootCallId) : undefined)
+          ?? (callId !== undefined ? origins?.get(callId) : undefined)
+        const useLiveCall = entry.turn !== undefined && trackedCall
+        const useProgramOrigin = !useLiveCall && programOrigin !== undefined
+        const useAdopted = !useLiveCall && !useProgramOrigin && entry.turn !== undefined && entry.adopted === true
+        if (!useLiveCall && !useProgramOrigin && !useAdopted) break
+        const turn = useProgramOrigin ? programOrigin.turn : entry.turn
+        const workId = useProgramOrigin
+          ? programOrigin.workId
+          : (entry.info?.coordWorkId ?? (entry.info === undefined ? undefined : rt.workOf?.(entry.info)))
+        const room = useProgramOrigin ? programOrigin.room : rt.groupOwners.has(id)
         let jobs = sessionJobs.get(id)
         if (jobs === undefined) sessionJobs.set(id, jobs = new Map())
-        jobs.set(jobId, { turn: entry.turn, workId, room: rt.groupOwners.has(id) })
+        jobs.set(jobId, { turn, workId, room })
         if (jobs.size > STOPPED_KEPT) {
           const running = rt.runningJobs?.(id)
           if (running !== undefined) {
@@ -3053,6 +3090,14 @@ export function install(rt) {
         if (PROGRAM_TOOLS.has(name)) {
           if (callId !== undefined) {
             guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: true })
+            if (typeof callId === 'string' && callId !== '') {
+              const workId = entry.info?.coordWorkId ?? (entry.info === undefined ? undefined : rt.workOf?.(entry.info))
+              let origins = programCallOrigins.get(id)
+              if (origins === undefined) programCallOrigins.set(id, origins = new Map())
+              origins.set(callId, { turn: entry.turn, workId, room: rt.groupOwners.has(id) })
+              while (origins.size > STOPPED_KEPT) origins.delete(origins.keys().next().value)
+              while (programCallOrigins.size > STOPPED_KEPT) programCallOrigins.delete(programCallOrigins.keys().next().value)
+            }
           }
           break
         }
@@ -4501,6 +4546,7 @@ export function install(rt) {
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
     sessionJobs.delete(sessionId)
+    programCallOrigins.delete(sessionId)
     if (preparing.delete(sessionId)) rt.notifyLive?.()
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     clearRunawayGuard(sessionId)
@@ -4513,5 +4559,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, isAdoptedTurn, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, subagentOwnerWorkId, isAdoptedTurn, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

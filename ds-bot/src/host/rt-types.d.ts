@@ -1865,6 +1865,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   subagentFailureNotice: any
   /** @owner src/host/turns.js */
+  subagentOwnerWorkId: any
+  /** @owner src/host/turns.js */
   subagentsForWork: any
   /** @owner src/host/feed.js */
   subscribeFeed: any
