@@ -60,7 +60,11 @@ async function createRealPtcRuntime(t, executionMode = 'per-call') {
   await host.plugin(FsLocal)
   await host.plugin(SubprocessLocal)
   await host.plugin(SandboxLocal)
-  await host.plugin(SandboxPolicy, { defaultMode: 'workspace-write' })
+  // Use danger-full-access for the test NodePtcRuntime host so Linux CI/Colab
+  // containers without unprivileged bwrap userns or Landlock can still spawn the
+  // real worker; production script-schedules.js still forces read-only when
+  // ctx.sandboxPolicy is present.
+  await host.plugin(SandboxPolicy, { mode: 'danger-full-access' })
   await host.plugin(NodePtcRuntime, { executionMode, timeoutMs: 30000 })
   const runtime = host.get('ptcRuntime')
   assert.ok(runtime instanceof PtcRuntime, 'expected real @deepseek-ai/dsh-ptc-runtime-node instance')
@@ -358,6 +362,9 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     { name: 'write', description: 'write file', parameters: {}, async execute() { return 'mutated' } },
     { name: 'bash', description: 'run shell', parameters: {}, async execute() { return 'shell' } },
     { name: 'save_capability', description: 'save cap', parameters: {}, async execute() { return 'cap' } },
+    { name: 'delete_section', description: 'delete a section', parameters: {}, async execute() { return 'gone' } },
+    { name: 'browser_exec', description: 'run browser script', parameters: {}, async execute() { return 'scripted' } },
+    { name: 'browser_resume', description: 'resume browser handoff', parameters: {}, async execute() { return 'resumed' } },
     { name: 'read', description: 'read file', parameters: {}, async execute() { return 'ok' } },
   ]
   const { home, call } = setupHost(t, { ptcRuntime, tools: fakeTools })
@@ -426,7 +433,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
   const checkTools = await call('schedule-test', {
     target: 'm1',
     title: 'Tool surface check',
-    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability });',
+    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section, hasBrowserExec: typeof tools.browser_exec, hasBrowserResume: typeof tools.browser_resume });',
   })
   assert.equal(checkTools.ok, true)
   assert.equal(checkTools.value.result.outcome, 'triggered')
@@ -435,6 +442,9 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     hasWrite: 'undefined',
     hasBash: 'undefined',
     hasSaveCap: 'undefined',
+    hasDeleteSection: 'undefined',
+    hasBrowserExec: 'undefined',
+    hasBrowserResume: 'undefined',
   })
 })
 
@@ -1120,13 +1130,18 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
 
   // 1. Simulate Windows EBUSY during renameSync (teamWriteLease sync path) and abort signal mid-retry.
   const syncAbort = new AbortController()
-  const syncAttempts = busyRename(t, home, Infinity, Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }))
+  const syncAttempts = busyRename(
+    t,
+    home,
+    Infinity,
+    Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }),
+    () => queueMicrotask(() => syncAbort.abort()),
+  )
   const syncEdit = tool.execute({
     action: 'edit',
     id: seeded.id,
     prompt: 'Must not commit on Windows sync retry abort',
   }, { agent, signal: syncAbort.signal })
-  setTimeout(() => syncAbort.abort(), 15)
   await assert.rejects(
     syncEdit,
     err => err?.code === 'bot/refused' && /cancelled/i.test(err.message),
@@ -1145,7 +1160,7 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
   let renameAttempts = 0
   fsp.rename = async () => {
     renameAttempts += 1
-    setTimeout(() => retryAbort.abort(), 10)
+    queueMicrotask(() => retryAbort.abort())
     throw Object.assign(new Error('EBUSY simulated async'), { code: 'EBUSY' })
   }
   syncBuiltinESMExports()

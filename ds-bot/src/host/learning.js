@@ -879,6 +879,8 @@ export function install(rt) {
     started.clear()
     noted.clear()
   }
+  let offBotDelete
+  let offCapabilityDelete
   ctx.effect(() => {
     const timer = setInterval(() => {
       if (due()) void run().catch(error => rt.warn('ds-bot: learning pass failed: %s', error?.message ?? error))
@@ -889,6 +891,8 @@ export function install(rt) {
       generation += 1
       passController.abort()
       clearInterval(timer)
+      offBotDelete?.()
+      offCapabilityDelete?.()
       started.clear()
       noted.clear()
       // A new host may take over after disposal; finish only writes already queued.
@@ -1083,7 +1087,8 @@ export function install(rt) {
       rt.inboxChanged?.()
     }
   }
-  rt.onBotDelete?.(dropBot)
+  offBotDelete = rt.onBotDelete?.(dropBot)
+  offCapabilityDelete = rt.onCapabilityDelete?.(removeLearned)
 
   // Per Bot, its proposals waiting for the user.
   const learningView = () => {
@@ -1100,19 +1105,6 @@ export function install(rt) {
       if (rt.botOf(entry.botId) !== undefined && entry.sessionId === rt.chatOf(entry.botId)) (byBot[entry.botId] ??= []).push(entry)
     }
     return byBot
-  }
-
-  const capabilityDelete = rt.capabilityDelete
-  rt.capabilityDelete = async (...args) => {
-    const result = await capabilityDelete(...args)
-    await removeLearned(args[0])
-    return result
-  }
-  const capabilityEndpoint = rt.capabilityEndpoint
-  rt.capabilityEndpoint = async (endpoint, body, ...args) => {
-    const result = await capabilityEndpoint(endpoint, body, ...args)
-    if (endpoint === 'capability-delete') await removeLearned(body?.name)
-    return result
   }
 
   Object.assign(rt, { learningView, learningSettledView, learningEnabled: enabled, learningAvailable: () => available, learningChanged, learningEndpoint, learningRun: run, learningDue: due })

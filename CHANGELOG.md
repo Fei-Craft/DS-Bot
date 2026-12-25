@@ -5,6 +5,26 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.15] - 2026-12-20
+
+### Added
+
+- **Feishu file sending**: support sending files and workspace attachments in Feishu chats (by @liuzhuoyue; [#4349](https://github.com/Fei-Craft/DS-Bot/pull/4349), fixes [#4348](https://github.com/Fei-Craft/DS-Bot/issues/4348)).
+- **Mobile new chat & Android LAN pairing**: start a new chat directly with a Bot on mobile (by @klarkxy; [#3921](https://github.com/Fei-Craft/DS-Bot/pull/3921)) and allow Android LAN `ws://` relay pairing while keeping TLS enforced for non-local relays ([#3844](https://github.com/Fei-Craft/DS-Bot/pull/3844)).
+- **Bot details Start page, sidebar section cleanup, MCP call log & source launcher**: added a Start page entry in the Bot details menu (by @klarkxy; [#3896](https://github.com/Fei-Craft/DS-Bot/pull/3896)), let Main Bots list and dissolve empty sidebar sections ([#3862](https://github.com/Fei-Craft/DS-Bot/pull/3862)), added team MCP tool call logging ([#4168](https://github.com/Fei-Craft/DS-Bot/pull/4168)), replaced `start.ps1` with a cross-platform source launcher (`scripts/start.mjs`; [#4132](https://github.com/Fei-Craft/DS-Bot/pull/4132), [#4347](https://github.com/Fei-Craft/DS-Bot/pull/4347), fixes [#4086](https://github.com/Fei-Craft/DS-Bot/issues/4086)), and added a bilingual Side App plugin developer guide ([#4137](https://github.com/Fei-Craft/DS-Bot/pull/4137)).
+
+### Changed
+
+- **Memory dedup, repo-noise gate & profile-drift tidy**: hardened cross-source memory deduplication, gated team repository noise, and added profile-drift tidying ([#4183](https://github.com/Fei-Craft/DS-Bot/pull/4183)).
+- **Desktop native interaction polish**: tightened desktop text selection, drag behavior, overscroll containment, and input spellcheck ([#4299](https://github.com/Fei-Craft/DS-Bot/pull/4299)).
+
+### Fixed
+
+- **Transcript scroll stability, uploads, cold sends & sidebar layout**: stopped transcript scroll jumps and blank spacer gaps on tall Markdown and large images ([#4199](https://github.com/Fei-Craft/DS-Bot/pull/4199), [#4355](https://github.com/Fei-Craft/DS-Bot/pull/4355)), prevented stalled image uploads and blank session-follow hangs with Node 22 opening timer cleanup ([#4197](https://github.com/Fei-Craft/DS-Bot/pull/4197), [#4346](https://github.com/Fei-Craft/DS-Bot/pull/4346)), eliminated cold send observation stalls with localized abort errors ([#4193](https://github.com/Fei-Craft/DS-Bot/pull/4193)), and guarded `chatRoom` left-offset ownership across `TeamSidebar` remounts ([#4186](https://github.com/Fei-Craft/DS-Bot/pull/4186)).
+- **Desktop runtime seal, browser proxy resilience & connectors**: precompiled bundled Python `.pyc` bytecode and enforced an immutable primary-runtime seal ([#4196](https://github.com/Fei-Craft/DS-Bot/pull/4196), fixes [#2352](https://github.com/Fei-Craft/DS-Bot/issues/2352)), guarded built-in browser proxy socket error handoffs, post-close dials, and connect timeouts ([#4231](https://github.com/Fei-Craft/DS-Bot/pull/4231)), removed Figma from Recommended connectors with local MCP setup guidance ([#4262](https://github.com/Fei-Craft/DS-Bot/pull/4262), fixes [#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)), and prevented `check-packed` debug port collisions with `EADDRINUSE` retries and signal cleanup ([#4352](https://github.com/Fei-Craft/DS-Bot/pull/4352)).
+- **WeChat error visibility**: preserved WeChat network errors when the cause code is zero and redacted signed media URLs (by @CaoYuhaoCarl; [#3812](https://github.com/Fei-Craft/DS-Bot/pull/3812), fixes [#3810](https://github.com/Fei-Craft/DS-Bot/issues/3810)).
+
+
 ## [0.4.14] - 2026-12-19
 
 ### Added

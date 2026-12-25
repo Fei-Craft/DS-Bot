@@ -3,6 +3,7 @@
 // request shapes isolated from provider settings persistence in `providers.js`.
 
 import { maskSecrets } from '../shared/secret-mask.js'
+import { readBoundedText } from '../shared/http-bounded-text.js'
 import { sanitizeMaxTokens } from './provider-schema.js'
 
 export const PROBE_TIMEOUT_MS = 20_000
@@ -70,46 +71,7 @@ function isTimeoutError(error, signal) {
   return error?.code === 'TIMEOUT' || error?.name === 'TimeoutError' || error?.name === 'AbortError'
 }
 
-async function readBoundedText(response, maxBytes, { rejectOverflow = false, firstSseEvent = false } = {}) {
-  const declared = Number(response.headers?.get?.('content-length') ?? Number.NaN)
-  if (rejectOverflow && Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel?.().catch(() => {})
-    throw Object.assign(new Error(`Response exceeded ${maxBytes} bytes`), { code: 'DISCOVERY_FAILED' })
-  }
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const text = typeof response.text === 'function' ? await response.text() : ''
-    if (rejectOverflow && Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw Object.assign(new Error(`Response exceeded ${maxBytes} bytes`), { code: 'DISCOVERY_FAILED' })
-    }
-    return text.slice(0, maxBytes)
-  }
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let text = ''
-  let total = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      const byteLength = value?.byteLength ?? 0
-      if (total + byteLength > maxBytes) {
-        if (rejectOverflow) {
-          throw Object.assign(new Error(`Response exceeded ${maxBytes} bytes`), { code: 'DISCOVERY_FAILED' })
-        }
-        const remaining = maxBytes - total
-        if (remaining > 0) text += decoder.decode(value.subarray(0, remaining), { stream: false })
-        break
-      }
-      total += byteLength
-      text += decoder.decode(value, { stream: true })
-      if (firstSseEvent && /(?:^|\r?\n)data:\s*\S[\s\S]*?\r?\n\r?\n/.test(text)) break
-    }
-    text += decoder.decode()
-  } finally {
-    await reader.cancel().catch(() => {})
-  }
-  return text
-}
+const FIRST_SSE_EVENT_RE = /(?:^|\r?\n)data:\s*\S[\s\S]*?\r?\n\r?\n/
 
 function errorFromObject(parsed) {
   if (Array.isArray(parsed)) return errorFromObject(parsed[0])
@@ -227,10 +189,13 @@ export async function fetchDeepSeekListing({ baseURL, apiKey, signal, fetchImpl 
     break
   }
   if (!response.ok) {
-    const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
+    const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { onOverflow: 'truncate' }).catch(() => '')
     throw Object.assign(new Error(formatHttpFailure(response.status, errText, apiKey)), { code: 'DISCOVERY_FAILED', status: response.status })
   }
-  const text = await readBoundedText(response, MAX_LISTING_BODY_BYTES, { rejectOverflow: true })
+  const text = await readBoundedText(response, MAX_LISTING_BODY_BYTES, {
+    onOverflow: 'throw',
+    overflowError: () => Object.assign(new Error(`Response exceeded ${MAX_LISTING_BODY_BYTES} bytes`), { code: 'DISCOVERY_FAILED' }),
+  })
   let parsed
   try {
     parsed = JSON.parse(text)
@@ -318,7 +283,7 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
     }
     const contentType = String(response.headers?.get?.('content-type') ?? '').toLowerCase()
     if (!response.ok) {
-      const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
+      const errText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { onOverflow: 'truncate' }).catch(() => '')
       if (attempt === 0 && api === 'openai-completions' && response.status === 400 && shouldRetryMaxCompletionTokens(errText) && !signal?.aborted) {
         continue
       }
@@ -334,12 +299,15 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
       return { ok: false, code: 'INVALID_RESPONSE', error: 'The endpoint returned HTML instead of an API response; check the endpoint URL' }
     }
     if (contentType.includes('text/event-stream')) {
-      const chunkText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { firstSseEvent: true }).catch(() => '')
+      const chunkText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, {
+        onOverflow: 'truncate',
+        stopWhen: text => FIRST_SSE_EVENT_RE.test(text),
+      }).catch(() => '')
       const sseError = extractSseError(chunkText)
       if (sseError !== undefined) return { ok: false, code: 'SERVER', error: sanitizeProbeError(sseError, apiKey) }
       return { ok: true }
     }
-    const bodyText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
+    const bodyText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { onOverflow: 'truncate' }).catch(() => '')
     if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(bodyText)) {
       return { ok: false, code: 'INVALID_RESPONSE', error: 'The endpoint returned HTML instead of an API response; check the endpoint URL' }
     }

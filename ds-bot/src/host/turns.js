@@ -248,6 +248,13 @@ export function prematureCutOff(usage, route) {
 const PROMISED_WORK = /(?:^(?:收到|好的|明白|好|行|没问题|了解)[，,、。.!！：\s]*(?:我(?:现在|这就|先|马上|立刻|去|来)?(?:开始|着手|去|来|准备)?(?:排查|检查|调查|查看|看看|搜索|搜一下|分析|处理|执行|运行|跑一下|修改|修复|实现|编写|整理|验证|测试|读一下|翻一下)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|(?:现在|马上|立刻)?(?:开始|着手)(?:执行|处理|排查|检查|调查|干活|开工)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|开工(?:[。！!，,\s]|$))|^(?:开工(?:[。！!，,\s]|$)|我(?:现在|这就|先|马上|立刻)(?:开始|着手|去)(?:排查|检查|调查|查看|搜索|分析|处理|执行|运行|修改|修复|实现|编写|整理|验证|测试)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了))|\b(?:(?:i\s+will|i'll|let\s+me|going\s+to)\s+(?:start|begin|check|look\s+into|investigate|search|run|inspect|read|fix|implement|work\s+on)\b|(?:starting|beginning)\s+(?:the\s+)?(?:investigation|check|search|work|execution|analysis)\b|^on\s+it[,.\s!]+(?:i'll|i\s+will|let\s+me|starting|checking)\b))/i
 export const promisesWork = text => typeof text === 'string' && text.trim().length <= 240 && PROMISED_WORK.test(text.trim())
 
+export function isHiddenBotWorkTurnFor(rt, botId, info) {
+  return info !== undefined
+    && ((info.role === 'request' && info.audience !== 'user')
+      || info.role === 'room'
+      || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
+}
+
 export function install(rt) {
   const { ctx, state } = rt
 
@@ -1839,10 +1846,7 @@ export function install(rt) {
 
   const answersUser = info => info.role === 'request' && info.audience === 'user'
   const expectsReply = info => info.role === 'request'
-  const isHiddenBotWorkTurn = (botId, info) => info !== undefined
-    && ((info.role === 'request' && info.audience !== 'user')
-      || info.role === 'room'
-      || (rt.workOf?.(info) !== undefined && rt.ownsWork?.(botId, rt.workOf(info)) === true))
+  const isHiddenBotWorkTurn = (botId, info) => isHiddenBotWorkTurnFor(rt, botId, info)
   const speaksInGroup = (id, info) => rt.groupOwners.has(id) && !(info !== undefined && expectsReply(info))
 
   const showSteps = (id, entry, upTo, lastParts) => {
@@ -1980,10 +1984,46 @@ export function install(rt) {
     }
   }
 
-  const claimTrigger = (sessionId, entry, info) => {
+  // Track room waiters that have already received their one-shot claim-time timer
+  // reset so queue delay never eats into the 240s reply budget while retries,
+  // carried turns, or duplicate events cannot keep extending the deadline.
+  const claimedRoomWaiters = new WeakSet()
+  const matchRoomWaiterForClaim = (sessionId, info) => {
+    if (info == null || info.kind !== SOURCE_KIND || info.role !== 'room') return undefined
+    if (typeof info.exchangeId !== 'string' || info.exchangeId === '') return undefined
+    if (typeof info.roomId !== 'string' || info.roomId === '') return undefined
+    const owner = rt.groupOwners.get(sessionId)
+    if (owner === undefined) return undefined
+    const waiter = roomWaiters.get(info.exchangeId)
+    if (waiter === undefined) return undefined
+    if (waiter.sessionId !== sessionId
+      || waiter.botId !== owner.botId
+      || waiter.roomId !== owner.roomId
+      || waiter.roomId !== info.roomId) {
+      return undefined
+    }
+    return waiter
+  }
+  const canTouchClaimedRoomWaiter = (info, { touchWaiter = true } = {}) => (
+    touchWaiter === true
+    && info.silent !== true
+    && info.handoff !== true
+    && info.resume !== true
+    && info.resumed !== true
+    && info.retried !== true
+  )
+  const claimTrigger = (sessionId, entry, info, { touchWaiter = true } = {}) => {
     entry.info = info
     if (rt.groupOwners.has(sessionId)) {
-      if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+      if (info.role === 'room') {
+        roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+        const matched = matchRoomWaiterForClaim(sessionId, info)
+        if (matched !== undefined && Number.isInteger(entry.turn) && canTouchClaimedRoomWaiter(info, { touchWaiter }) && !claimedRoomWaiters.has(matched)) {
+          claimedRoomWaiters.add(matched)
+          if (typeof matched.touchOnClaim === 'function') matched.touchOnClaim()
+          else matched.touch?.()
+        }
+      }
       return
     }
     if (entry.userInput === true) return
@@ -2288,6 +2328,15 @@ export function install(rt) {
       at: Date.now(),
     }
     void rt.save().catch(() => {})
+    void rt.eventsOnSessionSignal?.({
+      type: 'blocked',
+      botId: bot.id,
+      sessionId: id,
+      ...(roomId === undefined ? {} : { roomId }),
+      code: failure.code,
+      ...(failure.status === undefined ? {} : { status: failure.status }),
+      ...(provider ? { provider } : {}),
+    })
     return true
   }
   rt.blockBot = blockBot
@@ -2944,8 +2993,18 @@ export function install(rt) {
       case 'tool/ptc-dispatch-start': {
         const name = String(event.data?.name ?? '')
         const subCallId = event.data?.subCallId
+        const parentCallId = event.data?.parentCallId
+        const rootCallId = event.data?.rootCallId
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
-        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
+        // Background/yielded `run_code` scripts keep dispatching nested tools after
+        // their owning call leaves `entry.calls` (via `tool/result` or `step/end`).
+        // Only register active foreground sub-calls so background dispatches never
+        // repopulate `entry.calls` during model streaming and block `STEER_CUT`.
+        const ownerKnown = typeof parentCallId === 'string' || typeof rootCallId === 'string'
+        const ownerActive = !ownerKnown
+          || (typeof parentCallId === 'string' && entry.calls?.has(parentCallId) === true)
+          || (typeof rootCallId === 'string' && entry.calls?.has(rootCallId) === true)
+        if (ownerActive) startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -3070,6 +3129,15 @@ export function install(rt) {
         }
         break
       }
+      case 'step/end': {
+        // Any step-scoped tool/PTC sub-call that did not emit a matching completion
+        // record must never leak into the next step's model phase and block STEER_CUT.
+        if (entry.calls !== undefined && entry.calls.size > 0) {
+          entry.calls.clear()
+          showCall(id, entry)
+        }
+        break
+      }
       case 'turn/start': {
         // A model that could not be applied before is tried again now that a turn has
         // proved its Session can be reached; the first try may have come too early (#1937).
@@ -3117,7 +3185,7 @@ export function install(rt) {
         const claimedPendingImages = entry.pendingImages
         const claimedPendingFiles = entry.pendingFiles
         if (claimedPending !== undefined) {
-          claimTrigger(id, entry, claimedPending)
+          claimTrigger(id, entry, claimedPending, { touchWaiter: entry.carry?.info === undefined })
           entry.pending = undefined
           entry.pendingText = undefined
           entry.pendingImages = undefined
@@ -3142,7 +3210,7 @@ export function install(rt) {
           if (entry.userInput === true && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
             unmarkExchangeTurn(id, entry.turn)
           }
-          if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
+          if (carry.info !== undefined) claimTrigger(id, entry, carry.info, { touchWaiter: false })
           if (carry.info !== undefined && claimedPending !== undefined
             && claimedPending.exchangeId !== carry.info.exchangeId
             && (expectsReply(claimedPending) || claimedPending.role === 'room') && !answersUser(claimedPending)) {
@@ -3163,6 +3231,9 @@ export function install(rt) {
         break
       }
       case 'user/message': {
+        // In-place surface replacements (e.g. cold-cache skill/catalog archiving) rewrite
+        // an already-recorded slot and must not trigger new-message delivery or guard resets.
+        if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') break
         const source = event.data?.source
         // Forward every user/message (including silent notes with coordNoteSeq) to dsh-adapter
         // before filtering pure context notices so SQLite inbox acks happen at durable commit time.
@@ -3351,6 +3422,24 @@ export function install(rt) {
             ...(source.via !== undefined ? { via: source.via } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
+        } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true && rt.roomOf(id)) {
+          const roomId = rt.roomOf(id).id
+          const files = (Array.isArray(event.data.content) ? event.data.content : []).filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
+          queueRoomMessage(roomId, {
+            text: textOf(event.data.content),
+            ...(files.length > 0 ? { files } : {}),
+            ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
+            ...(source.eventId ? { eventId: source.eventId } : {}),
+            ...(source.watchId ? { watchId: source.watchId } : {}),
+            ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+            ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+            ...(source.trust ? { trust: source.trust } : {}),
+            ...(source.eventType ? { eventType: source.eventType } : {}),
+            ...(source.title ? { title: source.title } : {}),
+            ...(source.summary ? { summary: source.summary } : {}),
+            ...(source.causalChain ? { causalChain: source.causalChain } : {}),
+            eventSource: true,
+          })
         } else if (source?.kind === SOURCE_KIND) {
           if (Array.isArray(source.joined) && source.joined.length > 0) {
             const existingIds = new Set((entry.joined ?? []).map(item => item?.info?.exchangeId).filter(Boolean))
@@ -3718,6 +3807,23 @@ export function install(rt) {
           }
         }
         if (owner !== undefined && info?.role === 'kickoff') rt.clearSentKickoff?.(owner)
+        const sessionBotId = rt.selfOf(id)
+        if (!suppressed && sessionBotId !== undefined && (failure !== undefined || reason?.kind === 'completed' || reason?.kind === 'yielded')) {
+          const signalReply = stripReasoning(texts.join('\n\n').trim())
+          void rt.eventsOnSessionSignal?.({
+            type: failure !== undefined ? 'error' : 'turn_done',
+            botId: sessionBotId,
+            sessionId: id,
+            ...(groupOwner !== undefined ? { roomId: groupOwner.roomId } : {}),
+            turn,
+            reasonKind: reason?.kind ?? null,
+            reply: signalReply,
+            ...(failure !== undefined ? { error: failureLine(failure), code: failure.code } : {}),
+            ...(info?.watchId ? { triggerWatchId: info.watchId } : {}),
+            ...(info?.role ? { triggerRole: info.role } : {}),
+            ...(info?.causalChain ? { triggerCausalChain: info.causalChain } : {}),
+          })
+        }
         const wroteCall = failure === undefined && reason?.kind === 'completed' && lastCalled !== true && writesToolCall(lastText)
         const promisedOnly = !wroteCall && failure === undefined && reason?.kind === 'completed'
           && toolCount === 0 && lastCalled !== true && info?.role === 'room' && !info.resultRef
@@ -4258,7 +4364,7 @@ export function install(rt) {
 
   const markSteerCut = (id) => {
     const entry = live.get(id)
-    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts.length }
+    if (entry?.turn !== undefined) entry.cut = { texts: entry.texts?.length ?? 0 }
   }
 
   // DSH's prompt admission wraps any unexpected failure as 'session/agent-busy' and

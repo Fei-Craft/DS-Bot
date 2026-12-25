@@ -16,7 +16,7 @@ import { enterMode, sendsOnEnter } from './chat/enter-key.ts'
 import { useTeam } from '../team/context.tsx'
 import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pending.ts'
 import { markSeen } from '../team/seen.ts'
-import { messageClock, t } from '../ui/i18n.ts'
+import { t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { shadow, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
@@ -25,13 +25,15 @@ import { roomTitle, workPhrase } from '../ui/phrases.ts'
 import { ActionRow } from './chat/action-row.tsx'
 import { ACTIVITY_FADE_MS, resolveActivityTransition, type ActivitySnapshot, type ActivityTarget } from './chat/activity.ts'
 import { PendingTailCard } from './chat/pending-cards.tsx'
-import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type ChatRow } from './chat/tail-model.ts'
+import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, withTimeDividers, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
+import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
 import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
@@ -52,7 +54,7 @@ const POLL_MS = 15_000
 const KEYBOARD_GAP = 6
 
 interface ChatPage { sessionId?: string; items: ChatItem[]; cursor: unknown; read: number; tip?: { part?: number; sessionId?: string } }
-interface Row { item: ChatItem; key: string; stamp?: string }
+interface Row { item: ChatItem; key: string }
 
 // A refreshed page reuses the item objects that did not change, so the memoized
 // rows keep their identity and only new or changed rows render again.
@@ -547,6 +549,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [isFocused, hostId, id, bot !== undefined, room !== undefined, latestAt])
   // Back online after a drop or opening a chat: read what was missed and reconcile team pending state.
   useEffect(() => { refreshTeam?.() }, [refreshTeam, chatKey])
+  // A new part started elsewhere (Bot details, the drawer, the computer) shows here at once.
+  const botSessionId = bot?.sessionId
+  const archived = pageArchived(page?.sessionId, botSessionId, bot?.parts)
+  useEffect(() => {
+    if (archived) void latest.current(generation.current)
+  }, [archived, botSessionId])
   const wasOnline = useRef(online)
   useEffect(() => {
     if (online && !wasOnline.current) { void refresh(generation.current); refreshTeam?.() }
@@ -695,6 +703,16 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [call, callBinary, canChunkUpload, hostId, kind, id])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
+  const startedPart = useRef<{ key: string; sessionId: string } | null>(null)
+  if (
+    startedPart.current !== null
+    && (
+      startedPart.current.key !== chatKey
+      || page?.sessionId === startedPart.current.sessionId
+      || pageArchived(startedPart.current.sessionId, bot?.sessionId, bot?.parts)
+    )
+  ) startedPart.current = null
+  const sendSessionId = () => sendPart({ started: startedPart.current?.sessionId, shown: page?.sessionId, current: bot?.sessionId, parts: bot?.parts, fallback: sessionId })
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -716,7 +734,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ...(pendingFiles.length > 0 ? { fileRefs: pendingFiles } : {}),
       },
       attachments,
-      sessionId,
+      sessionId: sendSessionId(),
       ...(agent !== undefined ? { agentId: agent.id } : {}),
     }
     setOutbox(chatKey, list => [...list, entry])
@@ -743,6 +761,35 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setLoadError(null)
     void deliver(chatKey, entry)
   }, [call, chatKey, deliver])
+  const startingPart = useRef(new Set<string>())
+  const [commandError, setCommandError] = useState<{ key: string; text: string } | null>(null)
+  const command = (text: string, attachments: number): 'none' | 'kept' | Promise<boolean> => {
+    const chat = room !== undefined ? 'group' : agent !== undefined ? 'agent' : 'bot'
+    const parsed = newPartCommand(text, { chat, attachments, allowed: canCallEndpoint('new-part', Platform.OS) })
+    if (parsed.kind === 'none') return 'none'
+    const key = chatKey
+    if (parsed.kind === 'refuse') { setCommandError({ key, text: t(parsed.message) }); return 'kept' }
+    if (bot === undefined || startingPart.current.has(key)) return 'kept'
+    startingPart.current.add(key)
+    setCommandError(null)
+    const current = sendSessionId()
+    return call('new-part', { botId: bot.id, ...(current ? { sessionId: current } : {}), manual: true, clean: true })
+      .then(result => {
+        const started = (result as { sessionId?: unknown } | undefined)?.sessionId
+        if (typeof started === 'string' && started !== '' && key === latestKey.current) startedPart.current = { key, sessionId: started }
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
+        refreshTeam?.()
+        if (key === latestKey.current) void latest.current(generation.current)
+        return true
+      })
+      .catch(failure => {
+        if ((failure as { code?: string })?.code !== 'unlock/canceled' && key === latestKey.current) {
+          setCommandError({ key, text: t(failure instanceof Error ? failure.message : String(failure)) })
+        }
+        return false
+      })
+      .finally(() => { startingPart.current.delete(key) })
+  }
   const stop = () => {
     if (room !== undefined) void call('stop-room-work', { roomId: room.id }).catch(() => {})
     else if (bot !== undefined) void call('stop-chat', { botId: bot.id }).catch(() => {})
@@ -780,7 +827,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
   }, [bot, room, sessionId, chatKey, call, navigation])
 
-  // Chronological rows (oldest first) with stable keys and the desktop's time stamps.
+  // Chronological rows (oldest first) with stable keys.
   const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
   // Render a new echo in the same frame that removes its local bubble.
   const visiblePending = useMemo(() => {
@@ -797,11 +844,23 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
   }, [chatKey, pending, visiblePending])
   const messageRows = useMemo<Row[]>(() => {
-    const all = [...items, ...visiblePending.map(o => o.item)]
+    const base = [...items, ...visiblePending.map(o => o.item)]
+    const baseKeys = keysOf(base)
+    const baseRows = base.map((item, index) => ({ item, key: baseKeys[index] }))
+    const inlineByKey = splitChatViews(baseRows, shownViews).inlineByKey
+    const inlineKeys = new Set<string>()
+    base.forEach((_, index) => {
+      const key = baseKeys[index]
+      if (key !== undefined && inlineByKey.has(key)) inlineKeys.add(key)
+    })
+    const all = withTimeDividers(base, { inlineView: (_, index) => {
+      const key = baseKeys[index]
+      return key !== undefined && inlineKeys.has(key)
+    } })
     const keys = keysOf(all)
     // Inverted list: index 0 sits at the bottom, so the newest row comes first.
-    return all.map((item, index) => ({ item, key: keys[index], stamp: room !== undefined || item.local !== undefined ? undefined : stampOf(all, index) })).reverse()
-  }, [items, visiblePending, room !== undefined])
+    return all.map((item, index) => ({ item, key: keys[index] })).reverse()
+  }, [items, visiblePending, shownViews])
 
   const { inline: inlineViews, tail: tailViews, inlineByKey } = useMemo(
     () => splitChatViews(messageRows, shownViews),
@@ -1014,7 +1073,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const skey = row.key
     return (
       <ErrorBoundary inline>
-        <Item rowKey={row.rawKey} stamp={row.stamp} author={inRoom && item.botId !== undefined ? botsById.get(item.botId) : undefined} admin={inRoom && item.botId !== undefined && item.botId === admin}
+        <Item rowKey={row.rawKey} author={inRoom && item.botId !== undefined ? botsById.get(item.botId) : undefined} admin={inRoom && item.botId !== undefined && item.botId === admin}
           item={item} p={p} flat={flat} maxWidth={item.kind === 'bot' || item.kind === 'post' ? botMax : userMax} inRoom={inRoom} sessionId={sessionId}
           pendingView={inlineByKey.get(row.rawKey)} onViewSettled={handleViewSettled}
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
@@ -1071,7 +1130,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
                 initialNumToRender={14}
                 maxToRenderPerBatch={10}
                 windowSize={11}
-                onEndReached={() => void loadMore()}
+                // An empty new part stays empty until Load earlier is tapped, instead of filling with the last part.
+                onEndReached={() => { if (page.items.length > 0 || older.length > 0) void loadMore() }}
                 onEndReachedThreshold={0.6}
                 maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: awayFromLatest ? undefined : 60 }}
                 onContentSizeChange={() => {
@@ -1103,6 +1163,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
               />}
         {fileError !== null ? (
           <ChatAlertToast text={fileError} p={p} onClose={() => setFileError(null)} />
+        ) : commandError !== null && commandError.key === chatKey ? (
+          <ChatAlertToast text={commandError.text} p={p} onClose={() => setCommandError(null)} />
         ) : page !== null && loadError !== null ? (
           <ChatAlertToast text={loadError} p={p} onClose={() => setLoadError(null)} onRetry={() => { setLoadError(null); void refresh(generation.current) }} />
         ) : null}
@@ -1139,6 +1201,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         maxFileBytes={team?.imageLimits?.maxFileBytes}
         sends={sends}
         onSend={send}
+        onCommand={command}
         onSlashAction={handleSlashAction}
         onStop={stop}
         p={p}
@@ -1203,18 +1266,6 @@ function EmptyChat({ bot, room, agent, bots, p, dark }: { bot?: Bot; room?: Room
       <Text style={[type.caption, { color: p.ink3, marginTop: 10 }]}>{t('No messages yet')}</Text>
     </View>
   )
-}
-
-// As on the desktop, a run of one Bot's bubbles ends with the time of its last one,
-// and each user message carries its own.
-function stampOf(items: ChatItem[], index: number): string | undefined {
-  const item = items[index]
-  if (typeof item.time !== 'number') return undefined
-  if (item.kind === 'user') return messageClock(item.time)
-  if (item.kind !== 'bot' && item.kind !== 'post') return undefined
-  const next = items[index + 1]
-  if (next !== undefined && (next.kind === 'bot' || next.kind === 'post') && (next.name ?? '') === (item.name ?? '')) return undefined
-  return messageClock(item.time)
 }
 
 // A group's goal, as the desktop's goal island (goal.js goalView) shows it: the goal

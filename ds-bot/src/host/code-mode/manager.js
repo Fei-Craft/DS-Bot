@@ -42,15 +42,17 @@ function formatErrorValue(error, ledger) {
     : message
 }
 
-function waitWithApprovalPause(run, waitMs, signal) {
+function waitWithApprovalPause(run, waitMs, signal, yieldSignal) {
   if (run.status !== 'running') return Promise.resolve('done')
   if (signal?.aborted) return Promise.resolve('aborted')
+  if (yieldSignal?.aborted && run.pauseDepth === 0) return Promise.resolve('yielded')
 
   return new Promise(resolveWait => {
     let remainingMs = Math.max(0, Math.floor(waitMs))
     let timer = null
     let segmentStartedAt = null
     let settled = false
+    let yieldPending = yieldSignal?.aborted === true
 
     const finish = outcome => {
       if (settled) return
@@ -61,11 +63,16 @@ function waitWithApprovalPause(run, waitMs, signal) {
       }
       run.pauseListeners.delete(onPauseState)
       if (signal) signal.removeEventListener('abort', onAbort)
+      if (yieldSignal) yieldSignal.removeEventListener('abort', onYield)
       resolveWait(outcome)
     }
 
     const armTimer = () => {
       if (settled || timer !== null) return
+      if (yieldPending || yieldSignal?.aborted) {
+        finish('yielded')
+        return
+      }
       if (remainingMs <= 0) {
         finish('timeout')
         return
@@ -94,9 +101,17 @@ function waitWithApprovalPause(run, waitMs, signal) {
     }
 
     const onAbort = () => finish('aborted')
+    const onYield = () => {
+      if (run.pauseDepth > 0) {
+        yieldPending = true
+        return
+      }
+      finish('yielded')
+    }
 
     run.pauseListeners.add(onPauseState)
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    if (yieldSignal && !yieldPending) yieldSignal.addEventListener('abort', onYield, { once: true })
     void run.donePromise.then(() => finish('done'))
 
     if (run.pauseDepth === 0) armTimer()
@@ -189,8 +204,8 @@ export class ScriptRunManager {
     }
   }
 
-  snapshotRunning(run) {
-    const blocks = run.ledger ? run.ledger.drainBufferedBlocks() : []
+  snapshotRunning(run, { yieldedBy } = {}) {
+    const blocks = run.ledger ? run.ledger.drainBufferedBlocks({ running: true }) : []
     const logPath = run.ledger?.hasLog ? run.ledger.logPath : null
     return {
       status: 'running',
@@ -198,6 +213,7 @@ export class ScriptRunManager {
       blocks,
       progressLine: buildProgressLine(run),
       logPath,
+      ...(yieldedBy ? { yieldedBy } : {}),
     }
   }
 
@@ -241,6 +257,7 @@ export class ScriptRunManager {
     executeFn,
     ledger,
     signal,
+    yieldSignal,
     getProgressStats,
   }) {
     if (typeof executeFn !== 'function') throw new TypeError('startRun requires an executeFn function')
@@ -307,7 +324,8 @@ export class ScriptRunManager {
       }
       if (run.activeWaiters === 0 && !run.disposed) {
         try {
-          this.onNotify?.({ sessionId, toolCallId, message })
+          // The text the ledger took: secrets are masked in it, and an object is JSON.
+          this.onNotify?.({ sessionId, toolCallId, message: admitted?.entry?.text ?? message })
         } catch {
           // Isolate notification callback errors from script execution.
         }
@@ -397,13 +415,16 @@ export class ScriptRunManager {
       else signal.addEventListener('abort', onCallerAbort, { once: true })
     }
 
+    let outcome
     try {
-      const outcome = await waitWithApprovalPause(run, this.foregroundWaitMs, signal)
+      outcome = await waitWithApprovalPause(run, this.foregroundWaitMs, signal, yieldSignal)
       if (outcome === 'aborted' && run.status === 'running') {
         await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
         if (run.status === 'running') {
           this.finalizeRun(run, { status: 'cancelled' })
         }
+      } else if (outcome === 'yielded') {
+        await startedPromise
       }
     } finally {
       if (signal) signal.removeEventListener('abort', onCallerAbort)
@@ -416,7 +437,7 @@ export class ScriptRunManager {
       this.markRunConsumed(run)
       return snapshot
     }
-    return this.snapshotRunning(run)
+    return this.snapshotRunning(run, outcome === 'yielded' ? { yieldedBy: 'user_steer' } : undefined)
   }
 
   notify(sessionId, toolCallId, message) {
@@ -430,6 +451,7 @@ export class ScriptRunManager {
     action = 'wait',
     waitMs = this.foregroundWaitMs,
     signal,
+    yieldSignal,
   }) {
     const run = this.resolveRun(sessionId, toolCallId)
 
@@ -442,10 +464,11 @@ export class ScriptRunManager {
     }
 
     if (action === 'wait') {
+      let outcome
       if (run.status === 'running') {
         run.activeWaiters += 1
         try {
-          await waitWithApprovalPause(run, waitMs, signal)
+          outcome = await waitWithApprovalPause(run, waitMs, signal, yieldSignal)
         } finally {
           run.activeWaiters = Math.max(0, run.activeWaiters - 1)
         }
@@ -456,7 +479,7 @@ export class ScriptRunManager {
         this.markRunConsumed(run)
         return snapshot
       }
-      return this.snapshotRunning(run)
+      return this.snapshotRunning(run, outcome === 'yielded' ? { yieldedBy: 'user_steer' } : undefined)
     }
 
     if (action === 'kill') {

@@ -108,6 +108,10 @@ test('app lockfile mirrors ds-bot runtime dependencies (#3782)', () => {
   const lock = readJson('../package-lock.json')
   const snapshot = lock.packages['node_modules/ds-bot']
   assert.ok(snapshot, 'app lockfile must carry a node_modules/ds-bot entry')
+  // install-links caches the plugin manifest. A stale wildcard can select
+  // a different generation of the host's prerelease DSH packages.
+  assert.deepEqual(snapshot.peerDependencies, dsBot.peerDependencies)
+  assert.deepEqual(snapshot.peerDependenciesMeta, dsBot.peerDependenciesMeta)
   assert.deepEqual(snapshot.dependencies, dsBot.dependencies,
     'sync app/package-lock.json: node_modules/ds-bot dependencies must equal ds-bot/package.json dependencies')
   const missing = Object.keys(dsBot.dependencies)

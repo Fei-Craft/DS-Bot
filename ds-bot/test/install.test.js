@@ -18,7 +18,9 @@ function start(state, { config = {}, services } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  // Supply an existing executable path by default so startup Bot Browser pre-mount
+  // is deterministic on headless Linux/container hosts without system Chrome.
+  rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -92,6 +94,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/result',
     'on agent/disposed',
     'on agent/inbox/inserted',
+    'on agent/disposed',
     'on agent/assistant-stream',
     'on session/event',
     'effect ds-bot: lost hand-offs',
@@ -142,6 +145,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/created',
     'on agent/disposed',
     'on commands/change',
+    'on tools/change',
     'effect ds-bot: command shield cleanup',
     'on session/event',
     'on tools/pre-execute (prepend)',
@@ -162,6 +166,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: memory review',
     'effect ds-bot: memory tidy',
+    'on tools/post-execute',
+    'on agent/pre-step (prepend)',
     'on agent/inbox/inserted',
     'effect ds-bot: idle compaction cleanup',
     'effect ds-bot: Bot compaction',
@@ -192,6 +198,12 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'effect ds-bot: images cleanup',
     'effect ds-bot: unused background pictures',
+    // mcp-calls.js: the MCP call log. It runs outside the secrets wrapper, so it
+    // measures what the model is given, not what the tool returned before redaction.
+    'on tools/execute',
+    // mcp-lazy.js: on-demand MCP tool discovery/execution session latch cleanup.
+    'on agent/disposed',
+    'effect ds-bot: lazy mcp tools',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
@@ -208,12 +220,14 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: learning',
     'on agent/disposed',
     'on workspace/session-archived',
+    'effect ds-bot: schedule attach grace',
     'effect ds-bot: script schedules lifecycle',
     'on tools/pre-execute',
     'on tools/execute',
     'on agent/inbox/inserted',
     'on agent/created',
     'effect ds-bot: browser plugin',
+    'effect ds-bot: browser plugins cleanup',
     'on agent/status',
     'on agent/created',
     'on agent/disposed',
@@ -288,6 +302,10 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET,HEAD /api/bot/workspace-media',
     'route POST /api/bot',
     'effect ds-bot: load state',
+    'on session/event',
+    'on agent/status',
+    'on agent/assistant-stream',
+    'effect ds-bot: events',
     'effect ds-bot: local agents',
   ])
 })

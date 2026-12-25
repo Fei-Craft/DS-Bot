@@ -1,0 +1,686 @@
+// The Settings input, driven like a user does: type, Enter, look, Enter, undo.
+import assert from 'node:assert/strict'
+import { after, afterEach, test } from 'node:test'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { build } from 'esbuild'
+import React, { act } from 'react'
+import ReactDOM from 'react-dom'
+
+const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const req = createRequire(import.meta.url)
+const harnessReq = createRequire(join(process.env.DSH_HARNESS ?? join(pluginDir, 'dev', 'harness'), 'package.json'))
+const { JSDOM } = harnessReq('jsdom')
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `
+      export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
+      export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
+      export { liveBlocks } from './src/client/settings-live.js'
+      export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
+      export { drawRimMap } from './src/client/ui/liquid.js'
+    `,
+    resolveDir: pluginDir,
+  },
+  bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+})
+
+const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/', pretendToBeVisual: true })
+const { window } = dom
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh)' } })
+Object.assign(globalThis, {
+  window, document: window.document, localStorage: window.localStorage, getComputedStyle: window.getComputedStyle,
+  ...Object.fromEntries(['HTMLElement', 'Element', 'Node', 'MutationObserver', 'KeyboardEvent', 'Event'].map(name => [name, window[name]])),
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  requestAnimationFrame: run => setTimeout(() => run(performance.now()), 4), cancelAnimationFrame: clearTimeout,
+  IS_REACT_ACT_ENVIRONMENT: true,
+})
+window.matchMedia = query => ({ matches: query.includes('reduced-motion'), addEventListener() {}, removeEventListener() {} })
+globalThis.matchMedia = window.matchMedia
+window.HTMLElement.prototype.scrollIntoView = () => {}
+after(() => window.close())
+
+const loaded = { exports: {} }
+new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
+  id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
+const { SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
+window.localStorage.setItem(TOUR_SEEN_KEY, '1')
+const { createRoot } = await import('react-dom/client')
+
+const chief = { id: 'chief', name: 'Chief', role: 'Lead', model: 'deepseek/chat' }
+const makeRoster = (patch = {}) => ({
+  bots: [chief], rooms: [], byId: { chief }, roomsById: {}, mainBotId: 'chief', mainBotIds: ['chief'], defaultModel: 'deepseek/chat',
+  models: [{ ref: 'deepseek/chat', name: 'Chat', providerName: 'DeepSeek' }, { ref: 'deepseek/pro', name: 'Pro', providerName: 'DeepSeek' }],
+  prefs: { appearance: { mode: 'light', fontSize: 14 } }, ...patch,
+})
+
+// A failed case must not leave its window behind for the next one.
+const cleanups = []
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
+
+/** Settings over a team that keeps what is saved, as the host would send it back. */
+async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {} } = {}) {
+  const asked = []
+  const saved = []
+  let closed = 0
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  let state = roster
+  const actions = {
+    openSettings() {}, closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
+    planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
+    setPrefs: async (patch) => {
+      const reason = refuse(patch)
+      if (reason) throw new Error(reason)
+      saved.push(patch)
+      state = { ...state, prefs: mergeParts([state.prefs, patch]) }
+      await act(async () => draw())
+    },
+    ...more,
+  }
+  const draw = () => root.render(React.createElement(SettingsDialog, { page, id: null, roster: state, actions }))
+  await act(async () => draw())
+  const $ = selector => window.document.querySelector(selector)
+  const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
+  const done = async () => { await act(async () => root.unmount()); host.remove() }
+  cleanups.push(done)
+  return {
+    $, wait, asked, saved, closed: () => closed, close: done, prefs: () => state.prefs,
+    phase: () => $('.bt-intent')?.dataset.phase,
+    text: selector => [...window.document.querySelectorAll(selector)].map(node => node.textContent),
+    type: value => act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call($('.bt-intent-input'), value)
+      $('.bt-intent-input').dispatchEvent(new window.Event('input', { bubbles: true }))
+    }),
+    enter: () => act(async () => { $('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) }),
+    escape: () => act(async () => { window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) }),
+    click: selector => act(async () => { $(selector).dispatchEvent(new window.MouseEvent('click', { bubbles: true })) }),
+  }
+}
+const DARK_16 = () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'font-size', value: 16 }], note: '' })
+
+test('one sentence becomes rows, one Enter saves them together, and Undo takes them back', async () => {
+  const ui = await open({ plan: DARK_16 })
+  assert.equal(ui.phase(), 'idle')
+  assert.equal(ui.$('.bt-settings'), null, 'the pages are not laid out behind the input')
+  await ui.type('dark, bigger text')
+  await ui.enter()
+  assert.equal(ui.phase(), 'plan')
+  assert.equal(ui.text('.bt-intent-item').length, 2)
+  assert.deepEqual(ui.saved, [], 'nothing is saved before the user agrees')
+  await ui.enter()
+  assert.deepEqual(ui.saved, [], 'the Enter that asked cannot agree as well')
+  await ui.wait(400)
+  await ui.enter()
+  assert.deepEqual(ui.saved, [{ appearance: { mode: 'dark', fontSize: 16 } }])
+  assert.equal(ui.phase(), 'done')
+  await ui.click('.bt-intent-drop button')
+  assert.deepEqual(ui.prefs().appearance, { mode: 'light', fontSize: 14 })
+  assert.equal(ui.$('.bt-intent-drop button'), null)
+})
+
+test('the answer to a request is not replaced by the search that ran while typing', async () => {
+  let answer
+  const ui = await open({ plan: () => new Promise((done) => { answer = done }) })
+  await ui.type('font size please')
+  await ui.enter()
+  assert.equal(ui.phase(), 'thinking')
+  await ui.wait(250)
+  assert.equal(ui.phase(), 'thinking')
+  await act(async () => answer(DARK_16()))
+  assert.equal(ui.phase(), 'plan')
+})
+
+test('typing finds controls without a model, and a control moved by hand saves at once', async () => {
+  const ui = await open()
+  await ui.type('show thinking')
+  await ui.wait(220)
+  assert.equal(ui.phase(), 'preview')
+  await ui.click('.bt-intent-item [role=switch]')
+  assert.deepEqual(ui.saved, [{ thinking: true }])
+  assert.deepEqual(ui.asked, [])
+})
+
+test('a refused save stays with its reason; a refused undo is never called undone', async () => {
+  let reason = 'Disk is full'
+  const ui = await open({ plan: DARK_16, refuse: () => reason })
+  await ui.type('dark')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'plan')
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Disk is full', 'Disk is full'])
+  reason = undefined
+  await ui.enter()
+  assert.equal(ui.phase(), 'done')
+  reason = 'Disk is full'
+  await ui.click('.bt-intent-drop button')
+  assert.equal(ui.phase(), 'plan')
+  assert.equal(ui.text('.bt-intent-item [role=alert]').length, 2)
+  assert.equal(ui.prefs().appearance.mode, 'dark')
+})
+
+test('when part of a plan is refused, what was saved can still be undone, alone or with the rest', async () => {
+  for (const retry of [false, true]) {
+    let refused = true
+    const updates = []
+    const ui = await open({
+      plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+      more: { updateBot: async (id, patch) => { if (refused) throw new Error('Not now'); updates.push(patch) } },
+    })
+    await ui.type('dark, and call Chief the boss')
+    await ui.enter()
+    await ui.wait(400)
+    await ui.enter()
+    assert.equal(ui.phase(), 'plan')
+    assert.equal(ui.prefs().appearance.mode, 'dark')
+    assert.equal(ui.text('.bt-intent-foot .bt-intent-said span').at(-1), '1 setting changed')
+    refused = false
+    if (retry) {
+      await ui.click('.bt-intent-apply')
+      assert.equal(ui.phase(), 'done')
+      assert.match(ui.text('.bt-intent-drop').join(), /2 settings changed/)
+      await ui.click('.bt-intent-drop button')
+      assert.deepEqual(updates, [{ role: 'Boss' }, { role: 'Lead' }])
+    } else {
+      await ui.click('.bt-intent-said button')
+      assert.deepEqual(updates, [])
+    }
+    assert.equal(ui.phase(), 'done')
+    assert.match(ui.text('.bt-intent-drop').join(), /Changed back/)
+    assert.equal(ui.prefs().appearance.mode, 'light')
+    await ui.close()
+  }
+})
+
+test('Apply saves the color just picked in a plan, not the one it was proposed with', async () => {
+  const ui = await open({ plan: () => ({ items: [{ id: 'accent', value: '#111111' }, { id: 'colors-bg', value: '#101010' }], note: '' }) })
+  await ui.type('a dark accent and background')
+  await ui.enter()
+  await ui.wait(400)
+  for (const [selector, value] of [['.bt-swatch-custom input', '#abcdef'], ['.bt-look-well', '#202020']]) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(ui.$(selector), value)
+      ui.$(selector).dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+  }
+  // No time passes: whatever a control still held back would be lost here.
+  await ui.click('.bt-intent-apply')
+  assert.equal(ui.prefs().accent, '#abcdef')
+  assert.equal(ui.prefs().themes[ui.prefs().theme].light.bg, '#202020')
+})
+
+test('a plan offers the Main Bot switch only where Undo puts everything back', () => {
+  const bot = (id, more = {}) => ({ id, name: id, model: 'deepseek/chat', ...more })
+  const bots = [bot('a'), bot('b'), bot('c'), bot('d'), bot('shy', { hidden: true }), bot('own', { private: true })]
+  const controls = mains => settingControls({ roster: makeRoster({ bots, byId: Object.fromEntries(bots.map(one => [one.id, one])), mainBotIds: mains, mainBotId: mains[0] }), actions: {} })
+  const offered = mains => bots.map(({ id }) => id).filter(id => controls(mains).has(`bot:${id}:main`))
+  assert.deepEqual(offered(['a', 'b', 'c']), ['c', 'd'], 'the last one leaves and comes back to its place; a hidden or private Bot does not join')
+  assert.deepEqual(offered(['a']), ['b', 'c', 'd'], 'the only Main Bot stays')
+})
+
+test('with a page open, Enter on an app keeps its row and Enter on a setting goes to its page', async () => {
+  const ui = await open({ roster: makeRoster(withApps), page: 'appearance' })
+  await ui.wait(50)
+  await ui.type('GitHub')
+  await ui.wait(250)
+  await ui.enter()
+  await ui.wait(50)
+  assert.equal(ui.text('.bt-intent-cover .bt-intent-item').length, 1)
+  await ui.type('Keyboard shortcuts')
+  await ui.wait(250)
+  await ui.enter()
+  await ui.wait(50)
+  assert.equal(ui.$('.bt-intent-cover'), null)
+})
+
+test('a click beside the window does not close it while a save is under way', async () => {
+  let land
+  const ui = await open({ plan: () => ({ items: [{ id: 'bot:chief:role', value: 'Boss' }], note: '' }), more: { updateBot: () => new Promise((_, fail) => { land = () => fail(new Error('Not now')) }) } })
+  await ui.type('call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  const beside = () => act(async () => {
+    const mask = ui.$('.bt-ui-dialog-mask')
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) mask.dispatchEvent(new window.MouseEvent(type, { bubbles: true }))
+  })
+  await beside()
+  assert.equal(ui.closed(), 0)
+  await act(async () => land())
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Not now'])
+  await beside()
+  await ui.wait(400)
+  assert.equal(ui.closed(), 1)
+})
+
+test('a key never reaches the model', async () => {
+  const ui = await open({ roster: makeRoster({ secretsAvailable: true }) })
+  await ui.type(`use sk-${'a1'.repeat(16)} from now on`)
+  await ui.enter()
+  assert.deepEqual(ui.asked, [])
+  assert.equal(ui.phase(), 'plan')
+  assert.match(ui.text('.bt-intent-note')[0], /looks like a key/)
+})
+
+test('without a model the input still finds settings by name', async () => {
+  const ui = await open({ roster: makeRoster({ models: [] }) })
+  await ui.type('font size please')
+  await ui.enter()
+  assert.deepEqual(ui.asked, [])
+  assert.equal(ui.phase(), 'plan')
+  assert.ok(ui.text('.bt-intent-item').length > 0)
+})
+
+test('a failed request falls back to what the words name, with the reason', async () => {
+  const ui = await open({ plan: () => { throw new Error('Out of quota') } })
+  await ui.type('font size please')
+  await ui.enter()
+  assert.deepEqual(ui.text('.bt-intent-note'), ['Out of quota'])
+  assert.ok(ui.text('.bt-intent-item').length > 0)
+})
+
+test('Escape goes back one step at a time and stops a request under way', async () => {
+  let signal
+  const ui = await open({ plan: (_, given) => { signal = given; return new Promise(() => {}) } })
+  await ui.type('dark')
+  await ui.enter()
+  await ui.escape()
+  assert.equal(signal.aborted, true)
+  assert.equal(ui.phase(), 'idle')
+  assert.equal(ui.$('.bt-intent-input').value, 'dark', 'the words stay for another try')
+  assert.equal(ui.closed(), 0)
+  await ui.escape()
+  assert.equal(ui.$('.bt-intent-input').value, '', 'then the words go')
+  assert.equal(ui.closed(), 0)
+  await ui.escape()
+  assert.equal(ui.closed(), 1)
+})
+
+test('one place to go opens right there; every page is one click away', async () => {
+  const plan = ({ settings }) => ({ items: [{ id: settings.find(spec => spec.kind === 'open' && /secrets/i.test(spec.name)).id }], note: '' })
+  const ui = await open({ plan })
+  await ui.type('where do my tokens live')
+  await ui.enter()
+  assert.equal(ui.$('.bt-settings'), null, 'the pages stay closed')
+  assert.ok(ui.$('.bt-live[data-open] .bt-live-page'), 'the page is open in the list')
+  await ui.close()
+  const all = await open()
+  await all.click('.bt-intent-go')
+  assert.ok(all.$('.bt-settings'))
+  await all.close()
+  const direct = await open({ page: 'models' })
+  assert.equal(direct.$('.bt-intent').dataset.entry, 'pages', 'a direct route opens on its page')
+  assert.ok(direct.$('.bt-settings') && direct.$('.bt-intent-input'), 'under the same input')
+  assert.deepEqual([['overview', null], [undefined, undefined], ['guide', null], ['models', null], ['overview', 'x']].map(args => isFrontPage(...args)), [true, true, true, false, false])
+})
+
+test('typing over a page covers it with what was found, and Escape gives the page back before it closes', async () => {
+  const ui = await open({ page: 'appearance' })
+  await ui.type('show thinking')
+  await ui.wait(220)
+  assert.ok(ui.$('.bt-intent-cover .bt-intent-item'))
+  assert.ok(ui.$('.bt-settings-main'), 'the page stays underneath')
+  await ui.escape()
+  assert.equal(ui.$('.bt-intent-cover'), null)
+  assert.equal(ui.$('.bt-intent-input').value, '')
+  assert.equal(ui.closed(), 0)
+  await ui.escape()
+  assert.equal(ui.closed(), 1)
+})
+
+test('themes are picked by how they look, right in the list', async () => {
+  const ui = await open()
+  await ui.type('theme')
+  await ui.wait(220)
+  assert.ok(ui.text('.bt-intent-item .bt-look-theme').length > 1)
+  await ui.click('.bt-intent-item .bt-look-theme:not([data-on])')
+  assert.equal(typeof ui.saved[0]?.theme, 'string')
+})
+
+test('a proxy address shows that it also switches the proxy to it, and Undo takes both back', async (t) => {
+  let proxy = { mode: 'system', url: 'http://old.test:8080', bypass: 'localhost' }
+  globalThis.dsBotApp = { dataLocation: async () => ({ path: '/data' }), proxy: { get: async () => ({ ...proxy }), set: async (next) => { proxy = { ...next }; return next } } }
+  t.after(() => { delete globalThis.dsBotApp })
+  const ui = await open({ page: 'general', plan: () => ({ items: [{ id: 'network-proxy-address', value: 'http://new.test:7890' }], note: '' }) })
+  const pageMode = () => ui.$('.bt-set-network [aria-pressed=true]')?.textContent
+  assert.equal(pageMode(), 'System')
+  await ui.type('use new.test:7890')
+  await ui.enter()
+  assert.equal(ui.text('.bt-intent-item').length, 2)
+  assert.match(ui.text('.bt-intent-apply')[0], /2/)
+  // Changed somewhere else meanwhile: neither saving nor undoing takes it back.
+  proxy.bypass = 'localhost, .lan'
+  await ui.wait(400)
+  await ui.enter()
+  assert.deepEqual(proxy, { mode: 'custom', url: 'http://new.test:7890', bypass: 'localhost, .lan' })
+  await ui.wait(20)
+  assert.equal(pageMode(), 'Custom', 'the page below reads the saved value')
+  await ui.click('.bt-intent-said button')
+  assert.deepEqual(proxy, { mode: 'system', url: 'http://old.test:8080', bypass: 'localhost, .lan' })
+})
+
+test('the Enter that asked cannot agree, however slow the plan is to draw', async () => {
+  const now = Date.now
+  const ui = await open({ plan: () => { Date.now = () => now() + 5_000; return DARK_16() } })
+  try {
+    await ui.type('dark, bigger text')
+    await ui.enter()
+    assert.equal(ui.phase(), 'plan')
+    await ui.enter()
+    assert.deepEqual(ui.saved, [])
+  } finally { Date.now = now }
+})
+
+test('a row whose setting is gone leaves the list, not the window', async () => {
+  const ui = await open({ roster: makeRoster({ prefs: { layout: 'flat', appearance: {} } }), plan: () => ({ items: [{ id: 'layout' }, { id: 'text-width' }], note: '' }) })
+  await ui.type('message layout and its width')
+  await ui.enter()
+  assert.equal(ui.text('.bt-intent-item').length, 2)
+  await ui.click('.bt-intent-item button:not([aria-pressed=true])')
+  assert.equal(ui.prefs().layout, 'bubble')
+  assert.equal(ui.text('.bt-intent-item').length, 1)
+})
+
+test('a letter typed anywhere goes to the input, but not from a field, an open menu or a shortcut', async () => {
+  const ui = await open()
+  await ui.click('.bt-intent-go')
+  const input = ui.$('.bt-intent-input')
+  assert.ok(window.document.activeElement === input, 'the button that opened the pages hands the keyboard back')
+  const key = (target, init) => act(async () => { target.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true, ...init })) })
+  const away = () => act(async () => { input.blur() })
+  await away()
+  await key(window.document.body)
+  assert.ok(window.document.activeElement === input)
+  for (const init of [{ metaKey: true }, { ctrlKey: true }, { key: ' ' }, { key: 'Tab' }]) {
+    await away()
+    await key(window.document.body, init)
+    assert.notEqual(window.document.activeElement, input, JSON.stringify(init))
+  }
+  const item = ui.$('.bt-settings-item')
+  item.setAttribute('aria-haspopup', 'menu')
+  item.setAttribute('aria-expanded', 'true')
+  await key(item)
+  assert.notEqual(window.document.activeElement, input, 'an open menu keeps its own letters')
+})
+
+test('the search shortcut brings the input back while the last change is still shown', async () => {
+  const ui = await open({ plan: () => ({ items: [{ id: 'accent', value: '#111111' }], note: '' }) })
+  await ui.type('a dark accent')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.click('.bt-intent-apply')
+  await ui.wait(50)
+  assert.equal(ui.$('.bt-intent-input'), null, 'what was changed stands in its place')
+  // Either key: which one counts follows the system the test runs on.
+  for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+    await act(async () => { window.document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true, ...init })) })
+  }
+  assert.ok(ui.$('.bt-intent-input'))
+  assert.ok(window.document.activeElement === ui.$('.bt-intent-input'))
+})
+
+test('the arrows walk from the input down the rows and back', async () => {
+  const ui = await open({ page: 'appearance' })
+  const key = name => act(async () => { window.document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
+  ui.$('.bt-intent-input').focus()
+  await ui.type('providers')
+  await ui.wait(220)
+  await key('ArrowDown')
+  assert.ok(window.document.activeElement.closest('.bt-intent-item'))
+  await key('ArrowUp')
+  assert.ok(window.document.activeElement === ui.$('.bt-intent-input'))
+})
+
+test('a theme color changes a copy of a built-in theme, and the old color back drops the copy', async () => {
+  const saved = []
+  const actions = { setPrefs: async (patch) => { saved.push(patch) } }
+  const control = settingControls({ roster: makeRoster({ prefs: {} }), actions }).get('colors-sidebar')
+  await saveChanges([{ control, value: '#112233' }])
+  const copy = saved[0].theme
+  assert.match(copy, /^my-/)
+  assert.equal(saved[0].themes[copy].light.sidebar, '#112233')
+  await saveChanges([{ control, value: control.value }])
+  assert.deepEqual(saved[1], { theme: 'deepseek', themes: { [copy]: null } })
+})
+
+test('an undo of a theme color that was refused can be tried again and leaves no second copy', async () => {
+  const saved = []
+  let refuse = false
+  const actions = { setPrefs: async (patch) => { if (refuse) throw new Error('offline'); saved.push(patch) } }
+  const control = settingControls({ roster: makeRoster({ prefs: {} }), actions }).get('colors-bg')
+  await saveChanges([{ control, value: '#101010' }])
+  const copy = saved[0].theme
+  refuse = true
+  const back = [{ control, value: control.value }]
+  assert.equal((await saveChanges(back)).failed.length, 1)
+  refuse = false
+  await saveChanges(back)
+  assert.deepEqual(saved[1], { theme: 'deepseek', themes: { [copy]: null } })
+  // A save that never landed left no copy to drop.
+  refuse = true
+  const fresh = settingControls({ roster: makeRoster({ prefs: {} }), actions }).get('colors-bg')
+  await saveChanges([{ control: fresh, value: '#101010' }])
+  refuse = false
+  await saveChanges([{ control: fresh, value: '#202020' }])
+  assert.equal(Object.keys(saved[2].themes).length, 1)
+})
+
+test('colors asked for together with a theme or a mode land there, in one save, and Undo restores both', async () => {
+  const { light, dark: night } = settingControls({ roster: makeRoster(), actions: {} }).get('theme-picker').themes.deepseek
+  const own = { label: 'Mine', light, dark: night }
+  const run = async (prefs, values) => {
+    const saved = []
+    const controls = settingControls({ roster: makeRoster({ prefs }), actions: { setPrefs: async (patch) => { saved.push(patch) } } })
+    const changes = Object.entries(values).map(([id, value]) => ({ control: controls.get(id), value }))
+    await saveChanges(changes)
+    await saveChanges(changes.map(({ control }) => ({ control, value: control.value })))
+    return saved
+  }
+  const dark = await run({ theme: 'my-first', themes: { 'my-first': own }, appearance: { mode: 'light' } }, { 'color-mode': 'dark', 'colors-bg': '#0d1117' })
+  assert.equal(dark.length, 2, 'one save and one undo')
+  assert.equal(dark[0].appearance.mode, 'dark')
+  assert.equal(dark[0].themes['my-first'].dark.bg, '#0d1117')
+  assert.deepEqual(dark[0].themes['my-first'].light, light, 'the light colors stay')
+  assert.equal(dark[1].appearance.mode, 'light')
+  assert.deepEqual(dark[1].themes['my-first'].dark, night)
+  const moved = await run({ theme: 'my-first', themes: { 'my-first': own }, appearance: { mode: 'light' } }, { 'theme-picker': 'deepseek', 'colors-bg': '#101010' })
+  assert.match(moved[0].theme, /^my-(?!first$)/, 'a copy of the theme that was asked for')
+  assert.equal(moved[0].themes['my-first'], undefined, 'the theme left behind is not touched')
+  assert.deepEqual(moved[1], { theme: 'my-first', themes: { [moved[0].theme]: null } })
+})
+
+test('a color asked for with another mode counts even when the mode on screen has it already', () => {
+  const catalog = intentCatalog({ roster: makeRoster(), actions: {} })
+  const { value } = catalog.controls.get('colors-bg')
+  const ids = items => proposedChanges(planRows(items, catalog), catalog).map(({ control }) => control.id)
+  assert.deepEqual(ids([{ id: 'color-mode', value: 'dark' }, { id: 'colors-bg', value }]), ['color-mode', 'colors-bg'])
+  assert.deepEqual(ids([{ id: 'colors-bg', value }]), [], 'on its own it changes nothing')
+  assert.deepEqual(ids([{ id: 'color-mode', value: 'light' }, { id: 'colors-bg', value }]), [], 'the mode stays too')
+})
+
+test('a label or a group name can be emptied by asking, and an empty one is not changed again', () => {
+  const room = { id: 'r1', name: 'Launch', named: true, members: ['chief'], admin: 'chief' }
+  const row = (roster, id, value) => planRows([{ id, value }], intentCatalog({ roster, actions: {} }))
+  for (const empty of [null, '', '  ']) {
+    assert.deepEqual(row(makeRoster(), 'bot:chief:role', empty), [{ id: 'bot:chief:role', proposed: null }])
+    assert.deepEqual(row(makeRoster({ rooms: [room], roomsById: { r1: room } }), 'room:r1:name', empty), [{ id: 'room:r1:name', proposed: null }])
+    const bare = { ...chief, role: '' }
+    assert.deepEqual(row(makeRoster({ bots: [bare], byId: { chief: bare } }), 'bot:chief:role', empty), [{ id: 'bot:chief:role' }], 'already empty')
+    assert.deepEqual(row(makeRoster(), 'bot:chief:name', empty), [{ id: 'bot:chief:name' }], 'a Bot keeps a name')
+  }
+})
+
+test('what lives outside the team settings has its control only where it can be saved', () => {
+  const roster = makeRoster()
+  const ids = device => [...settingControls({ roster, actions: { setOwnAppAutoUpdate() {}, setOwnAppUpdateChannel() {} }, device }).keys()]
+  const outside = ['network', 'notifications', 'auto-update', 'update-channel', 'privacy-usage', 'privacy-errors']
+  assert.deepEqual(outside.filter(id => ids({}).includes(id)), [])
+  const device = { proxy: { value: { mode: 'system', url: '', bypass: '' } }, notify: { on: false }, updates: { autoUpdate: true, channel: 'alpha' }, telemetry: { value: { noticeAccepted: false, usage: true } } }
+  assert.deepEqual(outside.filter(id => !ids(device).includes(id)), [])
+  assert.equal(ids({ telemetry: { value: { envDisabled: true } } }).includes('privacy-usage'), false)
+})
+
+test('turning one kind of report on before the notice was answered leaves the other off', async () => {
+  const sent = []
+  const telemetry = { value: { noticeAccepted: false, usage: true, errors: true }, save: async (patch) => { sent.push(patch) } }
+  const control = settingControls({ roster: makeRoster(), actions: {}, device: { telemetry } }).get('privacy-errors')
+  assert.equal(control.value, false, 'nothing is sent before the answer, so nothing reads as on')
+  await saveChanges([{ control, value: true }])
+  assert.deepEqual(sent, [{ usage: false, errors: true, noticeAccepted: true }])
+})
+
+test('values name their setting too: a mode, a theme, several at once', () => {
+  const context = { roster: makeRoster(), actions: {}, extra: [], hasSurface: true, pageAvailable: () => true }
+  const ids = text => previewRows(text, context, intentCatalog(context)).map(row => row.id)
+  assert.equal(ids('dark')[0], 'color-mode')
+  assert.ok(ids('compact').includes('density'))
+  assert.equal(ids('moonlight')[0], 'theme-picker')
+  assert.deepEqual(planRows([{ id: 'nothing-like-it', value: 1 }], intentCatalog(context)), [])
+})
+
+test('a read-only window shows the plan but saves nothing', async () => {
+  const ui = await open({ plan: DARK_16, roster: makeRoster({ readOnly: true }) })
+  await ui.type('dark')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.deepEqual(ui.saved, [])
+  assert.equal(ui.$('.bt-intent-apply').disabled, true)
+})
+
+test('the model reads every setting once, with its value, but never a password in one', () => {
+  const proxy = { value: { mode: 'custom', url: 'http://me:hunter2secret@proxy.test:8080', bypass: '' }, save() {} }
+  const context = { roster: makeRoster(), actions: {}, extra: [], hasSurface: true, pageAvailable: () => true, device: { proxy } }
+  const specs = intentSpecs(intentCatalog(context))
+  assert.equal(new Set(specs.map(spec => spec.id)).size, specs.length)
+  assert.equal(specs.find(spec => spec.id === 'font-size').value, 14)
+  assert.equal('value' in specs.find(spec => spec.id === 'network-proxy-address'), false)
+  assert.doesNotMatch(JSON.stringify(specs), /hunter2/)
+  assert.ok(specs.some(spec => spec.kind === 'open'))
+})
+
+test('every clause of a long sentence gets its own row', () => {
+  const context = { roster: makeRoster(), actions: {}, extra: [], hasSurface: true, pageAvailable: () => true }
+  const ids = previewRows('font size, show thinking', context, intentCatalog(context)).map(row => row.id)
+  assert.deepEqual(ids, ['font-size', 'show-thinking'])
+})
+
+const withApps = {
+  connectors: { connectors: [{ id: 'github', name: 'GitHub', state: 'off' }, { id: 'slack', name: 'Slack', state: 'off' }], mail: { accounts: [] } },
+  im: { platforms: ['slack', 'telegram'], connections: [] },
+}
+const found = (text, roster = makeRoster(withApps)) => {
+  const context = { roster, actions: { providers: async () => {} }, extra: [], hasSurface: true, pageAvailable: () => true }
+  return previewRows(text, context, intentCatalog(context)).map(row => row.id)
+}
+
+test('a name in full brings what has it and nothing else', () => {
+  assert.deepEqual(found('GitHub'), ['go:app:github'])
+  assert.deepEqual(found('slack'), ['go:app:slack', 'go:im:slack'])
+  assert.deepEqual(found('font size'), ['font-size'])
+  assert.deepEqual(found('Chief'), ['go:bot:chief'])
+})
+
+test('the figure in a wish is a value, not a word to look for', () => {
+  assert.deepEqual(found('font size 16'), ['font-size'])
+  assert.deepEqual(found('font size 16, line height 1.8'), ['font-size', 'line-height'])
+  assert.deepEqual(found('turn off show thinking'), ['show-thinking'])
+})
+
+test('rows of one page share one live copy of it; a thing and a page stand alone', () => {
+  const places = new Map([
+    ['a', { id: 'a', settingId: 'a', page: 'api' }], ['b', { id: 'b', settingId: 'b', page: 'api' }],
+    ['t', { id: 't', only: 'github', page: 'connectors' }], ['p', { id: 'p', page: 'secrets', isPage: true }],
+  ])
+  const blocks = liveBlocks([{ id: 'a' }, { id: 'c' }, { id: 't' }, { id: 'b' }, { id: 'p' }, { id: 'gone' }], { controls: new Map([['c', {}]]), places })
+  assert.deepEqual(blocks.map(({ kind, hits }) => [kind, hits?.map(hit => hit.id)]), [['settings', ['a', 'b']], ['control', undefined], ['thing', undefined], ['page', undefined]])
+})
+
+test('an app is connected from its own row, with no page around it', async () => {
+  const ui = await open({ roster: makeRoster(withApps) })
+  await ui.type('github')
+  await ui.wait(220)
+  assert.equal(ui.text('.bt-intent-item').length, 1)
+  assert.equal(ui.$('.bt-settings-main'), null)
+  assert.ok([...window.document.querySelectorAll('.bt-live button')].some(button => button.textContent === 'Connect'))
+  assert.equal(ui.$('.bt-app-bar'), null, 'the rest of the Connectors page stays away')
+})
+
+test('Enter on the name of anything keeps on screen what typing it brought up', async () => {
+  for (const name of ['Chief', 'GitHub', 'Slack', 'Telegram', 'Usage', 'Keyboard shortcuts', 'Extensions', 'Font size']) {
+    const ui = await open({ roster: makeRoster(withApps) })
+    const shown = () => ui.text('.bt-intent-found .bt-intent-item').length
+    await ui.type(name)
+    await ui.wait(250)
+    const typed = shown()
+    assert.ok(typed > 0, `${name}: typing brings it up`)
+    await ui.enter()
+    await ui.wait(50)
+    assert.equal(ui.asked.length, 0, `${name}: nothing to ask a model`)
+    assert.equal(ui.phase(), 'preview', name)
+    assert.equal(shown(), typed, `${name}: Enter keeps it`)
+    await ui.close()
+  }
+})
+
+test('an empty answer leaves what the words found by themselves', async () => {
+  const ui = await open()
+  await ui.type('bigger font size')
+  await ui.enter()
+  await ui.wait(50)
+  assert.equal(ui.asked.length, 1)
+  assert.ok(ui.text('.bt-intent-found .bt-intent-item').length > 0)
+  assert.equal(ui.$('.bt-intent-note'), null)
+})
+
+test('a plugin comes up when its list arrives after the words', async () => {
+  let arrive
+  const list = new Promise((done) => { arrive = done })
+  const ui = await open({ more: { pluginsList: () => list } })
+  await ui.type('Zorblax')
+  await ui.wait(250)
+  assert.equal(ui.text('.bt-intent-found .bt-intent-item').length, 0)
+  await act(async () => { arrive({ plugins: [{ id: 'zorblax', name: 'Zorblax', state: 'on', enabled: true, installed: true }] }) })
+  await ui.wait(300)
+  assert.equal(ui.text('.bt-intent-found .bt-intent-item').length, 1)
+})
+
+test('a page opens in the list and its links stay there', async () => {
+  const ui = await open()
+  await ui.type('bots')
+  await ui.wait(220)
+  assert.equal(ui.$('.bt-live-page').dataset.page, 'bots')
+  await act(async () => { [...window.document.querySelectorAll('.bt-live-page button')].find(button => button.textContent.startsWith('New Bot')).click() })
+  assert.ok(ui.$('.bt-live .bt-create-card'), 'the form for a new Bot opens where the list was')
+  assert.equal(ui.$('.bt-settings-main'), null)
+  await ui.click('.bt-live-back')
+  assert.equal(ui.$('.bt-live .bt-create-card'), null)
+  await ui.click('.bt-live-head')
+  assert.equal(ui.$('.bt-live-page'), null, 'the same row folds it away')
+})
+
+test('one refused batch leaves the others saved', async () => {
+  const control = (id, key, save) => ({ id, part: value => ({ [id]: value }), batch: { key, save } })
+  const seen = []
+  const good = async (parts) => { seen.push(parts) }
+  const { saved, failed } = await saveChanges([
+    { control: control('a', 'prefs', good), value: 1 }, { control: control('c', 'bot', async () => { throw new Error('no') }), value: 3 }, { control: control('b', 'prefs', good), value: 2 },
+  ])
+  assert.deepEqual(seen, [[{ a: 1 }, { b: 2 }]])
+  assert.deepEqual([saved.map(({ control: { id } }) => id), failed.map(({ control: { id }, message }) => [id, message])], [['a', 'b'], [['c', 'no']]])
+})
+
+test('the rim map bends only the edge, toward the middle', () => {
+  const { width, height, data } = drawRimMap(200, 80, 30)
+  const at = (x, y) => Array.from(data.subarray((y * width + x) * 4, (y * width + x) * 4 + 2))
+  assert.deepEqual([width, height], [100, 40])
+  assert.deepEqual(at(50, 20), [128, 128])
+  assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
+  assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
+})
