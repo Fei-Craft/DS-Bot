@@ -8414,8 +8414,10 @@ function oversizedConsentMessage(hashError) {
     pmChangedTimer.unref?.()
   }
 
+  let offStoreSync
   ctx.effect(() => async () => {
     stopped = true
+    offStoreSync?.()
     pmChangedDirty = false
     if (pmChangedTimer !== null) {
       clearTimeout(pmChangedTimer)
@@ -9702,4 +9704,5 @@ function oversizedConsentMessage(hashError) {
   rt.reconcilePlugins = reconcileAll
   rt.onPluginsStoreSync = onPluginsStoreSync
   lastAppliedMaskSignature = effectivePluginMaskSignature()
+  offStoreSync = rt.onStoreSync?.(() => rt.onPluginsStoreSync?.())
 }

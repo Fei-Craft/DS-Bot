@@ -255,9 +255,13 @@ describe('store.js adoptAfterReclaim rejection logging', () => {
     installStore(rt)
     try {
       await rt.load()
-      // Force adoptAfterReclaim() to reject with an unexpected error when notifyStoreSync runs,
+      // Force adoptAfterReclaim() to reject with an unexpected error when adopt() replaces state,
       // after an external edit to state.json under this host's lock triggers ensureLock.
-      rt.onStoreSync = () => { throw new Error('unexpected sync adoption failure') }
+      Object.defineProperty(rt.state, '__unconfigurable', {
+        enumerable: true,
+        configurable: false,
+        value: 'unexpected sync adoption failure',
+      })
       writeFileSync(statePath, JSON.stringify({ ...baseState, revision: 2, prefs: { external: true } }))
       rt.state.prefs.triggered = true
 
@@ -273,7 +277,7 @@ describe('store.js adoptAfterReclaim rejection logging', () => {
       // Allow the background adoptAfterReclaim().catch(...) to settle.
       await new Promise(resolve => setTimeout(resolve, 100))
       assert.equal(
-        warnings.some(msg => msg.includes('adopting state after lock reclaim failed: unexpected sync adoption failure')),
+        warnings.some(msg => msg.includes('adopting state after lock reclaim failed:')),
         true,
         `expected adoptAfterReclaim warning, got: ${JSON.stringify(warnings)}`,
       )
