@@ -21,11 +21,11 @@ const reply = {
   ] },
 }
 
-function copilot() {
+function copilot(probe = reply) {
   const engine = new AcpEngine(route, { name: 'Fake Copilot' })
   engine.peer = { request: async method => {
     assert.equal(method, 'session/new')
-    return structuredClone(reply)
+    return structuredClone(probe)
   } }
   return engine
 }
@@ -75,13 +75,56 @@ async function registerAdapter(t, provider, deps) {
   return { adapter, llm }
 }
 
-test('duplicate ACP model IDs publish a valid Copilot catalog in DSH (#4692)', async t => {
-  const { adapter, llm } = await registerAdapter(t, route, { spawnEngine: copilot, probeCwd: tmpdir })
+async function probeCopilot(t, probe) {
+  const { adapter, llm } = await registerAdapter(t, route, { spawnEngine: () => copilot(probe), probeCwd: tmpdir })
   const probed = await adapter.probeModels(route)
+  return { llm, probed }
+}
+
+test('duplicate ACP model IDs publish a valid Copilot catalog in DSH (#4692)', async t => {
+  const { llm, probed } = await probeCopilot(t, reply)
   const catalog = await llm.listModels(route)
   assert.deepEqual(catalog.map(({ id, name }) => [id, name]), [['default', 'CLI default'], ['a', 'Alpha'], ['b', 'Beta']])
   assert.deepEqual(probed.map(model => model.id), ['default', 'a', 'b'])
   assert.deepEqual((await llm.resolveModelInfo(route, 'a')).reasoning.efforts, levels)
+})
+
+test('a blank first model name does not invalidate the whole DSH catalog (#4692)', async t => {
+  const { llm } = await probeCopilot(t, {
+    ...reply,
+    configOptions: [{ id: 'model', currentValue: 'a', options: [
+      { value: 'a', name: '' }, { value: 'a', name: 'Alpha' }, { value: 'b', name: 'Beta' },
+    ] }],
+  })
+  const catalog = await llm.listModels(route)
+  assert.deepEqual(catalog.map(({ id, name }) => [id, name]), [['default', 'CLI default'], ['a', 'Alpha'], ['b', 'Beta']])
+  assert.equal((await llm.resolveModelInfo(route, 'a')).name, 'Alpha')
+})
+
+test('ACP config and legacy duplicates use the first nonblank label before falling back to the ID (#4692)', () => {
+  const rows = [
+    { id: 'a' }, { id: 'a', name: '  ' }, { id: 'a', name: 'Alpha' }, { id: 'a', name: 'Alias' },
+    { id: 'b', name: '' }, { id: 'b', name: '' },
+  ]
+  const expected = [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'b' }]
+  assert.deepEqual(modelsFromProbe({ configOptions: [{ id: 'model', options: rows }] }), expected)
+  assert.deepEqual(modelsFromProbe({ models: { availableModels: rows } }), expected)
+})
+
+test('native efforts on duplicate base rows retain details from an ACP variant in DSH (#4692)', async t => {
+  const xhigh = { id: 'xhigh', name: 'Extra high', description: 'More thinking' }
+  const { llm } = await probeCopilot(t, {
+    sessionId: 'probe',
+    configOptions: [{ id: 'model', currentValue: 'm', options: [{ value: 'm', name: 'M' }] }],
+    models: { availableModels: [
+      { modelId: 'm', _meta: { reasoningEfforts: ['xhigh'] } },
+      { modelId: 'm', _meta: { reasoningEfforts: ['medium'] } },
+      { modelId: 'm-high', _meta: { reasoningEfforts: [xhigh] } },
+    ] },
+  })
+  assert.deepEqual((await llm.resolveModelInfo(route, 'm')).reasoning.efforts, [
+    { id: 'medium', name: 'medium' }, { id: 'high', name: 'High' }, xhigh,
+  ])
 })
 
 test('cached, used and workspace models collapse by ID without mixing catalogs (#4692)', async t => {

@@ -995,8 +995,8 @@ export function mergeEfforts(efforts) {
   return sortEfforts([...byId.values()])
 }
 
-// DSH rejects the whole catalog on a repeated id. Preserve the CLI's order
-// and first name, even when a later row supplies the reasoning metadata.
+// DSH rejects the whole catalog on a repeated id or empty name. Wait until
+// all duplicates have had a chance to supply a label before using the id.
 export function mergeModels(models) {
   const byId = new Map()
   for (const model of models) {
@@ -1006,13 +1006,14 @@ export function mergeModels(models) {
       continue
     }
     const merged = { ...model, ...first }
+    if (!first.name?.trim()) merged.name = model.name ?? ''
     if (model.reasoning) {
       const efforts = mergeEfforts([...(first.reasoning?.efforts ?? []), ...(model.reasoning.efforts ?? [])])
       merged.reasoning = { ...model.reasoning, ...first.reasoning, efforts }
     }
     byId.set(model.id, merged)
   }
-  return [...byId.values()]
+  return Array.from(byId.values(), model => model.name?.trim() === '' ? { ...model, name: model.id } : model)
 }
 
 export { bareToolName }

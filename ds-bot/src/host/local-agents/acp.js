@@ -2973,6 +2973,7 @@ function acpPrompt(blocks) {
 const tierSuffixOf = (id, vocabulary) => vocabulary.find(token => id.endsWith(`-${token}`))
 
 const catalogEntryId = entry => String(entry?.modelId ?? entry?.id ?? entry?.value ?? entry?.name ?? '')
+const catalogLabel = entry => String(entry?.name ?? '').trim() ? String(entry.name) : ''
 const optionValueOf = entry => String(typeof entry === 'string' ? entry : entry?.id ?? entry?.value ?? entry?.name ?? '')
 const optionNameOf = entry => String(typeof entry === 'string' ? entry : entry?.name ?? entry?.label ?? optionValueOf(entry))
 const scalarValueOf = value => typeof value === 'string' ? value : String(value ?? '')
@@ -3170,7 +3171,13 @@ function catalogById(entries) {
     const id = catalogEntryId(entry)
     if (id === '') continue
     const first = byId.get(id)
-    byId.set(id, first === undefined ? entry : mergeCatalogEntry(first, entry, { sameReply: true }))
+    if (first === undefined) {
+      byId.set(id, entry)
+      continue
+    }
+    const merged = mergeCatalogEntry(first, entry, { sameReply: true })
+    // A duplicate without effort metadata can still supply the first label.
+    byId.set(id, !catalogLabel(merged) && catalogLabel(entry) ? { ...merged, name: entry.name } : merged)
   }
   return byId
 }
@@ -3240,7 +3247,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   const thought = configOptionsOf(probe?.configOptions ?? [], 'thought_level')
   const thoughtOptions = normalizeThoughtOptions(thought?.options)
   const configBases = mergeModels((option?.options ?? []).map(entry => ({
-    id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value),
+    id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? ''),
   })))
   if (modelScopedThoughtLevels && option !== undefined) {
     return configBases.map((model) => {
@@ -3272,7 +3279,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
     const synthetic = entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true
     const tier = synthetic ? undefined : tierSuffixOf(id, vocabulary)
     if (tier !== undefined && id.length > tier.length + 1) groupOf(id.slice(0, -(tier.length + 1))).set(tier, entry)
-    return { entry, id, synthetic, tier, baseId: tier === undefined ? undefined : id.slice(0, -(tier.length + 1)) }
+    return { id, name: catalogLabel(entry) || id, synthetic }
   })
 
   // A catalog entry's own level list (the CLI's native per-model
@@ -3301,17 +3308,11 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   // the family must not drop either side. An explicit empty list anywhere is
   // evidence of its own and contributes nothing to the union.
   const familyNativeOf = (baseId) => {
-    const seen = new Map()
-    let found = false
-    const collect = (own) => {
-      if (own === undefined || own === null) return
-      found = true
-      for (const effort of own) if (!seen.has(effort.id)) seen.set(effort.id, effort)
+    const efforts = [...(nativeLevelsOf(baseId) ?? [])]
+    for (const tier of groups.get(baseId)?.keys() ?? []) {
+      efforts.push(...(nativeLevelsOf(`${baseId}-${tier}`) ?? []))
     }
-    collect(nativeLevelsOf(baseId))
-    const group = groups.get(baseId)
-    if (group !== undefined) for (const tier of group.keys()) collect(nativeLevelsOf(`${baseId}-${tier}`))
-    return found ? sortEfforts([...seen.values()]) : undefined
+    return efforts.length > 0 ? mergeEfforts(efforts) : undefined
   }
 
   const configIds = new Set(configBases.map(base => base.id))
@@ -3326,7 +3327,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
     const shared = sortEfforts(thoughtOptions)
     const baseModels = configBases.length > 0
       ? configBases
-      : entries.map(({ entry, id }) => ({ id, name: String(entry.name ?? id) }))
+      : entries.map(({ id, name }) => ({ id, name }))
     return baseModels.map((model) => {
       const own = ownLevelsOf(model)
       const efforts = own === undefined ? (shared.length > 0 ? shared : undefined) : own ?? undefined
@@ -3374,10 +3375,10 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   // whose id happens to end in a level word, or a variant of a family too thin
   // to read). It is listed as itself, with its own native levels when it carries
   // them, rather than dropped.
-  for (const { entry, id, synthetic } of entries) {
+  for (const { id, name, synthetic } of entries) {
     if (synthetic || consumed.has(id) || configIds.has(id)) continue
     const own = nativeLevelsOf(id)
-    out.push(own !== undefined && own !== null ? { id, name: String(entry.name ?? id), reasoning: { efforts: own } } : { id, name: String(entry.name ?? id) })
+    out.push(own !== undefined && own !== null ? { id, name, reasoning: { efforts: own } } : { id, name })
   }
 
   return mergeModels(out)
