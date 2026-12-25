@@ -426,10 +426,15 @@ export function install(rt) {
 
   // Long messages can yield while an attachment is written. Recheck the
   // current roster before the caller makes any durable coordination changes.
-  async function prepareBotMessage(target, text, filename, roomId, logicalAddress) {
-    assertBotCanReceive(rt, target, roomId, logicalAddress)
+  async function prepareBotMessage(target, text, filename, roomId, logicalAddress, extraRoomIds = []) {
+    const check = () => {
+      const current = rt.botOf(target.id) ?? target
+      assertBotCanReceive(rt, current, roomId, logicalAddress)
+      for (const extraRoomId of extraRoomIds) assertBotCanReceive(rt, current, extraRoomId)
+    }
+    check()
     const long = await rt.attachLong(text, filename)
-    assertBotCanReceive(rt, rt.botOf(target.id), roomId, logicalAddress)
+    check()
     return long
   }
 
@@ -1160,8 +1165,12 @@ export function install(rt) {
       const call = resolved.work.callId === undefined ? undefined : rt.existingCoordDb?.()?.getCall(resolved.work.callId)
       const callerWorkId = call?.parentWorkId ?? resolved.work.parent
       const callerWork = callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work
-      const callerRoomId = call?.roomId ?? resolved.work.room ?? callerWork?.room
-      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, callerRoomId, callerWork?.logicalAddress)
+      // askBackWork writes into callerWork (the parent work), so its room/session is the
+      // delivery target; keep also checking the originating group session of the call.
+      const targetRoomId = callerWork?.roomId ?? callerWork?.room
+      const groupRoomId = call?.roomId ?? resolved.work.room
+      const extraRoomIds = groupRoomId !== undefined && groupRoomId !== targetRoomId ? [groupRoomId] : []
+      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, targetRoomId, callerWork?.logicalAddress, extraRoomIds)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
       const outcome = rt.askBackWork?.(resolved.id, question, {

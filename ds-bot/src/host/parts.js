@@ -3623,12 +3623,13 @@ export function install(rt) {
     rt.reconcileScheduler?.({ reason: 'part_switch_stalled' })
   }
 
-  function hasPendingPartSwitch(botId, roomId, { excludeSessionId, targetSessionId } = {}) {
+  function hasPendingPartSwitch(botId, roomId, { excludeSessionId, targetSessionId, stalledOnly = false } = {}) {
     if (typeof botId !== 'string' || botId === '') return false
     return Object.entries(state.switching ?? {}).some(([sid, entry]) => (
       sid !== excludeSessionId
       && entry != null
       && !isCleanupOnlySwitching(entry)
+      && (!stalledOnly || isSwitchingStalled(entry))
       && entry.botId === botId
       && (roomId !== undefined ? entry.roomId === roomId : entry.roomId === undefined)
       && (targetSessionId === undefined || partSwitchDestination(sid, entry) === targetSessionId)
@@ -3646,7 +3647,7 @@ export function install(rt) {
     const bot = rt.botOf(owner.botId)
     if (bot?.blocked?.code !== PART_SWITCH_FAILED_CODE) return
     if (owner.roomId !== undefined ? bot.blocked.roomId !== owner.roomId : bot.blocked.roomId !== undefined) return
-    if (!hasPendingPartSwitch(owner.botId, owner.roomId)) delete bot.blocked
+    if (!hasPendingPartSwitch(owner.botId, owner.roomId, { stalledOnly: true })) delete bot.blocked
   }
 
   function recordSwitchingFailure(sessionId, owner, error, { surfaceOnStall = true, currentSessionId } = {}) {

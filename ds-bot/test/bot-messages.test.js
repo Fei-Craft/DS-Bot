@@ -237,12 +237,53 @@ test('a stalled background rollover blocks its own task but not healthy private 
   await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Second private note' }, 'a'), /Writer is faulted/)
 })
 
+test('a healthy in-progress rollover is not faulted by another thread PART_SWITCH_FAILED', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.botOf('b').tasks = [{
+    id: 'review', sessionId: 'task-current', title: 'Review', status: 'running', segments: [{ sessionId: 'task-earlier' }],
+  }]
+  rt.state.switching['task-earlier'] = { botId: 'b', next: 'task-current', stalled: true }
+  assert.equal(rt.blockBot('b', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+
+  // Healthy private chat rollover is running concurrently with the stalled task switch.
+  rt.state.switching['b-earlier'] = { botId: 'b', next: 'b' }
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Healthy private rollover' }, 'a'), /^Left a silent note/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Healthy private work' }, 'a'), /^Delegated work/)
+
+  // Unrelated task with a stalled switch keeps bot.blocked until no stalled switch remains,
+  // even while the healthy private rollover is still in state.switching.
+  delete rt.state.switching['task-earlier']
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('list_bots reports the exact faulted scope matching message admission', async (t) => {
+  const { rt, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+
+  // Private chat sessionMissing: list_bots scopes fault to own chat; group delegation still works.
+  rt.botOf('b').sessionMissing = 'b'
+  const privateMissing = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(privateMissing, /now: faulted in its own chat/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Review the plan' }, 'ga'), /Called Writer in "Ops"/)
+
+  delete rt.botOf('b').sessionMissing
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  const groupFaulted = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(groupFaulted, /now: faulted in group "Ops"/)
+  assert.doesNotMatch(groupFaulted, /now: faulted, cannot receive messages from other Bots until repaired/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+})
+
 for (const code of ['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'PART_SWITCH_FAILED']) {
   test(`a group ${code} never faults other conversations or clears on a DM turn`, async (t) => {
     const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
     t.after(stop)
     assert.equal(rt.blockBot('gb', undefined, { code }), true)
-    assert.equal(rt.statusOf('b'), 'idle')
+    if (code === 'PART_SWITCH_FAILED') assert.match(rt.statusOf('b'), /^faulted in group "Ops"/)
+    else assert.equal(rt.statusOf('b'), 'idle')
     assert.match(await tool('note_bot', { to: 'Writer', note: 'read later' }, 'a'), /^Left a silent note/)
     emit('b', 'turn/start', { turn: 1 })
     emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })

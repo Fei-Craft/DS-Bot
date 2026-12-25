@@ -463,6 +463,27 @@ test('ask_back respects a group part switch failure even when the call has a for
   assert.equal(rt.coordDb.listInbox(call.parentWorkId)[0]?.kind, 'ask')
 })
 
+test('ask_back checks the foreground parent chat fault even when the call group is healthy', async (t) => {
+  const host = await start(t)
+  const { call, workId } = rt.openCall({
+    callerBotId: 'a',
+    calleeBotId: 'b',
+    roomId: 'r1',
+    returnAddr: 'room:r1:a',
+    title: 'Verify the docs.',
+  })
+  const ask = () => host.tool('ask_back', { question: 'Which branch should I check?', work_id: workId }, 'gb')
+
+  assert.equal(rt.blockBot('a', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  await assert.rejects(ask(), /Chief is faulted/)
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId), [])
+  await rt.dismissBlocked('a')
+
+  rt.botOf('a').sessionMissing = 'a'
+  await assert.rejects(ask(), /Chief is faulted/)
+  assert.deepEqual(rt.coordDb.listInbox(call.parentWorkId), [])
+})
+
 for (const fastAnswer of [false, true]) test(`a delegated group member asking back wakes the caller without another user message (${fastAnswer ? 'answer before yield' : 'answer after yield'})`, async (t) => {
   const host = await start(t)
   host.round('c1', host.say('Please verify the docs.'))

@@ -2301,7 +2301,7 @@ export function install(rt) {
     if (blocked == null) return
     if (!(recovered && BLOCKING_CODES.has(blocked.code))
       && (blocked.roomId !== roomId || blocked.sessionId !== sessionId)) return
-    if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId) === true) return
+    if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { stalledOnly: true }) === true) return
     delete bot.blocked
     void rt.save().catch(() => {})
   }
