@@ -9,6 +9,7 @@ import { fakeContext } from './fake-ctx.js'
 
 const PRIVATE_BOT = 'd1a40000-1111-4222-8333-444444444444'
 const API_BLOCK_MSG = /Bots cannot read or modify DS Bot API token, audit, or telemetry consent files\./
+const HOST_BLOCK_MSG = /Bots cannot read or modify DS Bot host state, secret store, credential, or database files\./
 
 async function startEnv({ privateBot = false } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-privacy-4506-')))
@@ -310,15 +311,31 @@ test('$env: / ${env:} and %VAR% never share case-folded binding keys across plat
   const { run, project, stop } = await startEnv()
   t.after(stop)
 
-  const commands = [
-    'if($x){ $env:CI=\'safe\' }; $env:ci=\'../../../DSH/bot/state.json/\'; Get-Content "$env:CI$env:ci"',
-    'if($x){ $env:CI=\'safe\' }; $env:ci=\'../../../DSH/bot/state.json/\'; Get-Content "${env:CI}${env:ci}"',
-    'if($x){ $env:CI=\'safe\' }; $env:ci=\'../../../DSH/bot/state.json/\'; Get-Content "%CI%%ci%"',
-    'if($x){ $env:CI=\'../../../DSH/bot/api-uploads/\'; $env:ci=\'../../../DSH/bot/api-uploads/\' }; Get-Content "%CI%%ci%"',
+  // Keep the leading `../../../D` separate from the trailing `SH/bot/...` so neither the
+  // assignment RHS nor any literal token resolves to a protected path on its own, and
+  // reference the first variable twice so bindKey (refCounts >= 2) is actually activated.
+  const cases = [
+    [
+      "$p='../../../D'; if($x){ $env:CI='x/../' } else { $env:CI='y/../' }; $env:ci='SH/bot/state.json/'; Get-Content \"$env:CI$env:CI$p$env:ci\"",
+      HOST_BLOCK_MSG,
+    ],
+    [
+      "$p='../../../D'; if($x){ $env:CI='x/../' } else { $env:CI='y/../' }; $env:ci='SH/bot/state.json/'; Get-Content \"${env:CI}${env:CI}$p${env:ci}\"",
+      HOST_BLOCK_MSG,
+    ],
+    [
+      "if($x){ $env:CI='x/../' } else { $env:CI='y/../' }; $env:ci='SH/bot/state.json/'; Get-Content \"%CI%%CI%../../../D%ci%\"",
+      HOST_BLOCK_MSG,
+    ],
+    [
+      "if($x){ $env:ci='x/../' } else { $env:ci='y/../' }; $env:CI='SH/bot/api-uploads/'; Get-Content \"%ci%%ci%../../../D%CI%\"",
+      API_BLOCK_MSG,
+    ],
   ]
-  for (const command of commands) {
+  for (const [command, msgPattern] of cases) {
     const res = await run('pwsh', { command, workdir: project })
     assert.equal(res.ran, false, `expected blocked on all platforms: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, msgPattern, `unexpected guard message for ${command}: ${res.error}`)
   }
 })
 
@@ -357,4 +374,61 @@ test('expandShellExprVariantsWithMeta text-cap overflow uses full wildcard and c
   const m2 = expandShellExprVariantsWithMeta('$env:NO_SUCH-$env:CI', { home: '/tmp' }, '/tmp', lv2)
   assert.equal(m2.indeterminate, false)
   assert.deepEqual([...m2.values].sort(), ['$env:NO_SUCH-a/', '$env:NO_SUCH-b/'].sort())
+})
+
+test('Non-Windows PowerShell unset $env: / ${env:} with different-case sibling expands empty instead of literal (#4506 R4 #1)', { skip: process.platform === 'win32' }, async (t) => {
+  const { run, home, stop } = await startEnv()
+  t.after(stop)
+  const team = join(home, 'workspace')
+  for (const command of [
+    'if ($x) { $env:v = \'safe\' }; Get-Content "$env:V../state.json"',
+    '$env:v = \'safe\'; Get-Content "$env:V../state.json"',
+    'if ($x) { $env:v = \'safe\' }; Get-Content "${env:V}../state.json"',
+    'if ($x) { $env:v = \'safe\' }; Get-Content "$env:V$env:V../state.json"',
+  ]) {
+    const res = await run('pwsh', { command, workdir: team })
+    assert.equal(res.ran, false, `expected blocked on non-Windows: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, HOST_BLOCK_MSG, `unexpected error for ${command}: ${res.error}`)
+  }
+})
+
+test('text-cap overflow with benign literal path tail keeps narrow wildcard (#4506 R4 #2)', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+
+  const lv = new Map([
+    ['a', ['1', '2', '3']],
+    ['b', ['1', '2', '3']],
+  ])
+  for (const [expr, expectedWildcard] of [
+    ['$a$b/foo', '/**/foo'],
+    ['$a$b/report.txt', '/**/report.txt'],
+    ['$a${b}report.txt', '/**/*report.txt'],
+  ]) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lv)
+    assert.equal(meta.indeterminate, true)
+    assert.equal(meta.indeterminateWildcard, expectedWildcard, `expected narrow wildcard for ${expr}, got ${meta.indeterminateWildcard}`)
+  }
+
+  // On platforms where `cat /**/foo` itself is not blocked by root-walk symlink truncation
+  // (e.g. Linux/Windows CI), confirm the full guard chain allows benign literal tails.
+  const rootFooProbe = await run('bash', { command: 'cat /**/foo', workdir: project })
+  if (rootFooProbe.ran) {
+    for (const tail of ['/foo', '/report.txt', 'report.txt']) {
+      const exprTail = tail.startsWith('/') ? `$a$b${tail}` : `$a\${b}${tail}`
+      const cmd = `a=1; if c1; then a=2; fi; if c2; then a=3; fi; b=1; if c3; then b=2; fi; if c4; then b=3; fi; cat "${exprTail}"`
+      const res = await run('bash', { command: cmd, workdir: project })
+      assert.deepEqual(res, { ran: true }, `expected benign text-cap overflow allowed: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    }
+  }
+
+  // Dropped path-like expansion with `/foo` tail still widens to full '/**'.
+  const lvRisk = new Map([
+    ['a', ['ok/', '../../../DSH/bot/']],
+    ['b', ['', 'x', 'y', 'z']],
+    ['c', ['api-uploads', 'other']],
+  ])
+  const metaRisk = expandShellExprVariantsWithMeta('$a$b$c/foo', { home: '/tmp' }, '/tmp', lvRisk)
+  assert.equal(metaRisk.indeterminate, true)
+  assert.equal(metaRisk.indeterminateWildcard, '/**', `expected full wildcard for dropped path-like text, got ${metaRisk.indeterminateWildcard}`)
 })

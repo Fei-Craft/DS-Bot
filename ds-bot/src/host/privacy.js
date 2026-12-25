@@ -866,7 +866,7 @@ function deleteLocalVarEntry(map, name) {
   }
 }
 
-function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = false, overflowCaseInsensitive = false } = {}) {
+function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = false, overflowCaseInsensitive = false, unsetOnCaseMiss = false } = {}) {
   if (localVars) {
     const direct = getLocalVarEntry(localVars, name)
     if (direct !== undefined && direct.length > 0) return direct
@@ -886,7 +886,13 @@ function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = f
     }
   }
   const builtin = lookupShellVar(name, vars, pwd)
-  return builtin !== undefined ? [builtin] : undefined
+  if (builtin !== undefined) return [builtin]
+  // On POSIX PowerShell, an unset `$env:V` expands to '' even when a different-case
+  // sibling (`$env:v`) exists in `localVars`; do not fall back to the raw literal token.
+  if (unsetOnCaseMiss && localVars && getLocalVarEntryCI(localVars, name.toLowerCase()) !== undefined) {
+    return [SHELL_VAR_UNSET]
+  }
+  return undefined
 }
 
 function buildIndeterminateWildcard(tail) {
@@ -1000,7 +1006,11 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
   const psMatch = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
   if (psMatch !== null) {
-    return resolveShellVarValues(psMatch[1], vars, pwd, localVars, { caseInsensitive: process.platform === 'win32', overflowCaseInsensitive: true })
+    return resolveShellVarValues(psMatch[1], vars, pwd, localVars, {
+      caseInsensitive: process.platform === 'win32',
+      overflowCaseInsensitive: true,
+      unsetOnCaseMiss: process.platform !== 'win32',
+    })
   }
   const indirectMatch = /^!([A-Za-z_][A-Za-z0-9_]*)$/.exec(inner)
   if (indirectMatch !== null) {
@@ -1190,7 +1200,11 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
       if (psVar !== null) {
         const end = i + 1 + psVar[0].length
-        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: process.platform === 'win32', overflowCaseInsensitive: true })
+        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, {
+          caseInsensitive: process.platform === 'win32',
+          overflowCaseInsensitive: true,
+          unsetOnCaseMiss: process.platform !== 'win32',
+        })
         if (vals !== undefined) pushVarSegment(i, end, vals, `psenv:${psVar[1]}`)
         i = end - 1
         continue
@@ -1243,7 +1257,9 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     const seenTexts = new Set()
     let overflowed = false
     let stateCapHit = false
-    let textCapHit = false
+    let textCapUnsafe = false
+    const tailAfterCap = text.slice(spanEnd)
+    const tailForcesFull = !tailAfterCap || /[$%]/.test(tailAfterCap) || /^[.-]/.test(tailAfterCap)
     outer: for (const state of states) {
       const hasBound = bindKey !== null && state.bound !== null && state.bound.has(bindKey)
       const pieceList = hasBound ? [state.bound.get(bindKey)] : choices
@@ -1256,7 +1272,9 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         const combined = state.text + piece
         if (!seenTexts.has(combined) && seenTexts.size >= MAX_EXPAND_VARIANTS) {
           overflowed = true
-          textCapHit = true
+          if (tailForcesFull || /[\\/~:]/.test(combined) || combined.includes('..')) {
+            textCapUnsafe = true
+          }
           continue
         }
         let nextBound = state.bound ?? null
@@ -1281,7 +1299,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         next.push({ text: combined, bound: nextBound })
       }
     }
-    if (stateCapHit || textCapHit) forceFullIndetWildcard = true
+    if (stateCapHit || textCapUnsafe) forceFullIndetWildcard = true
     if (overflowed) {
       indeterminate = true
       if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
