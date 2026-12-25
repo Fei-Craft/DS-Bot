@@ -502,22 +502,63 @@ export function createSessionStore({
     })
   }
 
+  // Track sessions marked running / showing a live tool by `followWork` so part switches,
+  // skipped parts, or removed bots/rooms/agents never leave stale flags behind.
+  const liveRunning = new Set()
+  const liveToolParts = new Set()
   const followWork = () => {
     const snap = work.getSnapshot()
     const bots = snap.bots ?? {}
     const rooms = snap.rooms ?? {}
     const agentsWork = snap.agents ?? {}
     const r = roster.getSnapshot()
+    const statusSnap = status.getSnapshot()
+    const nextRunning = new Set()
+    const nextToolParts = new Set()
+    let retiredRunning = null
+    const noteRetired = (sid, current, skip = null) => {
+      if (sid && sid !== current && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
+        if (retiredRunning === null) retiredRunning = new Set()
+        retiredRunning.add(sid)
+      }
+    }
+
     for (const bot of r.bots) {
       const part = currentPart(bot)
+      const taskSids = Array.isArray(bot.tasks) && bot.tasks.length > 0
+        ? new Set(bot.tasks.flatMap(task => [
+          task?.sessionId,
+          ...(Array.isArray(task?.parts) ? task.parts : []),
+          ...(Array.isArray(task?.segments) ? task.segments.map(seg => (typeof seg === 'string' ? seg : seg?.sessionId)) : []),
+        ]).filter(Boolean))
+        : null
+      noteRetired(bot.id, part, taskSids)
+      if (Array.isArray(bot.parts)) {
+        for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids)
+      }
       const doing = bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined
-      setStatus(part, { running: doing !== undefined })
-      onNoteLive?.(part, 'tool', doing?.tool ? { label: workPhrase(doing), state: toolState(doing.tool) } : null)
+      const running = doing !== undefined
+      if (running) nextRunning.add(part)
+      else liveRunning.delete(part)
+      setStatus(part, { running })
+      if (doing?.tool) {
+        nextToolParts.add(part)
+        onNoteLive?.(part, 'tool', { label: workPhrase(doing), state: toolState(doing.tool) })
+      } else {
+        liveToolParts.delete(part)
+        onNoteLive?.(part, 'tool', null)
+      }
     }
     const activeRooms = new Set(snap.activeRooms ?? [])
     for (const room of r.rooms ?? []) {
       const part = currentPart(room)
+      noteRetired(room.id, part)
+      if (Array.isArray(room.ownParts)) {
+        for (const oldPart of room.ownParts) noteRetired(oldPart, part)
+      }
       const busy = activeRooms.has(room.id) || (rooms[room.id]?.length ?? 0) > 0
+      if (busy) nextRunning.add(part)
+      else liveRunning.delete(part)
       setStatus(part, { running: busy })
     }
     const turns = snap.turns ?? {}
@@ -525,9 +566,31 @@ export function createSessionStore({
       const anyRunning = Object.keys(turns).some(sid => (agent.sessions ?? []).includes(sid))
       for (const sid of agent.sessions ?? []) {
         const running = turns[sid] !== undefined || (!anyRunning && agentsWork[agent.id] !== undefined && sid === shown.getSnapshot())
+        if (running) nextRunning.add(sid)
+        else liveRunning.delete(sid)
         setStatus(sid, { running })
       }
     }
+
+    if (retiredRunning !== null) {
+      for (const sid of retiredRunning) {
+        if (!nextRunning.has(sid)) {
+          liveRunning.delete(sid)
+          setStatus(sid, { running: false })
+        }
+      }
+    }
+    for (const sid of liveRunning) {
+      if (!nextRunning.has(sid)) setStatus(sid, { running: false })
+    }
+    liveRunning.clear()
+    for (const sid of nextRunning) liveRunning.add(sid)
+
+    for (const sid of liveToolParts) {
+      if (!nextToolParts.has(sid)) onNoteLive?.(sid, 'tool', null)
+    }
+    liveToolParts.clear()
+    for (const sid of nextToolParts) liveToolParts.add(sid)
   }
 
   const pruneSessions = (indexed) => {
@@ -563,6 +626,13 @@ export function createSessionStore({
     for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id)
     for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id)
     for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id)
+    for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id)
+    for (const id of liveToolParts) {
+      if (!keep(id)) {
+        liveToolParts.delete(id)
+        onNoteLive?.(id, 'tool', null)
+      }
+    }
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id)

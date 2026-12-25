@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { bumpShapeRevision } from '../src/shared/characters.js'
-import { botAvatarSvg, botRecentOrderKey, selectTrayBots, trayIconKey, workSummaryKey } from '../src/client/tray-status.js'
+import { botAvatarSvg, botLiveSessionIds, botRecentOrderKey, botSessionIds, selectTrayBots, trayIconKey, workSummaryKey } from '../src/client/tray-status.js'
 
 describe('tray status selection', () => {
   test('ranks waiting > working > unread > idle and falls back to recent activity', () => {
@@ -150,6 +150,50 @@ describe('tray status selection', () => {
     assert.equal(k1, k2, 'streaming updates on already-top Bot keep order key unchanged')
     assert.notEqual(k2, k3, 'newer activity on another Bot task updates order key')
     assert.equal(k3, 'b1,main')
+  })
+
+  test('ignores stale running, waiting, and unread flags on archived foreground parts while keeping recency order', () => {
+    const bot = {
+      id: 'b-switched',
+      name: 'Switched',
+      sessionId: 'b-switched-p3',
+      parts: ['b-switched', 'b-switched-p1', 'b-switched-p2'],
+      tasks: [{ id: 't1', sessionId: 'b-switched-task' }],
+    }
+    assert.deepEqual(botLiveSessionIds(bot), ['b-switched-p3', 'b-switched-task'])
+    assert.deepEqual(botSessionIds(bot), ['b-switched-p3', 'b-switched', 'b-switched-p1', 'b-switched-p2', 'b-switched-task'])
+
+    const roster = {
+      mainBotId: 'main',
+      bots: [
+        { id: 'main', name: 'Main', sessionId: 's-main' },
+        bot,
+        { id: 'b-older', name: 'Older', sessionId: 's-older' },
+      ],
+    }
+    const statuses = new Map([
+      ['b-switched', { pendingInteraction: { id: 'old-ask' } }],
+      ['b-switched-p1', { running: true }],
+      ['b-switched-p2', { completionUnread: true }],
+      ['b-switched-p3', { running: false }],
+    ])
+    const rows = selectTrayBots({
+      roster,
+      statuses,
+      updatedAtBySession: {
+        'b-switched-p2': 5000,
+        's-main': 2000,
+        's-older': 1000,
+      },
+    })
+    assert.deepEqual(
+      rows.map(row => [row.id, row.state]),
+      [
+        ['b-switched', 'idle'],
+        ['main', 'idle'],
+        ['b-older', 'idle'],
+      ],
+    )
   })
 })
 

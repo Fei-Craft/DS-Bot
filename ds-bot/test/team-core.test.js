@@ -27,6 +27,7 @@ import {
 import { sectionFoldWrites } from '../src/client/team-actions.js'
 import { readRescuedForChat } from '../src/client/question-draft.js'
 import { legacyKeys, STORAGE } from '../src/client/storage.js'
+import { selectTrayBots } from '../src/client/tray-status.js'
 
 function makeStorage(initial = {}) {
   const map = new Map(Object.entries(initial))
@@ -1187,4 +1188,94 @@ test('team-core send resolves on host confirmation without waiting on a slow bac
   failSend = true
   await assert.rejects(() => actions.send('bot-a', 'hello'), /offline/)
   assert.equal(pullCalls, 1)
+})
+
+test('followWork clears retired Bot/Room part running and tool indicators without clearing active task sessions', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const liveTools = new Map()
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  try {
+    // Seed a pre-existing stale running flag on an archived part and an active task session.
+    sessionStore.setStatus('b1-p0', { running: true })
+    sessionStore.setStatus('b1-task-1', { running: true })
+
+    store.roster.set(indexRoster({
+      bots: [{
+        id: 'b1',
+        name: 'Bot',
+        sessionId: 'b1-p1',
+        parts: ['b1', 'b1-p0'],
+        tasks: [{ id: 't1', sessionId: 'b1-task-1' }],
+      }],
+      rooms: [{ id: 'r1', name: 'Room', sessionId: 'r1-p1', ownParts: ['r1'] }],
+    }))
+    store.work.set({
+      bots: { b1: { since: 1000, tool: 'bash' } },
+      rooms: { r1: [{ botId: 'b1', tool: 'bash' }] },
+      activeRooms: ['r1'],
+      approvals: [],
+      turns: {},
+      agents: {},
+    })
+
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p0')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-task-1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p1'))
+
+    // Mid-turn part switch on both the Bot (skipping an intermediate part) and the Room.
+    store.roster.set(indexRoster({
+      bots: [{
+        id: 'b1',
+        name: 'Bot',
+        sessionId: 'b1-p3',
+        parts: ['b1', 'b1-p0', 'b1-p1', 'b1-p2'],
+        tasks: [{ id: 't1', sessionId: 'b1-task-1' }],
+      }],
+      rooms: [{ id: 'r1', name: 'Room', sessionId: 'r1-p2', ownParts: ['r1', 'r1-p1'] }],
+    }))
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-task-1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p2')?.running, true)
+    assert.equal(liveTools.has('b1-p1'), false)
+    assert.ok(liveTools.has('b1-p3'))
+
+    // Turn finishes: foreground returns to idle, tray does not stick on working once task also stops.
+    sessionStore.setStatus('b1-task-1', { running: false })
+    store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p2')?.running, false)
+    assert.equal(liveTools.size, 0)
+    assert.equal(
+      selectTrayBots({ roster: store.roster.getSnapshot(), statuses: sessionStore.status.getSnapshot() }).find(row => row.id === 'b1')?.state,
+      'idle',
+    )
+
+    // Removing a running Bot clears its live running and tool indicator cleanly.
+    store.work.set({ bots: { b1: { since: 2000, tool: 'read' } }, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, true)
+    assert.ok(liveTools.has('b1-p3'))
+    const emptyRoster = indexRoster({ bots: [], rooms: [] })
+    store.roster.set(emptyRoster)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, false)
+    assert.equal(liveTools.has('b1-p3'), false)
+    sessionStore.pruneSessions(emptyRoster)
+    assert.equal(sessionStore.status.getSnapshot().has('b1-p3'), false)
+  } finally {
+    stopRoster()
+    stopWork()
+  }
 })

@@ -38478,22 +38478,58 @@ ${text}`, seq });
       return { ...row, replyCount: base + delta };
     });
   };
+  const liveRunning = /* @__PURE__ */ new Set();
+  const liveToolParts = /* @__PURE__ */ new Set();
   const followWork = () => {
     const snap = work.getSnapshot();
     const bots = snap.bots ?? {};
     const rooms = snap.rooms ?? {};
     const agentsWork = snap.agents ?? {};
     const r = roster.getSnapshot();
+    const statusSnap = status.getSnapshot();
+    const nextRunning = /* @__PURE__ */ new Set();
+    const nextToolParts = /* @__PURE__ */ new Set();
+    let retiredRunning = null;
+    const noteRetired = (sid, current2, skip = null) => {
+      if (sid && sid !== current2 && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
+        if (retiredRunning === null) retiredRunning = /* @__PURE__ */ new Set();
+        retiredRunning.add(sid);
+      }
+    };
     for (const bot of r.bots) {
       const part = currentPart(bot);
+      const taskSids = Array.isArray(bot.tasks) && bot.tasks.length > 0 ? new Set(bot.tasks.flatMap((task) => [
+        task?.sessionId,
+        ...Array.isArray(task?.parts) ? task.parts : [],
+        ...Array.isArray(task?.segments) ? task.segments.map((seg) => typeof seg === "string" ? seg : seg?.sessionId) : []
+      ]).filter(Boolean)) : null;
+      noteRetired(bot.id, part, taskSids);
+      if (Array.isArray(bot.parts)) {
+        for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
+      }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
-      setStatus(part, { running: doing !== void 0 });
-      onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
+      const running = doing !== void 0;
+      if (running) nextRunning.add(part);
+      else liveRunning.delete(part);
+      setStatus(part, { running });
+      if (doing?.tool) {
+        nextToolParts.add(part);
+        onNoteLive?.(part, "tool", { label: workPhrase2(doing), state: toolState(doing.tool) });
+      } else {
+        liveToolParts.delete(part);
+        onNoteLive?.(part, "tool", null);
+      }
     }
     const activeRooms = new Set(snap.activeRooms ?? []);
     for (const room2 of r.rooms ?? []) {
       const part = currentPart(room2);
+      noteRetired(room2.id, part);
+      if (Array.isArray(room2.ownParts)) {
+        for (const oldPart of room2.ownParts) noteRetired(oldPart, part);
+      }
       const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
+      if (busy) nextRunning.add(part);
+      else liveRunning.delete(part);
       setStatus(part, { running: busy });
     }
     const turns2 = snap.turns ?? {};
@@ -38501,9 +38537,29 @@ ${text}`, seq });
       const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
       for (const sid of agent.sessions ?? []) {
         const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
+        if (running) nextRunning.add(sid);
+        else liveRunning.delete(sid);
         setStatus(sid, { running });
       }
     }
+    if (retiredRunning !== null) {
+      for (const sid of retiredRunning) {
+        if (!nextRunning.has(sid)) {
+          liveRunning.delete(sid);
+          setStatus(sid, { running: false });
+        }
+      }
+    }
+    for (const sid of liveRunning) {
+      if (!nextRunning.has(sid)) setStatus(sid, { running: false });
+    }
+    liveRunning.clear();
+    for (const sid of nextRunning) liveRunning.add(sid);
+    for (const sid of liveToolParts) {
+      if (!nextToolParts.has(sid)) onNoteLive?.(sid, "tool", null);
+    }
+    liveToolParts.clear();
+    for (const sid of nextToolParts) liveToolParts.add(sid);
   };
   const pruneSessions = (indexed) => {
     const activeShown = shown.getSnapshot();
@@ -38543,6 +38599,13 @@ ${text}`, seq });
     for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
     for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
     for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
+    for (const id of liveToolParts) {
+      if (!keep(id)) {
+        liveToolParts.delete(id);
+        onNoteLive?.(id, "tool", null);
+      }
+    }
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id);
@@ -110665,6 +110728,19 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
+function addTaskSessionIds(bot, add) {
+  if (!Array.isArray(bot?.tasks)) return;
+  for (const task of bot.tasks) {
+    if (!task || typeof task !== "object") continue;
+    add(task.sessionId);
+    if (Array.isArray(task.parts)) {
+      for (const part of task.parts) add(part);
+    }
+    if (Array.isArray(task.segments)) {
+      for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+    }
+  }
+}
 function botSessionIds(bot) {
   if (!bot || typeof bot !== "object") return [];
   const ids = /* @__PURE__ */ new Set();
@@ -110675,19 +110751,17 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
-  if (Array.isArray(bot.tasks)) {
-    for (const task of bot.tasks) {
-      if (!task || typeof task !== "object") continue;
-      add(task.sessionId);
-      if (Array.isArray(task.parts)) {
-        for (const part of task.parts) add(part);
-      }
-      if (Array.isArray(task.segments)) {
-        for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
-      }
-    }
-  }
-  add(bot.sessionId ?? bot.id);
+  addTaskSessionIds(bot, add);
+  return [...ids];
+}
+function botLiveSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
+  addTaskSessionIds(bot, add);
   return [...ids];
 }
 function botRecentOrderKey(roster, sessionsById) {
@@ -110772,6 +110846,7 @@ function selectTrayBots({
     const main = isMainBot(roster, bot.id);
     if (bot.hidden === true && !main) continue;
     const ownedIds = botSessionIds(bot);
+    const liveIds = botLiveSessionIds(bot);
     const waits = waitsOf(roster, { botId: bot.id });
     let pending = waits.any || approvalWaiting.has(bot.id);
     let working = activeWork.has(bot.id);
@@ -110787,12 +110862,14 @@ function selectTrayBots({
       }
     }
     for (const sid of ownedIds) {
+      const at3 = activityTime(updatedAtBySession?.[sid]);
+      if (at3 > lastAt) lastAt = at3;
+    }
+    for (const sid of liveIds) {
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
-      const at3 = activityTime(updatedAtBySession?.[sid]);
-      if (at3 > lastAt) lastAt = at3;
     }
     const state = pending ? "waiting" : working ? "working" : unread ? "unread" : "idle";
     const rank = recencyRank instanceof Map ? recencyRank.get(bot.id) ?? Number.MAX_SAFE_INTEGER : null;

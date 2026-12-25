@@ -19,6 +19,20 @@ function isMainBot(roster, id) {
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id)
 }
 
+function addTaskSessionIds(bot, add) {
+  if (!Array.isArray(bot?.tasks)) return
+  for (const task of bot.tasks) {
+    if (!task || typeof task !== 'object') continue
+    add(task.sessionId)
+    if (Array.isArray(task.parts)) {
+      for (const part of task.parts) add(part)
+    }
+    if (Array.isArray(task.segments)) {
+      for (const seg of task.segments) add(typeof seg === 'string' ? seg : seg?.sessionId)
+    }
+  }
+}
+
 /** Collect every Session id owned by a Bot (foreground parts + background/scheduled tasks). */
 export function botSessionIds(bot) {
   if (!bot || typeof bot !== 'object') return []
@@ -28,19 +42,21 @@ export function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part)
   }
-  if (Array.isArray(bot.tasks)) {
-    for (const task of bot.tasks) {
-      if (!task || typeof task !== 'object') continue
-      add(task.sessionId)
-      if (Array.isArray(task.parts)) {
-        for (const part of task.parts) add(part)
-      }
-      if (Array.isArray(task.segments)) {
-        for (const seg of task.segments) add(typeof seg === 'string' ? seg : seg?.sessionId)
-      }
-    }
-  }
-  add(bot.sessionId ?? bot.id)
+  addTaskSessionIds(bot, add)
+  return [...ids]
+}
+
+/**
+ * Collect Session ids that carry live foreground/task status for a Bot.
+ * Archived foreground parts (`bot.parts` other than `currentPart(bot)`) are excluded so
+ * stale status flags on earlier segments cannot pin the tray on working/waiting/unread.
+ */
+export function botLiveSessionIds(bot) {
+  if (!bot || typeof bot !== 'object') return []
+  const ids = new Set()
+  const add = (value) => { if (typeof value === 'string' && value !== '') ids.add(value) }
+  add(currentPart(bot))
+  addTaskSessionIds(bot, add)
   return [...ids]
 }
 
@@ -139,6 +155,7 @@ export function selectTrayBots({
     const main = isMainBot(roster, bot.id)
     if (bot.hidden === true && !main) continue
     const ownedIds = botSessionIds(bot)
+    const liveIds = botLiveSessionIds(bot)
     const waits = waitsOf(roster, { botId: bot.id })
     let pending = waits.any || approvalWaiting.has(bot.id)
     let working = activeWork.has(bot.id)
@@ -159,12 +176,15 @@ export function selectTrayBots({
     }
 
     for (const sid of ownedIds) {
+      const at = activityTime(updatedAtBySession?.[sid])
+      if (at > lastAt) lastAt = at
+    }
+
+    for (const sid of liveIds) {
       const status = statuses?.get?.(sid)
       if (status?.pendingInteraction !== undefined) pending = true
       if (status?.running === true) working = true
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true
-      const at = activityTime(updatedAtBySession?.[sid])
-      if (at > lastAt) lastAt = at
     }
 
     const state = pending ? 'waiting' : working ? 'working' : unread ? 'unread' : 'idle'
