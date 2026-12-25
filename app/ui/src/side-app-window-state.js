@@ -16,11 +16,13 @@ export function setSideAppWindowOpen(value) {
   for (const listener of [...listeners]) listener()
 }
 
+/** Subscribes without React (frame sync in team.js also follows the window's state). */
+export function subscribeSideAppWindow(listener) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
 /** Re-renders the caller when the panel moves into its own window or back. */
 export function useSideAppWindow() {
-  return useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    sideAppWindowOpen,
-    () => false,
-  )
+  return useSyncExternalStore(subscribeSideAppWindow, sideAppWindowOpen, () => false)
 }

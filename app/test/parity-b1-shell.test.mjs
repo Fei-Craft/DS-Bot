@@ -90,7 +90,11 @@ test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes bui
 
 test('team.js handles selectPanel(account/web-search), reuses blank Classic sessions, wires bootFailed, installFrameSync, and approval notice chatCovered', async () => {
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('../ui/src/team.js', import.meta.url))],
+    stdin: {
+      contents: "export { createTeam } from './ui/src/team.js'; export { setSideAppWindowOpen } from './ui/src/side-app-window-state.js'",
+      resolveDir: APP_DIR,
+      loader: 'js',
+    },
     bundle: true,
     format: 'cjs',
     platform: 'browser',
@@ -289,6 +293,32 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(team.snapshots.roster().prefs.sideAppLayout, 'sidebar')
     assert.equal(team.snapshots.ui().panelYield, true, 'window → sidebar on a narrow frame yields the panel')
+
+    // 4b) window mode distinguishes a standing separate window from inline fallback for yield and toggleDetails.
+    sideAppLayout = 'window'
+    stateRevision = 5
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(team.snapshots.ui().panelYield, true, 'while the separate window is not standing, window-mode fallback keeps its inline yield')
+    mod.exports.setSideAppWindowOpen(true)
+    assert.equal(team.snapshots.ui().panelYield, false, 'once the separate window stands, window mode drops the inline yield')
+    const panelId = team.snapshots.ui().details
+    if (team.snapshots.ui().view !== 'details') team.actions.toggleDetails(panelId)
+    try {
+      team.actions.toggleDetails(panelId)
+      assert.equal(team.snapshots.ui().details, null, 'with the separate window open, toggleDetails closes details instead of looping on folded')
+      // Reopen details in window mode: no inline yield while the separate window stands.
+      team.actions.toggleDetails(panelId)
+      assert.equal(team.snapshots.ui().details, panelId)
+      assert.equal(team.snapshots.ui().panelYield, false)
+      // Separate window crashes/closes: fallback returns as an inline sidebar and yields the left column.
+      mod.exports.setSideAppWindowOpen(false)
+      assert.equal(team.snapshots.ui().panelYield, true, 'fallback panel yields the left column when the separate window goes away on a narrow frame')
+      team.actions.toggleDetails(panelId)
+      assert.equal(team.snapshots.ui().details, null, 'and a subsequent toggle closes the yielded fallback panel cleanly')
+    } finally {
+      mod.exports.setSideAppWindowOpen(false)
+    }
 
     // 5) Approval notifications respect chatCovered (Settings open) and clicking a notification closes Settings & Memory.
     team.actions.openSession('b1')

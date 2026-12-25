@@ -371,7 +371,7 @@ export class BotViews {
           return
         }
       }
-      if (this.#onInputShortcut(input) === true) event.preventDefault()
+      if (this.#onInputShortcut(input, entry.owner) === true) event.preventDefault()
     })
     contents.on('login', (event, details, authInfo, callback) => {
       event.preventDefault()
@@ -761,7 +761,7 @@ export class BotViews {
     const target = this.#hostWindow(to)
     if (target === null && !detachOnFailure) return false
     const from = entry.owner
-    const previous = this.#hostWindow(from)
+    const previous = from === null ? null : this.#hostWindow(from)
     // The old window must stop drawing the view before it is taken out of it.
     entry.shown = false
     this.#applyVisibility(entry)
@@ -1024,6 +1024,7 @@ export class BotViews {
   // The window a view belongs to by name: the team window, or the Side App window when one
   // is open. A window that is gone or destroyed counts as absent.
   #hostWindow(name) {
+    if (name !== 'main' && name !== 'side') return null
     const win = name === 'side' ? this.#sideWindow() : this.#window()
     if (win === undefined || win === null || win.isDestroyed?.() === true) return null
     return win

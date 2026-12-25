@@ -686,7 +686,7 @@ export function App({ initialTeam } = {}) {
     })
   }, [team, actions])
 
-  const reloadActiveNow = useCallback(({ fromBrowserView = false, focusEl = null } = {}) => {
+  const reloadActiveNow = useCallback(({ fromBrowserView = false, fromSideApp = false, focusEl = null } = {}) => {
     const uiSnap = team.snapshots?.ui?.() ?? {}
     const rosterSnap = team.snapshots?.roster?.() ?? {}
     const surfaceMode = team.snapshots?.surface?.()?.mode ?? 'bot'
@@ -695,6 +695,7 @@ export function App({ initialTeam } = {}) {
     const inRightPanel = Boolean(resolvedFocus && typeof resolvedFocus.closest === 'function' && resolvedFocus.closest('.bt-panel'))
     return reloadActiveSurface({
       fromBrowserView,
+      fromSideApp,
       inRightPanel,
       modal: activeModalOf(uiSnap),
       uiSnap,
@@ -782,7 +783,7 @@ export function App({ initialTeam } = {}) {
       runShortcutRef.current(id)
     })
     const offCloseActive = bridge.onCloseActive?.(request => closeActiveRef.current(request))
-    const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView } = {}) => reloadActiveRef.current({ fromBrowserView }))
+    const offReloadActive = bridge.onReloadActive?.(({ fromBrowserView, fromSideApp } = {}) => reloadActiveRef.current({ fromBrowserView, fromSideApp }))
     const offReloadTeam = bridge.onReloadTeam?.(({ go, cancel }) => requestWindowReload({ reload: go, onCancel: cancel }))
     return () => {
       if (typeof offReloadTeam === 'function') offReloadTeam()

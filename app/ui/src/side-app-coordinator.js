@@ -96,7 +96,10 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
     : null
   const subject = pane ? (roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]) : undefined
   const mode = sideAppModeOf(roster.prefs, subject)
-  const wants = Boolean(bridge) && pane !== null && mode === 'window'
+  // Plugin workspace tabs only render in the team window's plugin runtime. While one is
+  // active, keep the panel (and that tab) in the team window instead of dropping it.
+  const pluginTabActive = typeof ui.rightPanel?.tab === 'string' && ui.rightPanel.tab.startsWith('plugin:')
+  const wants = Boolean(bridge) && pane !== null && mode === 'window' && !pluginTabActive
   const wantsRef = useRef(wants)
   wantsRef.current = wants
 

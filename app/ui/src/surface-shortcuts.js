@@ -47,6 +47,26 @@ function closeTopUiModal(uiSnap, actions) {
   return false
 }
 
+// Built-in workspace tab the separate Side App window shows: it renders no plugin
+// entries and falls back to the first built-in tab when the shared active tab is a plugin.
+// Kept dependency-free so importing it does not pull right-panel-tabs into the cold bundle.
+function sideAppVisibleWorkspaceTab(panel) {
+  if (!panel || typeof panel !== 'object') return null
+  const ids = Array.isArray(panel.tabs)
+    ? panel.tabs.filter(id => typeof id === 'string' && id !== '')
+    : (typeof panel.tab === 'string' && panel.tab !== '' ? [panel.tab] : [])
+  const previews = panel.previews && typeof panel.previews === 'object' ? panel.previews : {}
+  const eligible = (id) => {
+    if (id === 'files' || id === 'terminal') return true
+    if (id === 'changes') return Boolean(panel.changes)
+    if (id === 'preview') return Boolean(previews.preview?.path) || Boolean(panel.file)
+    if (id.startsWith('preview:')) return Boolean(previews[id]?.path)
+    return false
+  }
+  if (typeof panel.tab === 'string' && ids.includes(panel.tab) && eligible(panel.tab)) return panel.tab
+  return ids.find(eligible) ?? null
+}
+
 /**
  * Closes the topmost active inner surface (lightbox, modal, drawer, terminal sub-tab,
  * workspace tab, side chat, Bot browser tab, or right panel) before falling back to window close.
@@ -75,7 +95,7 @@ export function closeActiveSurface({
 
   if (uiSnap?.details) {
     if (uiSnap.view === 'workspace') {
-      const tab = uiSnap.rightPanel?.tab
+      const tab = fromSideApp ? sideAppVisibleWorkspaceTab(uiSnap.rightPanel) : uiSnap.rightPanel?.tab
       if (tab === 'terminal') {
         const result = closeActiveTerminal?.()
         if (result === 'closed-subtab') return true
@@ -115,6 +135,7 @@ export function closeActiveSurface({
  */
 export function reloadActiveSurface({
   fromBrowserView = false,
+  fromSideApp = false,
   inRightPanel = false,
   modal = null,
   uiSnap,
@@ -125,7 +146,7 @@ export function reloadActiveSurface({
   triggerWorkspaceRefresh,
   isRecording,
 } = {}) {
-  if (isRecording?.() === true) return true
+  if (!fromSideApp && isRecording?.() === true) return true
   if (modal && !fromBrowserView) return false
   if (!uiSnap?.details) return false
   if (!fromBrowserView && !inRightPanel) return false

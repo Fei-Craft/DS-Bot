@@ -560,6 +560,35 @@ test('a window the user closes closes the current panel instead of falling back 
   }
 })
 
+test('an active plugin workspace tab keeps the panel in the team window instead of being dropped', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team({ ui: { details: 'b1', view: 'workspace', rightPanel: { tab: 'plugin:notes', tabs: ['files', 'plugin:notes'] } } })
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 0, 'no separate window opens for a plugin tab it cannot render')
+    assert.equal(state.sideAppWindowOpen(), false, 'the team window keeps drawing the plugin tab')
+    assert.equal(now.state.ui.rightPanel.tab, 'plugin:notes')
+
+    // Switch to a built-in tab: the separate window opens; switching back to the plugin tab brings it home.
+    now.state.ui = { ...now.state.ui, rightPanel: { tab: 'files', tabs: ['files', 'plugin:notes'] } }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 1)
+    assert.equal(state.sideAppWindowOpen(), true)
+
+    now.state.ui = { ...now.state.ui, rightPanel: { tab: 'plugin:notes', tabs: ['files', 'plugin:notes'] } }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.closeCalls(), 1, 'the separate window closes for the plugin tab')
+    assert.equal(state.sideAppWindowOpen(), false)
+    assert.equal(now.state.ui.details, 'b1', 'the panel itself is not closed')
+    assert.equal(now.state.ui.rightPanel.tab, 'plugin:notes', 'the plugin tab stays selected in the team window')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
 test('a layout change closes the window without closing the panel', async () => {
   const main = fakeMainBridge()
   globalThis.dsBotApp = { sideApp: main }

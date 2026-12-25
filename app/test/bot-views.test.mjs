@@ -133,6 +133,53 @@ test('a tab handed to the Side App window keeps its page and is shown only by th
   assert.equal(views[0].webContents.loadedUrls.length, loadedBefore)
 })
 
+test('migrating a detached view never removes from or rolls back into the team window by accident', t => {
+  const { manager, views, added, removed } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'T1' })
+  // Detach with detachOnFailure and no Side App window: the view belongs to neither window.
+  assert.equal(manager.migrate('T1', 'side', true), false)
+  assert.deepEqual(manager.ownedBy('main'), [])
+  assert.deepEqual(manager.ownedBy('side'), [])
+  assert.deepEqual(removed, [views[0]])
+
+  const side = sideWindow()
+  side.failAdd.value = true
+  manager.setSideWindow(() => side.window)
+  // A failed migration from a detached owner must not touch or roll back into mainWindow.
+  assert.equal(manager.migrate('T1', 'side'), false)
+  assert.deepEqual(removed, [views[0]], 'no spurious removeChildView on the team window for a detached view')
+  assert.deepEqual(added, [views[0]], 'no rollback addChildView onto the team window')
+  assert.deepEqual(manager.ownedBy('main'), [])
+
+  side.failAdd.value = false
+  assert.equal(manager.migrate('T1', 'main'), true)
+  assert.deepEqual(added, [views[0], views[0]], 'adopted by the team window directly without a detach')
+  assert.deepEqual(removed, [views[0]])
+  assert.deepEqual(manager.ownedBy('main'), ['T1'])
+})
+
+test('before-input-event passes the view owning host to onInputShortcut', t => {
+  const owners = []
+  const { manager, views } = fixture({
+    onInputShortcut: (_input, owner) => { owners.push(owner); return true },
+  })
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'T1' })
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  const press = () => {
+    let prevented = 0
+    views[0].webContents.emit('before-input-event', { preventDefault() { prevented += 1 } }, { type: 'keyDown', key: 'w', control: true })
+    return prevented
+  }
+  assert.equal(press(), 1)
+  assert.equal(manager.migrate('T1', 'side'), true)
+  assert.equal(press(), 1)
+  assert.equal(manager.migrate('T1', 'side', true), true)
+  assert.deepEqual(owners, ['main', 'side'])
+})
+
 test('a failed hand-over puts the view back in the window it came from, still hidden', t => {
   const { manager, views, added, removed } = fixture()
   t.after(() => manager.dispose())

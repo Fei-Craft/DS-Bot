@@ -849,21 +849,31 @@ async function loadModules() {
     statePath: join(app.getPath('userData'), 'bot-views.json'),
     onChange: state => { sendToMainFrame(mainWindow?.webContents, IPC.browserViewChanged, state) },
     onProxyLogin: resolveProxyLogin,
-    onInputShortcut: (input) => {
+    onInputShortcut: (input, owner) => {
+      const fromSideApp = owner === 'side'
       const id = matchForwardedShortcut(input, activeShortcuts, process.platform)
       if (id) {
         // Return keyboard focus from the child Bot WebContentsView to the app window so
-        // opened palettes, settings, or the composer accept typing immediately.
-        if (sendToMainFrame(mainWindow?.webContents, IPC.shortcut, id)) mainWindow?.webContents.focus?.()
+        // opened palettes, settings, or the composer accept typing immediately. A view in
+        // the separate Side App window keeps its own window's focus.
+        if (sendToMainFrame(mainWindow?.webContents, IPC.shortcut, id) && !fromSideApp) mainWindow?.webContents.focus?.()
         return true
       }
       const surfaceAction = matchBrowserViewSurfaceAction(input, process.platform)
-      if (surfaceAction === 'close-active') {
-        sendToMainFrame(mainWindow?.webContents, IPC.closeActive, { id: 0, fromBrowserView: true })
-        return true
-      }
-      if (surfaceAction === 'reload-active') {
-        sendToMainFrame(mainWindow?.webContents, IPC.reloadActive, { id: 0, fromBrowserView: true })
+      if (surfaceAction === 'close-active' || surfaceAction === 'reload-active') {
+        if (fromSideApp) {
+          // Route through the menu dispatcher with the Side App window as target: it tags
+          // fromSideApp and falls back on that window only, never on the team window.
+          const sideWin = sideApp?.window()
+          if (sideWin && !sideWin.isDestroyed?.()) {
+            if (surfaceAction === 'close-active') handleMenuClose(sideWin)
+            else handleMenuReload(sideWin)
+          }
+        } else if (surfaceAction === 'close-active') {
+          sendToMainFrame(mainWindow?.webContents, IPC.closeActive, { id: 0, fromBrowserView: true })
+        } else {
+          sendToMainFrame(mainWindow?.webContents, IPC.reloadActive, { id: 0, fromBrowserView: true })
+        }
         return true
       }
       return false
@@ -2635,6 +2645,7 @@ function createWindow() {
     mainReady = false
     mainReadySince = undefined
     clearPendingMenuActions(win)
+    rejectSideAppActions('DS Bot: the team window is reloading')
     dropTrayReloadAsk()
     if (mainHadRenderer) {
       botViews?.setWindowHidden(true)
@@ -2709,6 +2720,7 @@ function createWindow() {
     mainReadySince = undefined
     clearTimeout(mainRecoveryTimer)
     clearPendingMenuActions(win)
+    rejectSideAppActions('DS Bot: the team window renderer is gone')
     stopReloadWatch?.()
     dropTrayReloadAsk()
     unresponsive = false
@@ -3262,8 +3274,7 @@ function sideAppWindow() {
       botViews?.setSideWindow(null)
     },
     onClosed: (reason) => {
-      for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error('DS Bot: the Side App window closed')) }
-      sideAppActions.clear()
+      rejectSideAppActions('DS Bot: the Side App window closed')
       deliverToMain(IPC.sideAppClosed, { reason, generation: sideApp.generation() })
     },
     onAway: (away) => { botViews?.setWindowHidden(away, 'side') },
@@ -3274,9 +3285,16 @@ function sideAppWindow() {
 }
 
 // One action from the Side App page runs in the team window, which owns the team.
+function rejectSideAppActions(message) {
+  for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error(message)) }
+  sideAppActions.clear()
+}
+
 function forwardSideAppAction({ generation, name, args }) {
   const contents = mainWindow?.webContents
-  if (contents === undefined) return Promise.reject(new Error('DS Bot: the team window is gone'))
+  if (!mainReady || contents === undefined || mainWindow?.isDestroyed() || contents.isDestroyed()) {
+    return Promise.reject(new Error('DS Bot: the team window is not ready'))
+  }
   const id = ++sideAppActionId
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {

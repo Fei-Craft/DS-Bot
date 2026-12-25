@@ -164,7 +164,7 @@ if (startPage !== undefined) {
         const id = Number.isSafeInteger(payload?.id) ? payload.id : 0
         const fromBrowserView = payload?.fromBrowserView === true
         let handled = false
-        try { handled = run({ fromBrowserView }) === true } catch { handled = false }
+        try { handled = run({ fromBrowserView, fromSideApp: payload?.fromSideApp === true }) === true } catch { handled = false }
         if (id > 0) ipcRenderer.send('ds-bot:reload-active-reply', { id, handled })
       }
       ipcRenderer.on('ds-bot:reload-active', handler)
