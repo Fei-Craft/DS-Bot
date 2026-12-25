@@ -161,6 +161,24 @@ test('leaves remote authorities, UNC, malformed escapes, controls, queries, and 
   }
 })
 
+test('leaves non-file:// URLs that merely contain a file:// substring untouched', () => {
+  const untouched = [
+    '[docs](https://example.com/file://foo)',
+    '[pass](https://example.com/path/file:///etc/passwd)',
+    '[frag](https://example.com/a#file://b)',
+    '[custom](custom:/file:///etc/passwd)',
+    '[xfile](xfile://tmp/secret.txt)',
+    '[afile](afile://tmp/a.md)',
+    '[upper](XFILE://tmp/a.md)',
+    '[angle](<https://example.com/file:///tmp/a.md>)',
+  ]
+  for (const item of untouched) {
+    assert.equal(normalizeFileLinks(item), item)
+  }
+  // Genuine file:// scheme at position 0 is still rewritten.
+  assert.equal(normalizeFileLinks('[ok](file:///tmp/real.md)'), '[ok](/tmp/real.md)')
+})
+
 test('skips file:// inside inline code, fenced blocks, indented code, and link titles', () => {
   const input = [
     'Inline `[a](file:///tmp/a.md)` stays literal, [real](file:///tmp/real.md) changes.',

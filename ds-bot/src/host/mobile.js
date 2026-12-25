@@ -1473,21 +1473,33 @@ export function install(rt) {
   // name the file — never another part, and never a caller-supplied path or attachmentId.
   async function findPresentedFileTarget(sessionIdInput, presentedSeq, presentedIndex) {
     const sessionId = String(sessionIdInput ?? '')
+    const taskOwner = rt.taskOwners?.get(sessionId)
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
-    const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
-    const room = rt.roomOf(sessionId) ?? rt.roomOf(groupOwner?.roomId ?? pastOwner?.roomId)
+    const memberBotId = groupOwner?.botId ?? taskOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
+    const room = rt.roomOf(sessionId) ?? rt.roomOf(groupOwner?.roomId ?? taskOwner?.roomId ?? pastOwner?.roomId)
+    // Background task Sessions never become `rt.chatOf(botId)` and their parts live on
+    // `task` rather than `bot.segments` / `room.segments`. Resolve them from the Bot's
+    // task records (indexed for active tasks in chatOwners/taskOwners, settled in pastOwners).
+    const taskBotId = Object.values(rt.state?.bots ?? {}).find(bot =>
+      (bot?.tasks ?? []).some(task => task?.sessionId === sessionId || (task?.segments ?? []).some(seg => seg?.sessionId === sessionId)))?.id
     const botId = memberBotId ?? (room === undefined
-      ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? rt.botOf(sessionId)?.id
+      ? rt.chatOwners.get(sessionId) ?? pastOwner?.botId ?? taskBotId ?? rt.botOf(sessionId)?.id
       : undefined)
     const dshAgent = botId === undefined && room === undefined ? rt.agentOf?.(sessionId) : undefined
     if (botId === undefined && room === undefined && dshAgent === undefined) throw Object.assign(new Error('Unknown session'), { code: 'bot/not-found' })
+    const taskSessionIds = (rt.botOf(botId)?.tasks ?? []).flatMap(task => {
+      if (task?.sessionId !== sessionId && !(task?.segments ?? []).some(seg => seg?.sessionId === sessionId)) return []
+      const indexed = typeof rt.partsOfTask === 'function' ? rt.partsOfTask(botId, task.id).map(part => part.sessionId) : []
+      return [...indexed, task.sessionId, ...(task.segments ?? []).map(seg => seg?.sessionId)]
+    })
     const owned = new Set([
       ...(dshAgent !== undefined ? [sessionId] : []),
       ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom(room)] : []),
       ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
       ...(room === undefined && botId !== undefined ? [rt.chatOf(botId)] : []),
       ...rt.partsOf(botId, room?.id).map(part => part.sessionId),
+      ...taskSessionIds,
     ].filter(Boolean))
     if (!owned.has(sessionId)) throw unavailable()
     const throughSeq = await throughSeqOf(sessionId)

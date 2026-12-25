@@ -379,6 +379,60 @@ test('RPC refuses invalid shapes, extra path/attachmentId fields, cross-part/wro
   assert.equal((await h.issueTicket({ sessionId: h.part1, seq: 12, index: 0 })).body.ok, false)
 })
 
+test('presented files from active and settled background task Sessions download via ticket and legacy chunks', async (t) => {
+  const h = await setupHost(t)
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-task-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const activeFile = join(dir, 'active.txt')
+  const settledFile = join(dir, 'settled.txt')
+  const earlierTaskFile = join(dir, 'earlier-task.txt')
+  writeFileSync(activeFile, 'active task deliverable')
+  writeFileSync(settledFile, 'settled task deliverable')
+  writeFileSync(earlierTaskFile, 'earlier task part deliverable')
+
+  const bot = h.rt.state.bots[h.chief]
+  bot.tasks = [
+    {
+      id: 'task-active-pdl', sessionId: 's-task-active', status: 'running', startedAt: 100,
+      segments: [{ sessionId: 's-task-active-prev', endedAt: 90 }],
+    },
+    {
+      id: 'task-done-pdl', sessionId: 's-task-done', status: 'done', startedAt: 200, endedAt: 300,
+      segments: [],
+    },
+  ]
+  // Mirror indexSessions (store.js): active task current Session in chatOwners/taskOwners,
+  // task segments and settled task Sessions in pastOwners only.
+  h.rt.chatOwners.set('s-task-active', h.chief)
+  h.rt.taskOwners.set('s-task-active', { botId: h.chief, taskId: 'task-active-pdl' })
+  h.rt.pastOwners.set('s-task-active-prev', { botId: h.chief })
+  h.rt.pastOwners.set('s-task-done', { botId: h.chief })
+
+  h.history['s-task-active'] = [{ seq: 6, type: 'deliverables/presented', data: { turn: 1, files: [{ path: activeFile }] } }]
+  h.history['s-task-active-prev'] = [{ seq: 2, type: 'deliverables/presented', data: { turn: 1, files: [{ path: earlierTaskFile }] } }]
+  h.history['s-task-done'] = [{ seq: 7, type: 'deliverables/presented', data: { turn: 1, files: [{ path: settledFile }] } }]
+
+  for (const [sessionId, seq, content] of [
+    ['s-task-active', 6, 'active task deliverable'],
+    ['s-task-active-prev', 2, 'earlier task part deliverable'],
+    ['s-task-done', 7, 'settled task deliverable'],
+  ]) {
+    const coords = { sessionId, seq, index: 0 }
+    const issued = await h.issueTicket(coords)
+    assert.equal(issued.body.ok, true, `ticket for ${sessionId}: ${JSON.stringify(issued.body)}`)
+    const download = await h.getDownload(issued.body.value.ticket)
+    assert.equal(download.status, 200)
+    assert.equal(await download.text(), content)
+
+    const legacy = await h.postRpc('file-download', { ...coords, offset: 0 })
+    assert.equal(legacy.body.ok, true, `file-download for ${sessionId}: ${JSON.stringify(legacy.body)}`)
+    assert.equal(Buffer.from(legacy.body.value.bytes, 'base64').toString('utf8'), content)
+  }
+
+  // Unrelated session is still refused.
+  assert.equal((await h.issueTicket({ sessionId: 's-not-task-owned', seq: 6, index: 0 })).body.ok, false)
+})
+
 test('redeem refuses file mutation, deletion, directory swap, and symlink/junction replacement', async (t) => {
   const h = await setupHost(t)
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-toctou-'))

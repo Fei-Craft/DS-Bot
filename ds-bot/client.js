@@ -29049,7 +29049,7 @@ function skipOptionalTitleAndClose(text, from) {
   return -1;
 }
 function normalizeFileUrlPath(dest) {
-  if (!FILE_SCHEME_LINK_RE.test(dest) || dest.includes("\\")) return null;
+  if (!FILE_SCHEME_PREFIX_RE.test(dest) || dest.includes("\\")) return null;
   const rest = dest.slice(7);
   let pathStart = rest.length;
   for (let k = 0; k < rest.length; k += 1) {
@@ -29466,7 +29466,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, FILE_SCHEME_LINK_RE, FILE_URL_DRIVE_PREFIX_RE, hasControlChars, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, FILE_SCHEME_LINK_RE, FILE_SCHEME_PREFIX_RE, FILE_URL_DRIVE_PREFIX_RE, hasControlChars, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29486,6 +29486,7 @@ var init_text = __esm({
     isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
     WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
     FILE_SCHEME_LINK_RE = /file:\/\//i;
+    FILE_SCHEME_PREFIX_RE = /^file:\/\//i;
     FILE_URL_DRIVE_PREFIX_RE = /^\/([A-Za-z])(?::|%3a)(?=\/)/i;
     hasControlChars = (value, maxCode = 31) => {
       for (let i = 0; i < value.length; i += 1) {

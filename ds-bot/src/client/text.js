@@ -125,6 +125,7 @@ const WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/
 // Local `file://` destinations go through the same Markdown scanner below so code
 // blocks, code spans, and link titles are excluded identically.
 const FILE_SCHEME_LINK_RE = /file:\/\//i
+const FILE_SCHEME_PREFIX_RE = /^file:\/\//i
 const FILE_URL_DRIVE_PREFIX_RE = /^\/([A-Za-z])(?::|%3a)(?=\/)/i
 const hasControlChars = (value, maxCode = 31) => {
   for (let i = 0; i < value.length; i += 1) {
@@ -143,7 +144,7 @@ const hasControlChars = (value, maxCode = 31) => {
 // Returns null for remote authorities/UNC, malformed escapes, control characters,
 // query strings, or empty paths — those stay untouched and gain no new link target.
 function normalizeFileUrlPath(dest) {
-  if (!FILE_SCHEME_LINK_RE.test(dest) || dest.includes('\\')) return null
+  if (!FILE_SCHEME_PREFIX_RE.test(dest) || dest.includes('\\')) return null
   const rest = dest.slice(7)
   let pathStart = rest.length
   for (let k = 0; k < rest.length; k += 1) {
