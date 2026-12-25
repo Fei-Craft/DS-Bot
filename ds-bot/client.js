@@ -81450,6 +81450,7 @@ var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
 var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
 var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
+var DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/;
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
 var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
@@ -81500,6 +81501,9 @@ function isEventOnlyTool(block, roster, sid, turn) {
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
       if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+    } else if (n === "delete_bot") {
+      if (!DELETE_BOT_OK.test(res)) return false;
+      vis += 1;
     } else if (n === "read_group_chat") {
       if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
     } else if (n.endsWith("_group") || n === "post_to_group") {
@@ -82647,10 +82651,17 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             itemCalls += 1;
             break;
           }
-          case "delete_bot":
+          case "delete_bot": {
             homogeneous = false;
-            preview = t("Deleting a Bot");
+            const target = findRosterBot(roster, arg("bot"));
+            if (DELETE_BOT_OK.test(res) && target) {
+              addBot(target);
+              preview = joinLabel(t("Deleted"), target.name);
+            } else {
+              preview = DELETE_BOT_OK.test(res) ? t("Deleted Bot") : t("Couldn't delete the Bot");
+            }
             break;
+          }
           case "create_group":
           case "update_group":
           case "delete_group":
@@ -86476,7 +86487,7 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
     case "delete_bot": {
       if (!done) return (0, import_react71.createElement)(CellEmpty);
       const result = contentText(call2.content);
-      const deletedName = call2.isError ? void 0 : (result.match(/^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/) ?? [])[1];
+      const deletedName = call2.isError ? void 0 : (result.match(DELETE_BOT_OK) ?? [])[1];
       if (deletedName === void 0) return (0, import_react71.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
       return (0, import_react71.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: deletedName, color: "gray" }], whole: true });
     }

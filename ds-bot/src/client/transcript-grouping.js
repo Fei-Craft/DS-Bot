@@ -15,7 +15,7 @@ import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js
 import { GroupFailureEvent } from './turn-error.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
-import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
+import { DELETE_BOT_OK, compactGroupReplies, walkCalls } from './transcript-compaction.js'
 export {
   compactChatRows,
   compactGroupReplies,
@@ -196,10 +196,17 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
             itemCalls += 1
             break
           }
-          case 'delete_bot':
+          case 'delete_bot': {
             homogeneous = false
-            preview = t('Deleting a Bot')
+            const target = findRosterBot(roster, arg('bot'))
+            if (DELETE_BOT_OK.test(res) && target) {
+              addBot(target)
+              preview = joinLabel(t('Deleted'), target.name)
+            } else {
+              preview = DELETE_BOT_OK.test(res) ? t('Deleted Bot') : t("Couldn't delete the Bot")
+            }
             break
+          }
           case 'create_group':
           case 'update_group':
           case 'delete_group':

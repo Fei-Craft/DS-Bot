@@ -1650,6 +1650,10 @@ export function install(rt) {
       const target = rt.findBot(args.bot)
       if (target === undefined) return `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
       if (target.private === true) return `${target.name} is a private Bot, and other Bots cannot delete it.`
+      // Same pre-card refusal as the private check: a Main Bot target (the caller's own
+      // name included) can never be deleted, so asking the user to confirm it first would
+      // only end in a refusal after they allowed it.
+      if (rt.isMain(target.id)) return 'Could not delete the Bot: A Main Bot cannot be deleted; remove its Main Bot role first.'
       // botOf/findBot hand out the live state entry, so a rename during the approval
       // would mutate target too: keep the confirmed name as a primitive to compare against.
       const confirmedName = target.name

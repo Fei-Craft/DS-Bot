@@ -30,7 +30,7 @@ import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
-import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
+import { CARD_TOOLS, DELETE_BOT_OK, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade.js'
@@ -2321,7 +2321,7 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       // 40 chars with spaces) can never paint a failed deletion as deleted. The name
       // comes from the result, not the arguments, so the line shows who was really deleted.
       const deletedName = call.isError ? undefined
-        : (result.match(/^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/) ?? [])[1]
+        : (result.match(DELETE_BOT_OK) ?? [])[1]
       if (deletedName === undefined) return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
       return h(EventLine, { prefix: t('Deleted'), bots: [{ name: deletedName, color: 'gray' }], whole: true })
     }

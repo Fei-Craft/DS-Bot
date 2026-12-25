@@ -1833,13 +1833,25 @@ export function createScriptSchedules(rt) {
     })
   }
   // A deleted Bot's check scripts must not linger armed in script-schedules.json: the
-  // ticking driver would only pause them on the next due run. Drop them as the Bot
-  // goes; roster.deleteBot awaits this hook, so the store settles before the state
-  // that read it is committed. A Bot with no check scripts leaves the store untouched.
+  // ticking driver would only pause them on the next due run. Drop them only after
+  // roster.deleteBot has committed and saved the team state ({ after: true }): a save
+  // failure (ELOCKLOST or a read-only host) aborts the delete with the Bot still in
+  // the team, and an already-rewritten schedules file would have dropped the check
+  // scripts of a Bot that is still alive. A due task whose Bot is gone resolves as
+  // paused with 'Target no longer exists', so a crash between save and cleanup stays
+  // harmless. A Bot with no check scripts leaves the store untouched.
   const stopBotSchedules = rt.onBotDelete?.(async (botId) => {
     if (disposed) return
     if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
-      rt.assertTeamWriteLease(rt.teamWriteLease(), 'script-schedules')
+      try {
+        rt.assertTeamWriteLease(rt.teamWriteLease(), 'script-schedules')
+      } catch (error) {
+        // The delete already committed: losing the lease now means another dsh owns the
+        // team and its schedules copy, so writing here would be unfenced. Skip the
+        // cleanup instead of failing a deletion that has already happened.
+        rt.warn?.('ds-bot: skip schedule cleanup for deleted Bot %s: %s', botId, error.message)
+        return
+      }
     }
     if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
     await mutateStore((draft) => {
@@ -1848,7 +1860,7 @@ export function createScriptSchedules(rt) {
       if (draft.tasks.length === before) return false
     })
     armTimer()
-  })
+  }, { after: true })
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       disposed = true
