@@ -1705,4 +1705,109 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
     assert.equal(btn.disabled, true)
   }
   assert.equal(dom.window.document.querySelector('.bt-rn-nav-next').disabled, false)
+
+  // Exiting dialog (`leaving: true`) ignores choice mutations and navigate actions.
+  prefCalls.length = 0
+  opened.length = 0
+  const closedBeforeLeaving = closed
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: { settingsExpanded: false },
+      platform: 'desktop',
+      leaving: true,
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+  const leavingLegacyBtn = dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')[0]
+  await act(async () => { leavingLegacyBtn.click() })
+  assert.deepEqual(prefCalls, [], 'leaving dialog ignores preference clicks')
+  assert.equal(closed, closedBeforeLeaving)
+
+  // React StrictMode double-effect mount must not freeze saving state after the first click.
+  failSave = false
+  prefCalls.length = 0
+  await act(async () => { root.render(null) })
+  await act(async () => {
+    root.render(React.createElement(React.StrictMode, null,
+      React.createElement(ReleaseNotesDialog, {
+        current: '0.5.0',
+        releases: sampleReleases,
+        prefs: { settingsExpanded: false },
+        platform: 'desktop',
+        actions,
+        onClose: () => { closed += 1 },
+      })))
+  })
+  const [smLegacy, smIntent] = [...dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')]
+  await act(async () => { smLegacy.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(smIntent.disabled, false, 'StrictMode remount keeps controls interactive after save settles')
+  await act(async () => { smIntent.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(prefCalls, [{ settingsExpanded: true }, { settingsExpanded: false }])
+
+  // Keyboard ArrowRight from a focused choice button moves focus into the newly active slide.
+  smIntent.focus()
+  assert.equal(dom.window.document.activeElement, smIntent)
+  await act(async () => {
+    smIntent.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  })
+  const activeSlide2 = dom.window.document.querySelector('.bt-rn-slide[data-card-id="extensions-hub"]')
+  assert.equal(activeSlide2.getAttribute('data-active'), 'true')
+  assert.ok(activeSlide2.contains(dom.window.document.activeElement), 'focus moves to newly active slide instead of staying on hidden slide')
+}))
+
+test('Overlays passes roster.prefs and plugin platform into ReleaseNotesDialog for v0.5.0 cards', withDom(async ({ dom, root }) => {
+  const { Overlays } = loadWithRealReact(await getUiBundleCode())
+  const uiStore = makeStore({
+    releaseNotes: { mode: 'manual', current: '0.5.0', notesUrl: null },
+    settings: null, memory: null, menu: null,
+  })
+  const rosterStore = makeStore({
+    ready: true, readOnly: false, telemetryPrompt: false,
+    bots: [], rooms: [], models: [], byId: {}, roomsById: {},
+    prefs: { settingsExpanded: true },
+    releaseNotes: { current: '0.5.0', lastSeenVersion: '0.5.0', pending: [] },
+  })
+  const emptyStore = makeStore({})
+  const sessionsStore = makeStore({ byId: {} })
+  const statusStore = makeStore(new Map())
+  const updateStore = makeStore({ current: '0.5.0', notesUrl: null })
+  const shellHeldStore = makeStore(false)
+  const prefCalls = []
+  const actions = {
+    closeReleaseNotes: () => uiStore.set(s => ({ ...s, releaseNotes: null })),
+    setPrefs: async (patch) => { prefCalls.push(patch) },
+    openSettings: () => {},
+    claimReleaseNotes: async () => ({ claimed: false }),
+  }
+  await act(async () => {
+    root.render(React.createElement(Overlays, {
+      useRoster: rosterStore.use,
+      useUi: uiStore.use,
+      useSessions: sessionsStore.use,
+      useSessionStatus: statusStore.use,
+      useActivity: emptyStore.use,
+      useWork: emptyStore.use,
+      useComputer: emptyStore.use,
+      useRegistry: emptyStore.use,
+      useBrowserPages: emptyStore.use,
+      useBrowserTabs: emptyStore.use,
+      useBrowserHolds: emptyStore.use,
+      useBotCompletions: emptyStore.use,
+      useUpdate: updateStore.use,
+      useSettingsShellHeld: shellHeldStore.use,
+      actions,
+    }))
+  })
+  const preview = dom.window.document.querySelector('.bt-rn-preview-settings')
+  assert.ok(preview, 'plugin Overlays renders settings-layout card for platform=plugin')
+  assert.equal(preview.getAttribute('data-mode'), 'legacy', 'reads roster.prefs.settingsExpanded === true')
+  const intentBtn = dom.window.document.querySelectorAll('.bt-rn-slide[data-card-id="settings-layout"] .bt-rn-card-seg button')[1]
+  await act(async () => { intentBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(prefCalls, [{ settingsExpanded: false }])
 }))

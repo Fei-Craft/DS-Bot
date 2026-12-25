@@ -207,6 +207,7 @@ export function ReleaseNotesDialog({
           cards.length > 0
             ? h(ReleaseNotesCardCarousel, {
                 cards,
+                leaving,
                 prefs,
                 readOnly,
                 actions,

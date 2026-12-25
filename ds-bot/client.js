@@ -108960,7 +108960,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      (0, import_react111.createElement)(
+        SettingRow,
+        { label: t("Always open full settings"), settingId: "settings-expanded" },
+        (0, import_react111.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+      )
     ),
     (0, import_react111.createElement)(
       SettingSection,
@@ -111286,6 +111291,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -111834,6 +111840,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
+  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded === true }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -112960,11 +112967,12 @@ var PREVIEW_RENDERERS = Object.freeze({
 });
 function resolveActionBinding(action) {
   if (!action || action.type === "navigate") return null;
+  if (!Object.prototype.hasOwnProperty.call(FEATURE_ACTION_REGISTRY, action.key)) return null;
   const binding = FEATURE_ACTION_REGISTRY[action.key];
   if (!binding || binding.kind !== action.type) return null;
   return binding;
 }
-function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
+function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onClose }) {
   const action = card.action ?? null;
   const binding = resolveActionBinding(action);
   const liveValue = (() => {
@@ -112978,8 +112986,11 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
   const [saving, setSaving] = (0, import_react117.useState)(false);
   const [error, setError] = (0, import_react117.useState)("");
   const mountedRef = (0, import_react117.useRef)(true);
-  (0, import_react117.useEffect)(() => () => {
-    mountedRef.current = false;
+  (0, import_react117.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
   (0, import_react117.useEffect)(() => {
     if (pending !== null && pending.value === liveValue) {
@@ -112990,7 +113001,7 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
   const canPersist = !readOnly && Boolean(binding) && typeof actions?.setPrefs === "function";
   const canNavigate = !readOnly && action?.type === "navigate" && typeof actions?.openSettings === "function";
   const commitValue = (nextValue) => {
-    if (!active || saving || !canPersist || nextValue === displayValue) return;
+    if (leaving || !active || saving || !canPersist || nextValue === displayValue) return;
     const previousPending = pending;
     setError("");
     setPending({ value: nextValue });
@@ -113006,7 +113017,7 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
     });
   };
   const handleNavigate = () => {
-    if (!active || !canNavigate || action?.type !== "navigate") return;
+    if (leaving || !active || !canNavigate || action?.type !== "navigate") return;
     onClose?.();
     actions.openSettings(action.page, action.targetId);
   };
@@ -113091,6 +113102,7 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
 }
 function ReleaseNotesCardCarousel({
   cards = [],
+  leaving = false,
   prefs = null,
   readOnly = false,
   actions = null,
@@ -113100,19 +113112,36 @@ function ReleaseNotesCardCarousel({
   const count = cards.length;
   const [index, setIndex] = (0, import_react117.useState)(0);
   const safeIndex = count === 0 ? 0 : Math.min(index, count - 1);
+  const carouselRef = (0, import_react117.useRef)(null);
   const dragRef = (0, import_react117.useRef)(null);
   (0, import_react117.useEffect)(() => {
     setIndex(0);
   }, [count, cards[0]?.id]);
+  (0, import_react117.useEffect)(() => {
+    const root = carouselRef.current;
+    if (!root || typeof document === "undefined") return;
+    const activeEl = document.activeElement;
+    if (!activeEl || !root.contains(activeEl)) return;
+    const hiddenSlide = activeEl.closest?.('.bt-rn-slide[data-active="false"]');
+    if (!hiddenSlide) return;
+    const activeSlide = root.querySelector('.bt-rn-slide[data-active="true"]');
+    const nextFocusable = activeSlide?.querySelector("button:not(:disabled),a[href]");
+    if (nextFocusable && typeof nextFocusable.focus === "function") {
+      nextFocusable.focus({ preventScroll: true });
+    } else if (typeof root.focus === "function") {
+      root.focus({ preventScroll: true });
+    }
+  }, [safeIndex]);
   if (count === 0) return null;
   const hasMultiple = count > 1;
   const canPrev = safeIndex > 0;
   const canNext = safeIndex < count - 1;
   const step = (delta) => {
+    if (leaving) return;
     setIndex((current2) => Math.max(0, Math.min(count - 1, current2 + delta)));
   };
   const handleKeyDown = (event) => {
-    if (!hasMultiple) return;
+    if (leaving || !hasMultiple) return;
     const tag = event.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (event.key === "ArrowLeft" && canPrev) {
@@ -113124,15 +113153,34 @@ function ReleaseNotesCardCarousel({
     }
   };
   const handlePointerDown = (event) => {
-    if (!hasMultiple) return;
+    if (leaving || !hasMultiple) return;
     if (event.button !== void 0 && event.button !== 0) return;
     if (event.target?.closest?.("button,a,input,select,textarea")) return;
-    dragRef.current = { x: event.clientX, y: event.clientY };
+    dragRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    if (event.pointerId !== void 0) {
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+      }
+    }
+  };
+  const clearDrag = (event) => {
+    const start = dragRef.current;
+    dragRef.current = null;
+    if (start?.pointerId !== void 0) {
+      try {
+        event?.currentTarget?.releasePointerCapture?.(start.pointerId);
+      } catch {
+      }
+    }
+    return start;
   };
   const handlePointerUp = (event) => {
     const start = dragRef.current;
-    dragRef.current = null;
-    if (!start || !hasMultiple) return;
+    if (!start) return;
+    if (start.pointerId !== void 0 && event.pointerId !== void 0 && event.pointerId !== start.pointerId) return;
+    clearDrag(event);
+    if (leaving || !hasMultiple) return;
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
     if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
@@ -113142,6 +113190,8 @@ function ReleaseNotesCardCarousel({
   return (0, import_react117.createElement)(
     "div",
     {
+      ref: carouselRef,
+      tabIndex: -1,
       className: "bt-rn-carousel-wrap",
       role: "region",
       "aria-roledescription": hasMultiple ? "carousel" : void 0,
@@ -113154,7 +113204,8 @@ function ReleaseNotesCardCarousel({
         className: "bt-rn-carousel",
         onPointerDown: handlePointerDown,
         onPointerUp: handlePointerUp,
-        onPointerCancel: () => {
+        onPointerCancel: clearDrag,
+        onLostPointerCapture: () => {
           dragRef.current = null;
         }
       },
@@ -113165,6 +113216,7 @@ function ReleaseNotesCardCarousel({
         key: card.id,
         card,
         active: idx === safeIndex,
+        leaving,
         prefs,
         readOnly,
         actions,
@@ -113194,7 +113246,9 @@ function ReleaseNotesCardCarousel({
         className: "bt-rn-dot-btn",
         "aria-label": t("Slide {current} of {total}", { current: idx + 1, total: count }),
         "aria-current": idx === safeIndex ? "true" : void 0,
-        onClick: () => setIndex(idx)
+        onClick: () => {
+          if (!leaving) setIndex(idx);
+        }
       }, (0, import_react117.createElement)("span", { className: "bt-rn-dot-pill", "aria-hidden": true })))
     ) : null
   );
@@ -114933,6 +114987,7 @@ function ReleaseNotesDialog({
         block.intro ? (0, import_react118.createElement)("p", { className: "bt-rn-intro" }, block.intro) : null,
         cards.length > 0 ? (0, import_react118.createElement)(ReleaseNotesCardCarousel, {
           cards,
+          leaving,
           prefs,
           readOnly,
           actions,
@@ -131304,6 +131359,8 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       notesUrl: releaseNotesOpen.notesUrl ?? updateNotesUrl,
       leaving: releaseNotesLeaving,
       readOnly: Boolean(roster.readOnly),
+      prefs: roster.prefs ?? null,
+      platform: "plugin",
       actions,
       onClose: closeReleaseNotes
     }), document.body)) : null

@@ -157,12 +157,13 @@ const PREVIEW_RENDERERS = Object.freeze({
 
 function resolveActionBinding(action) {
   if (!action || action.type === 'navigate') return null
+  if (!Object.prototype.hasOwnProperty.call(FEATURE_ACTION_REGISTRY, action.key)) return null
   const binding = FEATURE_ACTION_REGISTRY[action.key]
   if (!binding || binding.kind !== action.type) return null
   return binding
 }
 
-function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
+function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onClose }) {
   const action = card.action ?? null
   const binding = resolveActionBinding(action)
 
@@ -180,7 +181,10 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   // Clear local override once authoritative `prefs` catches up.
   useEffect(() => {
@@ -194,7 +198,7 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
   const canNavigate = !readOnly && action?.type === 'navigate' && typeof actions?.openSettings === 'function'
 
   const commitValue = (nextValue) => {
-    if (!active || saving || !canPersist || nextValue === displayValue) return
+    if (leaving || !active || saving || !canPersist || nextValue === displayValue) return
     const previousPending = pending
     setError('')
     setPending({ value: nextValue })
@@ -214,7 +218,7 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
   }
 
   const handleNavigate = () => {
-    if (!active || !canNavigate || action?.type !== 'navigate') return
+    if (leaving || !active || !canNavigate || action?.type !== 'navigate') return
     onClose?.()
     actions.openSettings(action.page, action.targetId)
   }
@@ -288,6 +292,7 @@ function FeatureCardSlide({ card, active, prefs, readOnly, actions, onClose }) {
 
 export function ReleaseNotesCardCarousel({
   cards = [],
+  leaving = false,
   prefs = null,
   readOnly = false,
   actions = null,
@@ -297,11 +302,30 @@ export function ReleaseNotesCardCarousel({
   const count = cards.length
   const [index, setIndex] = useState(0)
   const safeIndex = count === 0 ? 0 : Math.min(index, count - 1)
+  const carouselRef = useRef(null)
   const dragRef = useRef(null)
 
   useEffect(() => {
     setIndex(0)
   }, [count, cards[0]?.id])
+
+  // If keyboard or pointer navigation hides the slide that currently holds focus,
+  // move focus into the newly active slide (or the carousel container) so Tab order stays intact.
+  useEffect(() => {
+    const root = carouselRef.current
+    if (!root || typeof document === 'undefined') return
+    const activeEl = document.activeElement
+    if (!activeEl || !root.contains(activeEl)) return
+    const hiddenSlide = activeEl.closest?.('.bt-rn-slide[data-active="false"]')
+    if (!hiddenSlide) return
+    const activeSlide = root.querySelector('.bt-rn-slide[data-active="true"]')
+    const nextFocusable = activeSlide?.querySelector('button:not(:disabled),a[href]')
+    if (nextFocusable && typeof nextFocusable.focus === 'function') {
+      nextFocusable.focus({ preventScroll: true })
+    } else if (typeof root.focus === 'function') {
+      root.focus({ preventScroll: true })
+    }
+  }, [safeIndex])
 
   if (count === 0) return null
 
@@ -310,11 +334,12 @@ export function ReleaseNotesCardCarousel({
   const canNext = safeIndex < count - 1
 
   const step = (delta) => {
+    if (leaving) return
     setIndex(current => Math.max(0, Math.min(count - 1, current + delta)))
   }
 
   const handleKeyDown = (event) => {
-    if (!hasMultiple) return
+    if (leaving || !hasMultiple) return
     const tag = event.target?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
     if (event.key === 'ArrowLeft' && canPrev) {
@@ -327,16 +352,30 @@ export function ReleaseNotesCardCarousel({
   }
 
   const handlePointerDown = (event) => {
-    if (!hasMultiple) return
+    if (leaving || !hasMultiple) return
     if (event.button !== undefined && event.button !== 0) return
     if (event.target?.closest?.('button,a,input,select,textarea')) return
-    dragRef.current = { x: event.clientX, y: event.clientY }
+    dragRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId }
+    if (event.pointerId !== undefined) {
+      try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* synthetic/unsupported */ }
+    }
+  }
+
+  const clearDrag = (event) => {
+    const start = dragRef.current
+    dragRef.current = null
+    if (start?.pointerId !== undefined) {
+      try { event?.currentTarget?.releasePointerCapture?.(start.pointerId) } catch { /* already released */ }
+    }
+    return start
   }
 
   const handlePointerUp = (event) => {
     const start = dragRef.current
-    dragRef.current = null
-    if (!start || !hasMultiple) return
+    if (!start) return
+    if (start.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== start.pointerId) return
+    clearDrag(event)
+    if (leaving || !hasMultiple) return
     const dx = event.clientX - start.x
     const dy = event.clientY - start.y
     if (Math.abs(dx) < 36 || Math.abs(dx) <= Math.abs(dy) * 1.2) return
@@ -345,6 +384,8 @@ export function ReleaseNotesCardCarousel({
   }
 
   return h('div', {
+    ref: carouselRef,
+    tabIndex: -1,
     className: 'bt-rn-carousel-wrap',
     role: 'region',
     'aria-roledescription': hasMultiple ? 'carousel' : undefined,
@@ -355,7 +396,8 @@ export function ReleaseNotesCardCarousel({
     className: 'bt-rn-carousel',
     onPointerDown: handlePointerDown,
     onPointerUp: handlePointerUp,
-    onPointerCancel: () => { dragRef.current = null },
+    onPointerCancel: clearDrag,
+    onLostPointerCapture: () => { dragRef.current = null },
   },
   h('div', {
     className: 'bt-rn-track',
@@ -364,6 +406,7 @@ export function ReleaseNotesCardCarousel({
     key: card.id,
     card,
     active: idx === safeIndex,
+    leaving,
     prefs,
     readOnly,
     actions,
@@ -395,7 +438,7 @@ export function ReleaseNotesCardCarousel({
           className: 'bt-rn-dot-btn',
           'aria-label': t('Slide {current} of {total}', { current: idx + 1, total: count }),
           'aria-current': idx === safeIndex ? 'true' : undefined,
-          onClick: () => setIndex(idx),
+          onClick: () => { if (!leaving) setIndex(idx) },
         }, h('span', { className: 'bt-rn-dot-pill', 'aria-hidden': true }))))
     : null)
 }
