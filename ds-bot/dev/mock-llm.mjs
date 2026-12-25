@@ -93,6 +93,11 @@ const systemText = system => typeof system === 'string' ? system
   : Array.isArray(system) ? system.map(block => block.text ?? '').join('\n') : ''
 
 // A report after `done` of its steps, for show_view.
+const livePage = (state, percent) => ({
+  type: 'html', summary: state, height: 96,
+  html: `<style>.t{height:8px;border-radius:4px;background:var(--bt-hover)}.t i{display:block;height:8px;border-radius:4px;background:var(--bt-accent)}</style><p style="margin:0 0 8px">${state}</p><div class="t"><i style="width:${percent}%"></i></div>`,
+})
+
 const REPORT_STEPS = [['Collect runs', '1,200 runs read'], ['Compute percentiles', 'p50 2s, p90 5s, p99 9s'], ['Draw charts', '3 charts drawn'], ['Write the report', 'Took 2s']]
 const reportView = (done) => {
   const finished = done === REPORT_STEPS.length
@@ -382,6 +387,9 @@ function decideCalls(body) {
       case 'show_view': {
         // 视图更新 starts at step 0 on whatever revision the view has by then.
         const revision = used.input.view_id === 'weekly-report' ? Number(/revision: (\d+)\)/.exec(resultText)?.[1]) : NaN
+        // 视图同号 goes on with a refused update, then the same one corrected.
+        if (used.input.view_id === 'live-page' && used.input.base_revision === undefined) return [{ ...tool('show_view', { view_id: 'live-page', base_revision: Number(/revision: (\d+)\)/.exec(resultText)?.[1]), view: { type: 'unknown' } }), id: 'call_0' }]
+        if (used.input.view_id === 'live-page' && used.input.view.type === 'unknown') return [{ ...tool('show_view', { view_id: 'live-page', base_revision: used.input.base_revision, view: livePage('Complete', 100) }), id: 'call_0' }]
         const done = (used.input.view?.children?.[2]?.items ?? []).filter(item => item.status === 'done').length
         if (Number.isInteger(revision) && done < REPORT_STEPS.length) return [tool('show_view', { view_id: 'weekly-report', base_revision: revision, ...reportView(done + 1) })]
         return [text(resultText.startsWith('The view is on screen') ? '这些都是示例数据，换成你的数据我再画一次。' : `没画成：${resultText}`)]
@@ -837,6 +845,8 @@ function decideCalls(body) {
       },
     })]
   }
+  // 视图同号: an html page updated in place by calls that all share one id, as some models send.
+  if (/^\s*视图同号/.test(userText) && tools.has('show_view')) return [{ ...tool('show_view', { view_id: 'live-page', view: livePage('Collecting data', 30) }), id: 'call_0' }]
   // Streams slowly, then checks the team: exercises the activity row stepping aside
   // for a streaming reply and coming back for the tool.
   if (/^\s*慢慢说/.test(userText) && tools.has('list_bots')) {
@@ -1066,7 +1076,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })

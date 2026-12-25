@@ -41,18 +41,20 @@ async function bot(t) {
   const calls = []
   const feed = []
   rt.publishFeed = (event, data) => feed.push([event, data])
+  // Every call runs in a step of its own, as it does when the model waits for the result.
   const show = async (turn, callId, args) => {
-    rt.live.set('s1', { texts: [], shown: 0, turn })
-    calls.push({ turn, callId, args })
+    const step = calls.length + 1
+    rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step }]]) })
+    calls.push({ turn, step, callId, args })
     return tool.execute(args, { agent: { id: 's1' }, callId })
   }
   // What the phone lists, and what each call draws in the web and desktop chat.
-  const phone = (list = calls) => rt.displayItems('s1', list.map(({ turn, callId, args }, index) => (
-    { type: 'tool/call', seq: index + 1, time: 1000 + index, data: { name: 'show_view', turn, callId, arguments: args } }
+  const phone = (list = calls) => rt.displayItems('s1', list.map(({ turn, step, callId, args }, index) => (
+    { type: 'tool/call', seq: index + 1, time: 1000 + index, data: { name: 'show_view', turn, step, callId, arguments: args } }
   ))).filter(item => item.kind === 'view').map(item => item.view.value)
-  const web = () => calls.map(({ turn, callId, args }) => {
+  const web = () => calls.map(({ turn, step, callId, args }) => {
     const html = renderToStaticMarkup(h(WidgetCell, {
-      sessionId: 's1', turn, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
+      sessionId: 's1', turn, step, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
       args: { text: key => (typeof args[key] === 'string' ? args[key] : undefined), value: key => args[key] },
     }))
     return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
@@ -106,7 +108,27 @@ test('an update that asks for an answer is a card of its own', async (t) => {
   await show(1, 'a', { view_id: 'report', view: metric(1) })
   await show(1, 'b', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
   assert.equal(rt.state.views.s1.callId, 'b')
-  assert.equal(rt.state.resolvedViews.s1['@1:report'].view.value, 1)
+  assert.equal(rt.state.resolvedViews.s1['@1:report'].view, undefined, 'the call that drew the card has its content')
   assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [1])
   assert.deepEqual(phone().slice(0, 1), [1])
+})
+
+test('a refused call and its retry with the same call id draw one card', async (t) => {
+  const { show, phone, web } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  assert.doesNotMatch(await show(2, 'call_0', { view_id: 'report', base_revision: 1, view: { type: 'nothing-like-this' } }), /on screen/)
+  await show(2, 'call_0', { view_id: 'report', base_revision: 1, view: metric(2) })
+  assert.deepEqual(web(), ['1', null, '2'])
+  assert.deepEqual(phone(), [1, 2])
+})
+
+test('an old card stays one card however many come after it', async (t) => {
+  const { rt, show, phone, web } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  await show(1, 'b', { view_id: 'report', base_revision: 1, view: metric(2) })
+  for (let turn = 2; turn < 82; turn += 1) await show(turn, `n${turn}`, { view_id: `other-${turn}`, view: metric(turn) })
+  assert.deepEqual(web().slice(0, 2), ['2', null])
+  assert.equal(phone()[0], 2)
+  assert.equal(phone().length, 81)
+  assert.equal(rt.state.resolvedViews.s1['@2:other-2'].view, undefined, 'a card nothing updated is not stored twice')
 })

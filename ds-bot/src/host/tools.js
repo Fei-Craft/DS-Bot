@@ -32,7 +32,7 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { keepViewApart, placeView } from '../shared/view-in-place.js'
+import { keepViewApart, placeView, trimSavedCalls } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
@@ -2251,7 +2251,7 @@ export function install(rt) {
       }
       const turn = rt.live?.get(id)?.turn
       const place = viewId !== undefined && exec.callId && Number.isInteger(turn)
-        ? { turn, viewId, baseRevision, callId: exec.callId, title, view }
+        ? { turn, step: rt.callStep?.(id, exec.callId), viewId, baseRevision, callId: exec.callId, title, view }
         : undefined
       const inPlace = place !== undefined && !checked.interactive
       let recordedView = false
@@ -2261,9 +2261,7 @@ export function install(rt) {
         const nextBucket = inPlace
           ? placeView(saved, place)
           : { ...(place === undefined ? saved : keepViewApart(saved, place)), [exec.callId]: { title, view, interactive: checked.interactive } }
-        const keys = Object.keys(nextBucket)
-        while (keys.length > 64) delete nextBucket[keys.shift()]
-        state.resolvedViews[id] = nextBucket
+        state.resolvedViews[id] = trimSavedCalls(nextBucket, 64)
         recordedView = true
       }
       const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''

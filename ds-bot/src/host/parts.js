@@ -52,7 +52,7 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { placedView } from '../shared/view-in-place.js'
+import { savedView } from '../shared/view-in-place.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
@@ -7625,11 +7625,10 @@ export function install(rt) {
             if (closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const placed = callId === null ? undefined : placedView(rt.own(state.resolvedViews, partId), {
-            turn: event.data?.turn ?? turn, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
+          const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
+            turn: event.data?.turn ?? turn, step: event.data?.step, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
           })
-          if (placed === null) continue
-          const savedResolved = placed ?? (callId === null ? undefined : rt.own(rt.own(state.resolvedViews, partId), callId))
+          if (savedResolved === null) continue
           const resolved = savedResolved !== undefined
             ? { shown: savedResolved }
             : resolveViewInput(args?.title, args?.view, typeof args?.view_id === 'string' && args?.base_revision !== undefined ? viewSnapshots.get(args.view_id.trim()) : undefined)

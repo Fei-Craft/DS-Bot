@@ -674,3 +674,34 @@ test('DEEP_VIEW_CSS bridges every referenced --dsw-* token and styles .dv-view-f
 
 
 
+
+test('an updated HTML page gets a new frame, at the height the last one had', async () => {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: "export { HtmlFrame } from './src/deep-view/react/frame.jsx'",
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom'],
+  })
+  // Only HtmlFrame itself runs here, so one kept ref stands for the mounted component.
+  let kept
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } }),
+    createContext: initial => ({ value: initial }),
+    useContext: ctx => ctx.value,
+    useRef: (current) => { kept ??= { current }; return kept },
+  }
+  const mod = { exports: {} }
+  runInNewContext(outputFiles[0].text, {
+    module: mod, exports: mod.exports, require: name => (name === 'react' ? react : {}),
+    window: { location: { protocol: 'http:' } }, location: { protocol: 'http:' }, document: {},
+  })
+  const draw = html => mod.exports.HtmlFrame({ node: { type: 'html', html, height: 200 } }).props
+  const first = draw('<p>Collecting data</p>')
+  assert.equal(draw('<p>Collecting data</p>').key, first.key, 'drawing the same page again keeps the frame')
+  first.onHeight(420)
+  const next = draw('<p>Complete</p>')
+  assert.notEqual(next.key, first.key)
+  assert.equal(next.initialHeight, 420)
+})

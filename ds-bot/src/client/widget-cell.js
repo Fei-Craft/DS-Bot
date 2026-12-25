@@ -8,7 +8,7 @@ import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
-import { placedView } from '../shared/view-in-place.js'
+import { savedView } from '../shared/view-in-place.js'
 import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
 import { wrapCellBoundary } from './error-boundary.js'
@@ -219,7 +219,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
 }
 
 // The show_view call in the transcript.
-export function WidgetCell({ sessionId, turn, callId, args, done, isError, roster, actions, heldCards }) {
+export function WidgetCell({ sessionId, turn, step, callId, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId]
   const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
@@ -227,18 +227,18 @@ export function WidgetCell({ sessionId, turn, callId, args, done, isError, roste
   // Display-only and closed interactive cards draw from the recorded call arguments,
   // or the persisted resolved snapshot when the call drew or updated a view with a `view_id`.
   const saved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId] : undefined
-  const placed = placedView(saved, { turn, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId })
-  const savedResolved = placed ?? saved?.[callId]
+  const savedResolved = savedView(saved, { turn, step, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId })
   const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
-  const resolved = skipShown ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
+  const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
   const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })
-  const interactive = !skipShown && shown.error === undefined && (shown.interactive || args?.value?.('await_reply') === true)
+  const interactive = shown !== null && shown.error === undefined && (shown.interactive || args?.value?.('await_reply') === true)
   const closed = interactive && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
   const phase = held ? 'held'
     : isPending ? `pending:${record.id}`
       : (done && isError) || shown?.error !== undefined ? 'error'
-        : interactive ? (closed !== undefined ? `closed:${closed}` : 'gone')
-          : 'display'
+        : shown === null ? 'gone'
+          : interactive ? (closed !== undefined ? `closed:${closed}` : 'gone')
+            : 'display'
   const cellRef = useRef(null)
   useMorph(cellRef, phase)
   if (held) return h(CellEmpty)
@@ -246,8 +246,7 @@ export function WidgetCell({ sessionId, turn, callId, args, done, isError, roste
     return h('div', { ref: cellRef, className: 'bt-q-inline' },
       h(PendingView, { key: JSON.stringify([sessionId, record.id]), sessionId, view: record, actions, inline: true, bare: true }))
   }
-  if ((done && isError) || placed === null) return h(CellEmpty, { className: 'bt-q-gone' })
-  if (shown.error !== undefined) return h(CellEmpty, { className: 'bt-q-gone' })
+  if (shown === null || shown.error !== undefined) return h(CellEmpty, { className: 'bt-q-gone' })
   if (interactive) {
     if (closed === undefined) return h(CellEmpty, { className: 'bt-q-gone' })
     return h('div', { ref: cellRef, className: 'bt-q-inline' },

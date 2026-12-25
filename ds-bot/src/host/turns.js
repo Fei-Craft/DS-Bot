@@ -1733,13 +1733,14 @@ export function install(rt) {
     if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
     else if (entry.turn !== undefined) setActivity(id, 'thinking')
   }
-  const startCall = (id, entry, callId, name, args, seq, since = Date.now()) => {
+  const startCall = (id, entry, callId, name, args, seq, since = Date.now(), step) => {
     if (typeof callId === 'string') {
       (entry.calls ??= new Map()).set(callId, {
         name,
         args,
         since: Number.isFinite(since) ? since : Date.now(),
         ...(typeof seq === 'number' && Number.isInteger(seq) ? { seq } : {}),
+        ...(Number.isInteger(step) ? { step } : {}),
       })
     }
     showCall(id, entry)
@@ -2970,7 +2971,7 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const callId = event.data?.callId
         const rawArgs = String(event.data?.arguments ?? '')
-        startCall(id, entry, callId, name, rawArgs, event.seq, event.time)
+        startCall(id, entry, callId, name, rawArgs, event.seq, event.time, event.data?.step)
         // A program is as quick as the tools it runs, so its sub-calls decide `worked`;
         // still track `run_code` / `cua_run_code` in `pendingArgs` so repeated failing programs pause.
         if (PROGRAM_TOOLS.has(name)) {
@@ -4429,6 +4430,7 @@ export function install(rt) {
   rt.onSessionReleased?.(forgetSessionTurn)
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
+  const callStep = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.step
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callStep, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

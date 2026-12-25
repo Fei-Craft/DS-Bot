@@ -111,18 +111,25 @@ function SrcDocHtmlFrame({ node, tr }) {
 export function HtmlFrame({ node, t }) {
   const ui = useViewUi()
   const tr = t ?? ui.t
+  const html = String(node.html ?? '')
+  // A frame takes one page and runs its scripts once, so an updated page gets a new frame.
+  // It opens at the height the last one had.
+  const page = useRef({ html, count: 0, height: undefined })
+  if (page.current.html !== html) page.current = { ...page.current, html, count: page.current.count + 1 }
   if (canUseHostHtmlFrame()) {
     return (
       <InlineHtmlCard
-        html={String(node.html ?? '')}
+        key={page.current.count}
+        html={html}
         streaming={false}
-        initialHeight={clampFrameHeight(node.height)}
+        initialHeight={page.current.height ?? clampFrameHeight(node.height)}
+        onHeight={(height) => { page.current.height = height }}
         title={String(node.summary ?? '')}
         t={tr}
       />
     )
   }
-  return <SrcDocHtmlFrame node={node} tr={tr} />
+  return <SrcDocHtmlFrame key={page.current.count} node={node} tr={tr} />
 }
 
 export const HTML_CSS = `

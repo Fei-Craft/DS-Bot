@@ -339,6 +339,14 @@ function turnEndFailure(reason) {
   return undefined
 }
 
+// Some models use the same short call ids again and again. A settled call from another step is
+// an earlier one, so a new call with its id gets a row of its own.
+const isEarlierCall = (handle, { turn, step }) => (
+  handle.phase === 'result' && Number.isInteger(turn) && Number.isInteger(step)
+    && (handle.turn !== turn || handle.step !== step)
+)
+const repeatedCallKey = ({ callId, turn, step }) => `call:${callId}@${turn}.${step}`
+
 function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, error }) {
   const name = prev.name ?? ''
   const argsRaw = prev.argsRaw ?? ''
@@ -729,7 +737,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   const addTopTool = (block, { seq, time, turn, step }) => {
     const row = {
       kind: 'tool',
-      key: `call:${block.callId}`,
+      key: callsById.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step }) : `call:${block.callId}`,
       seq,
       time,
       turn,
@@ -1154,7 +1162,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         if (block?.type !== 'tool-call') continue
         const callId = block.id || `msg-${item.seq}-${callIdx}`
         callIdx += 1
-        if (callsById.has(callId)) continue
+        const known = callsById.get(callId)
+        if (known !== undefined && !isEarlierCall(known, { turn, step })) continue
         const name = typeof block.name === 'string' ? block.name : ''
         const argsRaw = stringifyArgs(block.arguments)
         addTopTool({
@@ -1180,7 +1189,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const name = typeof item.data?.name === 'string' ? item.data.name : ''
       if (hidden(turn, item) && !isClosedCard(name, callId)) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
-      const existing = callsById.get(callId)
+      const known = callsById.get(callId)
+      const existing = known !== undefined && isEarlierCall(known, { turn, step }) ? undefined : known
       const block = {
         phase: 'start',
         seq: item.seq,
@@ -1454,13 +1464,15 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     if (block?.type !== 'tool-call') continue
     const callId = block.id || `writing-${attemptId}-${toolIdx}`
     toolIdx += 1
-    if (taken.has(callId) || committed.callsById.has(callId)) continue
+    const known = committed.callsById.get(callId)
+    const repeated = known !== undefined && isEarlierCall(known, { turn: writingTurn, step: writingStep })
+    if (taken.has(callId) || (known !== undefined && !repeated)) continue
     taken.add(callId)
     const name = typeof block.name === 'string' ? block.name : ''
     const argsRaw = stringifyArgs(block.arguments)
     rows.push({
       kind: 'tool',
-      key: `call:${callId}`,
+      key: repeated ? repeatedCallKey({ callId, turn: writingTurn, step: writingStep }) : `call:${callId}`,
       seq: null,
       time: null,
       turn: writingTurn,
