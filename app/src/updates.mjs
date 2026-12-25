@@ -116,6 +116,7 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, local
       .replace(/<\s*table\b[^>]*>[\s\S]*?<\s*\/\s*table\s*>/giu, '\n')
       .replace(/<\s*details\b[^>]*>[\s\S]*?<\s*\/\s*details\s*>/giu, '\n')
       .replace(/<\s*blockquote\b[^>]*>[\s\S]*?<\s*\/\s*blockquote\s*>/giu, '\n')
+      .replace(/<\s*hr\b[^>]*\/?>/giu, '\n---\n')
       .replace(/<\s*h([1-6])\b[^>]*>/giu, (_, level) => `\n${'#'.repeat(Number(level))} `)
       .replace(/<\s*br\s*\/?>/giu, '\n')
       .replace(/<\s*\/(?:li|p|div|h[1-6]|tr)\s*>/giu, '\n')
@@ -154,14 +155,14 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, local
       const cleaned = cleanNoteLine(bullet[1])
       if (cleaned !== '' && !BUILD_META_LINE_RE.test(cleaned) && !seenBullets.has(cleaned)) {
         seenBullets.add(cleaned)
-        const lang = CJK_RE.test(cleaned) ? 'zh' : (sectionLang === 'zh' ? 'zh' : 'en')
+        const lang = sectionLang ?? (CJK_RE.test(cleaned) ? 'zh' : 'en')
         bullets.push({ text: cleaned, lang })
       }
     } else {
       const cleaned = cleanNoteLine(trimmed)
       if (cleaned !== '' && !BUILD_META_LINE_RE.test(cleaned) && !seenProse.has(cleaned)) {
         seenProse.add(cleaned)
-        const lang = CJK_RE.test(cleaned) ? 'zh' : (sectionLang === 'zh' ? 'zh' : 'en')
+        const lang = sectionLang ?? (CJK_RE.test(cleaned) ? 'zh' : 'en')
         prose.push({ text: cleaned, lang })
       }
     }

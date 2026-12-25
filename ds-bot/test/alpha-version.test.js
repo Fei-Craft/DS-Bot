@@ -282,6 +282,23 @@ describe('scripts/alpha-version.mjs', () => {
     assert.match(emptyBody, /无新增代码提交/u)
     assert.match(emptyBody, /no new commits since `v0\.4\.16-alpha\.11`/u)
 
+    // Literal </details> outside backticks in commit subjects is escaped so it cannot break the details block.
+    const detailsEscapeBody = formatAlphaReleaseNotes({
+      version: '0.4.16-alpha.13',
+      devSha,
+      shortSha: '6eb1a663',
+      mainTag: 'v0.4.15',
+      prevAlphaTag: 'v0.4.16-alpha.12',
+      buildAndroid: false,
+      recentCommits: [
+        '- `aaa111222` fix(updates): handle </details> and `</details>` safely',
+        '- `bbb333444` fix(ui): follow-up commit stays inside details',
+      ],
+      releaseNotes: [],
+    })
+    assert.match(detailsEscapeBody, /&lt;\/details> and `<\/details>`/u)
+    assert.equal((detailsEscapeBody.match(/<\/details>/gu) ?? []).length, 2, 'only code-span literal and closing tag exist')
+
     // Pure internal scopes only appear when no user-facing scopes exist.
     const internalOnly = summarizeAlphaCommits(['- `abc1234` test(ci): stabilize runner'])
     assert.deepEqual(internalOnly.areas, [{ zh: '测试与构建', en: 'CI & build' }])

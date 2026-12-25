@@ -306,6 +306,22 @@ describe('pre-update release notes summary', () => {
     const htmlWithCallout = '<blockquote><p><strong>Alpha pre-release</strong></p></blockquote><p>修复启动弹窗</p><p>Fixed startup dialog</p>'
     assert.equal(summarizeReleaseNotes(htmlWithCallout, { locale: 'zh' }), '• 修复启动弹窗')
     assert.equal(summarizeReleaseNotes(htmlWithCallout, { locale: 'en' }), '• Fixed startup dialog')
+
+    // Explicit English section heading wins even when an English bullet quotes CJK UI text.
+    const quotedCjk = [
+      '### 更新亮点',
+      '- 修复「关于」按钮对齐',
+      '',
+      '### Highlights',
+      '- Fixed 「关于」 button alignment',
+    ].join('\n')
+    assert.equal(summarizeReleaseNotes(quotedCjk, { locale: 'en' }), '• Fixed 「关于」 button alignment')
+    assert.equal(summarizeReleaseNotes(quotedCjk, { locale: 'zh' }), '• 修复「关于」按钮对齐')
+
+    // HTML <hr> resets sectionLang just like Markdown ---.
+    const htmlHrDivider = '<h3>更新亮点</h3><p>中文说明</p><hr><p>English note after divider</p>'
+    assert.equal(summarizeReleaseNotes(htmlHrDivider, { locale: 'en' }), '• English note after divider')
+    assert.equal(summarizeReleaseNotes(htmlHrDivider, { locale: 'zh' }), '• 中文说明')
   })
 
   test('watchReleases and watchUpdates pass dynamic locale to summarizeReleaseNotes', async () => {

@@ -324,6 +324,18 @@ function formatZhBreakdown(counts) {
   return parts.join('、')
 }
 
+function escapeDetailsCommitLine(line) {
+  const codeSpans = []
+  const protectedLine = String(line ?? '').replace(/`([^`\n]+)`/gu, (_, code) => {
+    const idx = codeSpans.length
+    codeSpans.push(code)
+    return `\uE000${idx}\uE001`
+  })
+  return protectedLine
+    .replace(/</gu, '&lt;')
+    .replace(/\uE000(\d+)\uE001/gu, (_, idx) => `\`${codeSpans[Number(idx)] ?? ''}\``)
+}
+
 function formatEnBreakdown(counts) {
   const plural = (n, singular, pluralWord) => `${n} ${n === 1 ? singular : pluralWord}`
   const parts = []
@@ -366,7 +378,9 @@ export function formatAlphaReleaseNotes({
     `- **Base stable**: \`${mainTag}\`${prevAlphaTag ? ` · **Previous Alpha**: \`${prevAlphaTag}\`` : ''}`,
     `- **Android APK**: ${buildAndroid ? 'Rebuilt for this Alpha' : 'Unchanged (reusing previous signed APK)'}`,
   ]
-  const commitLines = recentCommits.length > 0 ? recentCommits : ['- Forced rebuild with no new commits.']
+  const commitLines = recentCommits.length > 0
+    ? recentCommits.map(escapeDetailsCommitLine)
+    : ['- Forced rebuild with no new commits.']
   const lines = [
     marker,
     '',
