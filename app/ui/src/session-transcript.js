@@ -327,6 +327,10 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
   return null
 }
 
+function isSteerCutReason(reason) {
+  return reason?.kind === 'aborted' && reason.reason?.kind === 'hook' && reason.reason?.reason === 'ds-bot/steer'
+}
+
 function turnEndFailure(reason) {
   if (!reason || typeof reason !== 'object') return undefined
   if (reason.kind === 'error') return reason.error ?? {}
@@ -861,6 +865,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       settleOpenCalls({ turn, step: undefined, time: item.time, dropPreparing: true })
       settleOpenRetries({ turn, step: undefined, nextState: 'cancelled' })
       const reason = item.data?.reason
+      const steerCut = isSteerCutReason(reason)
       const failure = turnEndFailure(reason)
       if (!hidden(turn, item) && failure !== undefined) {
         rows.push({
@@ -880,7 +885,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           time: item.time,
           turn,
         })
-      } else if (!hidden(turn, item) && reason?.kind === 'aborted') {
+      } else if (!hidden(turn, item) && reason?.kind === 'aborted' && !steerCut) {
         rows.push({
           kind: 'turn-status',
           statusKind: 'aborted',
@@ -894,7 +899,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       if (!hidden(turn, item) && Number.isInteger(turn)) {
         const endMark = Number.isFinite(item.time) ? { seq: item.seq, time: item.time } : { seq: item.seq }
         const reasonKind = item.data?.reason?.kind
-        const aborted = reasonKind === 'aborted' || reasonKind === 'interrupted'
+        const aborted = !steerCut && (reasonKind === 'aborted' || reasonKind === 'interrupted')
         rows.push({
           kind: 'turn-tail',
           key: `turn-tail:${turn}`,
