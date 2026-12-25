@@ -3931,6 +3931,136 @@ test('Chat hides stale QueueDock rows on the exact frame session-follow steers o
   }
 })
 
+test('buildSessionRows routes bot role:"event" and kind:"event" to watch-event rows and hides deferred and silent events', () => {
+  const now = Date.now()
+  const events = [
+    {
+      seq: 1,
+      time: now,
+      type: 'user/message',
+      data: {
+        turn: 1,
+        source: {
+          kind: 'bot',
+          role: 'event',
+          trust: 'external_untrusted',
+          sourceKind: 'github',
+          sourceName: 'Fei-Craft/DS-Bot',
+          title: 'PR #101 merged',
+          summary: 'Merged into dev',
+        },
+        content: [{ type: 'text', text: 'PR #101 merged' }],
+      },
+    },
+    {
+      seq: 2,
+      time: now + 1000,
+      type: 'user/message',
+      data: {
+        turn: 2,
+        source: {
+          kind: 'event',
+          trust: 'internal',
+          sourceKind: 'session',
+          sourceName: 'Reviewer-Neon',
+          title: 'Reviewer finished',
+        },
+        content: [{ type: 'text', text: 'Reviewer finished' }],
+      },
+    },
+    {
+      seq: 3,
+      time: now + 2000,
+      type: 'user/message',
+      data: {
+        turn: 3,
+        source: {
+          kind: 'bot',
+          role: 'event',
+          deferred: true,
+          trust: 'external_untrusted',
+          sourceKind: 'github',
+          title: 'Deferred bot watch event',
+        },
+        content: [{ type: 'text', text: 'Deferred bot watch event' }],
+      },
+    },
+    {
+      seq: 4,
+      time: now + 3000,
+      type: 'user/message',
+      data: {
+        turn: 4,
+        source: {
+          kind: 'event',
+          deferred: true,
+          trust: 'internal',
+          sourceKind: 'session',
+          title: 'Deferred raw event',
+        },
+        content: [{ type: 'text', text: 'Deferred raw event' }],
+      },
+    },
+    {
+      seq: 5,
+      time: now + 4000,
+      type: 'user/message',
+      data: {
+        turn: 5,
+        source: {
+          kind: 'bot',
+          role: 'event',
+          silent: true,
+          trust: 'internal',
+          sourceKind: 'room',
+          title: 'Silent context event',
+        },
+        content: [{ type: 'text', text: 'Silent context event' }],
+      },
+    },
+    {
+      seq: 6,
+      time: now + 5000,
+      type: 'user/message',
+      data: {
+        turn: 6,
+        source: {
+          kind: 'event',
+          silent: true,
+          trust: 'external_untrusted',
+          sourceKind: 'folder',
+          title: 'Silent raw event',
+        },
+        content: [{ type: 'text', text: 'Silent raw event' }],
+      },
+    },
+    {
+      seq: 7,
+      time: now + 6000,
+      type: 'user/message',
+      data: {
+        turn: 7,
+        source: {
+          kind: 'bot',
+          role: 'update',
+          deferred: true,
+        },
+        content: [{ type: 'text', text: 'Profile updated' }],
+      },
+    },
+  ]
+  const rows = buildSessionRows({ ...emptyLog(), events }, { sessionId: 'chief', roster: { bots: [], rooms: [], byId: {}, roomsById: {}, exchangeTurns: {} } })
+  const evRows = rows.filter(r => r.kind === 'event' && r.eventKind === 'watch-event')
+  assert.equal(evRows.length, 2, 'session-transcript must map non-deferred non-silent bot role:"event" and kind:"event" while hiding deferred:true and silent:true events')
+  assert.equal(evRows[0].source.title, 'PR #101 merged')
+  assert.equal(evRows[0].source.trust, 'external_untrusted')
+  assert.equal(evRows[1].source.title, 'Reviewer finished')
+  assert.equal(evRows[1].source.trust, 'internal')
+  assert.equal(evRows.some(r => r.source.deferred === true || r.source.silent === true), false, 'deferred:true and silent:true events must never render in session-transcript')
+  const updateRows = rows.filter(r => r.kind === 'event' && r.eventKind === 'update')
+  assert.equal(updateRows.length, 1, 'deferred bot role:"update" profile notices must continue rendering in session-transcript')
+})
+
 test('#3325: transcript never hides streaming or committed assistant replies on a turn containing human user input even if exchangeTurns still lists that turn', () => {
   const roster = {
     bots: [{ id: 'b1', name: 'Chief', sessionId: 's-3325' }],

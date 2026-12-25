@@ -6,6 +6,7 @@ import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-tu
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
+import { EventMessageRow } from '../../../ds-bot/src/client/event-message.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
@@ -43,6 +44,7 @@ export const CompactionRow = memo(function CompactionRow({ row }) {
 export const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions, classic = false }) {
   switch (row.eventKind) {
     case 'update': return h('div', { className: 'bt-event' }, t('Profile updated'))
+    case 'watch-event': return h(EventMessageRow, { source: row.source, content: row.content, time: row.time, actions })
     case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
     case 'retry': return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
     case 'continue': return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))

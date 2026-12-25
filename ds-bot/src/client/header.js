@@ -15,6 +15,7 @@ import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals 
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
+import { refreshWatches, useChatWatches, WatchIslandPod } from './watch-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
@@ -448,6 +449,25 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => () => {
     if (showLiveVoiceRef.current) closeVoiceRef.current?.()
   }, [])
+  const watchAlertKey = useMemo(() => {
+    const items = roster.inbox?.items
+    if (!Array.isArray(items) || items.length === 0) return ''
+    return items
+      .filter(item => item && item.kind === 'event-alert')
+      .map(item => `${item.ref ?? ''}:${item.at ?? ''}`)
+      .sort()
+      .join('|')
+  }, [roster.inbox?.items])
+  const chatWatches = useChatWatches(actions, {
+    sessionId,
+    botId: bot?.id ?? null,
+    roomId: room?.id ?? null,
+    revision: roster.revision ?? 0,
+    alertKey: watchAlertKey,
+    enabled: !away,
+  })
+  const showWatches = !away && chatWatches.visible
+  const watchesExpandable = !away && (chatWatches.active + chatWatches.paused + chatWatches.error) > 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -459,8 +479,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
+    else if (activeExtraPod === 'watches' && (!showWatches || !watchesExpandable)) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, showWatches, watchesExpandable, memberWorkExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -470,6 +491,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       if (goalCompose) actions.closeGoalCompose?.()
       if (goalOpen) actions.closeGoal?.()
       if (approvalOpen) actions.closeApproval?.()
+      if (next === 'watches' && typeof actions?.eventsWatchesList === 'function') {
+        void refreshWatches(actions)
+      }
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next })
   }
@@ -477,6 +501,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
+  const watchesOpen = activeExtraPod === 'watches' && showWatches && watchesExpandable
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
@@ -508,6 +533,25 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onToggle: () => toggleExtraPod('computer'),
       }),
       open: computerOpen,
+    } : null,
+    showWatches ? {
+      id: 'watches',
+      node: h(WatchIslandPod, {
+        watches: chatWatches.items,
+        active: chatWatches.active,
+        paused: chatWatches.paused,
+        errorCount: chatWatches.error,
+        undo: chatWatches.undo,
+        roster,
+        targetKey: room ? `room:${room.id}` : bot ? `bot:${bot.id}` : '',
+        actions,
+        readOnly: Boolean(roster.readOnly),
+        open: watchesOpen,
+        onToggle: watchesExpandable ? () => toggleExtraPod('watches') : undefined,
+        onClose: () => setOpenExtraPod(null),
+      }),
+      open: watchesOpen,
+      count: chatWatches.items.length || (chatWatches.active + chatWatches.paused + chatWatches.error),
     } : null,
     showLearning ? {
       id: 'learning',
@@ -550,7 +594,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || watchesOpen || memberWorkOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
