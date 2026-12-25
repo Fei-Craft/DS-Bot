@@ -1409,3 +1409,99 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   emit('b', 'turn/end', { turn: 12, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w6Id).status === 'done')
 })
+
+test('#4620-R14: MCP content JSON error/terminal unwrapping, synthetic placeholder cleanup, and JSON-quoted text session IDs', async (t) => {
+  const { rt, agents, emit, emitToolsResult, tool, stop } = await start(team())
+  t.after(stop)
+
+  await tool('delegate_work', { to: 'Writer', goal: 'MCP content JSON + quoted text check', deliver_to: 'me' }, 'a')
+  const w1Msg = agents.get('b').calls[0][1]
+  const w1Id = w1Msg.source.coordWorkId
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+
+  // P1-1a: MCP CallToolResult without `structuredContent` carrying `{"ok":false,"error":"quota"}` in `content[0].text`.
+  emit('b', 'tool/call', { callId: 'mcp-err-1', name: 'mcp__orch__create_session', arguments: '{"title":"err"}' })
+  emitToolsResult('b', { callId: 'mcp-err-1', name: 'mcp__orch__create_session', arguments: '{"title":"err"}' }, {
+    value: { content: [{ type: 'text', text: '{"ok":false,"error":"quota"}' }], isError: false },
+    content: [{ type: 'text', text: '{"ok":false,"error":"quota"}' }],
+  })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'mcp-err-1',
+      source: { toolName: 'mcp__orch__create_session' },
+      content: [{ type: 'text', text: '{"ok":false,"error":"quota"}' }],
+    },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'MCP content error JSON must not leak phantom call wait')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions, undefined)
+
+  // P1-1b: MCP CallToolResult carrying terminal status JSON only inside `result.value.content` (`result.content` omitted).
+  emit('b', 'tool/call', { callId: 'mcp-done-1', name: 'mcp__orch__create_session', arguments: '{"title":"done"}' })
+  emitToolsResult('b', { callId: 'mcp-done-1', name: 'mcp__orch__create_session', arguments: '{"title":"done"}' }, {
+    value: { content: [{ type: 'text', text: '{"session_id":"s-mcp-done","status":"completed"}' }], isError: false },
+  })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'mcp-done-1',
+      source: { toolName: 'mcp__orch__create_session' },
+      content: [{ type: 'text', text: '{"session_id":"s-mcp-done","status":"completed"}' }],
+    },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'MCP content terminal JSON must not leak phantom call wait')
+
+  // P1-1c: Hook 1 registers synthetic `call:<callId>`, then Hook 2 reveals error JSON -> synthetic placeholder must be purged.
+  emit('b', 'tool/call', { callId: 'mcp-late-err', name: 'create_session', arguments: '{"title":"late-err"}' })
+  emitToolsResult('b', { callId: 'mcp-late-err', name: 'create_session', arguments: '{"title":"late-err"}' }, {
+    value: { content: [{ type: 'text', text: 'Accepted' }], isError: false },
+    content: [{ type: 'text', text: 'Accepted' }],
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true, 'hook 1 registers synthetic placeholder')
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'mcp-late-err',
+      source: { toolName: 'create_session' },
+      content: [{ type: 'text', text: '{"ok":false,"error":"rejected"}' }],
+    },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'hook 2 error must purge synthetic placeholder from memory')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions, undefined, 'hook 2 error must purge synthetic placeholder from SQLite')
+
+  // P1-2: Prose containing JSON-quoted keys (and preceding `parent_session_id`) extracts the real child session ID,
+  // while `{"session_id": null}` is ignored rather than capturing literal "null", and close_session with quoted prose clears it.
+  emit('b', 'tool/call', { callId: 'quoted-null', name: 'create_session', arguments: '{"title":"null-id"}' })
+  emit('b', 'tool/result', {
+    message: {
+      toolCallId: 'quoted-null',
+      source: { toolName: 'create_session' },
+      content: [{ type: 'text', text: 'Created: {"session_id": null}' }],
+    },
+  })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w1Id), ['call:quoted-null'], 'literal null must not be extracted as childSessionId')
+  rt.stopDispatchedSessions('b', { workId: w1Id })
+
+  emit('b', 'tool/call', { callId: 'quoted-real', name: 'create_session', arguments: '{"title":"quoted"}' })
+  emitToolsResult('b', { callId: 'quoted-real', name: 'create_session', arguments: '{"title":"quoted"}' }, {
+    value: { content: [{ type: 'text', text: 'Created session: {"parent_session_id": "b", "session_id": "sess-quoted-1"}' }], isError: false },
+  })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w1Id), ['sess-quoted-1'], 'must extract JSON-quoted session_id without matching parent_session_id')
+
+  // close_session returning error in MCP content JSON must NOT clear the active wait.
+  emit('b', 'tool/call', { callId: 'close-err', name: 'close_session', arguments: '{}' })
+  emitToolsResult('b', { callId: 'close-err', name: 'close_session', arguments: '{}' }, {
+    value: { content: [{ type: 'text', text: '{"ok":false,"error":"busy","session_id":"sess-quoted-1"}' }], isError: false },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true, 'failed close_session MCP content JSON must not clear wait')
+
+  // close_session returning Markdown/backtick-quoted session_id in prose clears the active wait cleanly.
+  emit('b', 'tool/call', { callId: 'close-ok', name: 'close_session', arguments: '{}' })
+  emitToolsResult('b', { callId: 'close-ok', name: 'close_session', arguments: '{}' }, {
+    value: { content: [{ type: 'text', text: 'Closed (`session_id`: `sess-quoted-1`).' }], isError: false },
+  })
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'close_session with backtick-quoted prose must clear real child session wait')
+
+  emit('b', 'assistant/message', assistantText('All clean after failed/closed dispatches.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+})

@@ -223,19 +223,52 @@ const safeParseJsonObject = (raw) => {
     return undefined
   }
 }
-// MCP tool results carry tool-specific JSON inside `structuredContent`; unwrap it
-// before checking status/error flags or extracting the dispatched session ID.
-const unwrapToolResultObject = (raw) => {
+const extractToolContentText = (rawResultValue, content) => {
+  const direct = typeof content === 'string' ? content.trim() : textOf(content)
+  if (direct !== '') return direct
+  if (typeof rawResultValue === 'string') return rawResultValue.trim()
+  const obj = safeParseJsonObject(rawResultValue)
+  if (obj?.content === undefined) return ''
+  return typeof obj.content === 'string' ? obj.content.trim() : textOf(obj.content)
+}
+const hasExplicitSessionKey = obj => (
+  typeof obj.session_id === 'string'
+  || typeof obj.sessionId === 'string'
+  || typeof obj.child_session_id === 'string'
+  || typeof obj.childSessionId === 'string'
+  || typeof obj.work_session_id === 'string'
+  || typeof obj.workSessionId === 'string'
+  || typeof obj.target_session_id === 'string'
+  || typeof obj.targetSessionId === 'string'
+  || (obj.session !== null && typeof obj.session === 'object' && !Array.isArray(obj.session))
+)
+// MCP tool results carry tool-specific JSON inside `structuredContent` or text `content`
+// blocks; unwrap them before checking status/error flags or extracting a session ID.
+const unwrapToolResultObject = (raw, fallbackText) => {
   const obj = safeParseJsonObject(raw)
-  if (obj === undefined) return undefined
-  const inner = safeParseJsonObject(obj.structuredContent)
-  if (inner === undefined) return obj
-  return {
+  if (obj === undefined) return safeParseJsonObject(fallbackText)
+  const mergeOuter = inner => ({
     ...inner,
     ...(obj.isError === true ? { isError: true } : {}),
-    ...(obj.ok === false && inner.ok === undefined ? { ok: false } : {}),
+    ...(obj.ok === false ? { ok: false } : {}),
     ...(obj.error != null && inner.error == null ? { error: obj.error } : {}),
+  })
+  const structured = safeParseJsonObject(obj.structuredContent)
+  if (structured !== undefined) return mergeOuter(structured)
+  const hasDirectPayload = obj.ok !== undefined
+    || obj.error != null
+    || obj.status !== undefined
+    || obj.completed !== undefined
+    || obj.done !== undefined
+    || extractSessionIdFromObject(obj) !== undefined
+  if ((Array.isArray(obj.content) && !hasExplicitSessionKey(obj)) || !hasDirectPayload) {
+    const innerText = obj.content !== undefined
+      ? (typeof obj.content === 'string' ? obj.content : textOf(obj.content))
+      : ''
+    const inner = safeParseJsonObject(innerText) ?? safeParseJsonObject(fallbackText)
+    if (inner !== undefined) return mergeOuter(inner)
   }
+  return obj
 }
 const DISPATCHED_RECEIPT_EXCLUDED_KINDS = new Set([
   'user', REPLY_KIND, SOURCE_KIND, 'schedule', 'tool-jobs', 'subagent-settled', 'runtime-context',
@@ -261,10 +294,13 @@ const extractSessionIdFromObject = (obj) => {
   }
   return undefined
 }
+const NON_SESSION_ID_LITERALS = new Set(['null', 'undefined', 'true', 'false', 'none'])
 const extractSessionIdFromText = (text) => {
   if (typeof text !== 'string' || text === '') return undefined
-  const match = /(?:session_id|sessionId|child_session_id|childSessionId|work_session_id|workSessionId)\s*[:=]\s*["']?([A-Za-z0-9._:-]+)["']?/i.exec(text)
-  return match?.[1]
+  const match = /(?<![A-Za-z0-9_-])(?:session_id|sessionId|child_session_id|childSessionId|work_session_id|workSessionId|target_session_id|targetSessionId)["'`]?\s*[:=]\s*["'`]?([A-Za-z0-9._:-]+)["'`]?/i.exec(text)
+  const id = match?.[1]?.replace(/[.:]+$/, '')
+  if (!id || NON_SESSION_ID_LITERALS.has(id.toLowerCase())) return undefined
+  return id
 }
 const extractDispatchedSessionLabel = (args) => {
   if (args === null || typeof args !== 'object') return undefined
@@ -1089,25 +1125,31 @@ export function install(rt) {
     if (prevSettled !== undefined) {
       if (prevSettled.ignored === true || prevSettled.childSessionId !== undefined) return
     }
-    if (isError === true) {
+    const ignoreCall = () => {
+      if (prevSettled !== undefined && callId !== undefined) {
+        removeDispatchedRecord(parentSessionId, `call:${callId}`)
+      }
       recordSettledCreateSessionCall(parentSessionId, callId, { ignored: true })
+    }
+    if (isError === true) {
+      ignoreCall()
       return
     }
     const effectiveArgs = args ?? pending?.args
     if (isNoReceiptCreateSession(effectiveArgs)) {
-      recordSettledCreateSessionCall(parentSessionId, callId, { ignored: true })
+      ignoreCall()
       return
     }
-    const contentText = typeof content === 'string' ? content : textOf(content)
-    const parsed = unwrapToolResultObject(rawResultValue) ?? unwrapToolResultObject(contentText)
+    const contentText = extractToolContentText(rawResultValue, content)
+    const parsed = unwrapToolResultObject(rawResultValue, contentText)
     if (parsed !== undefined) {
       if (parsed.isError === true || parsed.ok === false || parsed.error != null) {
-        recordSettledCreateSessionCall(parentSessionId, callId, { ignored: true })
+        ignoreCall()
         return
       }
       const status = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : ''
       if (TERMINAL_DISPATCHED_SESSION_STATUSES.has(status) || parsed.completed === true || parsed.done === true) {
-        recordSettledCreateSessionCall(parentSessionId, callId, { ignored: true })
+        ignoreCall()
         return
       }
     }
@@ -1137,9 +1179,9 @@ export function install(rt) {
       if (pendingMap.size === 0) pendingCloseSessionCalls.delete(parentSessionId)
     }
     if (isError === true) return
-    const contentText = typeof content === 'string' ? content : textOf(content)
-    const parsed = unwrapToolResultObject(rawResultValue) ?? unwrapToolResultObject(contentText)
-    if (parsed?.isError === true || parsed?.ok === false) return
+    const contentText = extractToolContentText(rawResultValue, content)
+    const parsed = unwrapToolResultObject(rawResultValue, contentText)
+    if (parsed?.isError === true || parsed?.ok === false || parsed?.error != null) return
     const targetId = extractSessionIdFromObject(args ?? pending?.args)
       ?? extractSessionIdFromObject(parsed)
       ?? extractSessionIdFromText(contentText)
