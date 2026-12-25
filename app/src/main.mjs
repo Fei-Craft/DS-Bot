@@ -2637,6 +2637,7 @@ function createWindow() {
     const reload = () => {
       if (mainWindow !== win || !canRecover()) return
       resetRecovery()
+      if (!startWindow.revealed) startWindow.holdTeamReload()
       mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready', { cause: 'timeout' }), MAIN_RENDERER_READY_MS)
       mainRecoveryTimer.unref?.()
       reloadTeamView(win, () => recoveryFailed('the team view failed to reload', { cause: 'load' }))
@@ -2714,10 +2715,10 @@ function createWindow() {
       mainRecoveryTimer.unref?.()
       reloadTeamView(win, () => recoveryFailed('the team view failed to reload', { cause: 'load' }))
     }
+    if (!startWindow.revealed) startWindow.holdTeamReload()
     if (decision.immediate) {
       queueMicrotask(startReload)
     } else {
-      if (!startWindow.revealed) startWindow.holdTeamReload()
       console.log(`DS Bot: scheduling main renderer reload in ${String(decision.delayMs)} ms (attempt=${String(decision.attempt)} crashesInWindow=${String(decision.crashesInWindow)})`)
       mainRecoveryTimer = setTimeout(startReload, decision.delayMs)
       mainRecoveryTimer.unref?.()

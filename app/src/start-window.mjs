@@ -579,8 +579,10 @@ export class StartWindow {
     if (this.#asks > 0 || !this.#open() || this.#state.view !== 'boot') return
     if (this.#readyHeld) {
       this.#readyHeld = false
+      const report = this.#readyReport
+      this.#readyReport = undefined
       note(`the hand-off waited ${String(Date.now() - this.#heldAt)} ms for the answer`)
-      this.ready(this.#readyReport)
+      this.ready(report)
     } else if (this.#viewLate) {
       const kind = this.#viewLate
       const cause = this.#viewLateCause
@@ -618,18 +620,32 @@ export class StartWindow {
   engineDown() {
     if (!this.#open() || !this.#state.done.includes('engine')) return
     this.#engineUp = false
+    this.#holdsOff()
+    this.#clear('teamView')
     this.#update({ done: this.#state.done.filter(phase => phase !== 'engine') })
   }
 
   /** The engine's page started loading in the hidden team window: it has 20 s to call ready(). */
   teamLoading() {
     if (!this.#open()) return
+    this.#holdsOff()
     this.#later('teamView', TEAM_VIEW_MS, () => { this.#teamViewLate() })
   }
 
-  /** Cancels a pre-reveal hand-off so a backed-off renderer reload keeps the start window up. */
+  /** Cancels a pre-reveal hand-off (or held ready) so a renderer reload keeps the start window up. */
   holdTeamReload() {
-    if (!this.#open() || this.#revealed || this.#state.view !== 'handoff') return false
+    if (!this.#open() || this.#revealed) return false
+    const hadHeldReady = this.#readyHeld
+    if (hadHeldReady) note(`the held hand-off is dropped after ${String(Date.now() - this.#heldAt)} ms: team renderer reloading`)
+    // Drop any held ready before returning early so closing a dialog/card mid-backoff cannot reveal the dead renderer.
+    this.#readyHeld = false
+    this.#readyReport = undefined
+    if (this.#state.view !== 'handoff') {
+      if (hadHeldReady) this.#clear('teamView')
+      return hadHeldReady
+    }
+    this.#viewLate = false
+    this.#viewLateCause = undefined
     this.#cancelHandoff()
     this.#clear('fallback')
     this.#clear('teamView')
@@ -644,11 +660,17 @@ export class StartWindow {
     const midHandoff = this.#state?.view === 'handoff' && !this.#revealed
     if (!this.#open() || (!['boot', 'card'].includes(this.#state.view) && !midHandoff)) return false
     this.#clear('teamView')
+    // Supersede any held ready so #resume() shows this failure instead of revealing a crashed team window.
+    if (this.#readyHeld) note(`the held hand-off is dropped after ${String(Date.now() - this.#heldAt)} ms: team view failed`)
+    this.#readyHeld = false
+    this.#readyReport = undefined
     const resolvedCause = VIEW_FAILED_CAUSES.has(cause) ? cause : 'load'
     const rawDetail = error instanceof Error ? error.message : String(error ?? '')
     const detail = rawDetail ? redactDetail(rawDetail) : ''
     note(detail ? `the team view failed to load: ${detail}` : 'the team view failed to load')
     if (midHandoff) {
+      this.#viewLate = false
+      this.#viewLateCause = undefined
       this.#cancelHandoff()
       this.#clear('fallback')
       this.#showStart('team view failed', { now: true })
@@ -669,6 +691,10 @@ export class StartWindow {
 
   #showViewFailed(cause = 'timeout') {
     if (!['boot', 'card'].includes(this.#state.view)) return
+    this.#readyHeld = false
+    this.#readyReport = undefined
+    this.#viewLate = false
+    this.#viewLateCause = undefined
     const failure = { reason: 'other', log: this.#o.log.tail(FAILURE_LINES) }
     if (cause !== 'timeout') failure.cause = cause
     this.#update({ view: 'viewFailed', failure })
@@ -676,6 +702,8 @@ export class StartWindow {
 
   #teamViewLate() {
     if (!['boot', 'card'].includes(this.#state.view)) return
+    this.#readyHeld = false
+    this.#readyReport = undefined
     // A dialog or a card is up: the verdict waits for the answer (#resume).
     if (this.#asks > 0 || this.#state.view === 'card') {
       this.#viewLate = 'timeout'
@@ -933,6 +961,7 @@ export class StartWindow {
 
   #reload() {
     note('reloading the team view')
+    this.#holdsOff()
     this.#update({ view: 'boot', failure: undefined })
     this.teamLoading()
     this.#o.onReload()

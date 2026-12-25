@@ -619,6 +619,123 @@ test('holdTeamReload cancels a pre-reveal hand-off, unlays mainWindow, and retur
   assert.equal(s.state().view, 'handoff')
 })
 
+test('holdTeamReload clears a held ready while a dialog or card is open during backoff', async (t) => {
+  await t.test('while asking() holds hand-off', async (st) => {
+    const s = startWindow(st)
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.teamLoading()
+    let answer
+    const asked = s.start.asking(new Promise((resolve) => { answer = resolve }))
+    s.start.ready(AVATAR)
+    assert.equal(s.state().view, 'boot')
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.start.holdTeamReload(), false)
+    assert.equal(s.win().webContents.reloads, 0, 'holding a deferred ready does not reload the boot page')
+    answer()
+    await asked
+    assert.equal(s.state().view, 'boot', 'closing the dialog during backoff does not resume stale ready')
+    assert.equal(s.main.visible, false)
+    s.tick(fallbackMs({ start: 'first', celebrate: true }) + 100)
+    assert.equal(s.start.revealed, false)
+    assert.equal(s.main.visible, false)
+    // Once the reloaded renderer becomes ready, hand-off proceeds normally.
+    s.start.ready(AVATAR)
+    assert.equal(s.state().view, 'handoff')
+  })
+
+  await t.test('while a card holds hand-off', (st) => {
+    const s = startWindow(st)
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+    s.start.ready(AVATAR)
+    assert.equal(s.state().view, 'card')
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.state().view, 'card', 'holding a deferred ready keeps the card visible')
+    assert.equal(s.win().webContents.reloads, 0)
+    s.start.card(undefined)
+    assert.equal(s.state().view, 'boot', 'closing the card during backoff stays on boot instead of handing off')
+    s.tick(fallbackMs({ start: 'first', celebrate: true }) + 100)
+    assert.equal(s.start.revealed, false)
+    assert.equal(s.main.visible, false)
+  })
+})
+
+test('teamViewFailed clears a held ready so closing a dialog or card shows viewFailed instead of revealing a crashed window', async (t) => {
+  await t.test('while asking() is open', async (st) => {
+    const s = startWindow(st)
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    let answer
+    const asked = s.start.asking(new Promise((resolve) => { answer = resolve }))
+    s.start.ready(AVATAR)
+    assert.equal(s.state().view, 'boot')
+    assert.equal(s.start.teamViewFailed(new Error('The team window could not recover (another renderer exit).'), { cause: 'crashed' }), true)
+    assert.equal(s.state().view, 'boot', 'viewFailed waits until the dialog closes')
+    answer()
+    await asked
+    assert.equal(s.state().view, 'viewFailed')
+    assert.deepEqual(s.state().failure, { reason: 'other', cause: 'crashed', log: ['a log line'] })
+    s.tick(fallbackMs({ start: 'first', celebrate: true }) + 100)
+    assert.equal(s.start.revealed, false)
+    assert.equal(s.main.visible, false)
+  })
+
+  await t.test('while a card is open (with and without prior holdTeamReload)', (st) => {
+    const s = startWindow(st)
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+    s.start.ready(AVATAR)
+    assert.equal(s.start.teamViewFailed(new Error('oom'), { cause: 'oom' }), true)
+    assert.equal(s.state().view, 'card')
+    s.start.card(undefined)
+    assert.equal(s.state().view, 'viewFailed')
+    assert.deepEqual(s.state().failure, { reason: 'other', cause: 'oom', log: ['a log line'] })
+    s.tick(fallbackMs({ start: 'first', celebrate: true }) + 100)
+    assert.equal(s.start.revealed, false)
+    assert.equal(s.main.visible, false)
+
+    // Repeat with holdTeamReload() followed by teamViewFailed() while a second card stays open.
+    s.act('reloadView')
+    s.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+    s.start.ready(AVATAR)
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.start.teamViewFailed(new Error('load failed'), { cause: 'load' }), true)
+    s.start.card(undefined)
+    assert.equal(s.state().view, 'viewFailed')
+    assert.deepEqual(s.state().failure, { reason: 'other', cause: 'load', log: ['a log line'] })
+    assert.equal(s.start.revealed, false)
+    assert.equal(s.main.visible, false)
+  })
+})
+
+test('engineDown and teamLoading drop any stale held ready from an earlier engine or load', (t) => {
+  const s = startWindow(t)
+  s.start.open('first')
+  s.start.done('data')
+  s.start.done('engine')
+  s.start.card({ kind: 'import', bots: 2, groups: 0 })
+  s.start.ready(AVATAR)
+  s.start.engineDown()
+  s.start.done('engine')
+  s.start.card(undefined)
+  assert.equal(s.state().view, 'boot', 'engineDown clears held ready so the next engine does not hand off early')
+  assert.equal(s.start.revealed, false)
+
+  s.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+  s.start.ready(AVATAR)
+  s.start.teamLoading()
+  s.start.card(undefined)
+  assert.equal(s.state().view, 'boot', 'teamLoading clears held ready from a previous load')
+  assert.equal(s.start.revealed, false)
+})
+
 for (const [kind, wait] of [['first', 2500], ['later', 800]]) {
   test(`without handoffShow the team window shows by itself after ${String(wait)} ms on a ${kind} start`, async (t) => {
     const s = startWindow(t)
