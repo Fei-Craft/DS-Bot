@@ -56,7 +56,10 @@ async function bootHost(sendMessage = send) {
   // chats without it.
   const office = check === undefined ? reconcileOfficeRuntime(profile) : { patchFiles: [] }
   // ds-bot reads the payload's Node for the Office commands it runs itself.
-  if (office.node !== undefined) process.env.DS_BOT_OFFICE_NODE = office.node
+  if (office.node !== undefined) {
+    process.env.DS_BOT_OFFICE_NODE = office.node
+    if (process.env.PYTHONDONTWRITEBYTECODE === undefined) process.env.PYTHONDONTWRITEBYTECODE = '1'
+  }
   // ds-bot's plugin runtime reuses the bundled pnpm for npm-packaged MCP presets
   // when neither npx nor pnpm is installed on the user's PATH.
   if (pnpm !== undefined) {

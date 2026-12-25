@@ -2,6 +2,8 @@
 // the local-agent adapter. Kept in one dependency-free module so `adapter.js`
 // never imports the whole turn pipeline (or vice versa) just to classify errors.
 
+import { parseRetryAfterMs } from './im/platforms/retry.js'
+
 // DSH maps every HTTP 403 to AUTH, but an upstream also uses 403 for a content audit,
 // and the body says which one it is. A rekey cannot fix an audit, so it keeps its own
 // code; the audit body stays for the card and the diagnostics.
@@ -569,18 +571,7 @@ export function isContentModerationFailure(error) {
   return CONTENT_POLICY.test(raw)
 }
 
-const parseRetryAfterHeaderValue = (raw) => {
-  if (raw === undefined || raw === null) return undefined
-  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw * 1000 : undefined
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  if (trimmed === '') return undefined
-  const seconds = Number(trimmed)
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
-  const at = Date.parse(trimmed)
-  if (Number.isFinite(at)) return Math.max(0, at - Date.now())
-  return undefined
-}
+const parseRetryAfterHeaderValue = raw => parseRetryAfterMs(raw, { allowZero: true, clampPast: true })
 
 /**
  * Extracts a validated, non-negative provider retry delay in milliseconds from

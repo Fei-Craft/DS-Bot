@@ -503,23 +503,50 @@ export async function runDev({ dataRoot }, hooks = {}) {
   let stopCode = 0
   let child = null
   let server = null
+  let uiSettled = false
   let stopResolve
   const stopped = new Promise((resolveStop) => { stopResolve = resolveStop })
   let fileWatchers = []
   let closing = null
 
+  // Take the handles out synchronously, then drain passes until one finds nothing.
+  // startUi can resolve after a stop request already ran the first close: a cached
+  // settled `closing` promise would hand that old result to the finally below and
+  // leave the late UI watcher alive for ever. Every pass closes the current handles
+  // and any that arrived while it awaited, concurrent callers await the same
+  // in-flight promise, and `closing` is cleared when the drain ends so the next
+  // call sees a server that landed afterwards. Setting `server = null` before
+  // closing it keeps two passes from closing the same handle twice.
   const closeWatchers = () => {
-    if (closing) return closing
-    const current = fileWatchers.splice(0)
-    const ui = server
-    server = null
-    closing = (async () => {
-      for (const watcher of current) {
-        try { watcher.close() } catch { /* already closed */ }
+    if (closing !== null) return closing
+    let done = false
+    const task = (async () => {
+      try {
+        for (;;) {
+          const current = fileWatchers.splice(0)
+          // Close the UI server only once startUi has settled: closing the watcher
+          // while waitFirstBuild is still awaiting its first event would leave that
+          // promise pending for ever. A stop during startUi closes the file
+          // watchers now; this loop picks the server up after startUi returns.
+          const ui = uiSettled ? server : null
+          if (uiSettled) server = null
+          if (current.length === 0 && ui === null) break
+          for (const watcher of current) {
+            try { watcher.close() } catch { /* already closed */ }
+          }
+          try { await ui?.close() } catch { /* already closed */ }
+        }
+      } finally {
+        done = true
+        closing = null
       }
-      try { await ui?.close() } catch { /* already closed */ }
     })()
-    return closing
+    // An empty drain (or a close that throws before its first await) settles
+    // synchronously, so `finally` already cleared `closing` before this assignment
+    // runs. Writing that fulfilled promise back would poison `closing` for ever and
+    // a later server would never be closed. Keep only a still-pending task.
+    if (!done) closing = task
+    return task
   }
   // stopped resolves only after the child has exited, so runDev cannot return while Electron
   // is still flushing .ds-bot-local. Listeners come off in finally, including when prepare() throws.
@@ -551,7 +578,19 @@ export async function runDev({ dataRoot }, hooks = {}) {
     fileWatchers = armWatchers(onWatchEvent)
     hostRestart.settle()
     const startUi = hooks.startUi ?? ((dir) => defaultStartUi(dir, (next) => { server = next }))
-    server = await startUi(appDir)
+    let ui
+    try {
+      ui = await startUi(appDir)
+    } catch (error) {
+      // A signal can arrive while the first UI build runs. Once a stop is
+      // requested, a failed build must not turn the clean stop into an error
+      // exit: the finally below still unbinds signals and closes whatever the
+      // build installed before failing.
+      if (!stopping) throw error
+    } finally {
+      uiSettled = true
+    }
+    if (ui !== undefined) server = ui
 
     for (;;) {
       if (stopping) break
