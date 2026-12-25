@@ -1651,3 +1651,36 @@ test('#4558: PresentedFiles exposes reveal, open-external, save, and context men
   card.props.onContextMenu({ preventDefault: () => { prevented = true }, clientX: 40, clientY: 60 })
   assert.equal(prevented, true, 'right-click prevents browser default menu when no text is selected')
 })
+
+test('#4642: PresentedFiles hides reveal and open-external when file.sessionId is absent even in a room', async () => {
+  const reveals = []
+  const replies = [
+    {
+      botId: 'writer',
+      text: 'Legacy file.',
+      presented: [{ path: 'report.md', description: 'Legacy' }],
+    },
+  ]
+  sets.length = 0
+  const out = show(call('group_relay', 'direct', { content: { replies } }), {
+    sessionId: 'room-1',
+    openFile: () => Promise.resolve(),
+    actions: {
+      revealFolder: target => { reveals.push(target); return Promise.resolve() },
+      notice: () => {},
+    },
+  })
+  const card = find(out, node => node.props?.className === 'dsb-deliverable')
+  assert.ok(card, 'deliverable card renders')
+  const actionButtons = findAll(card, node => node.type === 'button' && typeof node.props?.['data-deliverable-action'] === 'string')
+  assert.deepEqual(actionButtons.map(node => node.props['data-deliverable-action']), [], 'must not expose room-scoped reveal or open-external without file.sessionId')
+
+  card.props.onContextMenu({ preventDefault: () => {}, clientX: 10, clientY: 20, currentTarget: card })
+  const menuState = sets.find(entry => entry && Array.isArray(entry.items))
+  assert.ok(menuState, 'context menu still opens for Open and Copy path')
+  assert.deepEqual(
+    Array.from(menuState.items.filter(item => !item.sep), item => item.key),
+    ['open', 'copy-path'],
+  )
+  assert.deepEqual(reveals, [], 'never calls room-scoped revealFolder when file.sessionId is absent')
+})

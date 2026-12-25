@@ -14,7 +14,7 @@ import { clockLabel, elapsedLabel, messageClock } from '../../../ds-bot/src/clie
 import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
-import { DeliverableContextMenu, OpenExternalFileIcon, copyDeliverablePath, isRemoteBrowser } from '../../../ds-bot/src/client/ui/file-menu.js'
+import { DeliverableContextMenu, OpenExternalFileIcon, copyDeliverablePath, isRemoteBrowser } from '../../../ds-bot/src/client/user-message.js'
 import { DeliveredImage } from './delivered-image.js'
 
 export const CompactionRow = memo(function CompactionRow({ row }) {
@@ -366,7 +366,7 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
         description: item.description,
       }),
     }),
-    menu ? h(DeliverableContextMenu, { menu, onClose: () => setMenu(null) }) : null)
+    h(DeliverableContextMenu, { menu, onClose: () => setMenu(null) }))
 })
 
 const SESSION_CHANGES_CACHE_MAX = 128

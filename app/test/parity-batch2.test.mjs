@@ -811,31 +811,67 @@ test('DeliverablesRow collapses past 4 items and exposes Reveal in Folder and Op
     const prevClipboard = sandbox.navigator.clipboard
     sandbox.navigator.clipboard = { writeText: async (text) => { copied.push(text) } }
     try {
+      const activeMenu = () => [...dom.document.body.querySelectorAll('.dsb-deliverable-menu')].find(el => !el.hasAttribute('data-leaving')) ?? null
+      const leavingMenu = () => [...dom.document.body.querySelectorAll('.dsb-deliverable-menu')].find(el => el.hasAttribute('data-leaving')) ?? null
       const ctxEvent = makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })
       React.act(() => { firstCard.dispatchEvent(ctxEvent) })
       assert.equal(ctxEvent.defaultPrevented, true, 'contextmenu prevents browser default when nothing is selected')
-      const menu = dom.document.body.querySelector('.dsb-deliverable-menu')
+      const menu = activeMenu()
       assert.ok(menu, 'deliverable context menu renders in portal')
+      assert.ok(menu.querySelector('.bt-menu-scroll'), 'uses canonical PopoverMenu scroll container')
+      assert.equal(menu.getAttribute('tabindex'), '-1', 'menu container supports fallback focus')
       const menuActions = [...menu.querySelectorAll('[data-deliverable-menu-action]')].map(el => el.getAttribute('data-deliverable-menu-action'))
       assert.deepEqual(menuActions, ['open', 'reveal', 'open-external', 'copy-path'])
 
-      // Escape closes the menu.
+      // Initial focus moves to the first enabled menuitem so Arrow/Home/End work right after right-click.
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'open', 'initial focus lands on first menuitem')
+      React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'reveal')
+      React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'copy-path')
+      React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'open')
+      React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })) })
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'open')
+      React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })) })
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'copy-path')
+
+      // Escape triggers canonical data-leaving exit and does not try to focus the unfocusable card div.
+      let cardFocused = 0
+      const origCardFocus = firstCard.focus
+      firstCard.focus = () => { cardFocused += 1 }
+      try {
+        React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      } finally {
+        firstCard.focus = origCardFocus
+      }
+      assert.equal(cardFocused, 0, 'does not restore focus to unfocusable deliverable div')
+      assert.equal(activeMenu(), null, 'Escape closes active menu')
+      assert.ok(leavingMenu(), 'Escape plays data-leaving exit')
+      await flush(160)
+      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'menu unmounts after exit linger')
+
+      // When a focusable child (Open button) held focus before right-click, Escape restores focus to it.
+      const openLink = firstCard.querySelector('.dsb-deliverable-link')
+      assert.ok(openLink)
+      React.act(() => { openLink.focus(); firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
+      assert.equal(dom.document.activeElement?.getAttribute?.('data-deliverable-menu-action'), 'open')
       React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
-      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'Escape closes menu')
+      assert.equal(dom.document.activeElement, openLink, 'Escape restores focus to focusable trigger')
 
       // Copy path writes exact file path and closes the menu.
       React.act(() => { firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
-      const copyItem = dom.document.body.querySelector('[data-deliverable-menu-action="copy-path"]')
+      const copyItem = activeMenu()?.querySelector('[data-deliverable-menu-action="copy-path"]')
       assert.ok(copyItem)
       React.act(() => { clickEl(copyItem) })
       await flush(10)
       assert.deepEqual(copied, ['out/file-1.txt'])
-      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'selecting item closes menu')
+      assert.equal(activeMenu(), null, 'selecting item closes menu')
 
       // Reveal in folder from menu invokes workspace-open reveal.
       openCalls.length = 0
       React.act(() => { firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
-      const revealItem = dom.document.body.querySelector('[data-deliverable-menu-action="reveal"]')
+      const revealItem = activeMenu()?.querySelector('[data-deliverable-menu-action="reveal"]')
       assert.ok(revealItem)
       React.act(() => { clickEl(revealItem) })
       await flush(15)
@@ -843,9 +879,11 @@ test('DeliverablesRow collapses past 4 items and exposes Reveal in Folder and Op
 
       // Outside mousedown dismisses the menu.
       React.act(() => { firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
-      assert.ok(dom.document.body.querySelector('.dsb-deliverable-menu'))
+      assert.ok(activeMenu())
       React.act(() => { dom.window.dispatchEvent(makeEvent('mousedown', { bubbles: true })) })
-      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'outside mousedown closes menu')
+      assert.equal(activeMenu(), null, 'outside mousedown closes menu')
+      await flush(160)
+      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'menu unmounts after outside mousedown exit')
     } finally {
       sandbox.navigator.clipboard = prevClipboard
     }
