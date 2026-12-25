@@ -1078,6 +1078,109 @@ test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint
   }
 })
 
+test('bridge set_bundle and set_plugin point at restarting/updating the desktop app for unverifiable non-removable bundles and keep remove-and-reinstall for removable ones (#4064)', async (t) => {
+  const missingProfileDir = mkdtempSync(join(tmpdir(), 'ds-bot-bridge-profile-'))
+  writeFileSync(join(missingProfileDir, 'index.js'), 'export {}\n')
+  rmSync(missingProfileDir, { recursive: true, force: true })
+
+  const env = startEnv({
+    state: {
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+        agy1: { id: 'agy1', name: 'agy1', sessionId: 'sess-agy1', createdAt: 2 },
+      },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+        managedBundles: { 'broken-third-party': true },
+      },
+    },
+    killList: [
+      { id: 'dsh:@deepseek-ai/dsh-client-ui-connectors', contentHashes: ['c'.repeat(64)], reason: 'hash check' },
+    ],
+    bundles: [
+      {
+        name: '@deepseek-ai/dsh-client-ui-connectors',
+        official: true,
+        availability: 'installation',
+        version: '0.3.0-rc.2',
+        enabled: true,
+        installed: false,
+        optional: true,
+        removable: false,
+        rows: [{ rowId: 'connectors', entryId: 'entry:connectors', moduleName: '@deepseek-ai/dsh-client-ui-connectors/index' }],
+        overrides: [],
+      },
+      {
+        name: 'broken-third-party',
+        official: false,
+        availability: 'profile',
+        version: '1.0.0',
+        enabled: true,
+        installed: true,
+        optional: false,
+        removable: true,
+        source: `link:${missingProfileDir}`,
+        rows: [{ rowId: 'third', entryId: 'entry:broken-third', moduleName: 'broken-third-party/index' }],
+        overrides: [],
+      },
+    ],
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry:connectors', moduleName: '@deepseek-ai/dsh-client-ui-connectors/index', enabled: false },
+        { entryId: 'entry:broken-third', moduleName: 'broken-third-party/index', enabled: false },
+      ],
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+  await env.rt.plugins.buildPluginsView({ refresh: true })
+  await env.rt.plugins.reconcileAll()
+
+  const shippedBundleRes = await env.invokePluginManager({
+    action: 'set_bundle',
+    target: '@deepseek-ai/dsh-client-ui-connectors',
+    enabled: true,
+  })
+  assert.equal(shippedBundleRes.parsed.application, 'failed')
+  assert.match(shippedBundleRes.parsed.error.diagnostic, /Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/)
+  assert.doesNotMatch(shippedBundleRes.parsed.error.diagnostic, /Remove and reinstall/)
+
+  const shippedPluginRes = await env.invokePluginManager({
+    action: 'set_plugin',
+    target: 'entry:connectors',
+    enabled: true,
+  })
+  assert.equal(shippedPluginRes.parsed.application, 'failed')
+  assert.match(shippedPluginRes.parsed.error.diagnostic, /Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/)
+  assert.doesNotMatch(shippedPluginRes.parsed.error.diagnostic, /Remove and reinstall/)
+
+  const profileBundleRes = await env.invokePluginManager({
+    action: 'set_bundle',
+    target: 'broken-third-party',
+    enabled: true,
+  })
+  assert.equal(profileBundleRes.parsed.application, 'failed')
+  assert.match(profileBundleRes.parsed.error.diagnostic, /Remove and reinstall it instead\.$/)
+
+  const profilePluginRes = await env.invokePluginManager({
+    action: 'set_plugin',
+    target: 'entry:broken-third',
+    enabled: true,
+  })
+  assert.equal(profilePluginRes.parsed.application, 'failed')
+  assert.match(profilePluginRes.parsed.error.diagnostic, /Remove and reinstall it instead\.$/)
+})
+
 const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 
 test('voice-input-bundle is approval-toggleable in shared DSH host while staying non-removable and keeping core bundles blocked (#4588)', async (t) => {
