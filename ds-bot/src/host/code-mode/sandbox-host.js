@@ -1,39 +1,15 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { probePermissionFlag as probePermissionWithEnv, workerReadAllowArgs } from '../sandbox-permission.js'
 import {
+  DEFAULT_HEAP_BYTES,
   PROTOCOL_VERSION,
   createFrameReader,
   encodeFrame,
   liftStringSlots,
 } from './protocol.js'
 
-const DS_BOT_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const WORKER_SCRIPT = join(import.meta.dirname, 'sandbox-worker.mjs')
-
-function enclosingNodeModules(filePath) {
-  let dir = dirname(filePath)
-  const marker = `${sep}node_modules`
-  const idx = dir.lastIndexOf(marker)
-  if (idx !== -1) return dir.slice(0, idx + marker.length)
-  return dir
-}
-
-function workerReadAllowArgs() {
-  const dirs = new Set([DS_BOT_ROOT])
-  try {
-    dirs.add(realpathSync(DS_BOT_ROOT))
-  } catch {}
-  for (const specifier of ['quickjs-emscripten-core', '@jitl/quickjs-ng-wasmfile-release-sync']) {
-    try {
-      const resolved = fileURLToPath(import.meta.resolve(specifier))
-      dirs.add(enclosingNodeModules(resolved))
-      dirs.add(enclosingNodeModules(realpathSync(resolved)))
-    } catch {}
-  }
-  return [...dirs].map(dir => `--allow-fs-read=${dir}`)
-}
 
 export const DEFAULT_GLOBAL_HELD_BYTES = 512 * 1024 * 1024
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
@@ -52,8 +28,6 @@ const ALLOWED_ENV_EXACT = new Set([
   'WINDIR',
 ])
 
-let cachedPermissionSupport = null
-
 export function minimalWorkerEnv(sourceEnv = process.env, versions = process.versions) {
   const out = {}
   if (sourceEnv && typeof sourceEnv === 'object') {
@@ -70,22 +44,7 @@ export function minimalWorkerEnv(sourceEnv = process.env, versions = process.ver
 }
 
 export function probePermissionFlag() {
-  if (cachedPermissionSupport !== null) return cachedPermissionSupport
-  try {
-    const res = spawnSync(
-      process.execPath,
-      ['--permission', ...workerReadAllowArgs(), '-e', ''],
-      {
-        env: minimalWorkerEnv(),
-        stdio: 'ignore',
-        timeout: 5000,
-      },
-    )
-    cachedPermissionSupport = res.status === 0 && !res.error
-  } catch {
-    cachedPermissionSupport = false
-  }
-  return cachedPermissionSupport
+  return probePermissionWithEnv(minimalWorkerEnv())
 }
 
 function writeFrameToStream(stream, header, buffers = []) {
@@ -384,6 +343,10 @@ export class ScriptWorkerPool {
     inputs,
     bindings,
     limits,
+    catalog,
+    toolDocs,
+    storeSnapshot,
+    storeLimits,
     signal,
     scriptOrigin = 'script.js',
     onToolCall,
@@ -391,6 +354,7 @@ export class ScriptWorkerPool {
     onImage,
     onNotify,
   }) {
+    const heapBytes = Number.isFinite(limits?.heapBytes) ? limits.heapBytes : DEFAULT_HEAP_BYTES
     let resolveStarted
     const started = new Promise(r => { resolveStarted = r })
     let startedResolved = false
@@ -418,6 +382,9 @@ export class ScriptWorkerPool {
       }
 
       let worker = null
+      // What was sent to the script, but never more than its heap can hold. A long script that
+      // reads a lot and keeps little is not to be stopped for what it let go of.
+      const hold = bytes => { worker.heldBytes = Math.min(worker.heldBytes + bytes, heapBytes) }
       let finished = false
       let cancelled = false
       let killTimer = null
@@ -580,7 +547,7 @@ export class ScriptWorkerPool {
                   })
                   return
                 }
-                worker.heldBytes += payloadBytes
+                hold(payloadBytes)
                 const header = {
                   type: 'tool_result',
                   id: callId,
@@ -611,7 +578,7 @@ export class ScriptWorkerPool {
                   })
                   return
                 }
-                worker.heldBytes += payloadBytes
+                hold(payloadBytes)
                 const header = {
                   type: 'tool_result',
                   id: callId,
@@ -632,7 +599,18 @@ export class ScriptWorkerPool {
               status: 'completed',
               inFlightCount: inFlight.size,
             }
-            if (frame.hasReturn) out.returnValue = frame.returnValue
+            if (frame.payload && typeof frame.payload === 'object') {
+              if (frame.hasReturn || frame.payload.hasReturn) out.returnValue = frame.payload.returnValue
+              out.storeOps = Array.isArray(frame.payload.storeOps) ? frame.payload.storeOps : []
+            } else {
+              if (frame.hasReturn) out.returnValue = frame.returnValue
+              out.storeOps = Array.isArray(frame.storeOps) ? frame.storeOps : []
+            }
+            if (typeof frame.storeOpsError === 'string' && frame.storeOpsError) {
+              out.storeOpsError = frame.storeOpsError
+            }
+            if (Array.isArray(frame.lateErrors)) out.lateErrors = frame.lateErrors
+            if (Number.isInteger(frame.droppedTimers)) out.droppedTimers = frame.droppedTimers
             if (frame.settled) out.settled = frame.settled
             finish(out, true)
             return
@@ -642,7 +620,12 @@ export class ScriptWorkerPool {
             const out = {
               status: 'exited',
               inFlightCount: inFlight.size,
+              storeOps: Array.isArray(frame.storeOps) ? frame.storeOps : [],
             }
+            if (typeof frame.storeOpsError === 'string' && frame.storeOpsError) {
+              out.storeOpsError = frame.storeOpsError
+            }
+            if (Number.isInteger(frame.droppedTimers)) out.droppedTimers = frame.droppedTimers
             if (frame.settled) out.settled = frame.settled
             finish(out, false)
             return
@@ -692,9 +675,14 @@ export class ScriptWorkerPool {
           }
         }
 
-        let liftedInputs
+        const hasStoreSnapshot = storeSnapshot !== undefined && storeSnapshot !== null && typeof storeSnapshot === 'object'
+        let liftedPayload
         try {
-          liftedInputs = liftStringSlots(inputs ?? {})
+          liftedPayload = liftStringSlots(
+            hasStoreSnapshot
+              ? { inputs: inputs ?? {}, storeSnapshot }
+              : (inputs ?? {}),
+          )
         } catch (err) {
           finish({
             status: 'failed',
@@ -704,7 +692,10 @@ export class ScriptWorkerPool {
           return
         }
 
-        const inputBytes = measureLiftedBytes(liftedInputs)
+        const toolDocsBytes = toolDocs && typeof toolDocs === 'object'
+          ? Buffer.byteLength(JSON.stringify(toolDocs), 'utf8')
+          : 0
+        const inputBytes = measureLiftedBytes(liftedPayload) + toolDocsBytes
         const heldElsewhere = this._heldElsewhere(worker)
         const projected = heldElsewhere + worker.heldBytes + inputBytes
         if (projected > this._maxGlobalHeldBytes) {
@@ -718,7 +709,7 @@ export class ScriptWorkerPool {
           }, true)
           return
         }
-        worker.heldBytes += inputBytes
+        hold(inputBytes)
 
         const evalHeader = {
           type: 'eval',
@@ -727,12 +718,20 @@ export class ScriptWorkerPool {
           limits: limits && typeof limits === 'object' ? limits : {},
           scriptOrigin,
           heldElsewhere,
-          slotTarget: 'inputs',
-          inputs: liftedInputs.skeleton,
         }
-        if (liftedInputs.slots.length > 0) evalHeader.slots = liftedInputs.slots
+        if (Array.isArray(catalog)) evalHeader.catalog = catalog
+        if (toolDocs && typeof toolDocs === 'object') evalHeader.toolDocs = toolDocs
+        if (storeLimits && typeof storeLimits === 'object') evalHeader.storeLimits = storeLimits
+        if (hasStoreSnapshot) {
+          evalHeader.slotTarget = 'payload'
+          evalHeader.payload = liftedPayload.skeleton
+        } else {
+          evalHeader.slotTarget = 'inputs'
+          evalHeader.inputs = liftedPayload.skeleton
+        }
+        if (liftedPayload.slots.length > 0) evalHeader.slots = liftedPayload.slots
 
-        if (!worker.send(evalHeader, liftedInputs.buffers)) {
+        if (!worker.send(evalHeader, liftedPayload.buffers)) {
           finish({
             status: 'failed',
             error: { origin: 'runtime', message: 'Failed to write eval frame to sandbox worker' },
@@ -759,6 +758,9 @@ export class ScriptWorkerPool {
     code,
     inputs,
     bindings,
+    catalog,
+    toolDocs,
+    storeKeysMeta,
     timeoutMs = DEFAULT_DRY_RUN_TIMEOUT_MS,
     signal,
     scriptOrigin = 'script.js',
@@ -966,6 +968,9 @@ export class ScriptWorkerPool {
           slotTarget: 'inputs',
           inputs: liftedInputs.skeleton,
         }
+        if (Array.isArray(catalog)) dryHeader.catalog = catalog
+        if (toolDocs && typeof toolDocs === 'object') dryHeader.toolDocs = toolDocs
+        if (Array.isArray(storeKeysMeta)) dryHeader.storeKeysMeta = storeKeysMeta
         if (liftedInputs.slots.length > 0) dryHeader.slots = liftedInputs.slots
 
         if (!worker.send(dryHeader, liftedInputs.buffers)) {

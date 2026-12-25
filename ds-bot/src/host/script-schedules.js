@@ -44,14 +44,14 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/
 // Allowed read/query/MCP tools still run through DSH's ToolExecutionPipeline and
 // privacy/secret guards.
 const DISALLOWED_SCRIPT_TOOLS = new Set([
-  'run_code',
+  'run_code', 'browser_exec',
   'bash', 'pwsh', VAULT_SHELL_TOOL,
   'write', 'edit', 'apply_patch', 'str_replace_editor', 'working_directory',
   'terminal_open', 'terminal_send', 'terminal_close',
   'schedule_create', 'schedule_edit', 'schedule_delete', 'schedule_list', 'schedule_view',
   'group_schedule_create', 'schedule_script',
   'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'note_bot',
-  'create_group', 'update_group', 'delete_group', 'group_relay',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_relay',
   'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message',
   'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'prepare_ds_bot_issue',
   'request_secret', 'request_connector', 'retry_connector',
@@ -61,7 +61,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'install_plugin', 'uninstall_plugin', 'plugin_manager',
   'bot_remember', 'bot_forget',
   'group_goal', 'group_task', 'group_todo',
-  'mail_send', 'browser_handoff', 'computer_handoff',
+  'mail_send', 'browser_handoff', 'browser_resume', 'computer_handoff',
 ])
 
 const GROUP_DISALLOWED_SCRIPT_TOOLS = new Set(['read_own_chat'])

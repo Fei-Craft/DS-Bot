@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 // stable because the tree expands the same way every pass.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { AddMenu, BotConnectors, ConnectorRow, MailCatalogRow, MailToolCell } from './src/client/connectors.js'\nexport { ConnectorsPage, CONNECTORS_PAGE_CSS } from './src/client/connectors-page.js'\nexport { SHELL_CSS } from './src/client/styles.js'",
+    contents: "export { AddMenu, BotConnectors, cancelSignInEpoch, ConnectorRow, MailCatalogRow, MailToolCell, openSignIn, writeClipboardText } from './src/client/connectors.js'\nexport { ConnectorsPage, CONNECTORS_PAGE_CSS } from './src/client/connectors-page.js'\nexport { SHELL_CSS } from './src/client/styles.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -50,6 +50,12 @@ const expand = (node, path = 'root') => {
 }
 let active = () => expand({ type: MailCatalogRow, props })
 const rerender = () => { curPath = 'root'; hookIdx = 0; concrete = active() }
+const effects = []
+const runEffects = () => {
+  const pending = effects.splice(0, effects.length)
+  for (const fn of pending) fn()
+}
+let collectEffects = false
 const react = {
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,
@@ -57,7 +63,7 @@ const react = {
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   createElement: (type, p, ...children) => ({ type, props: { ...(p ?? {}), children } }),
   Fragment: 'fragment',
-  useEffect() {}, useLayoutEffect() {},
+  useEffect(fn) { if (collectEffects) effects.push(fn) }, useLayoutEffect() {},
   useState: (init) => {
     const k = `${curPath}#${hookIdx++}`
     if (!slotMap.has(k)) slotMap.set(k, typeof init === 'function' ? init() : init)
@@ -74,15 +80,16 @@ const react = {
 const opened = []
 const clipboard = { writeText: () => Promise.resolve() }
 const dom = new JSDOM('<!doctype html><body></body>')
+const sandboxWindow = { matchMedia: () => ({ matches: false }), dshDesktop: {}, open: (url) => { opened.push(url); return null } }
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   document: dom.window.document,
   navigator: { clipboard },
-  window: { matchMedia: () => ({ matches: false }), dshDesktop: {}, open: (url) => { opened.push(url); return null } },
+  window: sandboxWindow,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { AddMenu, BotConnectors, ConnectorRow, MailCatalogRow, MailToolCell, ConnectorsPage, CONNECTORS_PAGE_CSS, SHELL_CSS } = module.exports
+const { AddMenu, BotConnectors, cancelSignInEpoch, ConnectorRow, MailCatalogRow, MailToolCell, openSignIn, writeClipboardText, ConnectorsPage, CONNECTORS_PAGE_CSS, SHELL_CSS } = module.exports
 // The mail tests below draw MailCatalogRow; the connector tests name their own component.
 const render = (component = MailCatalogRow) => { active = () => expand({ type: component, props }); rerender() }
 const renderCell = (cellProps) => { slots.length = 0; active = () => expand({ type: MailToolCell, props: cellProps }); rerender() }
@@ -484,6 +491,16 @@ const sectionOf = (node) => {
 }
 const sectionButton = (section, text) => collect(n => n.type === 'button' && flatten(n).join('') === text).find(n => sectionOf(n) === section)
 
+test('a recommended app is listed once, and under its category when that is picked', () => {
+  slots.length = 0
+  renderPage(pageWith(github()))
+  const tiles = () => has('bt-app-name').filter(node => flatten(node).join('') === 'GitHub').map(sectionOf)
+  assert.deepEqual(tiles(), ['Recommended'])
+  collect(n => n.type === 'button' && flatten(n).join('') === 'Developer')[0].props.onClick()
+  rerender()
+  assert.equal(tiles().length, 1)
+})
+
 test('a device sign-in shows its code on the clicked tile and says copied only once the write worked', async () => {
   slots.length = 0
   opened.length = 0
@@ -494,7 +511,7 @@ test('a device sign-in shows its code on the clicked tile and says copied only o
   const actions = { connectorConnect: () => Promise.resolve({ connectors: [pending] }) }
   const page = pageWith(github(), actions)
   renderPage(page)
-  sectionButton('Developer', 'Connect').props.onClick()
+  sectionButton('Recommended', 'Connect').props.onClick()
   // The host's update reaches the page while the clipboard write is still running.
   page.roster = pageWith(pending).roster
   await flush()
@@ -503,7 +520,7 @@ test('a device sign-in shows its code on the clicked tile and says copied only o
   assert.deepEqual(opened, [], 'the page waits for the clipboard: it takes the focus as it opens')
   assert.equal(has('bt-connector-code').length, 1, 'one tile draws the code')
   assert.equal(flatten(has('bt-connector-code')[0]).join(''), 'WDJB-MJHT')
-  assert.equal(sectionOf(has('bt-connector-code')[0]), 'Developer', 'on the tile that was clicked')
+  assert.equal(sectionOf(has('bt-connector-code')[0]), 'Recommended', 'on the tile that was clicked')
   assert.match(pageText(), /github\.com\/login\/device/)
   assert.doesNotMatch(pageText(), /Copied to clipboard/)
   finishCopy()
@@ -924,4 +941,384 @@ test('signing-in catalog tiles contain BrowserPanel without overflowing and keep
   click('Cancel')
   await flush()
   assert.deepEqual(calls.at(-1), ['cancel', 'figma'])
+})
+
+test('public#1217: allowlisted Figma connector stays out of Recommended and opens local-server guidance instead of a dead-end client form', async () => {
+  const calls = []
+  const figma = {
+    id: 'figma',
+    name: 'Figma',
+    category: 'design',
+    about: 'Design files, components, and comments',
+    state: 'off',
+    auth: {
+      kind: 'oauth',
+      allowlist: {
+        localUrl: 'http://127.0.0.1:3845/mcp',
+        docsUrl: 'https://developers.figma.com/docs/figma-mcp-server/local-server-installation/',
+      },
+    },
+  }
+  const context7 = {
+    id: 'context7',
+    name: 'Context7',
+    category: 'docs',
+    about: 'Library documentation and code examples',
+    state: 'off',
+    auth: { kind: 'none' },
+  }
+  slots.length = 0
+  opened.length = 0
+  renderPage({
+    roster: { connectors: { connectors: [figma, context7], mail: { accounts: [] } } },
+    actions: {
+      connectorConnect: (id) => { calls.push(['connect', id]); return Promise.resolve({ connectors: [] }) },
+      connectorAdd: (payload) => { calls.push(['add', payload]); return Promise.resolve({ connectors: [] }) },
+    },
+  })
+
+  // Figma is not in Recommended; Context7 takes the 6th Recommended slot.
+  const sections = collect(n => n.type === 'section' && n.props?.className === 'bt-app-section')
+  const recommended = sections.find(s => flatten(s).includes('Recommended'))
+  assert.ok(recommended)
+  assert.ok(!flatten(recommended).includes('Figma'), 'Figma is removed from Recommended while remote MCP is allowlist-only')
+  assert.ok(flatten(recommended).includes('Context7'))
+
+  // Design tile shows Remote MCP unavailable + Open (no OAuth connect attempt).
+  const design = sections.find(s => flatten(s).includes('Design'))
+  assert.ok(design)
+  assert.ok(flatten(design).includes('Remote MCP unavailable'))
+  const openBtn = collect(n => n.type === 'button' && flatten(n).join('') === 'Open')[0]
+  assert.ok(openBtn, 'allowlisted tile shows Open instead of Connect')
+  openBtn.props.onClick()
+  assert.deepEqual(calls, [], 'opening an allowlisted connector never triggers OAuth DCR')
+
+  // Detail view shows local-server guidance and never shows Connect or Client ID inputs.
+  const detailText = flatten(concrete).join(' ')
+  assert.match(detailText, /Figma remote MCP only allows approved clients\./)
+  assert.match(detailText, /http:\/\/127\.0\.0\.1:3845\/mcp/)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Connect').length, 0)
+  assert.equal(collect(n => n.type === 'input' && n.props?.placeholder === 'Client ID').length, 0)
+
+  click('Official help')
+  assert.deepEqual(opened, ['https://developers.figma.com/docs/figma-mcp-server/local-server-installation/'])
+
+  // Clicking Add local server opens the Custom server form prefilled with Figma Local + loopback URL.
+  click('Add local server')
+  const nameInput = collect(n => n.type === 'input' && n.props?.placeholder === 'Name')[0]
+  const urlInput = collect(n => n.type === 'input' && n.props?.placeholder === 'https://…')[0]
+  assert.equal(nameInput?.props?.value, 'Figma Local')
+  assert.equal(urlInput?.props?.value, 'http://127.0.0.1:3845/mcp')
+
+  click('Add')
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], 'add')
+  assert.equal(calls[0][1].name, 'Figma Local')
+  assert.equal(calls[0][1].url, 'http://127.0.0.1:3845/mcp')
+  assert.equal(calls[0][1].oauth, undefined)
+
+  // Legacy stored Figma row in needs-sign-in hides Sign in again, keeps Disconnect, and shows local-server guidance.
+  const expiredCalls = []
+  slots.length = 0
+  renderPage({
+    roster: { connectors: { connectors: [{ ...figma, state: 'needs-sign-in' }], mail: { accounts: [] } } },
+    actions: {
+      connectorConnect: (id) => { expiredCalls.push(['connect', id]); return Promise.resolve({ connectors: [] }) },
+      connectorDisconnect: (id) => { expiredCalls.push(['disconnect', id]); return Promise.resolve({ connectors: [] }) },
+    },
+  })
+  const expiredTileText = flatten(concrete).join(' ')
+  assert.match(expiredTileText, /Remote MCP unavailable/)
+  assert.doesNotMatch(expiredTileText, /Sign in again/)
+  click('Open')
+  const expiredDetailText = flatten(concrete).join(' ')
+  assert.match(expiredDetailText, /Figma remote MCP only allows approved clients\./)
+  assert.match(expiredDetailText, /Add local server/)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Sign in again').length, 0)
+  click('Disconnect')
+  await flush()
+  assert.equal(expiredCalls.length, 1)
+  assert.equal(expiredCalls[0][0], 'disconnect')
+  assert.equal(expiredCalls[0][1], 'figma')
+})
+
+test('device code auto-copy uses Electron dsBotApp.copyText, falls back to execCommand, and triggers when DevicePanel mounts', async () => {
+  const prevWriteText = clipboard.writeText
+  const prevExec = dom.window.document.execCommand
+  const nativeCalls = []
+  try {
+    // 1. Electron native bridge wins even if navigator.clipboard rejects (e.g. unfocused window after network delay).
+    clipboard.writeText = () => Promise.reject(new Error('Document is not focused'))
+    sandboxWindow.dsBotApp = {
+      copyText: async (text) => { nativeCalls.push(text); return { ok: true } },
+    }
+    assert.equal(await writeClipboardText('ABCD-1234'), true)
+    assert.deepEqual(nativeCalls, ['ABCD-1234'])
+
+    // 2. When DevicePanel mounts directly (without openSignIn), its effect auto-copies the 8-char code once.
+    nativeCalls.length = 0
+    slots.length = 0
+    effects.length = 0
+    collectEffects = true
+    const pending = github(devicePending('AUTO-9876'))
+    renderPage(pageWith(pending, { connectorCancel: () => Promise.resolve() }))
+    runEffects()
+    collectEffects = false
+    await flush()
+    rerender()
+    assert.deepEqual(nativeCalls, ['AUTO-9876'])
+    assert.match(pageText(), /Copied to clipboard/)
+
+    // Clicking the code button itself also copies the code, and Open again refreshes clipboard before opening.
+    const codeBtn = collect(n => n.type === 'button' && n.props?.className === 'bt-connector-code-btn')[0]
+    assert.ok(codeBtn, 'device code is directly clickable to copy')
+    codeBtn.props.onClick()
+    await flush()
+    assert.deepEqual(nativeCalls, ['AUTO-9876', 'AUTO-9876'])
+    opened.length = 0
+    click('Open again')
+    await flush()
+    assert.deepEqual(nativeCalls, ['AUTO-9876', 'AUTO-9876', 'AUTO-9876'])
+    assert.deepEqual(opened, ['https://github.com/login/device'])
+
+    // 3. Without dsBotApp and with rejected navigator.clipboard, execCommand('copy') fallback succeeds.
+    delete sandboxWindow.dsBotApp
+    const execCalls = []
+    dom.window.document.execCommand = (cmd) => { execCalls.push(cmd); return cmd === 'copy' }
+    assert.equal(await writeClipboardText('FALL-BACK'), true)
+    assert.deepEqual(execCalls, ['copy'])
+
+    // 4. Failed openSignIn auto-copy rolls back so DevicePanel mount retries cleanly once clipboard works.
+    dom.window.document.execCommand = undefined
+    clipboard.writeText = () => Promise.reject(new Error('Document is not focused'))
+    const retryCode = 'RTRY-2468'
+    const pendingRetry = github(devicePending(retryCode))
+    slots.length = 0
+    renderPage(pageWith(github(), { connectorConnect: () => Promise.resolve({ connectors: [pendingRetry] }) }))
+    sectionButton('Recommended', 'Connect').props.onClick()
+    await flush()
+    assert.doesNotMatch(pageText(), /Copied to clipboard/)
+    const retried = []
+    clipboard.writeText = (text) => { retried.push(text); return Promise.resolve() }
+    slots.length = 0
+    effects.length = 0
+    collectEffects = true
+    renderPage(pageWith(pendingRetry, { connectorCancel: () => Promise.resolve() }))
+    runEffects()
+    collectEffects = false
+    await flush()
+    rerender()
+    assert.deepEqual(retried, [retryCode], 'DevicePanel mount retries auto-copy after initial failure')
+    assert.match(pageText(), /Copied to clipboard/)
+
+    // 5. Cancelling sign-in (or unmounting) while clipboard IPC is in flight suppresses win.go() and closes reserved window.
+    let finishPendingCopy
+    clipboard.writeText = () => new Promise((resolve) => { finishPendingCopy = resolve })
+    const went = []
+    let closedCount = 0
+    const fakeWin = { go: url => went.push(url), close: () => { closedCount += 1 } }
+    openSignIn(fakeWin, 'github', { connectors: [github(devicePending('CNCL-1111'))] })
+    cancelSignInEpoch('github')
+    finishPendingCopy()
+    await flush()
+    assert.deepEqual(went, [], 'cancelled sign-in must not open browser after in-flight clipboard resolves')
+    assert.equal(closedCount, 1, 'cancelled sign-in closes reserved window')
+
+    let active = true
+    let finishUnmountCopy
+    clipboard.writeText = () => new Promise((resolve) => { finishUnmountCopy = resolve })
+    openSignIn(fakeWin, 'github', { connectors: [github(devicePending('UNMT-2222'))] }, () => active)
+    active = false
+    finishUnmountCopy()
+    await flush()
+    assert.deepEqual(went, [], 'unmounted view must not open browser after in-flight clipboard resolves')
+    assert.equal(closedCount, 2, 'unmounted view closes reserved window')
+
+    // 6. Concurrent autoCopyCode callers share the in-flight promise so openSignIn waits for an earlier DevicePanel copy.
+    let finishSharedCopy
+    const sharedWrites = []
+    clipboard.writeText = (text) => { sharedWrites.push(text); return new Promise((resolve) => { finishSharedCopy = resolve }) }
+    const sharedPending = github(devicePending('SHAR-3333'))
+    slots.length = 0
+    effects.length = 0
+    collectEffects = true
+    renderPage(pageWith(sharedPending, { connectorCancel: () => Promise.resolve() }))
+    runEffects()
+    collectEffects = false
+    const sharedWent = []
+    openSignIn({ go: url => sharedWent.push(url), close: () => {} }, 'github', { connectors: [sharedPending] })
+    await flush()
+    assert.deepEqual(sharedWrites, ['SHAR-3333'], 'concurrent caller reuses in-flight copy without duplicating write')
+    assert.deepEqual(sharedWent, [], 'openSignIn waits for the earlier in-flight copy before opening browser')
+    finishSharedCopy()
+    await flush()
+    assert.deepEqual(sharedWent, ['https://github.com/login/device'], 'openSignIn navigates once shared copy finishes')
+  } finally {
+    collectEffects = false
+    effects.length = 0
+    delete sandboxWindow.dsBotApp
+    clipboard.writeText = prevWriteText
+    dom.window.document.execCommand = prevExec
+  }
+})
+
+test('connector detail view renders clean hero, aligned Read-only card, per-Bot toggles, and routes through openSettings', async () => {
+  const calls = []
+  const routed = []
+  const ghReady = {
+    id: 'github',
+    name: 'GitHub',
+    category: 'dev',
+    about: 'Repositories, issues, and pull requests',
+    auth: githubAuth,
+    state: 'ready',
+    account: 'Fei2411',
+    readOnly: false,
+    tools: 12,
+    offFor: ['b2'],
+  }
+  const roster = {
+    connectors: { connectors: [ghReady], mail: { accounts: [] } },
+    bots: [
+      { id: 'b1', name: 'Chief', model: 'deepseek/deepseek-chat', engine: 'dsh' },
+      { id: 'b2', name: 'Reviewer', role: 'QA', model: 'deepseek/deepseek-chat', engine: 'dsh' },
+      { id: 'b3', name: 'Codex', model: 'local-codex-cli/default', engine: 'local-codex-cli' },
+    ],
+  }
+  const actions = {
+    openSettings: (page, id) => routed.push([page, id ?? null]),
+    connectorSet: (id, patch) => { calls.push({ id, patch }); return Promise.resolve() },
+    connectorDisconnect: (id) => { calls.push({ disconnect: id }); return Promise.resolve() },
+  }
+
+  // Clicking tile routes to depth-1 Settings subpage when openSettings is available.
+  slots.length = 0
+  renderPage({ roster, actions })
+  const tileMain = collect(n => n.type === 'button' && n.props?.className === 'bt-app-main' && flatten(n).join('').includes('GitHub'))[0]
+  assert.ok(tileMain)
+  tileMain.props.onClick()
+  assert.deepEqual(routed, [['connectors', 'app:github']])
+
+  // Routed detail view omits duplicate sub-head, integrates about in Hero, places Read-only in its own card, and lists eligible Bots.
+  slots.length = 0
+  renderPage({ roster, actions, route: 'app:github' })
+  assert.equal(has('bt-app-sub-head').length, 0, 'routed detail omits duplicate inline sub-head')
+  assert.equal(has('bt-app-about').length, 0, 'description is inside hero, not floating outside card')
+  assert.equal(has('bt-conn-hero').length, 1, 'detail renders structured hero')
+  assert.match(flatten(has('bt-conn-hero-about')[0]).join(''), /Repositories, issues, and pull requests/)
+  assert.match(flatten(has('bt-conn-hero-status')[0]).join(''), /Connected as Fei2411.*12 tools/)
+  assert.equal(has('bt-connector-ro').length, 0, 'Read-only sits directly inside a standard bt-set-card without .bt-connector-ro indent')
+
+  const switches = collect(n => n.props?.role === 'switch')
+  // Read-only + 2 non-local Bots (Chief on, Reviewer off); local CLI Bot Codex is excluded for unbridged MCP.
+  assert.deepEqual(
+    switches.map(s => [s.props['aria-label'], s.props['aria-checked']]),
+    [['Read-only', false], ['Chief', true], ['Reviewer', false]],
+  )
+  // Rapidly toggle Read-only, Chief, and Reviewer before any host response lands:
+  // Bot toggles emit atomic { botId, enabled } patches in order and keep optimistic UI state.
+  let releaseFirst
+  let firstPending = true
+  const slowActions = {
+    ...actions,
+    connectorSet: (id, patch) => {
+      calls.push({ id, patch })
+      if (firstPending && patch.botId === 'b1') {
+        firstPending = false
+        return new Promise((resolve) => { releaseFirst = resolve })
+      }
+      return Promise.resolve()
+    },
+  }
+  slots.length = 0
+  renderPage({ roster, actions: slowActions, route: 'app:github' })
+  const slowSwitches = collect(n => n.props?.role === 'switch')
+  slowSwitches[0].props.onClick()
+  slowSwitches[1].props.onClick()
+  slowSwitches[2].props.onClick()
+  // Optimistic UI reflects both Bot toggles immediately without overwriting each other.
+  const afterRapid = collect(n => n.props?.role === 'switch')
+  assert.deepEqual(
+    afterRapid.map(s => [s.props['aria-label'], s.props['aria-checked']]),
+    [['Read-only', false], ['Chief', false], ['Reviewer', true]],
+  )
+  await flush()
+  // Serialized queue sends b1 first, holds b2 until b1 settles.
+  assert.deepEqual(structuredClone(calls), [
+    { id: 'github', patch: { readOnly: true } },
+    { id: 'github', patch: { botId: 'b1', enabled: false } },
+  ])
+  releaseFirst()
+  await flush()
+  assert.deepEqual(structuredClone(calls), [
+    { id: 'github', patch: { readOnly: true } },
+    { id: 'github', patch: { botId: 'b1', enabled: false } },
+    { id: 'github', patch: { botId: 'b2', enabled: true } },
+  ])
+
+  // Expired routeStateRef nav payload (>5s TTL) is discarded on render and cleared on effect, never leaking into Custom MCP form.
+  const staleStateRef = { current: { nav: { route: 'custom', name: 'Figma Local', url: 'http://127.0.0.1:3845/mcp', at: Date.now() - 10_000 }, scrollTop: null } }
+  slots.length = 0
+  effects.length = 0
+  collectEffects = true
+  renderPage({ roster, actions, route: 'custom', routeStateRef: staleStateRef })
+  const nameInput = collect(n => n.type === 'input' && n.props?.placeholder === 'Name')[0]
+  assert.equal(nameInput?.props?.value, '', 'stale route nav prefill must not leak into unrelated Custom navigation')
+  runEffects()
+  collectEffects = false
+  assert.equal(staleStateRef.current.nav, null)
+
+  // Fresh routeStateRef nav payload survives double-render AND StrictMode double-effect replay.
+  const freshStateRef = { current: { nav: { route: 'custom', name: 'Figma Local', url: 'http://127.0.0.1:3845/mcp', at: Date.now() }, scrollTop: null } }
+  slots.length = 0
+  renderPage({ roster, actions, route: 'custom', routeStateRef: freshStateRef })
+  assert.ok(freshStateRef.current.nav !== null, 'render initializer must not mutate routeStateRef before effect runs')
+  slots.length = 0
+  effects.length = 0
+  collectEffects = true
+  renderPage({ roster, actions, route: 'custom', routeStateRef: freshStateRef })
+  const mountEffects = [...effects]
+  runEffects()
+  assert.equal(freshStateRef.current.nav, null, 'first mount effect clears consumed routeStateRef.nav')
+  // Simulate React 18/19 StrictMode effect replay (setup #2 after nav was cleared by setup #1).
+  for (const fn of mountEffects) fn()
+  collectEffects = false
+  rerender()
+  const freshName = collect(n => n.type === 'input' && n.props?.placeholder === 'Name')[0]
+  assert.equal(freshName?.props?.value, 'Figma Local', 'StrictMode double-effect must preserve captured routeExtra for the same route')
+})
+
+test('single-app only mode keeps local server form in local state and Cancel returns to that app', () => {
+  const nav = []
+  const figma = {
+    id: 'figma',
+    name: 'Figma',
+    category: 'design',
+    about: 'Design files and specs',
+    auth: { kind: 'oauth', allowlist: { localUrl: 'http://127.0.0.1:3845/mcp', docsUrl: 'https://help.figma.com/mcp' } },
+    state: 'off',
+    offFor: [],
+    tools: 0,
+  }
+  const roster = {
+    connectors: { connectors: [figma, github()], mail: { accounts: [], google: false } },
+    bots: [],
+  }
+  const actions = {
+    openSettings: (page, id) => nav.push([page, id ?? null]),
+    connectorAdd: () => Promise.resolve(),
+  }
+  slots.length = 0
+  renderPage({ roster, actions, only: 'figma' })
+  assert.equal(has('bt-app-only').length, 1, 'starts in single-app view')
+  assert.equal(has('bt-apps').length, 0, 'does not show full catalog')
+  click('Add local server')
+  const nameInput = collect(n => n.type === 'input' && n.props?.placeholder === 'Name')[0]
+  assert.equal(nameInput?.props?.value, 'Figma Local', 'local server form is prefilled')
+  assert.deepEqual(nav, [], 'opening local server form from single-app view does not navigate settings route')
+  click('Cancel')
+  assert.equal(has('bt-app-only').length, 1, 'Cancel returns to the single-app Figma view')
+  assert.equal(has('bt-apps').length, 0, 'Cancel does not expand into the full catalog')
+  assert.deepEqual(nav, [], 'Cancel from single-app view never opens the Connectors catalog route')
 })

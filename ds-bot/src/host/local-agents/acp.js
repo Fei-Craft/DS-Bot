@@ -950,7 +950,7 @@ export class AcpEngine {
             }
           }
         }
-        if (call.status !== 'pending' && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+        if (call.status !== 'pending') this.invalidateCwd(session, call)
         const team = ownToolCall(call)
         const asyncSubagent = !team && isAsyncSubagentCall(call)
         if (!team && session.promptTurn !== undefined) {
@@ -1101,6 +1101,10 @@ export class AcpEngine {
     }
   }
 
+  invalidateCwd(session, call) {
+    if (this.engine?.fixedCommandCwd !== true && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+  }
+
   // Agent → client requests: permission prompts bridge to the approval tool;
   // the rest are refused — we hold no editor or terminal of our own.
   onRequest(method, params, peer = this.peer) {
@@ -1123,8 +1127,7 @@ export class AcpEngine {
         const reply = (optionId) => {
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
-            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
-              && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
+            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))) this.invalidateCwd(session, call)
             resolve({ outcome: { outcome: 'selected', optionId } })
           }
         }
@@ -1748,11 +1751,12 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
+      beforeDispatch?.()
       if (this.retired) {
         throw Object.assign(new Error(`${this.engine.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
       }
@@ -1766,6 +1770,7 @@ export class AcpEngine {
     }
     // ACP notices have no turn id. Give cancellation a bounded grace period
     // before accepting notices for another prompt on the same session.
+    checkSessionActive()
     await this.waitForPrompt(session, signal)
     checkSessionActive()
     const peer = await this.ensure()
@@ -1793,6 +1798,7 @@ export class AcpEngine {
     if (!this.modeHeld(session)) throw modeRefused(this.engine.name, session.requiredPreset())
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
+    beforeDispatch?.(true)
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),
@@ -1876,13 +1882,15 @@ export class AcpEngine {
 
   // The agent's own compaction, through the command it lists for it. False when it
   // lists none: it then condenses only on its own.
-  compact(session, { signal } = {}) {
+  compact(session, { signal, beforeDispatch, onDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.compact(session, { signal })
+    if (worker !== undefined && worker !== this) return worker.compact(session, { signal, beforeDispatch, onDispatch })
     // A loaded session may list nothing again: what this CLI listed last stands in.
     const listed = this.commands.get(session.acpSessionId) ?? [...this.commands.values()].at(-1) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal }).catch(() => {})
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
+      session.push({ type: 'error', error })
+    })
     return true
   }
 

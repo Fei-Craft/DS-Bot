@@ -87,12 +87,12 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
+    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
 
-  const markLedgerDelivered = (ledger, overrideSessionId) => {
-    if (ledger?.book === undefined) return Promise.resolve()
+  const appendLedgerDelivered = (ledger, overrideSessionId) => {
     rt.ledger.append(ledger.book, {
       event: 'delivered',
       id: ledger.id,
@@ -102,6 +102,30 @@ export function install(rt) {
       ...(typeof ledger.work === 'string' && ledger.work !== '' ? { work: ledger.work } : {}),
     })
     return rt.ledger.written(ledger.book).catch(() => {})
+  }
+
+  const markLedgerDelivered = (ledger, overrideSessionId, { shouldWrite } = {}) => {
+    if (ledger?.book === undefined) return Promise.resolve()
+    if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
+    if (typeof shouldWrite === 'function' && !shouldWrite()) return Promise.resolve()
+    if (typeof rt.ledger?.openAsync !== 'function' || rt.ledger.isCached?.(ledger.book) === true) {
+      try {
+        return appendLedgerDelivered(ledger, overrideSessionId)
+      } catch (error) {
+        rt.warn?.('ds-bot: failed to mark ledger delivered book=%s error=%s', ledger.book, safeDispatchErrorCode(error))
+        return Promise.resolve()
+      }
+    }
+    return (async () => {
+      try {
+        await rt.ledger.openAsync(ledger.book)
+        if (disposed || rt.readOnly?.() !== undefined) return
+        if (typeof shouldWrite === 'function' && !shouldWrite()) return
+        await appendLedgerDelivered(ledger, overrideSessionId)
+      } catch (error) {
+        rt.warn?.('ds-bot: failed to mark ledger delivered book=%s error=%s', ledger.book, safeDispatchErrorCode(error))
+      }
+    })()
   }
 
   // Roles recorded as team exchanges.
@@ -268,6 +292,19 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
+      if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
+        await rt.ledger.openAsync(pairBook(fromId, toId))
+      } else {
+        const candidates = Object.keys(state.bots ?? {})
+          .filter(otherId => otherId !== fromId)
+          .map(otherId => pairBook(fromId, otherId))
+        if (candidates.length > 0) {
+          if (typeof rt.ledger.preload === 'function') await rt.ledger.preload(candidates)
+          else await Promise.all(candidates.map(b => rt.ledger.openAsync(b)))
+        }
+      }
+    }
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
     const book = pairBook(record.from, record.to)
@@ -405,6 +442,7 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    eventMeta,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -500,6 +538,26 @@ export function install(rt) {
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
       ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
       ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
+      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
+        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
+        ...(typeof eventMeta.watchId === 'string' ? { watchId: eventMeta.watchId } : {}),
+        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
+        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
+        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
+        ...(typeof eventMeta.actor === 'string' && eventMeta.actor !== '' ? { actor: eventMeta.actor } : {}),
+        ...(typeof eventMeta.actorTrusted === 'boolean' ? { actorTrusted: eventMeta.actorTrusted } : {}),
+        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
+        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
+        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
+        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
+        ...(typeof eventMeta.title === 'string' && eventMeta.title !== '' ? { title: eventMeta.title } : {}),
+        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
+        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
+        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
+        ...(eventMeta.speculative === true ? { speculative: true } : {}),
+        ...(typeof eventMeta.deliveryKey === 'string' && eventMeta.deliveryKey !== '' ? { deliveryKey: eventMeta.deliveryKey } : {}),
+        ...(eventMeta.causalChain && typeof eventMeta.causalChain === 'object' ? { causalChain: eventMeta.causalChain } : {}),
+      } : {}),
     }
     const bookPeer = fromId !== undefined && from !== undefined
       ? fromId
@@ -514,7 +572,8 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
+    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
+    const renderedText = header === '' ? text : `${header}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
@@ -537,6 +596,9 @@ export function install(rt) {
     const timedOutStages = []
     let dispatchStartedAt
     try {
+      if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
+        await rt.ledger.openAsync(book)
+      }
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
           id: exchangeId,
@@ -714,18 +776,21 @@ export function install(rt) {
                   onLateSettle: ({ rejected, value }) => {
                     if (disposed) return
                     const ok = !rejected && value !== false
-                    if (
-                      ok
-                      && ledgerMeta !== undefined
+                    const canMarkLedger = () => (
+                      !disposed
                       && rt.readOnly?.() === undefined
                       && rt.botOf?.(toId) !== undefined
                       && (from === undefined || rt.botOf?.(fromId) !== undefined)
                       && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
-                    ) {
-                      void markLedgerDelivered(ledgerMeta, targetSessionId)
+                    )
+                    if (ok && ledgerMeta !== undefined && canMarkLedger()) {
+                      void markLedgerDelivered(ledgerMeta, targetSessionId, { shouldWrite: canMarkLedger }).catch(() => {})
                     }
                     if (typeof onFlushSettled === 'function') {
-                      try { onFlushSettled({ ok, rejected }) } catch {}
+                      try {
+                        const res = onFlushSettled({ ok, rejected })
+                        if (typeof res?.catch === 'function') res.catch(() => {})
+                      } catch {}
                     }
                   },
                   onComplete: ({ elapsedMs }) => {
@@ -771,7 +836,15 @@ export function install(rt) {
     }
 
     if (enqueued && ledgerMeta !== undefined) {
-      await markLedgerDelivered(ledgerMeta, targetSessionId)
+      await markLedgerDelivered(ledgerMeta, targetSessionId, {
+        shouldWrite: () => (
+          !disposed
+          && rt.readOnly?.() === undefined
+          && rt.botOf?.(toId) !== undefined
+          && (from === undefined || rt.botOf?.(fromId) !== undefined)
+          && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+        ),
+      })
     }
     return exchangeId
   }

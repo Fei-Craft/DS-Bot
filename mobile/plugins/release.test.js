@@ -70,6 +70,24 @@ test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declare
   assert.match(buildProps.android.extraProguardRules, /io\.github\.fei2411\.dsbot\.system\.\*\*/)
 })
 
+test('Android prebuild enables cleartext so private WebSocket addresses can be dialed', () => {
+  const { expo } = JSON.parse(readFileSync(join(__dirname, '..', 'app.json'), 'utf8'))
+  const buildProps = expo.plugins.find(entry => Array.isArray(entry) && entry[0] === 'expo-build-properties')?.[1]
+  assert.equal(buildProps?.android?.usesCleartextTraffic, true)
+  const sockets = readFileSync(join(__dirname, 'android-native', 'DsBotRelaySockets.kt'), 'utf8')
+  assert.match(sockets, /OkHttpClientProvider\.setOkHttpClientFactory/)
+  assert.match(sockets, /\.followSslRedirects\(false\)/)
+  assert.match(sockets, /addInterceptor\(httpCleartextBlocker\)/)
+  assert.match(sockets, /addNetworkInterceptor\(httpCleartextBlocker\)/)
+  assert.match(sockets, /isLoopbackHost\(host\)\s*\|\|\s*\(BuildConfig\.DEBUG\s*&&\s*isLocalRelayHost\(host\)\)/)
+  assert.match(sockets, /builder\.interceptors\(\)\.remove\(httpCleartextBlocker\)/)
+  assert.match(sockets, /builder\.networkInterceptors\(\)\.remove\(httpCleartextBlocker\)/)
+  assert.match(sockets, /builder\.addInterceptor\(relayCleartextGuard\)/)
+  assert.match(sockets, /builder\.addNetworkInterceptor\(relayCleartextGuard\)/)
+  assert.match(sockets, /a == 172 && b in 16\.\.31/)
+  assert.doesNotMatch(sockets, /a === 172/)
+})
+
 test('saving a photo adds no storage permission of its own: it goes through MediaStore', () => {
   // This covers DS Bot's own configuration and module only. Expo's own dependencies may
   // still declare legacy storage permissions with a maxSdkVersion, so it says nothing about
