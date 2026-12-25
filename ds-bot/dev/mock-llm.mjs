@@ -361,9 +361,9 @@ function decideCalls(body) {
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
       case 'note_bot': return [text(`已给 ${used.input.to} 留了静默备注。`)]
       case 'cancel_work':
-        return [text(/^Cancelled /.test(resultText) ? '已静默取消该任务。' : `没办成：${resultText}`)]
+        return [text(resultText.startsWith('Cancelled ') ? '已静默取消该任务。' : `没办成：${resultText}`)]
       case 'stop_bot':
-        return [text(/^Stopped /.test(resultText) ? `已叫停 ${used.input?.bot ?? ''}。` : `没办成：${resultText}`)]
+        return [text(resultText.startsWith('Stopped ') ? `已叫停 ${used.input?.bot ?? ''}。` : `没办成：${resultText}`)]
       case 'ask_back': return [text('已向派活方追问，等它答复。')]
       case 'answer_work': return [text('[PASS]')]
       // The user's answer can ride in the same message as the card's tool result.

@@ -1070,7 +1070,7 @@ export function install(rt) {
   // Use's pending asks) keeps its ids privately and offers them through this hook.
   const approvalSourcePendingIds = (sessionId) => {
     const ids = new Set()
-    for (const source of [...approvalSources]) {
+    for (const source of approvalSources) {
       if (typeof source.pendingApprovalIds !== 'function') continue
       for (const id of source.pendingApprovalIds(sessionId) ?? []) {
         if (typeof id === 'string' && id !== '') ids.add(id)
