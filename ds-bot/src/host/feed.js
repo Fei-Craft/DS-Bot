@@ -229,12 +229,16 @@ export function install(rt) {
     }
     return undefined
   }
+  const streamMeta = (entry) => ({
+    ...(Number.isInteger(entry?.turn) ? { turn: entry.turn } : {}),
+    ...(Number.isInteger(entry?.step) ? { step: entry.step } : {}),
+  })
   // An attempt that goes away without its own `end` frame still has to say so: a client
   // that shows the text until `end` (the phone, the desktop) would keep it on screen.
   const dropWriting = (id, entry, { recordEnded = true } = {}) => {
     writing.delete(id)
     if (recordEnded) recordEndedAttempt(entry.sessionId, id, entry)
-    publish('stream', { botId: entry.botId, sessionId: entry.sessionId, attemptId: id, phase: 'end' })
+    publish('stream', { botId: entry.botId, sessionId: entry.sessionId, attemptId: id, phase: 'end', ...streamMeta(entry) })
   }
   const pruneWriting = (now = Date.now()) => {
     for (const [id, entry] of writing) {
@@ -258,11 +262,16 @@ export function install(rt) {
   // What a subscriber is told when it opens: `hello`, then every attempt still being
   // written. The attempts are read before the first callback runs, so a chunk that arrives
   // while `hello` is delivered is not both part of this snapshot and a live event.
-  const snapshot = () => [...writing].map(([attemptId, { botId, sessionId, text }]) => ({ attemptId, target: { botId, sessionId }, text }))
+  const snapshot = () => [...writing].map(([attemptId, { botId, sessionId, turn, step, text }]) => ({
+    attemptId,
+    target: { botId, sessionId },
+    meta: streamMeta({ turn, step }),
+    text,
+  }))
   const replay = (listener, attempts = snapshot()) => {
     listener('hello', feedHello())
-    for (const { attemptId, target, text } of attempts) {
-      listener('stream', { ...target, attemptId, phase: 'start' })
+    for (const { attemptId, target, meta, text } of attempts) {
+      listener('stream', { ...target, attemptId, phase: 'start', ...meta })
       if (text !== '') listener('stream', { ...target, attemptId, text })
     }
   }
@@ -374,8 +383,11 @@ export function install(rt) {
     for (let block = 0; block < items.length; block += 1) {
       const raw = items[block]
       let item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
-      if (raw?.kind === 'bot' && botAttemptId !== undefined && item.attemptId === undefined) {
-        item = { ...item, attemptId: botAttemptId }
+      if (raw?.kind === 'bot') {
+        const extra = {}
+        if (botAttemptId !== undefined && item.attemptId === undefined) extra.attemptId = botAttemptId
+        if (item.turn === undefined && Number.isInteger(event?.data?.turn)) extra.turn = event.data.turn
+        if (Object.keys(extra).length > 0) item = { ...item, ...extra }
       }
       publish('message', { botId, sessionId: session.id, item })
     }
@@ -389,7 +401,7 @@ export function install(rt) {
       pruneWriting(now)
       const botId = rt.chatOwners.get(agent.id)
       if (botId === undefined || (state.exchangeTurns[agent.id] ?? []).includes(frame.turn)) return
-      writing.set(frame.attemptId, {
+      const entry = {
         botId,
         sessionId: agent.id,
         text: '',
@@ -397,8 +409,9 @@ export function install(rt) {
         step: Number.isInteger(frame.step) ? frame.step : undefined,
         matchedSeq: undefined,
         updatedAt: now,
-      })
-      publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start' })
+      }
+      writing.set(frame.attemptId, entry)
+      publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start', ...streamMeta(entry) })
       return
     }
     const target = writing.get(frame.attemptId)
@@ -413,7 +426,7 @@ export function install(rt) {
     else if (frame.type === 'end') {
       writing.delete(frame.attemptId)
       recordEndedAttempt(target.sessionId, frame.attemptId, target, frame.outcome)
-      publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, phase: 'end' })
+      publish('stream', { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId, phase: 'end', ...streamMeta(target) })
     }
   })
 
@@ -525,8 +538,8 @@ export function install(rt) {
               chunk: formatSse('hello', feedHello({ resumed: false, feedSeq: baseSeq }), formatFeedId(currentBoot, baseSeq)),
               live: false,
             })
-            for (const { attemptId, target, text } of snapshot()) {
-              client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, phase: 'start' }), live: false })
+            for (const { attemptId, target, meta, text } of snapshot()) {
+              client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, phase: 'start', ...meta }), live: false })
               if (text !== '') client.pending.push({ chunk: formatSse('stream', { ...target, attemptId, text }), live: false })
             }
           }

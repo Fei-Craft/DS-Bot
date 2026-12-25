@@ -228,7 +228,7 @@ test('live workspace context formats a prefix-cache-safe header stripped cleanly
   const ws = collectWorkspaceContext({
     sessionId: 'b1',
     roster: { byId: { b1: { id: 'b1', name: 'Dev' } } },
-    ui: { details: 'b1', view: 'workspace', rightPanel: { active: 'preview', activePreview: 'p1', previews: { p1: { path: '/repo/src/app.js', line: 42 } } } },
+    ui: { details: 'b1', view: 'workspace', rightPanel: { active: 'preview', activePreview: 'p1', previews: { p1: { path: '/repo/src/app.js', line: 42, botId: 'b1', sessionId: 'b1' } } } },
     browserPages: { b1: { url: 'http://localhost:3000', title: 'Preview App' } },
     panelVisible: true,
   })
@@ -4424,11 +4424,213 @@ test('R3 P2: Cascade syncRunning(false) keeps zero-text interrupted silence inta
         rmSync(home, { recursive: true, force: true, maxRetries: 5 })
       }
     }
+    {
+      // 7. R4 P2-A: feed.js forwards turn/step on stream start/end, feeding Cascade retiredTurnMatch even without item.attemptId.
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-live-r4-turn-'))
+      const team = {
+        version: 1,
+        mainBotIds: ['m1'],
+        revision: 1,
+        bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 } },
+        rooms: {},
+        exchanges: [],
+        exchangeTurns: {},
+        questions: {},
+      }
+      writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+      const ctx = fakeContext()
+      const routes = {}
+      const origReg = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (options) => { routes[options.path] = options; return origReg(options) }
+      const rt = apply(ctx, { home })
+      try {
+        await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }) }))
+        const spoken = []
+        const recBefore = recognizers.length
+        const session = createCascadeLiveSession({
+          sessionId: 'm1',
+          actions: {
+            send: async () => {},
+            synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+            watchStream: (_sid, fn) => rt.subscribeFeed((ev, data) => {
+              if (data?.sessionId !== 'm1') return
+              // Strip attemptId from settled message to prove feed.js stream turn/step alone triggers retiredTurnMatch!
+              if (ev === 'message' && data.item?.kind === 'bot') {
+                const { attemptId: _omit, ...rest } = data.item
+                fn(ev, { ...data, item: rest })
+                return
+              }
+              fn(ev, data)
+            }),
+          },
+          getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+          getRunning: () => true,
+        })
+        await session.start()
+        const rec = recognizers[recBefore]
+        const emitFeedStream = (frame) => {
+          for (const listener of ctx.listeners.get('agent/assistant-stream') ?? []) {
+            if (listener.length < 2) listener({ agent: { id: 'm1' }, frame })
+          }
+        }
+        const onSessionEvent = (ctx.listeners.get('session/event') ?? []).find(fn => String(fn).includes("publish('message'"))
+        emitFeedStream({ type: 'start', attemptId: 'turn-A', turn: 7, step: 1 })
+        rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Switch to B' } }] })
+        await tick()
+        emitFeedStream({ type: 'end', attemptId: 'turn-A' })
+        onSessionEvent({ id: 'm1' }, { type: 'user/message', seq: 70, time: 100, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Switch to B' }] } })
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 71, time: 101, data: { turn: 7, step: 1, message: { content: [{ type: 'text', text: 'Stale step-1 A.' }] } } })
+        await tick()
+        assert.deepEqual(spoken, [], 'feed.js stream turn/step must feed Cascade retiredTurnMatch')
+
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 72, time: 102, data: { turn: 7, step: 2, message: { content: [{ type: 'text', text: 'Fresh step-2 B.' }] } } })
+        await tick()
+        assert.deepEqual(spoken, ['Fresh step-2 B.'])
+        session.stop()
+      } finally {
+        await ctx.dispose()
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      }
+    }
+    {
+      // 8. R4 P2-B: pendingZeroTextSilence armed by stream-end(a1) AFTER user/message(seq: 300)
+      //    must NOT swallow a subsequent non-streamed Turn 2 bot reply (seq: 301 > 300),
+      //    while Turn 1's own earlier user/message(seq: 10) must NOT prematurely unsilence Turn 1's seq: 11.
+      const { session, emit, spoken, speakUser } = await makeHarness('b-r4-zts')
+      emit('message', { sessionId: 'b-r4-zts', item: { kind: 'user', seq: 10, text: 'Turn 1 prompt' } })
+      emit('stream', { sessionId: 'b-r4-zts', attemptId: 'a0', phase: 'start' })
+      await speakUser('Interrupt Turn 1')
+      emit('stream', { sessionId: 'b-r4-zts', attemptId: 'a0', phase: 'end' })
+      // Before the new steer user/message commits, Turn 1's own settled reply (seq: 11 > 10) must STILL be swallowed!
+      emit('message', { sessionId: 'b-r4-zts', item: { kind: 'bot', seq: 11, text: 'Stale Turn 1 before steer commit.' } })
+      await tick()
+      assert.deepEqual(spoken, [], 'Turn 1 user/message seq: 10 must not clear pendingZeroTextSilence for Turn 1 seq: 11')
+
+      // Now test user/message(seq: 300) arriving BEFORE stream-end(a1, zero text), followed by non-streamed Turn 2 (seq: 301).
+      emit('stream', { sessionId: 'b-r4-zts', attemptId: 'a1', phase: 'start' })
+      await speakUser('Switch to non-streamed Turn 2')
+      emit('message', { sessionId: 'b-r4-zts', item: { kind: 'user', seq: 300, text: 'Switch to non-streamed Turn 2' } })
+      emit('stream', { sessionId: 'b-r4-zts', attemptId: 'a1', phase: 'end' })
+      emit('message', { sessionId: 'b-r4-zts', item: { kind: 'bot', seq: 301, text: 'Non-streamed Turn 2 answer.' } })
+      await tick()
+      assert.deepEqual(spoken, ['Non-streamed Turn 2 answer.'], 'non-streamed Turn 2 strictly after steer user/message must not be swallowed')
+      session.stop()
+    }
   } finally {
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('R4 P1: collectWorkspaceContext fails closed on unattributed rightPanel previews for both filePath and DOM selection', () => {
+  const roster = {
+    bots: [
+      { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub', private: false, workDir: '/work/public' },
+      { id: 'bot-priv', name: 'Private', sessionId: 'bot-priv', private: true, workDir: '/work/private' },
+    ],
+    byId: {
+      'bot-pub': { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub', private: false, workDir: '/work/public' },
+      'bot-priv': { id: 'bot-priv', name: 'Private', sessionId: 'bot-priv', private: true, workDir: '/work/private' },
+    },
+  }
+  const makeNode = (chain) => {
+    const nodes = chain.map(item => ({ ...item, ref: { getAttribute: name => item.attrs?.[name] ?? null } }))
+    const el = {
+      getAttribute: name => nodes[0]?.attrs?.[name] ?? null,
+      closest: (sel) => {
+        const parts = sel.split(',').map(s => s.trim())
+        for (const item of nodes) {
+          if (parts.some(p => item.matches?.includes(p) || (p.startsWith('.') && item.classes?.includes(p.slice(1))))) {
+            return item.ref
+          }
+        }
+        return null
+      },
+    }
+    return { parentElement: el }
+  }
+  const prevWin = globalThis.window
+  const unownedPaneNode = makeNode([
+    { classes: ['dsb-ws-pane'], matches: ['.dsb-ws-pane[data-preview-tab]'], attrs: { 'data-preview-tab': 'preview:/outside/external.md' } },
+    { classes: ['dsb-ws-body'], attrs: { 'data-bt-session': 'bot-pub' } },
+    { classes: ['bt-panel'], attrs: { 'data-bt-subject': 'bot-pub' } },
+  ])
+  globalThis.window = {
+    getSelection: () => ({
+      isCollapsed: false,
+      anchorNode: unownedPaneNode,
+      focusNode: unownedPaneNode,
+      toString: () => 'Selected secret text from unowned outside preview',
+    }),
+  }
+  try {
+    // 1. Legacy unattributed preview entry (missing botId & sessionId) outside Private Bot's workDir ->
+    //    MUST fail closed: omit BOTH filePath AND DOM selection!
+    const unowned = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: 'bot-pub',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:/outside/external.md',
+          previews: {
+            'preview:/outside/external.md': { path: '/outside/external.md', line: 12 },
+          },
+        },
+      },
+      panelVisible: true,
+    })
+    assert.equal(unowned, null, 'unattributed preview must fail closed for both filePath and selection')
+
+    // 2. Same preview pane when NOT in rightPanel.previews and lacking data-bt-session/data-bt-bot -> fail closed!
+    const orphanPane = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: 'bot-pub',
+        view: 'workspace',
+        rightPanel: { tab: 'files', previews: {} },
+      },
+      panelVisible: true,
+    })
+    assert.equal(orphanPane?.selection, undefined, 'unattributed preview DOM pane must not leak selection')
+
+    // 3. Properly attributed preview owned by bot-pub succeeds for both filePath and selection.
+    const ownedPaneNode = makeNode([
+      { classes: ['dsb-ws-pane'], matches: ['.dsb-ws-pane[data-preview-tab]'], attrs: { 'data-preview-tab': 'preview:/outside/external.md', 'data-bt-session': 'bot-pub', 'data-bt-bot': 'bot-pub' } },
+      { classes: ['dsb-ws-body'], attrs: { 'data-bt-session': 'bot-pub' } },
+      { classes: ['bt-panel'], attrs: { 'data-bt-subject': 'bot-pub' } },
+    ])
+    globalThis.window = {
+      getSelection: () => ({
+        isCollapsed: false,
+        anchorNode: ownedPaneNode,
+        focusNode: ownedPaneNode,
+        toString: () => 'Owned preview excerpt',
+      }),
+    }
+    const owned = collectWorkspaceContext({
+      sessionId: 'bot-pub',
+      roster,
+      ui: {
+        details: 'bot-pub',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:/outside/external.md',
+          previews: {
+            'preview:/outside/external.md': { path: '/outside/external.md', line: 12, sessionId: 'bot-pub', botId: 'bot-pub' },
+          },
+        },
+      },
+      panelVisible: true,
+    })
+    assert.equal(owned?.filePath, '/outside/external.md')
+    assert.equal(owned?.selection, 'Owned preview excerpt')
+  } finally {
+    globalThis.window = prevWin
   }
 })

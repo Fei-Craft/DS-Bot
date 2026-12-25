@@ -98,11 +98,21 @@ test('retainImageEntry defers Blob URL revocation until the last mounted consume
     releaseA()
     assert.deepEqual(revoked, [])
 
-    // Final release triggers revocation once.
+    // Final release triggers revocation once and clears entry.uri so revoked blob URLs are never reused.
     releaseB()
     assert.deepEqual(revoked, ['blob:test-1'])
+    assert.equal(entry.uri, undefined)
+    assert.equal(entry.objectUrl, false)
     releaseB()
     assert.deepEqual(revoked, ['blob:test-1'])
+
+    // Immediate revocation on cache clear (when refCount === 0) also clears entry.uri before any async retain.
+    const unheld = { uri: 'blob:test-2', bytes: 1024, objectUrl: true, at: Date.now() }
+    markdownImageCache.set('k2', unheld)
+    clearAllImageCaches()
+    assert.deepEqual(revoked, ['blob:test-1', 'blob:test-2'])
+    assert.equal(unheld.uri, undefined)
+    assert.equal(unheld.objectUrl, false)
   } finally {
     URL.revokeObjectURL = origRevoke
   }

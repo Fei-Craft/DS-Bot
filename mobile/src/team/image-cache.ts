@@ -57,8 +57,10 @@ function canUseBlobUrls(): boolean {
 
 function revokeNow(entry: CachedImage): void {
   if (!entry.objectUrl || entry.uri === undefined) return
+  const uri = entry.uri
   entry.objectUrl = false
-  try { URL.revokeObjectURL(entry.uri) } catch { /* ignore */ }
+  entry.uri = undefined
+  try { URL.revokeObjectURL(uri) } catch { /* ignore */ }
 }
 
 function revokeOrDefer(entry: CachedImage | undefined): void {

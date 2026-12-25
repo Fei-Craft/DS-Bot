@@ -5985,3 +5985,75 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
     else sandbox.window.dsBotDesktop = prevDesktopApi
   }
 })
+
+test('R4 P1: string-form openFile stamps active Bot sessionId/botId and WorkspacePaneBody never forges data-bt-session on unowned preview entries', async () => {
+  const prevCall = sandbox.__testCall
+  const rosterSnap = {
+    bots: [
+      { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    ],
+    byId: {
+      'bot-priv': { id: 'bot-priv', sessionId: 'bot-priv', name: 'Private', private: true, workDir: '/work/private' },
+      'bot-pub': { id: 'bot-pub', sessionId: 'bot-pub', name: 'Public', private: false, workDir: '/work/public' },
+    },
+    rooms: [],
+    roomsById: {},
+  }
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') {
+      return {
+        revision: 1,
+        mainBotId: 'bot-pub',
+        bots: rosterSnap.bots,
+        rooms: [],
+      }
+    }
+    if (endpoint === 'workspace-read') {
+      return { kind: 'text', name: 'notes.md', path: '/outside/notes.md', size: 12, text: 'hello world' }
+    }
+    return {}
+  }
+  const baseTeam = createTeam()
+  const uiProbe = mount(() => ({ type: 'probe', props: baseTeam.hooks.useUi(s => s.rightPanel) }), {})
+  let body = null
+  try {
+    await baseTeam.actions.refreshLocale()
+    baseTeam.actions.openSession('bot-priv')
+    // String-form openFile must stamp the currently active chat's sessionId and owning botId.
+    baseTeam.actions.openFile('/outside/notes.md')
+    const rp = uiProbe.render().props
+    const entry = rp.previews[rp.tab]
+    assert.equal(entry.sessionId, 'bot-priv')
+    assert.equal(entry.botId, 'bot-priv')
+    assert.equal(rp.fileSessionId, 'bot-priv')
+    assert.equal(rp.fileBotId, 'bot-priv')
+
+    // Legacy unowned preview entry (sessionId: null, botId: null) rendered under bot-pub's WorkspacePaneBody
+    // MUST NOT have data-bt-session forged from WorkspacePaneBody's sessionId prop!
+    const legacyPanel = {
+      tabs: ['preview:/outside/legacy.md', 'preview:/outside/owned.md'],
+      tab: 'preview:/outside/legacy.md',
+      previews: {
+        'preview:/outside/legacy.md': { id: 'preview:/outside/legacy.md', path: '/outside/legacy.md', sessionId: null, botId: null },
+        'preview:/outside/owned.md': { id: 'preview:/outside/owned.md', path: '/outside/owned.md', sessionId: 'bot-pub', botId: 'bot-pub' },
+      },
+    }
+    const team = { ...baseTeam, useRoster: (selector = s => s) => selector(rosterSnap) }
+    body = mount(WorkspacePaneBody, { sessionId: 'bot-pub', panel: legacyPanel, team, visible: true })
+    const tree = body.render()
+    const panes = all(tree, n => typeof n.props?.['data-preview-tab'] === 'string')
+    const legacyPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/legacy.md')
+    const ownedPane = panes.find(n => n.props['data-preview-tab'] === 'preview:/outside/owned.md')
+    assert.ok(legacyPane, 'legacy preview pane rendered')
+    assert.equal(legacyPane.props['data-bt-session'], undefined, 'unowned preview pane must NOT forge current sessionId')
+    assert.equal(legacyPane.props['data-bt-bot'], undefined, 'unowned preview pane must NOT forge current botId')
+    assert.ok(ownedPane, 'owned preview pane rendered')
+    assert.equal(ownedPane.props['data-bt-session'], 'bot-pub')
+    assert.equal(ownedPane.props['data-bt-bot'], 'bot-pub')
+  } finally {
+    body?.unmount()
+    uiProbe.unmount()
+    sandbox.__testCall = prevCall
+  }
+})

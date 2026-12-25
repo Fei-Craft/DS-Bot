@@ -117892,11 +117892,12 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
   const detailsId = typeof ui?.details === "string" && ui.details.trim() !== "" ? ui.details.trim() : null;
   const panelMatchesTarget = !sessionId || !detailsId || matchesLiveTarget(roster, sessionId, detailsId);
   const isPreviewEntryAllowed = (entry) => {
-    if (!entry || typeof entry !== "object") return true;
+    if (!entry || typeof entry !== "object") return false;
     const entryBotId = typeof entry.botId === "string" && entry.botId.trim() !== "" ? entry.botId.trim() : null;
     const entrySessionId = typeof entry.sessionId === "string" && entry.sessionId.trim() !== "" ? entry.sessionId.trim() : null;
     const entryPath = typeof entry.path === "string" && entry.path.trim() !== "" ? entry.path.trim() : "";
-    const ownerAllowed = !sessionId || (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId)) && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId));
+    const hasOwner = Boolean(entryBotId || entrySessionId);
+    const ownerAllowed = !sessionId || hasOwner && (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId)) && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId));
     const privateLeak = isOtherPrivatePath(entryPath, entry.root ?? null, roster, targetBotId);
     return ownerAllowed && !privateLeak;
   };
@@ -117993,7 +117994,11 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
       paneOwnerProven = Boolean(paneBot || paneSession);
       const tabId = attr(previewPane, "data-preview-tab");
       const entry = tabId && ui?.rightPanel?.previews && typeof ui.rightPanel.previews === "object" ? ui.rightPanel.previews[tabId] : null;
-      if (entry && !isPreviewEntryAllowed(entry)) return false;
+      if (entry) {
+        if (!isPreviewEntryAllowed(entry)) return false;
+      } else if (sessionId && !paneOwnerProven) {
+        return false;
+      }
     }
     if (sessionId && !detailsId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
       return false;
@@ -118193,6 +118198,7 @@ function createCascadeLiveSession({
   const retiredAttempts = /* @__PURE__ */ new Map();
   let lastUserMessageSeq = null;
   let lastUserMessageTurn = null;
+  let steerUserMessageSeq = null;
   let activeMessageSeq = null;
   let silencedMessageSeq = null;
   let silencedCoverText = "";
@@ -118252,6 +118258,7 @@ function createCascadeLiveSession({
         silencedAttemptId = activeAttemptId;
         retireAttempt(activeAttemptId, covered, activeAttemptMeta);
       }
+      steerUserMessageSeq = null;
       if (covered) silencedCoverText = covered;
       streamedCoverText = "";
       streamedCoverSeq = null;
@@ -118405,6 +118412,7 @@ function createCascadeLiveSession({
       silencedAttemptId = priorAttempt;
       retireAttempt(priorAttempt, priorCover, priorMeta);
       silencedCoverText = priorCover;
+      steerUserMessageSeq = null;
       awaitingNewAttempt = true;
       activeReplyTurn = false;
     } else {
@@ -118413,6 +118421,7 @@ function createCascadeLiveSession({
       if (priorCover) retireAttempt(priorAttempt, priorCover, priorMeta);
       silencedCoverText = priorCover;
       pendingZeroTextSilence = false;
+      steerUserMessageSeq = null;
       awaitingNewAttempt = false;
       activeAttemptId = null;
       activeAttemptMeta = { turn: null, step: null };
@@ -118496,6 +118505,7 @@ function createCascadeLiveSession({
         silencedAttemptId = null;
         silencedCoverText = "";
         pendingZeroTextSilence = false;
+        steerUserMessageSeq = null;
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         streamInFlight = true;
@@ -118550,6 +118560,7 @@ function createCascadeLiveSession({
         silencedAttemptId = null;
         silencedCoverText = "";
         pendingZeroTextSilence = false;
+        steerUserMessageSeq = null;
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         activeAttemptId = data.attemptId;
@@ -118590,6 +118601,9 @@ function createCascadeLiveSession({
       }
       if (Number.isInteger(data.item.turn) && (lastUserMessageTurn === null || data.item.turn > lastUserMessageTurn)) {
         lastUserMessageTurn = data.item.turn;
+      }
+      if (Number.isInteger(data.item.seq) && (silencedAttemptId !== null || awaitingNewAttempt || replySilenced || pendingZeroTextSilence)) {
+        steerUserMessageSeq = data.item.seq;
       }
       pendingZeroTextSilence = false;
       if (!streamInFlight) {
@@ -118663,8 +118677,13 @@ function createCascadeLiveSession({
           }
         }
       }
+      if (pendingZeroTextSilence && steerUserMessageSeq !== null && msgSeq !== null && msgSeq > steerUserMessageSeq) {
+        pendingZeroTextSilence = false;
+        steerUserMessageSeq = null;
+      }
       if (pendingZeroTextSilence && !belongsToCurrent && (itemAttemptId === null || itemAttemptId === silencedAttemptId)) {
         pendingZeroTextSilence = false;
+        steerUserMessageSeq = null;
         replySilenced = false;
         awaitingNewAttempt = false;
         if (msgSeq !== null) silencedMessageSeq = msgSeq;
@@ -118991,6 +119010,7 @@ function createCascadeLiveSession({
     retiredAttempts.clear();
     lastUserMessageSeq = null;
     lastUserMessageTurn = null;
+    steerUserMessageSeq = null;
     activeMessageSeq = null;
     silencedMessageSeq = null;
     silencedCoverText = "";
@@ -119159,6 +119179,7 @@ function createCascadeLiveSession({
       pendingAnnounce = [];
       lastUserMessageSeq = null;
       lastUserMessageTurn = null;
+      steerUserMessageSeq = null;
       activeAttemptMeta = { turn: null, step: null };
       onLevel?.(0);
       emitPhase("idle");

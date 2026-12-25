@@ -2543,8 +2543,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         key: entry.id,
         className: 'dsb-ws-pane',
         'data-preview-tab': entry.id,
-        'data-bt-session': entrySessionId || undefined,
-        'data-bt-bot': entry.botId || undefined,
+        'data-bt-session': typeof entry.sessionId === 'string' && entry.sessionId !== '' ? entry.sessionId : undefined,
+        'data-bt-bot': typeof entry.botId === 'string' && entry.botId !== '' ? entry.botId : undefined,
         hidden: !visible || activeTab !== entry.id,
       },
       h(FilePreview, {

@@ -175,12 +175,14 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
   const panelMatchesTarget = !sessionId || !detailsId || matchesLiveTarget(roster, sessionId, detailsId)
 
   const isPreviewEntryAllowed = (entry) => {
-    if (!entry || typeof entry !== 'object') return true
+    if (!entry || typeof entry !== 'object') return false
     const entryBotId = typeof entry.botId === 'string' && entry.botId.trim() !== '' ? entry.botId.trim() : null
     const entrySessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim() !== '' ? entry.sessionId.trim() : null
     const entryPath = typeof entry.path === 'string' && entry.path.trim() !== '' ? entry.path.trim() : ''
+    const hasOwner = Boolean(entryBotId || entrySessionId)
     const ownerAllowed = !sessionId || (
-      (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId))
+      hasOwner
+      && (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId))
       && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId))
     )
     const privateLeak = isOtherPrivatePath(entryPath, entry.root ?? null, roster, targetBotId)
@@ -309,7 +311,11 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       const entry = tabId && ui?.rightPanel?.previews && typeof ui.rightPanel.previews === 'object'
         ? ui.rightPanel.previews[tabId]
         : null
-      if (entry && !isPreviewEntryAllowed(entry)) return false
+      if (entry) {
+        if (!isPreviewEntryAllowed(entry)) return false
+      } else if (sessionId && !paneOwnerProven) {
+        return false
+      }
     }
     if (sessionId && !detailsId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
       return false

@@ -59,6 +59,7 @@ export function createCascadeLiveSession({
   const retiredAttempts = new Map()
   let lastUserMessageSeq = null
   let lastUserMessageTurn = null
+  let steerUserMessageSeq = null
   let activeMessageSeq = null
   let silencedMessageSeq = null
   let silencedCoverText = ''
@@ -126,6 +127,7 @@ export function createCascadeLiveSession({
         silencedAttemptId = activeAttemptId
         retireAttempt(activeAttemptId, covered, activeAttemptMeta)
       }
+      steerUserMessageSeq = null
       if (covered) silencedCoverText = covered
       streamedCoverText = ''
       streamedCoverSeq = null
@@ -287,6 +289,7 @@ export function createCascadeLiveSession({
       silencedAttemptId = priorAttempt
       retireAttempt(priorAttempt, priorCover, priorMeta)
       silencedCoverText = priorCover
+      steerUserMessageSeq = null
       awaitingNewAttempt = true
       activeReplyTurn = false
     } else {
@@ -295,6 +298,7 @@ export function createCascadeLiveSession({
       if (priorCover) retireAttempt(priorAttempt, priorCover, priorMeta)
       silencedCoverText = priorCover
       pendingZeroTextSilence = false
+      steerUserMessageSeq = null
       awaitingNewAttempt = false
       activeAttemptId = null
       activeAttemptMeta = { turn: null, step: null }
@@ -390,6 +394,7 @@ export function createCascadeLiveSession({
         silencedAttemptId = null
         silencedCoverText = ''
         pendingZeroTextSilence = false
+        steerUserMessageSeq = null
         awaitingNewAttempt = false
         turnTtsFailed = false
         streamInFlight = true
@@ -455,6 +460,7 @@ export function createCascadeLiveSession({
         silencedAttemptId = null
         silencedCoverText = ''
         pendingZeroTextSilence = false
+        steerUserMessageSeq = null
         awaitingNewAttempt = false
         turnTtsFailed = false
         activeAttemptId = data.attemptId
@@ -496,6 +502,9 @@ export function createCascadeLiveSession({
       }
       if (Number.isInteger(data.item.turn) && (lastUserMessageTurn === null || data.item.turn > lastUserMessageTurn)) {
         lastUserMessageTurn = data.item.turn
+      }
+      if (Number.isInteger(data.item.seq) && (silencedAttemptId !== null || awaitingNewAttempt || replySilenced || pendingZeroTextSilence)) {
+        steerUserMessageSeq = data.item.seq
       }
       // A new user message committed to the transcript expires any stale one-shot
       // zero-text silence debt or leftover replySilenced latch (when no stream is
@@ -594,8 +603,21 @@ export function createCascadeLiveSession({
           }
         }
       }
+      if (
+        pendingZeroTextSilence
+        && steerUserMessageSeq !== null
+        && msgSeq !== null
+        && msgSeq > steerUserMessageSeq
+      ) {
+        // A steer/follow-up user message already committed before the interrupted
+        // zero-text attempt ended, and this bot message strictly follows that user
+        // message without matching any retired attemptId/turn/step — let Turn 2 speak.
+        pendingZeroTextSilence = false
+        steerUserMessageSeq = null
+      }
       if (pendingZeroTextSilence && !belongsToCurrent && (itemAttemptId === null || itemAttemptId === silencedAttemptId)) {
         pendingZeroTextSilence = false
+        steerUserMessageSeq = null
         replySilenced = false
         awaitingNewAttempt = false
         if (msgSeq !== null) silencedMessageSeq = msgSeq
@@ -959,6 +981,7 @@ export function createCascadeLiveSession({
     retiredAttempts.clear()
     lastUserMessageSeq = null
     lastUserMessageTurn = null
+    steerUserMessageSeq = null
     activeMessageSeq = null
     silencedMessageSeq = null
     silencedCoverText = ''
@@ -1130,6 +1153,7 @@ export function createCascadeLiveSession({
       pendingAnnounce = []
       lastUserMessageSeq = null
       lastUserMessageTurn = null
+      steerUserMessageSeq = null
       activeAttemptMeta = { turn: null, step: null }
       onLevel?.(0)
       emitPhase('idle')
