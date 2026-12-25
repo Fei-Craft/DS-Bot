@@ -4197,6 +4197,10 @@ var init_zh = __esm({
       "Tailscale is not installed": "未安装 Tailscale",
       "Tailscale is installed but not signed in": "已安装 Tailscale，但尚未登录",
       "Could not reach the Server": "无法连接到服务器",
+      "The relay server is busy right now due to high traffic. Please try again later.": "中转服务器当前资源紧张，请稍后再试。",
+      "The relay server is currently at capacity. Please try again later.": "中转服务器当前负载已满，请稍后再试。",
+      "The computer has too many remote connections right now. Please try again shortly.": "电脑当前远控连接过多，请稍后再试。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "中转服务器流量紧张或网络拥塞，连接已中断，请稍后再试。",
       "Testing…": "测试中…",
       "Test": "测试",
       "Reachable ({ms} ms)": "已连通（{ms} ms）",
@@ -8080,6 +8084,10 @@ var init_ja = __esm({
       "Tailscale is not installed": "Tailscale がインストールされていません",
       "Tailscale is installed but not signed in": "Tailscale はインストール済みですが未ログインです",
       "Could not reach the Server": "サーバーに接続できませんでした",
+      "The relay server is busy right now due to high traffic. Please try again later.": "現在リレーサーバーのアクセスが集中しています。しばらくしてから再試行してください。",
+      "The relay server is currently at capacity. Please try again later.": "現在リレーサーバーが満員です。しばらくしてから再試行してください。",
+      "The computer has too many remote connections right now. Please try again shortly.": "このコンピューターへのリモート接続が多すぎます。しばらくしてから再試行してください。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "トラフィックの集中によりリレー接続が中断されました。しばらくしてから再試行してください。",
       "Testing…": "テスト中…",
       "Test": "テスト",
       "Reachable ({ms} ms)": "接続可能（{ms} ms）",
@@ -12841,6 +12849,10 @@ var init_ko = __esm({
       "Tailscale is not installed": "Tailscale이 설치되어 있지 않습니다",
       "Tailscale is installed but not signed in": "Tailscale이 설치되었지만 로그인되지 않았습니다",
       "Could not reach the Server": "서버에 연결할 수 없습니다",
+      "The relay server is busy right now due to high traffic. Please try again later.": "트래픽이 많아 릴레이 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+      "The relay server is currently at capacity. Please try again later.": "릴레이 서버 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
+      "The computer has too many remote connections right now. Please try again shortly.": "컴퓨터의 원격 연결이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "트래픽 혼잡으로 릴레이 연결이 중단되었습니다. 잠시 후 다시 시도해 주세요.",
       "Testing…": "테스트 중…",
       "Test": "테스트",
       "Reachable ({ms} ms)": "연결 가능 ({ms} ms)",
@@ -17603,6 +17615,10 @@ var init_es = __esm({
       "Tailscale is not installed": "Tailscale no está instalado",
       "Tailscale is installed but not signed in": "Tailscale está instalado pero no ha iniciado sesión",
       "Could not reach the Server": "No se pudo conectar con el servidor",
+      "The relay server is busy right now due to high traffic. Please try again later.": "El servidor de retransmisión está saturado en este momento. Inténtalo de nuevo más tarde.",
+      "The relay server is currently at capacity. Please try again later.": "El servidor de retransmisión está al límite de su capacidad. Inténtalo de nuevo más tarde.",
+      "The computer has too many remote connections right now. Please try again shortly.": "El equipo tiene demasiadas conexiones remotas en este momento. Inténtalo de nuevo en breve.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La conexión de retransmisión se interrumpió debido al alto tráfico. Inténtalo de nuevo en breve.",
       "Testing…": "Probando…",
       "Test": "Probar",
       "Reachable ({ms} ms)": "Accesible ({ms} ms)",
@@ -22321,6 +22337,10 @@ var init_fr = __esm({
       "Tailscale is not installed": "Tailscale n'est pas installé",
       "Tailscale is installed but not signed in": "Tailscale est installé mais non connecté",
       "Could not reach the Server": "Impossible de joindre le serveur",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Le serveur relais est actuellement surchargé. Veuillez réessayer plus tard.",
+      "The relay server is currently at capacity. Please try again later.": "Le serveur relais a atteint sa capacité maximale. Veuillez réessayer plus tard.",
+      "The computer has too many remote connections right now. Please try again shortly.": "L'ordinateur a trop de connexions à distance en ce moment. Veuillez réessayer sous peu.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La connexion relais a été interrompue en raison d'un trafic élevé. Veuillez réessayer sous peu.",
       "Testing…": "Test en cours…",
       "Test": "Tester",
       "Reachable ({ms} ms)": "Accessible ({ms} ms)",
@@ -27082,6 +27102,10 @@ var init_de = __esm({
       "Tailscale is not installed": "Tailscale ist nicht installiert",
       "Tailscale is installed but not signed in": "Tailscale ist installiert, aber nicht angemeldet",
       "Could not reach the Server": "Server nicht erreichbar",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Der Relay-Server ist derzeit stark ausgelastet. Bitte versuche es später erneut.",
+      "The relay server is currently at capacity. Please try again later.": "Der Relay-Server ist derzeit voll ausgelastet. Bitte versuche es später erneut.",
+      "The computer has too many remote connections right now. Please try again shortly.": "Der Computer hat derzeit zu viele Fernverbindungen. Bitte versuche es in Kürze erneut.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "Die Relay-Verbindung wurde wegen hoher Auslastung unterbrochen. Bitte versuche es in Kürze erneut.",
       "Testing…": "Wird getestet…",
       "Test": "Testen",
       "Reachable ({ms} ms)": "Erreichbar ({ms} ms)",
@@ -97512,8 +97536,20 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+var CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === "string" ? phone.error : "";
+  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
+  return hostText(raw);
+}
 function statusText3(phone, mode) {
-  if (phone.error) return hostText(phone.error);
+  if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
