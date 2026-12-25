@@ -1,5 +1,5 @@
 import { createElement as h, useLayoutEffect, useRef } from 'react'
-import { syncHostAncestors } from './chat-room.js'
+import { syncHostAncestors, syncHostSlotEmptied } from './chat-room.js'
 
 // A cell that draws nothing marks itself, so the row or seat wrapping it can tell a
 // cell DS Bot emptied from one another renderer filled — a cell holding only text has
@@ -18,23 +18,89 @@ const emptied = (slot, gone) => {
   return marks > 0
 }
 
+function applySlotEmptied(slot, gone) {
+  const next = emptied(slot, gone)
+  const had = slot.hasAttribute('data-bt-emptied')
+  if (next) {
+    if (!had) slot.dataset.btEmptied = ''
+  } else if (had) {
+    delete slot.dataset.btEmptied
+  }
+  if (next !== had) syncHostSlotEmptied(slot, next)
+}
+
+// Share one MutationObserver per document across all mounted CellEmpty markers.
+// Each slot is observed with `childList: true` (no `subtree`), so streaming text
+// inside neighboring bubbles never invokes this observer, and `counts` stays weak
+// so unmounted slots cannot be retained by JS.
+const observersByDoc = new WeakMap()
+
+function retainSlotObserver(slot) {
+  if (typeof MutationObserver !== 'function') return () => {}
+  const doc = slot.ownerDocument
+  if (!doc) return () => {}
+  let state = observersByDoc.get(doc)
+  if (!state) {
+    const counts = new WeakMap()
+    const observed = new WeakSet()
+    const observer = new MutationObserver((records) => {
+      const dirty = new Set()
+      for (const record of records) {
+        const target = record.target
+        if ((counts.get(target) ?? 0) > 0) dirty.add(target)
+      }
+      for (const node of dirty) applySlotEmptied(node)
+    })
+    state = { observer, counts, observed, activeCount: 0 }
+    observersByDoc.set(doc, state)
+  }
+  const prev = state.counts.get(slot) ?? 0
+  state.counts.set(slot, prev + 1)
+  if (prev === 0) state.activeCount += 1
+  if (!state.observed.has(slot)) {
+    state.observed.add(slot)
+    state.observer.observe(slot, { childList: true })
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const current = state.counts.get(slot) ?? 0
+    if (current <= 1) {
+      if (current === 1) {
+        state.counts.delete(slot)
+        state.activeCount -= 1
+      }
+    } else {
+      state.counts.set(slot, current - 1)
+    }
+    if (state.activeCount <= 0) {
+      state.observer.disconnect()
+      if (observersByDoc.get(doc) === state) observersByDoc.delete(doc)
+    }
+  }
+}
+
 export function CellEmpty({ className }) {
   const ref = useRef(null)
   useLayoutEffect(() => {
     const marker = ref.current
-    syncHostAncestors(marker)
-    const slot = marker?.closest('[data-bt-slot]')
+    if (!marker) return undefined
+    // Skip ancestor host-bridge walks when the immediate parent already carries
+    // `data-bt-slot`; no closer slot can sit between `marker` and its parent.
+    let slot = marker.parentElement?.hasAttribute?.('data-bt-slot')
+      ? marker.parentElement
+      : null
+    if (!slot) {
+      syncHostAncestors(marker)
+      slot = marker.closest('[data-bt-slot]')
+    }
     if (!slot) return undefined
-    const sync = gone => (emptied(slot, gone) ? (slot.dataset.btEmptied = '') : delete slot.dataset.btEmptied)
-    sync()
-    // A node's content keeps changing as its calls settle: a mark that was alone
-    // stops counting once a visible part lands beside it, and marks again once
-    // that part goes.
-    const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => sync()) : null
-    observer?.observe(slot, { childList: true })
+    applySlotEmptied(slot)
+    const release = retainSlotObserver(slot)
     // This mark may still sit in the slot when the cleanup runs, so it is left
     // out of the count itself.
-    return () => { observer?.disconnect(); sync(marker) }
+    return () => { release(); applySlotEmptied(slot, marker) }
   }, [])
   return h('span', { ref, className, hidden: true, 'data-bt-empty': true })
 }
