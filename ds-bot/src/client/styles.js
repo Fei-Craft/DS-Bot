@@ -227,7 +227,7 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name{font-size:12px;line-height:16px;font-weight:500;margin-left:42px}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
-.bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-claim-file{color:var(--bt-danger)}
@@ -1861,6 +1861,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-group-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-event-group-list:not(.bt-event-group-chips) .bt-event{justify-content:flex-start;min-height:26px;margin:0;padding:1px 2px}
 .bt-event-group-list:not(.bt-event-group-chips) .bt-event :is(button:not(.bt-soft),button.bt-event-whole){border-radius:8px;height:26px;padding:3px 8px 3px 6px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event>button:first-child:not(.bt-soft){margin-left:-6px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event>span:first-child{padding-left:0}
 .bt-event-group-list.bt-event-group-chips{flex-direction:row;flex-wrap:wrap;align-items:center;align-content:flex-start;gap:6px;padding:8px 10px 10px}
 .bt-event-chip{display:inline-flex;align-items:center;gap:5px;height:28px;max-width:100%;padding:0 9px 0 6px;border:0;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,box-shadow .12s ease,color .12s ease}
 .bt-event-chip:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
@@ -1972,6 +1974,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (hover:none){
   .bt-msg{position:relative}
   .bt-msg-line{position:static}
+  /* The empty assistant hover strip is only a hover corridor; touch has none. */
+  .bt-astack>.bt-utime:empty{display:none}
   .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
   .bt-tools::after{display:none}
   /* 36px touch pill plus the 4px gap. The next message moves down instead of sitting under the open toolbar. */
@@ -2072,7 +2076,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble .bt-md,.bt-ububble a{color:inherit!important}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
-.bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-utime{margin-top:-4px;min-width:32px;min-height:14px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
