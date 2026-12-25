@@ -331,3 +331,161 @@ test('visibleCharCount handles backslash escapes, CJK intraword underscores, and
   }
   assert.equal(visibleCharCount(deepNested, { markdown: true }), 1)
 })
+
+test('complete Deep View fences with short prose stay unfolded under FOLD_AT while non-UI and nested fences still fold', () => {
+  const htmlBody = Array.from({ length: 35 }, (_, i) => `  <div class="row-${i}">Item ${i}</div>`).join('\n')
+  for (const fence of [
+    '```deepui-html',
+    '```DEEPUI-HTML width=640',
+    '~~~deepui-html',
+    '```deepui',
+    '```deep-ui',
+    '```deep_ui',
+    '```deepview',
+    '```deep-view',
+    '```deep_view',
+    '```deepui-lang',
+  ]) {
+    const close = fence.startsWith('~~~') ? '~~~' : '```'
+    const msg = `Summary below:\n\n${fence}\n${htmlBody}\n${close}`
+    fresh()
+    const res = render(msg, { limit: FOLD_AT, markdown: true })
+    assert.equal(res.folded, undefined, `${fence} should stay unfolded`)
+    assert.equal(res.control, null, `${fence} should have no fold button`)
+    assert.equal(res.shown, msg)
+  }
+
+  // CRLF endings also stay unfolded.
+  fresh()
+  const crlf = `Summary below:\r\n\r\n\`\`\`deepui-html\r\n${htmlBody.replace(/\n/g, '\r\n')}\r\n\`\`\``
+  assert.equal(render(crlf, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  // Ordinary html fences, unregistered languages, and deepui-html nested inside markdown fences still fold.
+  for (const nonUi of [
+    `Example:\n\n\`\`\`html\n${htmlBody}\n\`\`\``,
+    `Example:\n\n\`\`\`deepview-lang\n${htmlBody}\n\`\`\``,
+    `Example:\n\n\`\`\`markdown\n\`\`\`deepui-html\n${htmlBody}\n\`\`\`\n\`\`\``,
+    `\`\`\`deepui-html\`inline\n${lines(30)}\n\`\`\``,
+  ]) {
+    fresh()
+    const res = render(nonUi, { limit: FOLD_AT, markdown: true })
+    assert.equal(res.folded, true, `non-UI fence should still fold: ${nonUi.slice(0, 32)}`)
+  }
+})
+
+test('long prose paired with a GenUI fence still folds cleanly before the fence instead of showing raw HTML', async () => {
+  const lead = 'Here is the breakdown with @Analyst:'
+  const htmlBlock = [
+    '```deepui-html',
+    '<style>.kpi { display: grid; }</style>',
+    ...Array.from({ length: 30 }, (_, i) => `<div class="kpi">Metric ${i}: ${i * 10}</div>`),
+    '```',
+  ].join('\n')
+  const trailingProse = Array.from({ length: 35 }, (_, i) => `Detailed note ${i + 1}: ` + 'analysis '.repeat(6)).join('\n')
+  const message = `${lead}\n\n${htmlBlock}\n\n${trailingProse}`
+
+  fresh()
+  const mentionRefs = [{ start: lead.indexOf('@Analyst'), end: lead.indexOf('@Analyst') + 8, botId: 'analyst' }]
+  const folded = render(message, { limit: FOLD_AT, markdown: true, mentionRefs })
+  assert.equal(folded.folded, true)
+  assert.equal(folded.fade, false)
+  assert.equal(folded.shown, lead)
+  assert.equal(folded.code, undefined)
+  assert.equal(folded.codeHead, undefined)
+  assert.equal(folded.shownMentionRefs.length, 1)
+  assert.equal(folded.shownMentionRefs[0].botId, 'analyst')
+  assert.doesNotMatch(folded.shown, /<style>|<div|```deepui-html/)
+
+  await buttons(folded.control)[0].props.onClick()
+  const expanded = render(message, { limit: FOLD_AT, markdown: true, mentionRefs })
+  assert.equal(expanded.folded, undefined)
+  assert.equal(expanded.shown, message)
+})
+
+test('message starting directly with a closed GenUI card followed by long prose keeps the card intact when folded', () => {
+  const card = [
+    '```deepui-html',
+    '<div class="card"><h1>Q4 Metrics</h1>',
+    ...Array.from({ length: 20 }, (_, i) => `<p>Row ${i}</p>`),
+    '</div>',
+    '```',
+  ].join('\n')
+  const trailing = Array.from({ length: 35 }, (_, i) => `Paragraph ${i + 1}: ` + 'details '.repeat(8)).join('\n')
+  const message = `${card}\n\n${trailing}`
+
+  fresh()
+  const folded = render(message, { limit: FOLD_AT, markdown: true })
+  assert.equal(folded.folded, true)
+  assert.equal(folded.fade, false)
+  assert.equal(folded.shown, card)
+  assert.equal(folded.code, undefined)
+  assert.equal(folded.codeHead, undefined)
+})
+
+test('oversized (>20k) and attachment-truncated GenUI messages never leak raw HTML source in collapsed preview', async () => {
+  // 1. Lead prose + >20k deepui-html card stops before the fence.
+  const lead = 'Monthly report overview:'
+  const hugeCard = `\`\`\`deepui-html\n<title>Monthly Report</title>\n<div>${'x'.repeat(21_000)}</div>\n\`\`\``
+  fresh()
+  const hugeWithLead = render(`${lead}\n\n${hugeCard}`, { limit: FOLD_AT, markdown: true })
+  assert.equal(hugeWithLead.folded, true)
+  assert.equal(hugeWithLead.shown, lead)
+  assert.equal(hugeWithLead.code, undefined)
+  assert.equal(hugeWithLead.codeHead, undefined)
+
+  // 2. Leading >20k closed deepui-html card (no lead prose) uses a clean UI placeholder with extracted title.
+  fresh()
+  const hugeLeading = render(hugeCard, { limit: FOLD_AT, markdown: true })
+  assert.equal(hugeLeading.folded, true)
+  assert.equal(hugeLeading.fade, false)
+  assert.equal(hugeLeading.shown, '')
+  assert.equal(hugeLeading.code, undefined)
+  assert.equal(hugeLeading.codeHead, undefined)
+  assert.equal(hugeLeading.uiPlaceholder?.title, 'Monthly Report')
+
+  // 3. Attachment-truncated (cut=true) lead prose + unclosed deepui-html head stops at prose, loads whole on expand.
+  const cutHeadWithProse = `${lead}\n\n\`\`\`deepui-html\n<style>body{color:red}</style>\n<div>truncated`
+  const fullLoaded = `${lead}\n\n\`\`\`deepui-html\n<div>full card</div>\n\`\`\``
+  fresh()
+  const cutWithProse = render(cutHeadWithProse, {
+    limit: FOLD_AT,
+    markdown: true,
+    whole: { length: 25_000, load: async () => ({ text: fullLoaded, whole: true }) },
+  })
+  assert.equal(cutWithProse.folded, true)
+  assert.equal(cutWithProse.shown, lead)
+  assert.equal(cutWithProse.code, undefined)
+  await buttons(cutWithProse.control)[0].props.onClick()
+  assert.equal(render(cutHeadWithProse, {
+    limit: FOLD_AT,
+    markdown: true,
+    whole: { length: 25_000, load: async () => ({ text: fullLoaded, whole: true }) },
+  }).shown, fullLoaded)
+
+  // 4. Attachment-truncated (cut=true) leading deepui-html with <h1> heading shows title placeholder, not raw HTML.
+  const cutLeadingHtml = '```deepui-html\n<section><h1><span>Sales</span> &amp; Growth</h1><p>truncated'
+  fresh()
+  const cutLeading = render(cutLeadingHtml, {
+    limit: FOLD_AT,
+    markdown: true,
+    whole: { length: 25_000, load: async () => ({ text: fullLoaded, whole: true }) },
+  })
+  assert.equal(cutLeading.folded, true)
+  assert.equal(cutLeading.fade, false)
+  assert.equal(cutLeading.shown, '')
+  assert.equal(cutLeading.code, undefined)
+  assert.equal(cutLeading.uiPlaceholder?.title, 'Sales & Growth')
+
+  // 5. Attachment-truncated leading deepui-lang extracts `title = "..."` placeholder.
+  const cutLeadingDsl = '```deepui\ntitle = "Release Readiness"\nroot = Stack([\n  Metric("Tests", 100)\n'
+  fresh()
+  const cutDsl = render(cutLeadingDsl, {
+    limit: FOLD_AT,
+    markdown: true,
+    whole: { length: 25_000, load: async () => ({ text: `${cutLeadingDsl}])\n\`\`\``, whole: true }) },
+  })
+  assert.equal(cutDsl.folded, true)
+  assert.equal(cutDsl.shown, '')
+  assert.equal(cutDsl.code, undefined)
+  assert.equal(cutDsl.uiPlaceholder?.title, 'Release Readiness')
+})

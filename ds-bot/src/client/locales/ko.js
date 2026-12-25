@@ -906,6 +906,7 @@ export const KO = {
   'example.com — leave empty for all sites': 'example.com — 비워 두면 모든 사이트에 적용',
   About: '소개',
   'Show less': '접기',
+  'Interactive view': '인터랙티브 뷰',
   'Show more': '더 보기',
   'Admin leads': '관리자 진행',
   'The admin answers plain messages.': '일반 메시지에는 관리자가 답합니다.',
