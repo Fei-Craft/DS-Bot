@@ -6,6 +6,7 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { BoltIcon, CheckIcon, ChevronDownIcon, CloseIcon, GripIcon, ImageIcon, PlusIcon, RefreshIcon, SearchIcon, SpinnerIcon, TextIcon, TrashIcon } from './icons.js'
 import { SPRING_SHAPE, reducedMotion, useFlip, useMorph } from './motion.js'
 import { t } from './i18n.js'
+import { Collapse } from './ui/collapse.js'
 import { SelectMenu, Switch } from './ui/controls.js'
 
 const SCALE = { k: 1000, m: 1000000 }
@@ -872,7 +873,7 @@ function DragList({
           'aria-label': t('Dismiss'), title: t('Dismiss'),
           onClick: () => onDismissTest(row.id),
         }, h(CloseIcon)) : null) : null,
-      expanded ? renderEditor(row, index) : null)
+      h(Collapse, { open: expanded }, expanded ? renderEditor(row, index) : null))
     }))
 }
 

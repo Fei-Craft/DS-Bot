@@ -767,6 +767,7 @@ export function install(rt) {
       rt.refreshCoordDb?.()
       await rt.adoptLiveTurnMaps?.()
       if (disposed) return
+      rt.syncScopedTools?.({ resetRetries: true })
 
       if (rt.readOnly?.() !== undefined) return
       if (lazy && typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) {
@@ -1263,6 +1264,7 @@ export function install(rt) {
       // atomically now, but a database recovered from a crash before those repairs existed
       // (or killed between them) self-heals here instead of deadlocking silently forever.
       try {
+        rt.hydrateDispatchedSessions?.()
         const busySessionIds = new Set()
         const agents = rt.ctx?.get?.('agents')
         for (const work of coordDb.listWorks({ statuses: ['running', 'waiting', 'idle'], limit: null })) {
@@ -1272,6 +1274,7 @@ export function install(rt) {
           if ((agentStatus !== undefined && agentStatus !== 'idle')
             || (rt.runningJobs?.(sid)?.length ?? 0) > 0
             || rt.hasSubagents?.(sid) === true
+            || rt.hasDispatchedSessions?.(sid, work.workId) === true
             || rt.waitsForApproval?.(sid) === true) {
             busySessionIds.add(sid)
           }
