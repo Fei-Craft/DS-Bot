@@ -479,3 +479,71 @@ test('Launch at login renders dedicated unsupported platform hint and keeps erro
     else globalThis.dsBotApp = prevApp
   }
 }))
+
+test('Launch at login shares busy state across mounted instances and does not flash off when deviceSaves increments', () => withDomGlobals(async () => {
+  const prevApp = globalThis.dsBotApp
+  let getCalls = 0
+  let resolveFirstSet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => {
+        getCalls++
+        return { enabled: true, supported: true, reason: null }
+      },
+      set: (next) => new Promise((resolve) => {
+        resolveFirstSet = () => resolve({ enabled: next, supported: true, reason: null })
+      }),
+    },
+  }
+  try {
+    const { React, expand, flushEffects } = makeStatefulReact()
+    const { GeneralPage } = runInSandbox(bundleCode, React)
+
+    const renderBoth = (deviceSaves = 0) => {
+      const tree = expand(React.createElement(React.Fragment, null,
+        React.createElement(GeneralPage, { key: 'page', roster: baseRoster, actions: baseActions, run: p => p, dsh: null, deviceSaves }),
+        React.createElement(GeneralPage, { key: 'overlay', roster: baseRoster, actions: baseActions, run: p => p, dsh: null, deviceSaves })))
+      flushEffects()
+      return tree
+    }
+
+    renderBoth(0)
+    await new Promise(resolve => setImmediate(resolve))
+    let tree = renderBoth(0)
+    const getCallsAfterMount = getCalls
+
+    // Incrementing deviceSaves (e.g. saving proxy or telemetry in SettingsIntent) does not remount
+    // or flash LaunchAtLoginRow back to unchecked/disabled and does not trigger an extra get().
+    tree = renderBoth(1)
+    let switches = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+      .map(r => collectNodes(r, n => n.props?.role === 'switch')[0])
+    assert.equal(switches[0].props['aria-checked'], true)
+    assert.equal(switches[0].props.disabled, false)
+    assert.equal(getCalls, getCallsAfterMount)
+
+    // Toggling instance 0 immediately marks both instances busy so concurrent clicks cannot race
+    // or leave either instance permanently disabled.
+    switches[0].props.onClick()
+    tree = renderBoth(1)
+    switches = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+      .map(r => collectNodes(r, n => n.props?.role === 'switch')[0])
+    assert.equal(switches[0].props['aria-checked'], false)
+    assert.equal(switches[1].props['aria-checked'], false)
+    assert.equal(switches[0].props.disabled, true)
+    assert.equal(switches[1].props.disabled, true)
+
+    resolveFirstSet()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = renderBoth(1)
+    switches = collectNodes(tree, n => n.props?.['data-setting'] === 'launch-at-login')
+      .map(r => collectNodes(r, n => n.props?.role === 'switch')[0])
+    assert.equal(switches[0].props['aria-checked'], false)
+    assert.equal(switches[1].props['aria-checked'], false)
+    assert.equal(switches[0].props.disabled, false)
+    assert.equal(switches[1].props.disabled, false)
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+}))

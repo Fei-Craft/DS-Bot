@@ -393,3 +393,178 @@ test('set() rolls back OS registration when persisting login-item-prefs.json fai
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('set() rolls back partial OS mutation and records pendingTarget when rollback also fails', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    writeLoginItemPrefs(prefsFile, false)
+
+    // Case 1: applyOs(true) mutates OS to true then throws, and rollback succeeds.
+    let osEnabled = false
+    let failFirstSet = true
+    const partialApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: osEnabled }),
+      setLoginItemSettings: (settings) => {
+        osEnabled = Boolean(settings.openAtLogin)
+        if (failFirstSet && settings.openAtLogin === true) {
+          failFirstSet = false
+          throw new Error('partial OS failure')
+        }
+      },
+    }
+    const partialManager = createLoginItemManager({
+      app: partialApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+    assert.throws(() => partialManager.set(true), /partial OS failure/)
+    assert.equal(osEnabled, false)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+
+    // Case 2: applyOs(true) mutates OS to true then throws, AND rollback applyOs(false) also throws.
+    // pendingTarget: false is persisted so next reconcile() restores OS to false instead of adopting true.
+    let stuckOs = false
+    let blockAllSets = true
+    const stuckApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: stuckOs }),
+      setLoginItemSettings: (settings) => {
+        if (blockAllSets) {
+          if (settings.openAtLogin === true) stuckOs = true
+          throw new Error('OS write and rollback failed')
+        }
+        stuckOs = Boolean(settings.openAtLogin)
+      },
+    }
+    const stuckManager = createLoginItemManager({
+      app: stuckApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+    assert.throws(() => stuckManager.set(true), /OS write and rollback failed/)
+    assert.equal(stuckOs, true)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, pendingTarget: false })
+
+    // Next startup reconcile completes the interrupted rollback and clears pendingTarget.
+    blockAllSets = false
+    assert.deepEqual(stuckManager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(stuckOs, false)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+
+    // Case 3: Symmetric set(false) failure where OS turned off and rollback to true failed.
+    assert.deepEqual(stuckManager.set(true), { enabled: true, supported: true, reason: null })
+    let failDisableAndRollback = true
+    const symApp = {
+      isPackaged: true,
+      getLoginItemSettings: () => ({ openAtLogin: stuckOs }),
+      setLoginItemSettings: (settings) => {
+        if (failDisableAndRollback) {
+          if (settings.openAtLogin === false) stuckOs = false
+          throw new Error('disable rollback failed')
+        }
+        stuckOs = Boolean(settings.openAtLogin)
+      },
+    }
+    const symManager = createLoginItemManager({
+      app: symApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+      env: {},
+    })
+    assert.throws(() => symManager.set(false), /disable rollback failed/)
+    assert.equal(stuckOs, false)
+    assert.equal(readLoginItemPrefs(prefsFile).pendingTarget, true)
+    failDisableAndRollback = false
+    assert.deepEqual(symManager.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(stuckOs, true)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: true,
+      lastExecPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('reconcile() updates OS path when external re-enable and executable relocation both occur', () => {
+  const dir = makeTempDir()
+  try {
+    // Linux: prefs=false, external dsbot.desktop enabled for v1, app relocated to v2.
+    const linuxPrefs = join(dir, 'linux-prefs.json')
+    const xdgHome = join(dir, 'xdg-relocated')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    writeLoginItemPrefs(linuxPrefs, false)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, buildLinuxDesktopEntry('/opt/dsbot-v1.AppImage'))
+
+    const linuxRelocated = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile: linuxPrefs,
+      platform: 'linux',
+      execPath: '/tmp/.mount_v2/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: '/opt/dsbot-v2.AppImage' },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(linuxRelocated.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.match(readFileSync(desktopPath, 'utf8'), /^Exec=\/opt\/dsbot-v2\.AppImage$/mu)
+    assert.deepEqual(readLoginItemPrefs(linuxPrefs), {
+      openAtLogin: true,
+      lastExecPath: '/opt/dsbot-v2.AppImage',
+    })
+
+    // macOS: prefs=false, OS externally re-enabled before relocation -> reconcile re-applies OS registration.
+    const macPrefs = join(dir, 'mac-prefs.json')
+    writeLoginItemPrefs(macPrefs, false)
+    const macApp = makeFakeApp({ packaged: true, initialOpenAtLogin: true })
+    const macRelocated = createLoginItemManager({
+      app: macApp,
+      prefsFile: macPrefs,
+      platform: 'darwin',
+      execPath: '/Applications/DS Bot v2.app/Contents/MacOS/DS Bot',
+      env: {},
+    })
+    assert.deepEqual(macRelocated.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(macApp.calls.some(c => c.method === 'set' && c.settings.openAtLogin === true), true)
+    assert.deepEqual(readLoginItemPrefs(macPrefs), {
+      openAtLogin: true,
+      lastExecPath: '/Applications/DS Bot v2.app/Contents/MacOS/DS Bot',
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Linux reconcile() does not overwrite externally altered desktop entry when path is unchanged', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-altered')
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const execPath = '/opt/dsbot'
+    writeLoginItemPrefs(prefsFile, true, execPath)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    const customEntry = buildLinuxDesktopEntry('/opt/other-wrapper')
+    writeFileSync(desktopPath, customEntry)
+
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath,
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), customEntry)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

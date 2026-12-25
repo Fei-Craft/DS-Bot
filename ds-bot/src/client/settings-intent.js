@@ -26,6 +26,7 @@ import { Slider } from './ui/slider.js'
 import { ensureManagedStyle } from './managed-style.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { liveBlocks, LiveFold, LiveSettings, LiveThing, PlaceRow, SETTINGS_LIVE_CSS } from './settings-live.js'
+import { readLoginItemState, refreshLoginItem, setLoginItemEnabled, useLoginItem } from './settings-part.js'
 import { SETTINGS_LOOK_CSS } from './settings-look.js'
 import { holdsSecret, impliedChange, intentCatalog, intentModels, intentSpecs, namedRows, planRows, previewRows, proposedChanges, saveChanges, valueText } from './settings-intent-model.js'
 
@@ -388,12 +389,10 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     [bridge],
     sameFlat,
   )
-  const [loginItem, setLoginItem, loginItemRef, kickLoginItem] = useHeld(
-    () => bridge?.loginItem?.get(),
-    bridge?.loginItem?.get ? deviceEpoch : 0,
-    [bridge],
-    sameFlat,
-  )
+  const loginItem = useLoginItem()
+  useEffect(() => {
+    if (bridge?.loginItem?.get && askEpoch > 0) void refreshLoginItem()
+  }, [bridge, askEpoch])
   const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
     () => actions.telemetryStatus?.(),
     typeof actions.telemetryStatus === 'function' ? deviceEpoch : 0,
@@ -414,37 +413,35 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       setProxy(proxyOf(await bridge.proxy.set(next), next))
       onSaved()
     } } : null,
-    loginItem: bridge?.loginItem && li && li.supported !== false ? {
+    loginItem: bridge?.loginItem && li?.loaded && li.supported !== false ? {
       value: li.enabled === true,
       save: async (enabled) => {
-        const next = await bridge.loginItem.set(enabled)
-        setLoginItem(next)
-        onSaved()
+        await setLoginItemEnabled(enabled)
       },
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === 'function' ? { value: tel, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
     notify: ownWindow ? { on: notify.enabled === true, save: enabled => changeNotify({ enabled }) } : null,
     updates: update?.source === 'app' ? update.ownApp : null,
     plugins: plg,
-  }), [bridge, setProxy, setLoginItem, setTelemetry, notify, update, ownWindow, actions, onSaved])
+  }), [bridge, setProxy, setTelemetry, notify, update, ownWindow, actions, onSaved])
   const buildDeviceRef = useRef(buildDevice)
   buildDeviceRef.current = buildDevice
   const readDevice = useCallback(() => buildDeviceRef.current(
     proxyRef.current.value,
-    loginItemRef.current.value,
+    readLoginItemState(),
     telemetryRef.current.value,
     pluginsRef.current.value,
   ), [])
   const settle = useCallback(async (signal) => {
     const waits = []
     if (bridge?.proxy?.get) waits.push(kickProxy())
-    if (bridge?.loginItem?.get) waits.push(kickLoginItem())
+    if (bridge?.loginItem?.get) waits.push(refreshLoginItem())
     if (typeof actions.telemetryStatus === 'function') waits.push(kickTelemetry())
     if (typeof actions.pluginsList === 'function') waits.push(kickPlugins())
     if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS)
     if (signal?.aborted) return null
     return readDevice()
-  }, [bridge, actions.telemetryStatus, actions.pluginsList, kickProxy, kickLoginItem, kickTelemetry, kickPlugins, readDevice])
+  }, [bridge, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice])
   const device = useMemo(() => buildDevice(proxy, loginItem, telemetry, plugins), [buildDevice, proxy, loginItem, telemetry, plugins])
   return { device, readDevice, settle }
 }

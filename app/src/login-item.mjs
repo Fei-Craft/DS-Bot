@@ -2,7 +2,7 @@
 // preference atomically in userData/login-item-prefs.json, applies OS registration via
 // Electron login-item APIs on Windows/macOS or an XDG autostart .desktop entry on Linux,
 // and skips OS writes in unpackaged development runs.
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 
@@ -30,22 +30,27 @@ export function readLoginItemPrefs(file) {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const lastExecPath = typeof parsed.lastExecPath === 'string' && parsed.lastExecPath.trim() !== ''
-        ? parsed.lastExecPath
-        : null
-      return lastExecPath !== null
-        ? { openAtLogin: parsed.openAtLogin === true, lastExecPath }
-        : { openAtLogin: parsed.openAtLogin === true }
+      const result = { openAtLogin: parsed.openAtLogin === true }
+      if (typeof parsed.lastExecPath === 'string' && parsed.lastExecPath.trim() !== '') {
+        result.lastExecPath = parsed.lastExecPath
+      }
+      if (typeof parsed.pendingTarget === 'boolean') {
+        result.pendingTarget = parsed.pendingTarget
+      }
+      return result
     }
   } catch { /* missing or unreadable file defaults to false */ }
   return { openAtLogin: false }
 }
 
-/** Atomically persist `{ openAtLogin, lastExecPath? }` under userData. */
-export function writeLoginItemPrefs(file, openAtLogin, lastExecPath = null) {
+/** Atomically persist `{ openAtLogin, lastExecPath?, pendingTarget? }` under userData. */
+export function writeLoginItemPrefs(file, openAtLogin, lastExecPath = null, { pendingTarget = null } = {}) {
   const payload = { openAtLogin: openAtLogin === true }
   if (typeof lastExecPath === 'string' && lastExecPath.trim() !== '') {
     payload.lastExecPath = lastExecPath
+  }
+  if (typeof pendingTarget === 'boolean') {
+    payload.pendingTarget = pendingTarget
   }
   writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`)
   return payload
@@ -111,27 +116,21 @@ function parseLinuxDesktopExec(content) {
   return match ? match[1] : null
 }
 
-function isLinuxDesktopEntryEnabled(file, expectedExecPath = null) {
-  if (!existsSync(file)) return false
+function readLinuxDesktopEntryState(file, expectedExecPath = null) {
+  let content
   try {
-    const content = readFileSync(file, 'utf8')
-    if (hasLinuxDesktopDisableFlag(content)) return false
-    if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
-      if (parseLinuxDesktopExec(content) !== formatDesktopExec(expectedExecPath)) return false
+    content = readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { status: 'missing' }
+    return { status: 'unreadable' }
+  }
+  if (hasLinuxDesktopDisableFlag(content)) return { status: 'disabled' }
+  if (typeof expectedExecPath === 'string' && expectedExecPath !== '') {
+    if (parseLinuxDesktopExec(content) !== formatDesktopExec(expectedExecPath)) {
+      return { status: 'enabled-stale' }
     }
-    return true
-  } catch {
-    return false
   }
-}
-
-function isLinuxDesktopEntryDisabled(file) {
-  if (!existsSync(file)) return false
-  try {
-    return hasLinuxDesktopDisableFlag(readFileSync(file, 'utf8'))
-  } catch {
-    return false
-  }
+  return { status: 'enabled-current' }
 }
 
 /**
@@ -185,7 +184,8 @@ export function createLoginItemManager({
     if (blocked !== null) return blocked
     if (platform === 'linux') {
       const targetPath = resolveExecutablePath({ platform, execPath, env })
-      return { enabled: isLinuxDesktopEntryEnabled(linuxAutostartFile({ env, homeDir }), targetPath), supported: true, reason: null }
+      const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), targetPath)
+      return { enabled: entry.status === 'enabled-current', supported: true, reason: null }
     }
     if (platform === 'win32') {
       const targetPath = resolveExecutablePath({ platform, execPath, env })
@@ -202,14 +202,36 @@ export function createLoginItemManager({
     }
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
+    const prefsPath = resolvePrefsFile()
+    const previousPrefs = readLoginItemPrefs(prefsPath)
     const previous = get()
-    applyOs(enabled)
-    const targetPath = enabled ? resolveExecutablePath({ platform, execPath, env }) : null
+    const currentExecPath = resolveExecutablePath({ platform, execPath, env })
+    const targetPath = enabled ? currentExecPath : null
     try {
-      writeLoginItemPrefs(resolvePrefsFile(), enabled, targetPath)
+      applyOs(enabled)
+      writeLoginItemPrefs(prefsPath, enabled, targetPath)
     } catch (error) {
-      if (previous.enabled !== enabled) {
-        try { applyOs(previous.enabled) } catch { /* best-effort rollback */ }
+      let osMatchesPrevious = false
+      try {
+        osMatchesPrevious = get().enabled === previous.enabled
+      } catch { /* treat unreadable state as needing rollback */ }
+      if (!osMatchesPrevious) {
+        try {
+          applyOs(previous.enabled)
+          osMatchesPrevious = get().enabled === previous.enabled
+        } catch { /* rollback failed; record pending recovery below */ }
+      }
+      if (!osMatchesPrevious) {
+        // Persist the rollback target so the next reconcile() restores OS state
+        // instead of adopting an uncommitted mutation as an external user toggle.
+        try {
+          writeLoginItemPrefs(
+            prefsPath,
+            previous.enabled,
+            previous.enabled ? (previousPrefs.lastExecPath ?? currentExecPath) : null,
+            { pendingTarget: previous.enabled },
+          )
+        } catch { /* best-effort when prefs disk is unwritable */ }
       }
       throw error
     }
@@ -223,12 +245,35 @@ export function createLoginItemManager({
     const saved = readLoginItemPrefs(prefsPath)
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
 
+    // Finish any interrupted rollback recorded by a failed set() before normal reconciliation.
+    if (typeof saved.pendingTarget === 'boolean') {
+      const target = saved.pendingTarget
+      applyOs(target)
+      writeLoginItemPrefs(prefsPath, target, target ? currentExecPath : null)
+      return { enabled: target, supported: true, reason: null }
+    }
+
     // If prefs say disabled but the user re-enabled launch at login in OS settings,
-    // sync prefs back to enabled + currentExecPath so future upgrades still reconcile.
+    // update OS registration to currentExecPath if needed and sync prefs back to enabled.
     if (!saved.openAtLogin) {
+      if (platform === 'linux') {
+        const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
+        if (entry.status === 'enabled-stale') {
+          applyOs(true)
+          writeLoginItemPrefs(prefsPath, true, currentExecPath)
+          return { enabled: true, supported: true, reason: null }
+        }
+        if (entry.status === 'enabled-current') {
+          writeLoginItemPrefs(prefsPath, true, currentExecPath)
+          return { enabled: true, supported: true, reason: null }
+        }
+        return { enabled: false, supported: true, reason: null }
+      }
       const current = get()
       if (current.enabled) {
+        applyOs(true)
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
+        return { enabled: true, supported: true, reason: null }
       }
       return current
     }
@@ -237,15 +282,19 @@ export function createLoginItemManager({
     const pathChanged = hasRecordedPath && saved.lastExecPath !== currentExecPath
 
     if (platform === 'linux') {
-      const desktopFile = linuxAutostartFile({ env, homeDir })
-      // Respect explicit external disable markers or external deletion of dsbot.desktop
-      // when the executable path has not changed (consistent with Windows/macOS).
-      if (isLinuxDesktopEntryDisabled(desktopFile) || (!existsSync(desktopFile) && hasRecordedPath && !pathChanged)) {
+      const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
+      // Respect explicit external disable markers unconditionally.
+      if (entry.status === 'disabled') {
         writeLoginItemPrefs(prefsPath, false)
         return { enabled: false, supported: true, reason: null }
       }
-      const current = get()
-      if (!current.enabled || pathChanged) {
+      // When the executable path has not changed, align with Windows/macOS: treat missing,
+      // unreadable, or externally altered entries as disabled instead of overwriting them.
+      if (hasRecordedPath && !pathChanged && entry.status !== 'enabled-current') {
+        writeLoginItemPrefs(prefsPath, false)
+        return { enabled: false, supported: true, reason: null }
+      }
+      if (entry.status !== 'enabled-current' || pathChanged) {
         applyOs(true)
       }
       if (!hasRecordedPath || pathChanged) {

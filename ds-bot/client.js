@@ -109848,7 +109848,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       SettingSection,
       { key: "basics", title: t("Basics") },
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
-      (0, import_react111.createElement)(LaunchAtLoginRow, { key: `launch-at-login:${deviceSaves}`, readOnly }),
+      (0, import_react111.createElement)(LaunchAtLoginRow, { key: "launch-at-login", readOnly }),
       (0, import_react111.createElement)(
         SettingRow,
         { label: t("Enter sends message"), settingId: "enter-send" },
@@ -109993,83 +109993,112 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
     )
   ];
 }
-var loginItemListeners = /* @__PURE__ */ new Set();
-function LaunchAtLoginRow({ readOnly = false }) {
-  const loginItemApi = globalThis.dsBotApp?.loginItem;
-  const [enabled, setEnabled] = (0, import_react111.useState)(false);
-  const [loaded, setLoaded] = (0, import_react111.useState)(false);
-  const [supported, setSupported] = (0, import_react111.useState)(true);
-  const [reason, setReason] = (0, import_react111.useState)(null);
-  const [busy, setBusy] = (0, import_react111.useState)(false);
-  const [error, setError] = (0, import_react111.useState)("");
-  const epochRef = (0, import_react111.useRef)(0);
-  const mountedRef = (0, import_react111.useRef)(true);
-  const syncListenerRef = (0, import_react111.useRef)(null);
-  (0, import_react111.useEffect)(() => {
-    mountedRef.current = true;
-    const onSync = (state) => {
-      if (!mountedRef.current) return;
-      epochRef.current++;
-      setEnabled(state.enabled === true);
-      setSupported(state.supported !== false);
-      setReason(typeof state.reason === "string" ? state.reason : null);
-      setLoaded(true);
-      setError("");
+var INITIAL_LOGIN_ITEM_STATE = {
+  api: null,
+  loaded: false,
+  enabled: false,
+  supported: true,
+  reason: null,
+  busy: false,
+  error: "",
+  seq: 0
+};
+var loginItemState = { ...INITIAL_LOGIN_ITEM_STATE };
+var loginItemSubscribers = /* @__PURE__ */ new Set();
+function notifyLoginItem() {
+  for (const run2 of loginItemSubscribers) run2();
+}
+function syncLoginItemApi(api) {
+  if (loginItemState.api === api) return;
+  loginItemState = { ...INITIAL_LOGIN_ITEM_STATE, api };
+}
+function applyLoginItemInfo(info) {
+  if (info && typeof info === "object") {
+    loginItemState = {
+      ...loginItemState,
+      enabled: info.enabled === true,
+      supported: info.supported !== false,
+      reason: typeof info.reason === "string" ? info.reason : null,
+      loaded: true
     };
-    syncListenerRef.current = onSync;
-    loginItemListeners.add(onSync);
+  } else {
+    loginItemState = { ...loginItemState, loaded: true };
+  }
+}
+function readLoginItemState() {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  return loginItemState;
+}
+function refreshLoginItem() {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  if (!api || typeof api.get !== "function") return Promise.resolve(loginItemState);
+  const startSeq = loginItemState.seq;
+  return Promise.resolve(api.get()).then((info) => {
+    if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
+    applyLoginItemInfo(info);
+    notifyLoginItem();
+    return loginItemState;
+  }, () => {
+    if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
+    loginItemState = { ...loginItemState, loaded: true };
+    notifyLoginItem();
+    return loginItemState;
+  });
+}
+function setLoginItemEnabled(next) {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  if (!api || typeof api.set !== "function") return Promise.resolve(loginItemState);
+  const prev = loginItemState.enabled;
+  const seq = loginItemState.seq + 1;
+  loginItemState = { ...loginItemState, seq, enabled: next, busy: true, error: "" };
+  notifyLoginItem();
+  return Promise.resolve(api.set(next)).then((result) => {
+    if (loginItemState.api !== api || loginItemState.seq !== seq) return result;
+    applyLoginItemInfo(result);
+    loginItemState = { ...loginItemState, busy: false, error: "" };
+    notifyLoginItem();
+    return result;
+  }, (error) => {
+    if (loginItemState.api === api && loginItemState.seq === seq) {
+      loginItemState = {
+        ...loginItemState,
+        enabled: prev,
+        busy: false,
+        error: t("Could not update launch at login. Try again.")
+      };
+      notifyLoginItem();
+    }
+    throw error;
+  });
+}
+function useLoginItem() {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  const [, bump] = (0, import_react111.useState)(0);
+  (0, import_react111.useEffect)(() => {
+    const run2 = () => bump((value) => value + 1);
+    loginItemSubscribers.add(run2);
     return () => {
-      mountedRef.current = false;
-      loginItemListeners.delete(onSync);
-      syncListenerRef.current = null;
+      loginItemSubscribers.delete(run2);
     };
   }, []);
   (0, import_react111.useEffect)(() => {
-    if (!loginItemApi) return;
-    let active = true;
-    void Promise.resolve(loginItemApi.get()).then((info) => {
-      if (!active || !mountedRef.current || epochRef.current !== 0) return;
-      if (info && typeof info === "object") {
-        setEnabled(info.enabled === true);
-        setSupported(info.supported !== false);
-        setReason(typeof info.reason === "string" ? info.reason : null);
-      }
-      setLoaded(true);
-    }, () => {
-      if (!active || !mountedRef.current || epochRef.current !== 0) return;
-      setLoaded(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, [loginItemApi]);
-  if (!loginItemApi) return null;
+    if (!api) return;
+    if (!loginItemState.loaded && !loginItemState.busy) {
+      void refreshLoginItem();
+    }
+  }, [api]);
+  return loginItemState;
+}
+function LaunchAtLoginRow({ readOnly = false }) {
+  const { api, enabled, loaded, supported, reason, busy, error } = useLoginItem();
+  if (!api) return null;
   const toggle = (next) => {
-    if (busy || readOnly || !supported) return;
-    const prev = enabled;
-    const seq = ++epochRef.current;
-    setEnabled(next);
-    setBusy(true);
-    setError("");
-    void Promise.resolve(loginItemApi.set(next)).then((result) => {
-      if (!mountedRef.current || seq !== epochRef.current) return;
-      const nextState = {
-        enabled: result?.enabled === true,
-        supported: result?.supported !== false,
-        reason: typeof result?.reason === "string" ? result.reason : null
-      };
-      setEnabled(nextState.enabled);
-      setSupported(nextState.supported);
-      setReason(nextState.reason);
-      for (const listener of loginItemListeners) {
-        if (listener !== syncListenerRef.current) listener(nextState);
-      }
-    }, () => {
-      if (!mountedRef.current || seq !== epochRef.current) return;
-      setEnabled(prev);
-      setError(t("Could not update launch at login. Try again."));
-    }).finally(() => {
-      if (mountedRef.current && seq === epochRef.current) setBusy(false);
+    if (busy || readOnly || !loaded || !supported) return;
+    void setLoginItemEnabled(next).catch(() => {
     });
   };
   const unsupportedHint = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : t("Launch at login is not supported on this platform.") : void 0;
@@ -113432,12 +113461,10 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     [bridge3],
     sameFlat
   );
-  const [loginItem, setLoginItem, loginItemRef, kickLoginItem] = useHeld(
-    () => bridge3?.loginItem?.get(),
-    bridge3?.loginItem?.get ? deviceEpoch : 0,
-    [bridge3],
-    sameFlat
-  );
+  const loginItem = useLoginItem();
+  (0, import_react115.useEffect)(() => {
+    if (bridge3?.loginItem?.get && askEpoch > 0) void refreshLoginItem();
+  }, [bridge3, askEpoch]);
   const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
     () => actions.telemetryStatus?.(),
     typeof actions.telemetryStatus === "function" ? deviceEpoch : 0,
@@ -113457,12 +113484,10 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       setProxy(proxyOf(await bridge3.proxy.set(next), next));
       onSaved();
     } } : null,
-    loginItem: bridge3?.loginItem && li && li.supported !== false ? {
+    loginItem: bridge3?.loginItem && li?.loaded && li.supported !== false ? {
       value: li.enabled === true,
       save: async (enabled) => {
-        const next = await bridge3.loginItem.set(enabled);
-        setLoginItem(next);
-        onSaved();
+        await setLoginItemEnabled(enabled);
       }
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
@@ -113472,25 +113497,25 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     notify: ownWindow ? { on: notify2.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
     updates: update?.source === "app" ? update.ownApp : null,
     plugins: plg
-  }), [bridge3, setProxy, setLoginItem, setTelemetry, notify2, update, ownWindow, actions, onSaved]);
+  }), [bridge3, setProxy, setTelemetry, notify2, update, ownWindow, actions, onSaved]);
   const buildDeviceRef = (0, import_react115.useRef)(buildDevice);
   buildDeviceRef.current = buildDevice;
   const readDevice = (0, import_react115.useCallback)(() => buildDeviceRef.current(
     proxyRef.current.value,
-    loginItemRef.current.value,
+    readLoginItemState(),
     telemetryRef.current.value,
     pluginsRef.current.value
   ), []);
   const settle = (0, import_react115.useCallback)(async (signal) => {
     const waits = [];
     if (bridge3?.proxy?.get) waits.push(kickProxy());
-    if (bridge3?.loginItem?.get) waits.push(kickLoginItem());
+    if (bridge3?.loginItem?.get) waits.push(refreshLoginItem());
     if (typeof actions.telemetryStatus === "function") waits.push(kickTelemetry());
     if (typeof actions.pluginsList === "function") waits.push(kickPlugins());
     if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS);
     if (signal?.aborted) return null;
     return readDevice();
-  }, [bridge3, actions.telemetryStatus, actions.pluginsList, kickProxy, kickLoginItem, kickTelemetry, kickPlugins, readDevice]);
+  }, [bridge3, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice]);
   const device = (0, import_react115.useMemo)(() => buildDevice(proxy, loginItem, telemetry, plugins), [buildDevice, proxy, loginItem, telemetry, plugins]);
   return { device, readDevice, settle };
 }
