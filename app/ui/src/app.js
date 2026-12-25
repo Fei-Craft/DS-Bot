@@ -32,7 +32,6 @@ import { useOverlaysChunkFailed } from './overlays-shell.js'
 import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
-import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
@@ -47,6 +46,29 @@ const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.WorkspacePaneBody,
 )
+const loadRightPanelTabs = createChunkLoader(
+  () => import('./right-panel-tabs.js'),
+  /\/right-panel-tabs(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const EMPTY_LIST = Object.freeze([])
+
+// Minimal workspace tabs while the right-panel-tabs chunk loads (or failed): an open
+// workspace tab must never read as an empty panel (which flips to Details / closes).
+const PENDING_TAB_LABELS = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
+function pendingWorkspaceTabs(panel, entries, t) {
+  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
+  return ids.filter(id => typeof id === 'string' && id !== '').map((id) => {
+    const key = PENDING_TAB_LABELS[id]
+    let label
+    if (key) label = t(key)
+    else if (id?.startsWith?.('preview')) label = String(panel?.previews?.[id]?.path ?? panel?.file ?? '').split(/[\\/]/).pop() || t('Preview')
+    else {
+      const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
+      label = (typeof raw === 'function' ? raw() : raw) ?? id
+    }
+    return { id, label }
+  })
+}
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
 const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -118,6 +140,7 @@ function useTheme(prefs, chat, actions, registryVersion) {
   const pinnedPicture = pinnedBackground?.kind === 'image' ? pinnedBackground.image : undefined
   const styleRef = useRef(null)
   const lastCssRef = useRef(null)
+  const lastUserCssRef = useRef(null)
   const lastBodyRef = useRef(null)
   useEffect(() => onSafeAppearance((on) => {
     setSafe(on)
@@ -150,6 +173,7 @@ function useTheme(prefs, chat, actions, registryVersion) {
       style.remove()
       if (styleRef.current === style) styleRef.current = null
       lastCssRef.current = null
+      lastUserCssRef.current = null
       lastBodyRef.current = null
     }
   }, [])
@@ -163,10 +187,16 @@ function useTheme(prefs, chat, actions, registryVersion) {
       appearance: prefs?.appearance, theme, background: chat?.background, fonts: true, safe,
       pictureUrl: resolvePicture,
     })
-    if (css !== lastCssRef.current) {
+    const cssChanged = css !== lastCssRef.current
+    if (cssChanged) {
       style.textContent = css
       lastCssRef.current = css
     }
+    const nextUserCss = safe ? '' : (appearance.css ?? '')
+    if (lastUserCssRef.current !== null && nextUserCss !== lastUserCssRef.current && !cssChanged && typeof document.dispatchEvent === 'function' && typeof Event === 'function') {
+      document.dispatchEvent(new Event('ds-bot:user-stylesheet'))
+    }
+    lastUserCssRef.current = nextUserCss
     const through = backgroundShown({ appearance: prefs?.appearance, background: chat?.background, pictureUrl: resolvePicture, safe })
     const nextMaterial = (appearance.material === false || through) ? 'off' : 'on'
     const nextMotion = prefs?.motion === 'quiet' || prefs?.motion === 'lively' ? prefs.motion : 'normal'
@@ -987,13 +1017,29 @@ export function App({ initialTeam } = {}) {
     }).catch(() => {})
     return () => { active = false; dispose?.() }
   }, [rightPluginEntries])
+  const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
+  const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
+  const [rightPanelTabsAttempt, setRightPanelTabsAttempt] = useState(0)
+  useEffect(() => {
+    if (!needsRightPanelTabs || rightPanelTabsMod !== null) return undefined
+    let active = true
+    void loadRightPanelTabs(rightPanelTabsAttempt).then((mod) => {
+      if (active) setRightPanelTabsMod(mod)
+    }).catch(() => {
+      // A failed chunk must not read as an empty tab strip: retry a bounded number of times.
+      if (active && rightPanelTabsAttempt < 2) setRightPanelTabsAttempt(attempt => attempt + 1)
+    })
+    return () => { active = false }
+  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsAttempt])
   const workspaceTabs = useMemo(
-    () => buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) }),
-    [rightPanel, rightPluginEntries, localeVersion, chat],
+    () => (rightPanelTabsMod
+      ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) })
+      : (needsRightPanelTabs ? pendingWorkspaceTabs(rightPanel, rightPluginEntries, t) : EMPTY_LIST)),
+    [rightPanelTabsMod, needsRightPanelTabs, rightPanel, rightPluginEntries, localeVersion, chat],
   )
   const workspacePluginMenuItems = useMemo(
-    () => buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }),
-    [rightPluginEntries, actions, localeVersion, chat],
+    () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),
+    [rightPanelTabsMod, rightPluginEntries, actions, localeVersion, chat],
   )
   useEffect(() => {
     if (terminalFocusNonce > 0 && rightPanel?.tab !== 'terminal') {
