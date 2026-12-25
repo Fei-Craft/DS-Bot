@@ -76,7 +76,8 @@ function collectInputRows(view, sentInputs) {
     } else if (node.type === 'math' && raw !== null && typeof raw === 'object') {
       value = Object.entries(raw).map(([key, pair]) => `${key}=(${Array.isArray(pair) ? pair.join(', ') : asText(pair)})`).join(', ')
     } else {
-      value = `${groupedText(raw)}${node.unit ? ` ${node.unit}` : ''}`
+      // As the field showed it: a slider groups and rounds its number, a number field does not.
+      value = `${node.type === 'slider' ? groupedText(raw) : asText(raw)}${node.unit ? ` ${node.unit}` : ''}`
     }
     return { key: node.label || node.id, value }
   })

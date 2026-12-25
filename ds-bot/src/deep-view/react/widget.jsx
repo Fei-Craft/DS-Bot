@@ -131,6 +131,12 @@ function OptionsInput({ node, ctx, t }) {
   const globalHints = useOptionKeys(globalKeys && ctx.editable ? options.length : 0, index => choose(options[index].label), ownRef)
   const showHints = globalKeys ? globalHints : true
   const customTrimmed = customText.trim()
+  // A click or Enter picks the typed answer again; arrow keys only pass through it.
+  const chooseCustom = () => {
+    if (!ctx.editable || customTrimmed === '') return
+    setCustomSelected(true)
+    if (!multi) setPicked([])
+  }
   const activeCustom = allowCustom && customSelected && customTrimmed !== '' ? [customTrimmed] : []
   const effectivePicked = multi
     ? [...picked, ...activeCustom.filter(item => !picked.includes(item))]
@@ -183,7 +189,7 @@ function OptionsInput({ node, ctx, t }) {
               readOnly={!ctx.editable}
               placeholder={customPlaceholder}
               aria-label={customPlaceholder}
-              onFocus={() => { if (ctx.editable && customText.trim() !== '') { setCustomSelected(true); if (!multi) setPicked([]) } }}
+              onClick={chooseCustom}
               onChange={(event) => {
                 const raw = event.target.value
                 setCustomText(raw)
@@ -192,8 +198,9 @@ function OptionsInput({ node, ctx, t }) {
                 if (!multi && hasText) setPicked([])
               }}
               onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.nativeEvent?.isComposing || !ctx.editable || effectivePicked.length === 0) return
+                if (event.key !== 'Enter' || event.nativeEvent?.isComposing || !ctx.editable || (customTrimmed === '' && effectivePicked.length === 0)) return
                 event.preventDefault()
+                if (customTrimmed !== '' && !customSelected) { chooseCustom(); return }
                 const act = ctx.onSubmit ?? ctx.onFillDraft
                 act?.(node.id, values())
               }}

@@ -51,3 +51,11 @@ test('scrolling over a graph, a map or a plot scrolls the page', () => {
   assert.match(richStyles, /\.react-flow__pane \{ touch-action: pan-x pan-y; \}/)
   assert.match(mathStyles, /:not\(\[data-pan\]\) \.MafsView \{ touch-action: auto; \}/)
 })
+
+test('arrow keys pass through a typed answer without picking it', () => {
+  const widget = readFileSync(new URL('../src/deep-view/react/widget.jsx', import.meta.url), 'utf8')
+  const own = widget.slice(widget.indexOf('className="dvui-input dvui-custom-input"'), widget.indexOf('{activeCustom.length > 0 ? <span'))
+  assert.doesNotMatch(own, /onFocus/)
+  assert.match(own, /onClick=\{chooseCustom\}/)
+  assert.match(own, /customTrimmed !== '' && !customSelected\) \{ chooseCustom\(\); return \}/)
+})

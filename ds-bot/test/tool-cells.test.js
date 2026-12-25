@@ -1485,6 +1485,13 @@ test('settled and answered views summarize every outcome cleanly and derive fall
   const mdPrompt = expandCard(ClosedView, { title: '', view: { type: 'stack', children: [{ type: 'text', text: '# **Review plan**\nMore lines' }, confirmView] }, closed: 'replied' })
   assert.equal(text(find(mdPrompt, node => node.props?.className === 'bt-q-title')), 'Review plan')
   assert.equal(text(find(mdPrompt, node => node.props?.className === 'bt-q-badge')), 'Answered by message')
+  const numbersCard = expandCard(SettledView, {
+    title: 'Rates',
+    view: { type: 'stack', children: [{ type: 'number', id: 'rate', label: 'Rate' }, { type: 'slider', id: 'req', label: 'Requests', min: 0, max: 5000 }, { type: 'submit', id: 'go', label: 'Go' }] },
+    answer: { action: 'go', values: { inputs: { rate: 0.0000001234, req: 1500 } } },
+  })
+  assert.match(JSON.stringify(numbersCard), /1\.234e-7/, 'a number field repeats what was typed')
+  assert.match(JSON.stringify(numbersCard), /1,500/, 'a slider repeats the number it showed')
   const calloutPrompt = expandCard(SettledView, { title: '', view: { type: 'callout', text: '`heads up` details' }, closed: 'dismissed' })
   assert.equal(text(find(calloutPrompt, node => node.props?.className === 'bt-q-title')), 'heads up details')
   const formPrompt = expandCard(SettledView, { title: '', view: formView, closed: 'dismissed' })
