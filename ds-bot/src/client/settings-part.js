@@ -7,6 +7,7 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
+import { Collapse } from './ui/collapse.js'
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
@@ -155,7 +156,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         h('span', { className: 'bt-set-collapse-title' }, t('Advanced')),
         !advancedOpen ? h('span', { className: 'bt-set-hint' }, advancedSummary) : null),
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': advancedOpen || undefined }, h(ChevronDownIcon))),
-      advancedOpen ? [
+      h(Collapse, { open: advancedOpen }, advancedOpen ? [
         h(SetRow, { key: 'recall', label: t('Bring up related memory'), settingId: 'memory-recall' },
           h(Switch, { label: t('Bring up related memory'), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: memoryAutoRecall => run(actions.setPrefs({ memoryAutoRecall })) })),
         roster.memoryReviewAvailable === true ? h(SetRow, { key: 'memory-review', label: t('Automatic memory review'), settingId: 'memory-review' },
@@ -188,7 +189,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)'), settingId: 'background-after' },
           h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
         ...more.map(id => dshItem(dsh, id)),
-      ] : null),
+      ] : null)),
   ]
 }
 
