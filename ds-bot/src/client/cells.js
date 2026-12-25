@@ -2212,7 +2212,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     case 'ask_user':
       return h(AskUserCell, { sessionId, callId: call.callId, closed: closedOutcome(roster, sessionId, call), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, revision: done ? viewRevisionOf(contentText(call.content)) : undefined, callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, call), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, call), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':

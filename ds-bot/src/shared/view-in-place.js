@@ -27,6 +27,11 @@ const isCall = (mark, call) => {
   return known === undefined ? mark.base === placeOf(call.baseRevision) : mark[known] === call[known]
 }
 
+// The call that drew a card has its revision in the result, so one that settled without any
+// (`revision: null`) is another call, a refused one.
+const drewIt = (mark, call) => isCall(mark, call)
+  && !(call.revision === null && !Number.isInteger(call.step) && Number.isInteger(mark.revision))
+
 // What a call tells the Bot about the view it drew, and the revision read back from it.
 export const viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`
 export function viewRevisionOf(text) {
@@ -52,7 +57,7 @@ export function savedView(saved, call) {
   const id = typeof call.viewId === 'string' ? call.viewId.trim() : ''
   const placed = id !== '' && Number.isInteger(call.turn) ? ownOf(saved, placedViewKey(call.turn, id)) : undefined
   if (placed === undefined) return savedCall(saved, call)
-  if (isCall(placed, call)) return placed.view === undefined ? undefined : placed
+  if (drewIt(placed, call)) return placed.view === undefined ? undefined : placed
   return placed.apart?.some(mark => isCall(mark, call)) ? savedCall(saved, call) : null
 }
 

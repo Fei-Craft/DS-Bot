@@ -54249,6 +54249,7 @@ var isCall = (mark2, call2) => {
   const known = ["step", "revision"].find((key) => Number.isInteger(mark2[key]) && Number.isInteger(call2[key]));
   return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
 };
+var drewIt = (mark2, call2) => isCall(mark2, call2) && !(call2.revision === null && !Number.isInteger(call2.step) && Number.isInteger(mark2.revision));
 var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
 function viewRevisionOf(text) {
   const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
@@ -54265,7 +54266,7 @@ function savedView(saved, call2) {
   const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
   const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
   if (placed === void 0) return savedCall(saved, call2);
-  if (isCall(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  if (drewIt(placed, call2)) return placed.view === void 0 ? void 0 : placed;
   return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2) : null;
 }
 function placeView(saved, { turn, viewId, title, view, ...call2 }) {
@@ -85414,7 +85415,7 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     case "ask_user":
       return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, closed: closedOutcome(roster, sessionId, call2), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, revision: done ? viewRevisionOf(contentText(call2.content)) : void 0, callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, call2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, revision: done ? viewRevisionOf(contentText(call2.content)) ?? null : void 0, callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, call2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":

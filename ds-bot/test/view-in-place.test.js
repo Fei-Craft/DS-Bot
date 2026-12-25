@@ -59,7 +59,7 @@ async function bot(t) {
   // `steps: false` is DSH's own page, whose settled calls do not tell their step.
   const web = ({ steps = true } = {}) => calls.map(({ turn, step: ran, callId, args, result }) => {
     const step = steps ? ran : undefined
-    const revision = steps ? undefined : viewRevisionOf(result)
+    const revision = steps ? undefined : viewRevisionOf(result) ?? null
     const html = renderToStaticMarkup(h(WidgetCell, {
       sessionId: 's1', turn, step, revision, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
       args: { text: key => (typeof args[key] === 'string' ? args[key] : undefined), value: key => args[key] },
@@ -227,4 +227,13 @@ test('an update in a turn taken over after a reload still has its content', asyn
   for (const call of calls) call.turn = 7
   assert.deepEqual(phone(), [1, 2])
   assert.deepEqual(web(), ['1', '2'])
+})
+
+test('a refused call without a step does not draw the card again', async (t) => {
+  const { show, web } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: metric(2) })
+  await show(1, 'call_0', { view_id: 'report', view: { type: 'nothing-like-this' } })
+  assert.deepEqual(web({ steps: false }), ['2', null, null])
+  assert.deepEqual(web(), ['2', null, null])
 })
