@@ -1330,8 +1330,71 @@ export function install(rt) {
       sessionNoteEventCache.delete(sessionOrId)
     }
   }
-  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+  // Per-session runtime state lifetime boundary on `rt.onSessionReleased`:
+  // - Volatile session-instance cache (`sessionNoteEventCache` / `sessionNoteCacheById`)
+  //   always invalidates on release (including `idle-unload`, which disposes the live
+  //   Session instance).
+  // - Recoverable `idle-unload` MUST preserve live/recoverable coordination ownership and
+  //   turn evidence (`activeClaims`, `activeWorkClaims`, `heldAdoptions`,
+  //   `heldAdoptionRetryTimers`, `adoptionRecoveryClaims`, `adoptionActivationRetryAttempts`,
+  //   `turnDeliveryEvidence`, `turnObservedUserMessages`, `latestObservedTurn`,
+  //   `fallbackYieldedSessions`, `recentFallbackYieldTurns`, `pendingFallbackNoteAcks`,
+  //   `preStepAcceptedContinuations`) because the session can reload or finish recovery.
+  // - Permanent releases (`reason !== 'idle-unload'`: archived, part-switched, group-new-part,
+  //   task-archived/pruned, bot/room/agent deleted, released) clear every session-indexed
+  //   map/set/timer for `sessionId` without disturbing claims already moved to another
+  //   session or work-scoped / self-cleaning in-flight maps (`inFlightColdObservations`,
+  //   `adoptionChains`, `pendingContinuationFlushes`, `pendingCommittedNoteFlushes`).
+  const releaseSessionState = (sessionId, { reason } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
     invalidateSessionNoteEventCache(sessionId)
+    if (reason === 'idle-unload') return
+
+    // Clear active claim without triggering `retryHeldAdoptions(sessionId)` on a retired session.
+    const activeClaim = activeClaims.get(sessionId)
+    if (activeClaim !== undefined) {
+      activeClaims.delete(sessionId)
+      if (activeWorkClaims.get(activeClaim.workId) === sessionId) {
+        activeWorkClaims.delete(activeClaim.workId)
+      }
+    }
+    for (const [workId, mappedSid] of activeWorkClaims.entries()) {
+      if (mappedSid === sessionId) activeWorkClaims.delete(workId)
+    }
+
+    const heldTimer = heldAdoptionRetryTimers.get(sessionId)
+    if (heldTimer !== undefined) {
+      clearTimeout(heldTimer)
+      heldAdoptionRetryTimers.delete(sessionId)
+    }
+    const heldByWork = heldAdoptions.get(sessionId)
+    heldAdoptions.delete(sessionId)
+    if (heldByWork !== undefined) {
+      for (const workId of heldByWork.keys()) {
+        const owner = adoptionRecoveryClaims.get(workId)
+        if (owner === undefined || owner.sessionId === sessionId) {
+          adoptionRecoveryClaims.delete(workId)
+          adoptionActivationRetryAttempts.delete(workId)
+        }
+      }
+    }
+    for (const [workId, owner] of adoptionRecoveryClaims.entries()) {
+      if (owner?.sessionId === sessionId) {
+        adoptionRecoveryClaims.delete(workId)
+        adoptionActivationRetryAttempts.delete(workId)
+      }
+    }
+
+    fallbackYieldedSessions.delete(sessionId)
+    recentFallbackYieldTurns.delete(sessionId)
+    pendingFallbackNoteAcks.delete(sessionId)
+    turnDeliveryEvidence.delete(sessionId)
+    turnObservedUserMessages.delete(sessionId)
+    latestObservedTurn.delete(sessionId)
+    clearPreStepAcceptedContinuations(sessionId)
+  }
+  const offSessionReleased = rt.onSessionReleased?.((sessionId, info) => {
+    releaseSessionState(sessionId, info)
   })
   const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     invalidateSessionNoteEventCache(sessionId)
@@ -3223,17 +3286,22 @@ export function install(rt) {
     let paused
     try {
       paused = listAllPausedWorks(coordDb)
-    } catch {
+    } catch (error) {
       transientRetryRestoreNeeded = true
+      warnPersistenceError(rt, 'listing paused works for transient retry restore', error, { disposed })
       return
     }
     for (const work of paused) {
-      if (work.pauseReason !== 'transient_failure_retry') continue
-      const retryId = work.pauseDetail?.retryId
-      if (typeof retryId !== 'string' || retryId === '') continue
-      const retryAt = Number(work.pauseDetail?.retryAt)
-      const delayMs = Number.isFinite(retryAt) ? retryAt - Date.now() : 0
-      armTransientRetryTimer(work.workId, retryId, Math.min(Math.max(0, delayMs), TRANSIENT_RETRY_MAX_DELAY_MS))
+      try {
+        if (work.pauseReason !== 'transient_failure_retry') continue
+        const retryId = work.pauseDetail?.retryId
+        if (typeof retryId !== 'string' || retryId === '') continue
+        const retryAt = Number(work.pauseDetail?.retryAt)
+        const delayMs = Number.isFinite(retryAt) ? retryAt - Date.now() : 0
+        armTransientRetryTimer(work.workId, retryId, Math.min(Math.max(0, delayMs), TRANSIENT_RETRY_MAX_DELAY_MS))
+      } catch (error) {
+        warnPersistenceError(rt, `restoring transient retry timer for ${work?.workId}`, error, { disposed })
+      }
     }
   }
   queueMicrotask(restoreTransientRetries)
@@ -4024,20 +4092,30 @@ export function install(rt) {
       }
       if (isStopped(coordDb)) return
       let works = []
-      try { works = coordDb.listWorks({ activeOnly: true, limit: null }) } catch { return }
+      try {
+        works = coordDb.listWorks({ activeOnly: true, limit: null })
+      } catch (error) {
+        warnPersistenceError(rt, 'listing active works for pending direct continuations', error, { disposed })
+        return
+      }
       for (const work of works) {
-        // Direct card continuations are claims too: they use exactly the startup
-        // arbitration barrier as ordinary claimReady candidates. While classification
-        // is pending (or upgrade migration still owns a legacy task), the durable item
-        // stays pending instead of being committed early and then stopped.
-        if (rt.startupDispatchHoldReason?.(work) !== undefined) continue
-        for (const item of pendingContinuationsOf(work)) {
-          // Pumps synchronously claim their Session before their first await. Starting
-          // them without awaiting keeps one cold activation from blocking every other
-          // ready work behind the singleton scheduler pump.
-          void pumpDirectContinuation(work.workId, item.idempotencyKey).catch((error) => {
-            warnPersistenceError(rt, `pumping direct continuation for ${work.workId}`, error, { disposed })
-          })
+        try {
+          // Direct card continuations are claims too: they use exactly the startup
+          // arbitration barrier as ordinary claimReady candidates. While classification
+          // is pending (or upgrade migration still owns a legacy task), the durable item
+          // stays pending instead of being committed early and then stopped.
+          if (rt.startupDispatchHoldReason?.(work) !== undefined) continue
+          for (const item of pendingContinuationsOf(work)) {
+            // Pumps synchronously claim their Session before their first await. Starting
+            // them without awaiting keeps one cold activation from blocking every other
+            // ready work behind the singleton scheduler pump.
+            void pumpDirectContinuation(work.workId, item.idempotencyKey).catch((error) => {
+              warnPersistenceError(rt, `pumping direct continuation for ${work.workId}`, error, { disposed })
+            })
+          }
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) break
+          warnPersistenceError(rt, `scanning pending direct continuations for ${work?.workId}`, error, { disposed })
         }
       }
     })().finally(() => { pendingContinuationScan = null })
@@ -4281,8 +4359,9 @@ export function install(rt) {
     let hasReady = false
     try {
       hasReady = coordDb.peekReady({ limit: 1 }).length > 0
-    } catch {
+    } catch (error) {
       hasReady = false
+      warnPersistenceError(rt, 'checking ready queue for scheduler retry', error, { disposed })
     }
     if (!hasReady) {
       clearRetryTimer()
@@ -4397,11 +4476,17 @@ export function install(rt) {
 
   const collectExternalWaitSessions = (coordDb) => {
     const busy = collectBusySessions()
+    let candidateWorks = []
     try {
-      const candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
-      for (const work of candidateWorks) {
-        const sid = work.sessionId
-        if (!sid || busy.has(sid)) continue
+      candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
+    } catch (error) {
+      warnPersistenceError(rt, 'listing waiting/idle works for busy-session scan', error, { disposed })
+      return busy
+    }
+    for (const work of candidateWorks) {
+      const sid = work.sessionId
+      if (!sid || busy.has(sid)) continue
+      try {
         if ((rt.runningJobs?.(sid)?.length ?? 0) > 0
           || rt.hasSubagents?.(sid) === true
           || rt.waitsForApproval?.(sid) === true
@@ -4413,8 +4498,11 @@ export function install(rt) {
           || liveInboxHasPendingMessages(sid)) {
           busy.add(sid)
         }
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) break
+        warnPersistenceError(rt, `checking external wait activity for ${work.workId} on ${sid}`, error, { disposed })
       }
-    } catch { /* best-effort */ }
+    }
     return busy
   }
 
@@ -5152,16 +5240,38 @@ export function install(rt) {
       throw error
     }
     if (isStopped(coordDb)) return { swept: 0, kicked: false }
-    restoreTransientRetries()
-    for (const sessionId of heldAdoptions.keys()) retryHeldAdoptions(sessionId)
-    for (const [workId, owner] of adoptionRecoveryClaims.entries()) {
-      if (owner?.heldPart === true) verifyHeldPartDeliveryRecovery(workId, owner)
+    try {
+      restoreTransientRetries()
+    } catch (error) {
+      if (isWriteLeaseLossError(error)) return { swept: 0, kicked: false }
+      warnPersistenceError(rt, 'restoring transient retries during scheduler reconcile', error, { disposed })
+    }
+    for (const sessionId of Array.from(heldAdoptions.keys())) {
+      try {
+        retryHeldAdoptions(sessionId)
+      } catch (error) {
+        warnPersistenceError(rt, `retrying held adoptions for ${sessionId} during scheduler reconcile`, error, { disposed })
+      }
+    }
+    for (const [workId, owner] of Array.from(adoptionRecoveryClaims.entries())) {
+      if (owner?.heldPart !== true) continue
+      try {
+        verifyHeldPartDeliveryRecovery(workId, owner)
+      } catch (error) {
+        warnPersistenceError(rt, `verifying held-part recovery for ${workId} during scheduler reconcile`, error, { disposed })
+      }
     }
     void scanPendingDirectContinuations()
     let recoveredRunning = 0
     if (pumping === null) {
+      let runningWorks = []
       try {
-        for (const work of coordDb.listWorks({ statuses: ['running'], limit: null })) {
+        runningWorks = coordDb.listWorks({ statuses: ['running'], limit: null })
+      } catch (error) {
+        warnPersistenceError(rt, 'listing running works during scheduler reconcile', error, { disposed })
+      }
+      for (const work of runningWorks) {
+        try {
           const rec = recoverStrandedRunningWork(work.workId, { reason })
           if (rec?.requeued === true) {
             recoveredRunning += 1
@@ -5181,8 +5291,11 @@ export function install(rt) {
               })
             }
           }
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) break
+          warnPersistenceError(rt, `recovering stranded running work ${work.workId} during scheduler reconcile`, error, { disposed })
         }
-      } catch { /* best-effort */ }
+      }
     }
     const busySessionIds = collectExternalWaitSessions(coordDb)
     let healed = { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
@@ -5205,8 +5318,9 @@ export function install(rt) {
     let hasReady = false
     try {
       hasReady = coordDb.peekReady({ limit: 1 }).length > 0
-    } catch {
+    } catch (error) {
       hasReady = false
+      warnPersistenceError(rt, 'checking ready queue during scheduler reconcile', error, { disposed })
     }
     const shouldKick = kick && (healed.swept > 0 || hasReady)
     if (shouldKick) {
@@ -5278,26 +5392,34 @@ export function install(rt) {
   const markBatchPairExchangesDelivered = (work, unreadMessages, sessionId) => {
     if (typeof rt.markPairExchangeDelivered !== 'function' || !Array.isArray(unreadMessages)) return
     for (const msg of unreadMessages) {
-      const pe = msg?.payload?.pairExchange
-      if (pe && typeof pe.id === 'string' && pe.id !== '' && pe.from && pe.to) {
-        void Promise.resolve(rt.markPairExchangeDelivered({
-          id: pe.id,
-          from: pe.from,
-          to: pe.to,
-          sessionId,
-          work: pe.work ?? (work.kind !== 'foreground' ? work.workId : undefined),
-        })).catch(() => {})
-      } else if (msg?.kind === 'result' && msg.senderBotId && work?.botId && msg.senderBotId !== work.botId) {
-        const replyId = msg.callId ?? msg.payload?.replyTo
-        if (typeof replyId === 'string' && replyId !== '') {
+      try {
+        const pe = msg?.payload?.pairExchange
+        if (pe && typeof pe.id === 'string' && pe.id !== '' && pe.from && pe.to) {
           void Promise.resolve(rt.markPairExchangeDelivered({
-            id: `reply:${replyId}`,
-            from: msg.senderBotId,
-            to: work.botId,
+            id: pe.id,
+            from: pe.from,
+            to: pe.to,
             sessionId,
-            work: work.workId,
-          })).catch(() => {})
+            work: pe.work ?? (work.kind !== 'foreground' ? work.workId : undefined),
+          })).catch((error) => {
+            warnPersistenceError(rt, `marking pair exchange ${pe.id} delivered for ${work?.workId ?? sessionId}`, error, { disposed })
+          })
+        } else if (msg?.kind === 'result' && msg.senderBotId && work?.botId && msg.senderBotId !== work.botId) {
+          const replyId = msg.callId ?? msg.payload?.replyTo
+          if (typeof replyId === 'string' && replyId !== '') {
+            void Promise.resolve(rt.markPairExchangeDelivered({
+              id: `reply:${replyId}`,
+              from: msg.senderBotId,
+              to: work.botId,
+              sessionId,
+              work: work.workId,
+            })).catch((error) => {
+              warnPersistenceError(rt, `marking reply pair exchange ${replyId} delivered for ${work.workId}`, error, { disposed })
+            })
+          }
         }
+      } catch (error) {
+        warnPersistenceError(rt, `marking pair exchange delivered for ${work?.workId ?? sessionId}`, error, { disposed })
       }
     }
   }
@@ -5331,7 +5453,9 @@ export function install(rt) {
         const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
           .filter(row => row.seq === resolvedExactSeq)
         markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
-      } catch { /* best-effort */ }
+      } catch (error) {
+        warnPersistenceError(rt, `marking exact delivered pair exchanges for ${work.workId}`, error, { disposed })
+      }
       return
     }
     const bound = Number.isInteger(throughSeq) && throughSeq > 0
@@ -5342,7 +5466,9 @@ export function install(rt) {
       const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
         .filter(row => row.seq <= bound)
       markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
-    } catch { /* best-effort */ }
+    } catch (error) {
+      warnPersistenceError(rt, `marking delivered pair exchanges through seq ${bound} for ${work.workId}`, error, { disposed })
+    }
   }
 
   async function dispatchClaimedWork(claim, { onError, syncCallerWaiting = false } = {}) {
@@ -7148,7 +7274,7 @@ export function install(rt) {
   ctx.effect?.(() => () => {
     disposed = true
     offAdopted?.()
-    offNoteCacheReleased?.()
+    offSessionReleased?.()
     offNoteCacheArchived?.()
     sessionNoteCacheById.clear()
     clearRetryTimer()
@@ -7177,6 +7303,7 @@ export function install(rt) {
     pendingPumpAll = false
     pendingAttachWorks.clear()
     pendingTurnVerifications.clear()
+    pendingStrandedVerifications.clear()
     for (const workId of transientRetryTimers.keys()) clearTransientRetryTimer(workId)
     for (const off of coordDbUnsubscribers.splice(0)) {
       try { off() } catch { /* best-effort listener cleanup during disposal */ }
@@ -7413,10 +7540,19 @@ export function install(rt) {
       const works = coordDb.listWorks({ limit: 500 }).filter(w => w.sessionId === fromSessionId)
       if (works.length > 0) {
         coordDb.transaction(() => {
-          for (const w of works) coordDb.rebindSession(w.workId, toSessionId)
+          for (const w of works) {
+            try {
+              coordDb.rebindSession(w.workId, toSessionId)
+            } catch (error) {
+              if (isWriteLeaseLossError(error)) throw error
+              warnPersistenceError(rt, `rebinding silent notes for ${w.workId} from ${fromSessionId} to ${toSessionId}`, error, { disposed })
+            }
+          }
         })
       }
-    } catch { /* best-effort */ }
+    } catch (error) {
+      warnPersistenceError(rt, `moving silent notes from ${fromSessionId} to ${toSessionId}`, error, { disposed })
+    }
   }
 
   function retireForegroundNotes(botId, freshId) {
