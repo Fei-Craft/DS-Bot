@@ -255,7 +255,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   // back to the path-string fences that guard every resolution step.
   const identityMatches = (a, b) => {
     if (!a || !b) return false
-    if (a.ino !== 0 || b.ino !== 0) return a.dev === b.dev && a.ino === b.ino
+    if (a.ino || b.ino) return a.dev === b.dev && a.ino === b.ino
     return true
   }
   const fetchImpl = () => eventsCfg().fetch
@@ -1851,7 +1851,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (!canonLst || canonLst.isSymbolicLink() || !canonLst.isDirectory()) {
       return reject()
     }
-    if ((rootLst.ino !== 0 || canonLst.ino !== 0) && (canonLst.dev !== rootLst.dev || canonLst.ino !== rootLst.ino)) {
+    if ((rootLst.ino || canonLst.ino) && (canonLst.dev !== rootLst.dev || canonLst.ino !== rootLst.ino)) {
       return reject()
     }
     let canonFixpoint
@@ -1886,7 +1886,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       try { real = await realpathAsync(dirPath) } catch (error) { errSink?.(error); return null }
       if (!within(real, canonicalRoot) || isGuardedDataPath(real)) return null
       if (expectedParentReal !== null && !sameHostPath(real, resolve(expectedParentReal, entryName))) return null
-      const key = lst.ino !== 0 ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
+      const key = lst.ino ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
       return { real, key, dev: lst.dev, ino: lst.ino }
     }
 

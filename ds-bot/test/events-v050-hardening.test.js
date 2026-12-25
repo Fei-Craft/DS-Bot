@@ -1410,3 +1410,103 @@ test('P2-07: LRU touch prevents eviction and duplicate re-emission of active ite
   assert.equal((await h.rt.events.pollWatch(wRss.id, { manual: true })).emitted, 1, 'old-rss must not re-emit after SEEN_CAP rollover')
   assert.equal((await h.rt.events.pollWatch(wGh.id, { manual: true })).emitted, 1, 'old-issue must not re-emit after SEEN_CAP rollover')
 })
+
+// =============================================================================
+// B4-P1: eventsOnSessionSignal / eventsOnRoomSignal never cause unhandledRejection
+// =============================================================================
+test('B4-P1: eventsOnSessionSignal and eventsOnRoomSignal catch errors cleanly without unhandledRejection and suppress ELOCKLOST/read-only noise', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const warnings = []
+  h.rt.warn = (...args) => warnings.push(args.map(String).join(' '))
+
+  let unhandled = null
+  const onUnhandled = (err) => { unhandled = err }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  // Create active session + room watches so signal dispatch executes router/ledger paths
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Session signal watch',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['turn_done'], fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Room signal watch',
+      kind: 'room',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { roomId: 'r1', events: ['message'], fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  // 1) Non-lease error inside dispatch: MUST resolve to 0, log rt.warn, and NEVER trigger unhandledRejection
+  const origRecordEvent = h.rt.events.ledger.recordEvent
+  h.rt.events.ledger.recordEvent = async () => {
+    throw new Error('EIO: simulated ledger write failure during signal dispatch')
+  }
+
+  // Fire-and-forget (mirrors `void rt.eventsOnSessionSignal?.(...)` in turns.js / groups.js)
+  void h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Done' })
+  void h.rt.eventsOnRoomSignal({ type: 'message', roomId: 'r1', record: { seq: 1, from: 'b2', fromName: 'Builder', text: 'Hi' } })
+  const sRes = await h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Done 2' })
+  const rRes = await h.rt.eventsOnRoomSignal({ type: 'message', roomId: 'r1', record: { seq: 2, from: 'b2', fromName: 'Builder', text: 'Hi 2' } })
+  await delay(20)
+  assert.equal(unhandled, null, 'signal dispatch errors must NEVER leak as unhandledRejection')
+  assert.equal(sRes, 0)
+  assert.equal(rRes, 0)
+  assert.ok(warnings.some(w => w.includes('session watch dispatch failed')), 'session dispatch error must be logged via rt.warn')
+  assert.ok(warnings.some(w => w.includes('room watch dispatch failed')), 'room dispatch error must be logged via rt.warn')
+
+  // 2) ELOCKLOST / bot/read-only errors: MUST resolve to 0 WITHOUT noisy warnings
+  warnings.length = 0
+  h.rt.events.ledger.recordEvent = async () => {
+    throw Object.assign(new Error('lost lock'), { code: 'ELOCKLOST' })
+  }
+  assert.equal(await h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Done 3' }), 0)
+  h.rt.events.ledger.recordEvent = async () => {
+    throw Object.assign(new Error('read only'), { code: 'bot/read-only' })
+  }
+  assert.equal(await h.rt.eventsOnRoomSignal({ type: 'message', roomId: 'r1', record: { seq: 3, from: 'b2', fromName: 'Builder', text: 'Hi 3' } }), 0)
+  await delay(20)
+  assert.equal(unhandled, null)
+  assert.equal(warnings.length, 0, 'ELOCKLOST and bot/read-only errors must not log noisy dispatch warnings')
+
+  h.rt.events.ledger.recordEvent = origRecordEvent
+})
+
+// =============================================================================
+// B3-P2: Code Mode PTC dispatch events refresh watchdog session activity
+// =============================================================================
+test('B3-P2: tool/ptc-dispatch-start and tool/ptc-dispatch refresh watchdog lastActivityAt during long run_code scripts', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const wd = (await h.call('events-watch-save', {
+    watch: {
+      name: 'PTC activity watchdog',
+      kind: 'watchdog',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', staleAfterSec: 30, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const t0 = 1_700_000_000_000
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'turn/start' }, nowMs: t0 })
+
+  // Nested PTC tool starts at t0 + 25s -> refreshes activity, so t0 + 50s is only 25s (< 30s)
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'tool/ptc-dispatch-start' }, nowMs: t0 + 25_000 })
+  assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 50_000 })).emitted, 0, 'tool/ptc-dispatch-start must refresh lastActivityAt')
+
+  // Nested PTC tool finishes at t0 + 50s -> refreshes activity, so t0 + 75s is only 25s (< 30s)
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'tool/ptc-dispatch' }, nowMs: t0 + 50_000 })
+  assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 75_000 })).emitted, 0, 'tool/ptc-dispatch must refresh lastActivityAt')
+
+  // Once script actually stalls for > 30s (at t0 + 90s), watchdog still alerts cleanly!
+  assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 90_000 })).emitted, 1, 'genuinely stalled PTC script must still trigger watchdog.stalled')
+})

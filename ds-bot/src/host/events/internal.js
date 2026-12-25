@@ -55,6 +55,15 @@ function normalizeWorkRef(raw) {
 }
 
 const ACTIVE_AGENT_STATUSES = new Set(['running', 'thinking', 'working'])
+const ACTIVITY_SESSION_EVENTS = new Set([
+  'turn/start',
+  'turn_start',
+  'tool/call',
+  'tool/result',
+  'tool/ptc-dispatch-start',
+  'tool/ptc-dispatch',
+  'assistant/message',
+])
 
 function normalizeWorkStatus(rawStatus) {
   const s = String(rawStatus ?? '').toLowerCase()
@@ -571,7 +580,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   function onSessionEvent({ session, event, nowMs = Date.now() } = {}) {
     const sid = session?.id
     if (!sid || !event) return
-    if (event.type === 'turn/start' || event.type === 'turn_start' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'assistant/message') {
+    if (ACTIVITY_SESSION_EVENTS.has(event.type)) {
       markSessionActivity(sid, { active: true, nowMs })
     } else if (event.type === 'turn/end' || event.type === 'turn_end') {
       activeSessions.delete(sid)

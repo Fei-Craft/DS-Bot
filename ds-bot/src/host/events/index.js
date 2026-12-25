@@ -1357,8 +1357,22 @@ export function install(rt) {
 
   Object.assign(rt, {
     eventsIngest,
-    eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
-    eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
+    eventsOnSessionSignal: signal => Promise.resolve()
+      .then(() => internal.onSessionSignal(signal))
+      .catch((err) => {
+        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+          rt.warn?.('ds-bot: session watch dispatch failed: %s', err)
+        }
+        return 0
+      }),
+    eventsOnRoomSignal: signal => Promise.resolve()
+      .then(() => internal.onRoomSignal(signal))
+      .catch((err) => {
+        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+          rt.warn?.('ds-bot: room watch dispatch failed: %s', err)
+        }
+        return 0
+      }),
     events: {
       ledger: eventLedger,
       router,
