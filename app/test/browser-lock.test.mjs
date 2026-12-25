@@ -67,3 +67,13 @@ test('main.mjs registers ds-bot:browser-lock guarded by assertWindow and routes 
   assert.equal(handler(event, 'session-7e90ddf9-38a7-4c6c-b37a-1c445f771234', false), true)
   assert.throws(() => handler({ sender: {}, senderFrame: { url: 'https://evil.example/' } }, 'x', true), /rejected IPC from an unknown page/u)
 })
+
+test('main.mjs clears stale renderer-owned locks on renderer gone, main-frame navigation, and renderer ready', () => {
+  const src = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  const gone = src.match(/contents\.on\('render-process-gone',[\s\S]{0,300}/)?.[0] ?? ''
+  assert.match(gone, /botViews\?\.resetLocks\?\.\(\)/)
+  const nav = src.match(/contents\.on\('did-start-navigation',[\s\S]{0,700}/)?.[0] ?? ''
+  assert.match(nav, /botViews\?\.resetLocks\?\.\(\)/)
+  const ready = src.match(/ipcMain\.on\(IPC\.ready,[\s\S]{0,600}/)?.[0] ?? ''
+  assert.match(ready, /botViews\?\.resetLocks\?\.\(\)/)
+})

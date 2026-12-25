@@ -2299,3 +2299,72 @@ test('shield never steals composer focus on lock or window activation, forwards 
   assert.equal(manager.setLocked('b', false), true)
   await manager.hold('b', false)
 })
+
+test('focused shield counts for hasFocusedView (menu Cmd+R), Tab escapes to main window, crash rebuilds, resetLocks clears stale locks', async t => {
+  let mainFocusCalls = 0
+  let mainFocused = true
+  const contentView = {
+    children: [],
+    addChildView(v) { const i = this.children.indexOf(v); if (i !== -1) this.children.splice(i, 1); this.children.push(v) },
+    removeChildView(v) { const i = this.children.indexOf(v); if (i !== -1) this.children.splice(i, 1) },
+  }
+  const win = Object.assign(new EventEmitter(), {
+    isFocused: () => true,
+    isVisible: () => true,
+    isMinimized: () => false,
+    webContents: {
+      getZoomFactor: () => 1,
+      isDestroyed: () => false,
+      focus: () => { mainFocusCalls += 1; mainFocused = true },
+    },
+    contentView,
+  })
+  const { manager, views, setWindow } = fixture({ onInputShortcut: () => false })
+  t.after(() => manager.dispose())
+  setWindow(win)
+
+  manager.create('a', { tabId: 'A', url: 'https://example.com/' })
+  manager.place('A', { left: 0, top: 0, width: 400, height: 300 }, true)
+  manager.setLocked('a', true)
+  const shield = views[1]
+  let shieldFocused = false
+  shield.webContents.isFocused = () => shieldFocused
+  shield.webContents.focus = () => { shieldFocused = true; mainFocused = false }
+  shield.webContents.blur = () => { shieldFocused = false; mainFocused = true }
+
+  // Composer holds focus: hasFocusedView stays false while target is not focused.
+  assert.equal(manager.hasFocusedView(), false)
+  // Focus moves onto shield (e.g. user clicked page area): hasFocusedView reports true so menu reload routes as browser view.
+  shieldFocused = true
+  mainFocused = false
+  assert.equal(manager.hasFocusedView(), true, 'focused shield reports a focused browser view for menu reload/close routing')
+
+  // Tab key escapes to the main window webContents instead of being trapped on the shield.
+  let tabPrevented = false
+  shield.webContents.emit('before-input-event', { preventDefault() { tabPrevented = true } }, { type: 'keyDown', key: 'Tab', code: 'Tab' })
+  assert.equal(tabPrevented, true)
+  assert.equal(mainFocusCalls, 1, 'Tab focuses main window toolbar surface')
+  shieldFocused = false
+  assert.equal(manager.hasFocusedView(), false)
+
+  // Shield renderer crash: old webContents closed, a fresh shield is created and attached over the locked tab.
+  shieldFocused = true
+  const firstShieldView = shield
+  firstShieldView.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  assert.equal(firstShieldView.webContents.closedCount, 1, 'crashed shield webContents closed')
+  assert.equal(contentView.children.includes(firstShieldView), false, 'crashed shield detached')
+  assert.equal(views.length, 3, 'a fresh shield view was created')
+  const rebuilt = views[2]
+  assert.notEqual(rebuilt, firstShieldView)
+  assert.equal(rebuilt.visible, true, 'replacement shield immediately covers still-locked tab')
+  assert.equal(contentView.children.at(-1), rebuilt)
+
+  // Renderer reload/crash reset clears #locked so place()/setWindowHidden cannot resurrect a stale shield.
+  manager.resetLocks()
+  assert.equal(rebuilt.visible, false)
+  assert.equal(contentView.children.includes(rebuilt), false)
+  manager.setWindowHidden(false)
+  manager.place('A', { left: 0, top: 0, width: 400, height: 300 }, true)
+  assert.equal(rebuilt.visible, false, 'resetLocks prevents stale shield from reappearing without a new setLocked(true)')
+  assert.equal(manager.hasFocusedView(), false)
+})

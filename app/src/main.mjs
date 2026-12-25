@@ -1406,6 +1406,7 @@ function handleIpc() {
     mainHadRenderer = true
     clearRecoveryState?.()
     startWindow.ready(report)
+    botViews?.resetLocks?.()
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       botViews?.setWindowHidden(false)
     }
@@ -2581,6 +2582,7 @@ function createWindow() {
     clearPendingMenuActions(win)
     dropTrayReloadAsk()
     if (mainHadRenderer) {
+      botViews?.resetLocks?.()
       botViews?.setWindowHidden(true)
       console.log('DS Bot: main renderer navigation started')
     }
@@ -2645,6 +2647,7 @@ function createWindow() {
   }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    botViews?.resetLocks?.()
     const wasReady = mainReady
     const stable = stableRenderer()
     if (mainReady) recoveryFailure = undefined

@@ -820,6 +820,11 @@ export class BotViews {
   }
 
   hasFocusedView() {
+    // A focused shield stands in for its locked Bot tab: menu reload/close actions
+    // must carry fromBrowserView:true so the renderer's lock gate swallows them.
+    if (this.#shieldAttached && this.#shieldVisible && this.#shieldView?.webContents?.isFocused?.() === true) {
+      return true
+    }
     for (const entry of this.#views.values()) {
       if (this.#isBotLocked(entry.botId)) continue
       const contents = this.#liveContents(entry)
@@ -935,6 +940,13 @@ export class BotViews {
     return true
   }
 
+  /** A fresh or recovering renderer starts with no lock knowledge; drop stale renderer-owned locks. */
+  resetLocks() {
+    if (this.#locked.size === 0) return
+    this.#locked.clear()
+    this.#syncShield()
+  }
+
   async hold(botId, held) {
     if (!held) {
       this.#held.delete(botId)
@@ -1002,7 +1014,23 @@ export class BotViews {
     contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
     contents.on?.('will-navigate', event => event.preventDefault?.())
     contents.on?.('context-menu', event => event.preventDefault?.())
+    contents.on?.('render-process-gone', () => {
+      // A crashed shield's webContents may report isDestroyed() === false; rebuild it
+      // from scratch rather than reattaching a view with dead input handlers.
+      if (this.#shieldView !== view || this.#disposed) return
+      this.#detachShield()
+      try { contents.close?.({ waitForBeforeUnload: false }) } catch {}
+      if (this.#shieldView === view) this.#shieldView = null
+      this.#syncShield()
+    })
     contents.on?.('before-input-event', (event, input) => {
+      // Tab escapes the child view back to the main window so keyboard users can
+      // reach the toolbar's Take over / Stop controls outside the shield.
+      if (input?.type === 'keyDown' && (input.key === 'Tab' || input.code === 'Tab')) {
+        event.preventDefault?.()
+        this.#returnFocusToWindow()
+        return
+      }
       // Keep app-level shortcuts (Ctrl+K, etc.) working through main's shortcut bridge.
       if (this.#onInputShortcut(input) === true) {
         event.preventDefault?.()
