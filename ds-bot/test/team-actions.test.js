@@ -124,8 +124,9 @@ test('openModels opens DS Bot settings on the Models page and closes the menus',
   actions.openModels()
   assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: null })
   assert.equal(ui.getSnapshot().menu, null)
+  // Without a destination Settings opens on its front page, the input.
   actions.openSettings()
-  assert.deepEqual(ui.getSnapshot().settings, { page: 'general', id: null })
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
 })
 
 test('the details status line asks the host for one Bot\'s current part', async () => {

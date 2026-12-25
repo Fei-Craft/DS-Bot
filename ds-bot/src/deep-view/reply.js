@@ -1,7 +1,7 @@
 // DS Bot wire format for show_view answers and history text, upgraded to support
 // both JSON blueprints and deepui-lang strings plus all Deep View 0.4.0 inputs.
 import { checkShownView, inputsSummary, validateViewAnswer, viewSummary } from './core/index.js'
-import { compileDeepUiLang, mergePatch, patchRewritesTitle, withTitleStatement } from './lang/index.js'
+import { compileDeepUiLang, LANG_SOURCE_MAX_CHARS, mergePatch, patchRewritesTitle, withTitleStatement } from './lang/index.js'
 
 export { viewSummary }
 
@@ -11,10 +11,18 @@ export const REPLY_SOURCE_KIND = 'deep-view-reply'
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 /**
- * Resolve a `show_view` `view` argument: either a ViewNode object or a
+ * Resolve a `show_view` `view` argument: a ViewNode (object or JSON text) or a
  * `deepui-lang` string (full card or statement patch against `base`).
  */
 export function resolveViewInput(title, view, base = undefined) {
+  // A serialized component has no Lang root statement. Decode it once,
+  // keeping statement patches and their base revision on the Lang path.
+  if (base === undefined && typeof view === 'string' && view.length <= LANG_SOURCE_MAX_CHARS && view.trimStart().startsWith('{')) {
+    try { view = JSON.parse(view) } catch { return { error: 'The view is not JSON data.' } }
+    if (isRecord(view.view) && view.type === undefined) {
+      return { error: 'Pass the show_view arguments separately. The view field must contain only the component.' }
+    }
+  }
   if (typeof view !== 'string') {
     const shown = checkShownView(title, view)
     return shown.error !== undefined ? { error: shown.error } : { shown }
@@ -72,7 +80,7 @@ export function viewReply(record, action, values, sourceKind = REPLY_KIND) {
   const given = { id: record.id, action, values: checked }
   return {
     text: JSON.stringify({ kind: 'answer_to_pending_view', tool: 'show_view', callId, views: [shown], answers: [given] }),
-    source: { kind: sourceKind, callId, outcome: 'answered' },
+    source: { kind: sourceKind, callId, ...(typeof record?.rootCallId === 'string' && record.rootCallId !== '' ? { rootCallId: record.rootCallId } : {}), outcome: 'answered' },
   }
 }
 

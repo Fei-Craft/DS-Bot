@@ -726,6 +726,10 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
     const noteEditor = secondMount.host.querySelector('.dsb-quote-note-input')
     assert.ok(noteEditor, 'inline annotation editor renders')
     assert.equal(noteEditor.tagName.toLowerCase(), 'textarea', 'inline annotation editor renders a textarea to preserve newlines')
+    assert.ok(noteEditor.classList.contains('bt-annotation-field'))
+    const editingRow = noteEditor.closest('.dsb-quote-row')
+    assert.equal(editingRow?.getAttribute('data-editing'), 'true')
+    assert.ok(editingRow.querySelector('.dsb-quote-x'))
     assert.equal(noteEditor.value, 'Line 1\nLine 2')
     await React.act(async () => {
       reactProps(noteEditor).onChange?.({ target: { value: 'Line 1 edited\nLine 2 kept' } })

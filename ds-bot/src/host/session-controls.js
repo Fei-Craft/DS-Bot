@@ -1421,7 +1421,7 @@ export function install(rt) {
         return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
       }
       if (typeof rt.ensureCapabilities === 'function') {
-        await rt.ensureCapabilities(sessionId).catch(() => {})
+        await rt.ensureCapabilities(sessionId, { visible: true }).catch(() => {})
       }
       if (agent.status === 'running') return null
       if (rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {

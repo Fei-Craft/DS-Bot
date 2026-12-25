@@ -6,7 +6,7 @@ import { createChunkLoader, createLazyGate, createRetryableLazy } from '../retry
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/btw.js'),
-  /\/btw(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'btw',
 )
 
 const LazyBtwCardView = createRetryableLazy(loadMod, m => m.BtwCardView)

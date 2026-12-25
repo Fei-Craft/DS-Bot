@@ -1432,19 +1432,63 @@ test('Batch 3 host: Chinese command aliases, todos/goal/context projections, ses
   assert.equal(h.uploadedFiles.length, beforeUploads + 1, 'claiming pre-uploaded receipt reuses it without re-uploading')
   assert.equal(h.executedCommands.at(-1).submittedAttachments.length, 1)
 
-  // Binary image upload also works through POST /api/bot/upload.
+  // Binary image upload also works through POST /api/bot/upload and honors X-Upload-Idempotency-Key
+  // so transport retries return the existing staged ID without duplicating or evicting sibling entries.
   const imgRes = await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
     method: 'POST',
     headers: {
       'x-file-name': encodeURIComponent('snap.png'),
       'x-upload-kind': 'image',
       'x-media-type': 'image/png',
+      'x-upload-idempotency-key': 'idem-img-1',
     },
     body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
   }))
   const imgBody = await imgRes.json()
   assert.equal(imgBody.ok, true)
   assert.equal(typeof imgBody.value.id, 'string')
+  const imgRetryRes = await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('snap.png'),
+      'x-upload-kind': 'image',
+      'x-media-type': 'image/png',
+      'x-upload-idempotency-key': 'idem-img-1',
+    },
+    body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+  }))
+  const imgRetryBody = await imgRetryRes.json()
+  assert.equal(imgRetryBody.ok, true)
+  assert.equal(imgRetryBody.value.id, imgBody.value.id, 'idempotent image retry must return existing staged ID')
+
+  // Idempotent file streaming retry also returns existing staged ID without a second uploadStream call.
+  const beforeIdemFileUploads = h.uploadedFiles.length
+  const fileFirst = await (await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('idem.txt'),
+      'x-upload-kind': 'file',
+      'x-media-type': 'text/plain',
+      'x-session-id': 'classic-1',
+      'x-upload-idempotency-key': 'idem-file-1',
+    },
+    body: payload,
+  }))).json()
+  const fileRetry = await (await uploadRoute.fetch(new Request('http://localhost/api/bot/upload', {
+    method: 'POST',
+    headers: {
+      'x-file-name': encodeURIComponent('idem.txt'),
+      'x-upload-kind': 'file',
+      'x-media-type': 'text/plain',
+      'x-session-id': 'classic-1',
+      'x-upload-idempotency-key': 'idem-file-1',
+    },
+    body: payload,
+  }))).json()
+  assert.equal(fileFirst.ok, true)
+  assert.equal(fileRetry.ok, true)
+  assert.equal(fileRetry.value.id, fileFirst.value.id, 'idempotent file retry must return existing staged ID')
+  assert.equal(h.uploadedFiles.length, beforeIdemFileUploads + 1, 'idempotent file retry must not re-stream into fileUploads')
 })
 
 test('session-question-hold pauses timed question expiry on the host, enforces ownership, and allows answering after hold', async (t) => {

@@ -82,7 +82,7 @@ after(() => {
 
 function mountUseTeamLink(options: {
   platform?: string
-  onStateCall: (payload: { since?: number; live?: string }) => Promise<TeamState>
+  onStateCall: (payload: { since?: number; live?: string; models?: string }) => Promise<TeamState>
   onCallBotState?: (endpoint: string, payload: unknown, state: unknown) => Promise<{ value: unknown; state?: TeamState }>
   onHelloCall?: () => Promise<{ api: number | null; capabilities: string[]; boot: string; seq: number }>
   onNoticesCall?: (payload: any) => Promise<any>
@@ -940,6 +940,808 @@ test('useTeamLink reports onDialState while dialing and polls after inbox-mutati
   assert.ok(stateCalls > before, 'inbox-mutating endpoints trigger state poll when revision is unchanged')
 })
 
+test('a refused write keeps asking for the whole state when an older read answers unchanged after it', async (t) => {
+  const host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  const asked: number[] = []
+  let holdNext = false
+  let releaseHeld: (() => void) | undefined
+  let rejectWrite: (error: Error) => void = () => {}
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      // As the host answers: the asked revision is current, so only "unchanged" comes back.
+      const answer = since === host.revision ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState : structuredClone(host)
+      if (holdNext) {
+        holdNext = false
+        await new Promise<void>(resolve => { releaseHeld = resolve })
+      }
+      return answer
+    },
+    onCallBotState: endpoint => endpoint === 'update-room'
+      ? new Promise((_resolve, reject) => { rejectWrite = reject })
+      : Promise.resolve({ value: true }),
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+
+  // An ordinary read goes out and is still on the wire...
+  holdNext = true
+  h.render().refresh()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(asked.at(-1), 5)
+  // ...when a permission write shows its guess and the computer refuses it.
+  const clearing = h.render().call('update-room', { id: 'r1', permission: null })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal('permission' in h.render().team!.rooms![0], false)
+  const refused = assert.rejects(clearing, /Preset change rejected/)
+  rejectWrite(new Error('Preset change rejected'))
+  await refused
+
+  // The older read lands late and answers "unchanged" for the revision it asked about.
+  releaseHeld!()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), -1, 'the queued read still asks for the whole state')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the refused guess is rolled back')
+
+  // Once a full answer has landed, reads go back to asking for changes only.
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 5)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+})
+
+test('a refused write is not undone by an older full answer and a read still on the wire that answers unchanged', async (t) => {
+  // The computer is at revision 5 when the opening read reaches it, then turns read-only (6).
+  let host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  const asked: number[] = []
+  const answer = (since: number) => since === host.revision
+    ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+    : structuredClone(host)
+  let releaseOpening: (() => void) | undefined
+  let releaseForced: (() => void) | undefined
+  let releaseUnchanged: (() => void) | undefined
+  let rejectWrite: (error: Error) => void = () => {}
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      const reply = answer(since)
+      // The opening read leaves at revision 5 and comes back late; the refusal's
+      // whole-state read comes back last.
+      if (asked.length === 1) await new Promise<void>(resolve => { releaseOpening = resolve })
+      else if (since === -1) await new Promise<void>(resolve => { releaseForced = resolve })
+      return reply
+    },
+    async onCallBotState(endpoint, _payload, state) {
+      const since = (state as { since: number }).since
+      if (endpoint === 'update-room') return new Promise((_resolve, reject) => { rejectWrite = reject })
+      const reply = { value: true, state: answer(since) }
+      if (endpoint === 'mark-later') await new Promise<void>(resolve => { releaseUnchanged = resolve })
+      return reply
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(releaseOpening, 'the opening read is on the wire')
+
+  // The computer turns read-only; a write's reply carries that whole state (revision 6).
+  host = { ...structuredClone(host), revision: 6, readOnly: 'Opened in another window' }
+  await h.render().call('mark-now', {})
+  assert.equal(h.render().team?.revision, 6)
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+  // Another write leaves at revision 6; its reply ("unchanged") stays on the wire.
+  const later = h.render().call('mark-later', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releaseUnchanged)
+
+  // A permission change shows its guess and the computer refuses it.
+  const changing = h.render().call('update-room', { id: 'r1', permission: 'danger-full-access' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+  const refused = assert.rejects(changing, /Read only/)
+  rejectWrite(new Error('Read only'))
+  await refused
+
+  // The opening read (revision 5, a whole state) lands late: older than what the phone took.
+  releaseOpening!()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.revision, 6)
+  assert.equal(h.render().team?.readOnly, 'Opened in another window', 'the older whole state does not roll the phone back')
+  assert.ok(releaseForced, 'the refusal still asks for the whole state')
+  assert.equal(asked.at(-1), -1)
+  // Then the reply still on the wire answers "unchanged" for revision 6.
+  releaseUnchanged!()
+  await later
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+  // The whole state the refusal asked for puts the computer's truth back.
+  releaseForced!()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the refused guess is rolled back')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 6, 'once the whole state landed, reads ask for changes again')
+})
+
+test('a refused write whose save failed lets the whole state rebuild at the lower revision the computer went back to', async (t) => {
+  // The computer is at revision 5 on disk.
+  let host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  const saved = structuredClone(host)
+  const asked: number[] = []
+  const answer = (since: number) => since === host.revision
+    ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+    : structuredClone(host)
+  let releaseLate: (() => void) | undefined
+  let releaseUnchanged: (() => void) | undefined
+  let rejectWrite: (error: Error) => void = () => {}
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return answer(since)
+    },
+    async onCallBotState(endpoint, _payload, state) {
+      const since = (state as { since: number }).since
+      if (endpoint === 'update-room') return new Promise((_resolve, reject) => { rejectWrite = reject })
+      // 'mark-later' answers with the whole unsaved revision 6, 'mark-unchanged' with "unchanged" for it.
+      const reply = { value: true, state: endpoint === 'mark-later' ? structuredClone(host) : answer(since) }
+      if (endpoint === 'mark-later') await new Promise<void>(resolve => { releaseLate = resolve })
+      if (endpoint === 'mark-unchanged') await new Promise<void>(resolve => { releaseUnchanged = resolve })
+      return reply
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 5)
+
+  // The computer bumps its revision to 6 in memory before the save; a write's reply carries it.
+  host = { ...structuredClone(host), revision: 6, rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }] }
+  await h.render().call('mark-now', {})
+  assert.equal(h.render().team?.revision, 6)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+  // Another write leaves at revision 6; its reply (the unsaved revision 6) stays on the wire.
+  const late = h.render().call('mark-later', {})
+  const unchanged = h.render().call('mark-unchanged', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releaseLate)
+  assert.ok(releaseUnchanged)
+
+  // The save fails because the file was replaced: the computer refuses the write and
+  // goes back to what is on disk, revision 5.
+  const changing = h.render().call('update-room', { id: 'r1', permission: 'read-only' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+  host = structuredClone(saved)
+  const refused = assert.rejects(changing, /changed on disk/)
+  rejectWrite(new Error('The team file changed on disk'))
+  await refused
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // The whole state the refusal asked for rebuilds the phone at revision 5.
+  assert.equal(asked.at(-1), -1)
+  assert.equal(h.render().team?.revision, 5)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the phone takes the computer back at its lower revision')
+
+  // The answers for the unsaved revision 6 still on the wire come back late and lose.
+  releaseLate!()
+  await late
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 5)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'an answer from before the rebuild never brings the unsaved state back')
+  releaseUnchanged!()
+  await unchanged
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 5, 'an old "unchanged" does not lift the phone back to revision 6')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 5, 'after the rebuild, reads ask for changes since revision 5')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+})
+
+for (const lateRead of [false, true]) test(`a computer that restarts at the lower revision on disk takes the phone back there${lateRead ? ' when the first read lands after the handshake' : ''}`, async (t) => {
+  // Revision 6 is on disk; the computer runs as boot-1.
+  const saved: TeamState = {
+    revision: 6,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  let host = structuredClone(saved)
+  let boot = 'boot-1'
+  const asked: number[] = []
+  let opens = 0
+  let holdRead: Promise<void> | undefined
+  let releaseRead: (() => void) | undefined
+  let rejectWrite: (error: Error) => void = () => {}
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    onHelloCall: async () => ({ api: 1, capabilities: [], boot, seq: 0 }),
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      const reply = since === host.revision ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState : structuredClone(host)
+      const held = holdRead
+      holdRead = undefined
+      if (held) await held
+      return reply
+    },
+    async onCallBotState(endpoint) {
+      if (endpoint === 'update-room') return new Promise((_resolve, reject) => { rejectWrite = reject })
+      return { value: true, state: structuredClone(host) }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 6)
+
+  // The computer takes a change in memory (revision 7) whose save then fails.
+  host = { ...structuredClone(saved), revision: 7, rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }] }
+  await h.render().call('mark-now', {})
+  assert.equal(h.render().team?.revision, 7)
+  // A write is refused; the computer keeps revision 7 in memory, so the re-read still answers 7.
+  const changing = h.render().call('update-room', { id: 'r1', permission: 'read-only' })
+  await new Promise(resolve => setImmediate(resolve))
+  const refused = assert.rejects(changing, /changed on disk/)
+  rejectWrite(new Error('The team file changed on disk'))
+  await refused
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), -1)
+  assert.equal(h.render().team?.revision, 7)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+
+  // The computer restarts: a new boot loads revision 6 from disk.
+  host = structuredClone(saved)
+  boot = 'boot-2'
+  if (lateRead) holdRead = new Promise<void>(resolve => { releaseRead = resolve })
+  h.dropLink()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 2)
+  releaseRead?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), -1, 'a new boot makes the phone read the whole state')
+  assert.equal(h.render().team?.revision, 6, 'the phone goes back to the revision the restarted computer has')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the unsaved change is gone')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 6, 'after the rebuild, reads ask for changes since revision 6')
+  assert.equal(h.render().team?.revision, 6)
+})
+
+test('a link that drops before the first handshake says the boot still rebuilds when the computer restarted', async (t) => {
+  // Revision 6 is on disk; the running computer (boot-1) holds an unsaved revision 7.
+  const saved: TeamState = {
+    revision: 6,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  let host: TeamState = { ...structuredClone(saved), revision: 7, rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }] }
+  const asked: number[] = []
+  let opens = 0
+  let hellos = 0
+  let failFirstHello: (error: Error) => void = () => {}
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    onHelloCall() {
+      hellos += 1
+      if (hellos === 1) return new Promise((_resolve, reject) => { failFirstHello = reject })
+      return Promise.resolve({ api: 1, capabilities: [], boot: 'boot-2', seq: 0 })
+    },
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === host.revision ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState : structuredClone(host)
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  // The first read lands before the handshake answers.
+  assert.equal(h.render().team?.revision, 7)
+  assert.equal(h.render().online, false)
+
+  // The link drops before the handshake names the boot; the computer restarts at revision 6.
+  host = structuredClone(saved)
+  h.dropLink()
+  h.appState('active')
+  failFirstHello(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 2)
+  assert.equal(h.render().online, true)
+  assert.equal(asked.at(-1), -1, 'the handshake cannot rule out a restart, so the phone reads the whole state')
+  assert.equal(h.render().team?.revision, 6, 'the phone goes back to the revision the restarted computer has')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 6)
+  assert.equal(h.render().team?.revision, 6)
+})
+
+test('a first link whose state lands before the handshake does not read the whole state twice', async (t) => {
+  const asked: number[] = []
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === 5 ? { revision: 5, unchanged: true, liveKey: 'lk' } as TeamState : { revision: 5, liveKey: 'lk', bots: [], rooms: [] } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(asked, [-1])
+})
+
+test('a revision event below the phone\'s revision from the same computer takes the phone back down', async (t) => {
+  // Revision 6 is on disk; the computer runs as boot-1 and never restarts.
+  const saved: TeamState = {
+    revision: 6,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  let host = structuredClone(saved)
+  const asked: number[] = []
+  let releaseLate: (() => void) | undefined
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === host.revision ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState : structuredClone(host)
+    },
+    async onCallBotState(endpoint) {
+      // 'mark-later' answers with the unsaved revision 7, but only after the computer went back.
+      const reply = { value: true, state: structuredClone(host) }
+      if (endpoint === 'mark-later') await new Promise<void>(resolve => { releaseLate = resolve })
+      return reply
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 6)
+
+  // A change made on the computer takes it to revision 7 in memory; the phone reads it.
+  host = { ...structuredClone(saved), revision: 7, rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }] }
+  h.emit('revision', { revision: 7 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 7)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+  const late = h.render().call('mark-later', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releaseLate)
+
+  // The team file is replaced on disk; the same process goes back to revision 6 and says so.
+  host = structuredClone(saved)
+  h.emit('revision', { revision: 6 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), -1, 'a lower revision makes the phone read the whole state')
+  assert.equal(h.render().team?.revision, 6, 'the phone goes back to the revision the computer has')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+
+  // A reply carrying the unsaved revision 7, sent before the computer went back, loses.
+  releaseLate!()
+  await late
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.revision, 6, 'an answer from before the rebuild never brings revision 7 back')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 6, 'after the rebuild, reads ask for changes since revision 6')
+})
+
+test('a same-boot host that rolled back while disconnected makes the reconnected phone rebuild from hello.revision', async (t) => {
+  const saved: TeamState = {
+    revision: 6,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }],
+  }
+  let host: TeamState = {
+    ...structuredClone(saved),
+    revision: 9,
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'read-only' }],
+  }
+  const asked: number[] = []
+  let opens = 0
+  let releaseFirstReconnectPoll: (() => void) | undefined
+  let releaseHello: (() => void) | undefined
+  let reconnectPolls = 0
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    async onHelloCall() {
+      if (opens === 2) {
+        await new Promise<void>(resolve => { releaseHello = resolve })
+      }
+      return { api: 1, capabilities: [], boot: 'boot-same', seq: 0, revision: host.revision }
+    },
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      const snapshot = since === host.revision
+        ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+        : structuredClone(host)
+      if (opens === 2) {
+        reconnectPolls += 1
+        if (reconnectPolls === 1) {
+          await new Promise<void>(resolve => { releaseFirstReconnectPoll = resolve })
+        }
+      }
+      return snapshot
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 1)
+  assert.equal(h.render().team?.revision, 9)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+
+  // Phone disconnects; while offline, the same host process adopts disk revision 6.
+  h.dropLink()
+  host = structuredClone(saved)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 2)
+  assert.ok(releaseHello, 'reconnect hello is in flight')
+  assert.ok(releaseFirstReconnectPoll, 'initial reconnect poll is in flight')
+
+  // Hello finishes first with same boot and lower revision 6 while the first reconnect
+  // poll is still in flight; once that pre-rebuild poll returns a stale rev 9 answer,
+  // it is voided and the queued full rebuild read lands rev 6.
+  releaseHello!()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releaseFirstReconnectPoll!()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), -1, 'lower hello.revision triggers a full rebuild read')
+  assert.equal(h.render().team?.revision, 6)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 6, 'subsequent reads resume incremental sync from revision 6')
+})
+
+test('concurrent optimistic room permission writes serialize and reconcile when a host reply omits state', async (t) => {
+  const host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  const asked: number[] = []
+  const sentOrder: string[] = []
+  let releaseFirst: (() => void) | undefined
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === host.revision
+        ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+        : structuredClone(host)
+    },
+    async onCallBotState(endpoint, payload) {
+      if (endpoint !== 'update-room') return { value: true }
+      const perm = String((payload as { permission?: unknown }).permission ?? '')
+      sentOrder.push(perm)
+      if (sentOrder.length === 1) {
+        await new Promise<void>(resolve => { releaseFirst = resolve })
+        host.revision += 1
+        host.rooms![0].permission = perm
+        // Host may omit state on a successful write reply (phone.js).
+        return { value: true }
+      }
+      host.revision += 1
+      host.rooms![0].permission = perm
+      return { value: true, state: structuredClone(host) }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+
+  // User picks Read only, then immediately picks Full access while Read only is still on the wire.
+  const first = h.render().call('update-room', { id: 'r1', permission: 'read-only' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+
+  const second = h.render().call('update-room', { id: 'r1', permission: 'danger-full-access' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+  assert.deepEqual(sentOrder, ['read-only'], 'second write waits for the first write to the same room')
+
+  // Release the first write: second write now runs after it and wins on both host and phone.
+  releaseFirst!()
+  await Promise.all([first, second])
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(sentOrder, ['read-only', 'danger-full-access'])
+  assert.equal(host.rooms![0].permission, 'danger-full-access')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+})
+
+test('a same-revision event from the computer rebuilds full state instead of staying unchanged', async (t) => {
+  let host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'read-only' }],
+  }
+  const asked: number[] = []
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === host.revision
+        ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+        : structuredClone(host)
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+
+  // Host adopts a disk snapshot with the same revision 5 but different group permission.
+  host = {
+    ...structuredClone(host),
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }],
+  }
+  h.emit('revision', { revision: 5 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), -1, 'a same-revision event asks for the whole state')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+})
+
+test('a same-boot host that replaced state at the same revision while disconnected rebuilds once on reconnect', async (t) => {
+  let host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'read-only' }],
+  }
+  const asked: number[] = []
+  let opens = 0
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    async onHelloCall() {
+      return { api: 1, capabilities: [], boot: 'boot-same', seq: 0, revision: host.revision }
+    },
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === host.revision
+        ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+        : structuredClone(host)
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 1)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+
+  // Phone disconnects; while offline, same host adopts a different team file that happens to have revision 5.
+  h.dropLink()
+  host = {
+    ...structuredClone(host),
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'danger-full-access' }],
+  }
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(opens, 2)
+  assert.equal(asked.at(-1), -1, 'same-boot same-revision reconnect reads full state once')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'danger-full-access')
+
+  // Subsequent refreshes resume incremental sync.
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 5)
+})
+
+test('a queued optimistic write aborts without sending an RPC once the phone learns the host turned read-only', async (t) => {
+  let host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'read-only' }],
+  }
+  const sent: Array<[string, unknown]> = []
+  let releaseRename!: () => void
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      return since === host.revision
+        ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState
+        : structuredClone(host)
+    },
+    async onCallBotState(endpoint, payload) {
+      sent.push([endpoint, payload])
+      if ((payload as any)?.name === 'Renamed') {
+        await new Promise<void>(resolve => { releaseRename = resolve })
+        return { value: true }
+      }
+      return { value: true, state: structuredClone(host) }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // First write on r1 (rename) is in flight; second write (clear permission) queues behind it.
+  const first = h.render().call('update-room', { id: 'r1', name: 'Renamed' })
+  await new Promise(resolve => setImmediate(resolve))
+  const second = h.render().call('update-room', { id: 'r1', permission: null })
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Host turns read-only and phone receives that state before the first write finishes.
+  host = { ...structuredClone(host), revision: 6, readOnly: 'Opened in another window' }
+  h.emit('revision', { revision: 6 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+
+  // Release the first write: the queued clear-permission write must reject locally without hitting the wire.
+  releaseRename()
+  await first
+  await assert.rejects(second, (err: any) => err?.code === 'READ_ONLY')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sent.length, 1, 'only the first write went on the wire; the queued write aborted after readOnly')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+})
+
+test('a bot/read-only write refusal marks read-only before dequeuing the next write and blocks stale replies from clearing it', async (t) => {
+  const host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    readOnly: 'Opened in another window',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'read-only' }],
+  }
+  let writable = true
+  const sent: Array<[string, unknown]> = []
+  let releaseFirst!: () => void
+  let releaseStaleOther!: () => void
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      const current = writable ? { ...structuredClone(host), readOnly: undefined } : structuredClone(host)
+      return since === current.revision && writable
+        ? { revision: current.revision, unchanged: true, liveKey: 'lk' } as TeamState
+        : current
+    },
+    async onCallBotState(endpoint, payload) {
+      sent.push([endpoint, payload])
+      if (endpoint === 'mark-other') {
+        await new Promise<void>(resolve => { releaseStaleOther = resolve })
+        return { value: true, state: { ...structuredClone(host), readOnly: undefined } }
+      }
+      if ((payload as any)?.name === 'Renamed') {
+        await new Promise<void>(resolve => { releaseFirst = resolve })
+        writable = false
+        throw Object.assign(new Error('Read only'), { code: 'bot/read-only' })
+      }
+      return { value: true, state: structuredClone(host) }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // An unrelated write leaves while the host still looked writable.
+  const other = h.render().call('mark-other', {})
+  await new Promise(resolve => setImmediate(resolve))
+  // First write on r1 is in flight; second write queues behind it.
+  const first = h.render().call('update-room', { id: 'r1', name: 'Renamed' })
+  await new Promise(resolve => setImmediate(resolve))
+  const second = h.render().call('update-room', { id: 'r1', permission: null })
+  await new Promise(resolve => setImmediate(resolve))
+
+  // First write fails with `bot/read-only`; queued second write must abort locally without hitting the wire.
+  releaseFirst()
+  await assert.rejects(first, (err: any) => err?.code === 'bot/read-only')
+  await assert.rejects(second, (err: any) => err?.code === 'READ_ONLY')
+  assert.equal(sent.filter(([ep]) => ep === 'update-room').length, 1, 'second queued write never hit the wire after bot/read-only')
+
+  // Stale write reply from before the refusal cannot clear read-only.
+  releaseStaleOther()
+  await other
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h.render().team?.readOnly, 'Opened in another window')
+})
+
+test('a guessed write still on the wire when the link drops makes the next link to that computer read the whole state', async (t) => {
+  const host: TeamState = {
+    revision: 5,
+    liveKey: 'lk',
+    bots: [{ id: 'b1', name: 'Chief' }],
+    rooms: [{ id: 'r1', name: 'Group', members: ['b1'], permission: 'workspace-write' }],
+  }
+  const asked: number[] = []
+  let opens = 0
+  let rejectWrite: (error: Error) => void = () => {}
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === host.revision ? { revision: host.revision, unchanged: true, liveKey: 'lk' } as TeamState : structuredClone(host)
+    },
+    onCallBotState: endpoint => endpoint === 'update-room'
+      ? new Promise((_resolve, reject) => { rejectWrite = reject })
+      : Promise.resolve({ value: true }),
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 1)
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+
+  // The guess shows, then the link drops before the computer took the write.
+  const changing = h.render().call('update-room', { id: 'r1', permission: 'read-only' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.render().team?.rooms?.[0].permission, 'read-only')
+  h.dropLink()
+  // The phone links to the same computer again while the write is still unsettled.
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 2)
+  assert.equal(asked.at(-1), -1, 'the first read on the new link asks for the whole state, not "since 5"')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write', 'the guess the computer never took is gone')
+
+  // The old write now fails as the link that carried it closed.
+  const failed = assert.rejects(changing)
+  rejectWrite(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
+  await failed
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(asked.at(-1), 5, 'with the whole state in, reads ask for changes again')
+  assert.equal(h.render().team?.rooms?.[0].permission, 'workspace-write')
+})
+
+test('a link that drops with no guessed write on the wire keeps asking for changes only', async (t) => {
+  const asked: number[] = []
+  let opens = 0
+  const h = mountUseTeamLink({
+    onOpen(attempt) { opens = attempt },
+    async onStateCall(payload) {
+      const since = payload.since ?? -1
+      asked.push(since)
+      return since === 5 ? { revision: 5, unchanged: true, liveKey: 'lk' } as TeamState : { revision: 5, liveKey: 'lk', bots: [], rooms: [] } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  h.dropLink()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(opens, 2)
+  assert.equal(asked.at(-1), 5)
+})
+
 test('useTeamLink does not redial after NOT_PAIRED even when cloud auth changed mid-dial', async (t) => {
   let opens = 0
   let rejectFirst!: (err: Error) => void
@@ -1155,4 +1957,126 @@ test('useTeamLink does not retry a bounded dial that failed because the account 
 
   assert.equal(opens, 2, 'a signed-out bounded dial must not be retried at once')
   assert.ok(scheduled.some(entry => entry.ms === authRetryMs && !timers.get(entry.id)?.cleared), 'the auth backoff takes over')
+})
+
+test('useTeamLink forwards modelsKey on state polls and callBotState so refreshed CLI models update without a revision bump', async (t) => {
+  const seenPolls: { since?: number; live?: string; models?: string }[] = []
+  const seenWrites: { endpoint: string; state: { since?: number; live?: string; models?: string } }[] = []
+  let pollCount = 0
+  const h = mountUseTeamLink({
+    async onStateCall(payload) {
+      seenPolls.push(payload)
+      pollCount += 1
+      if (pollCount === 1) {
+        return {
+          revision: 5,
+          liveKey: 'live-1',
+          modelsKey: 'mk-1',
+          bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+          models: [{ ref: 'deepseek-official/deepseek-chat', name: 'DeepSeek Chat' }],
+        }
+      }
+      return {
+        revision: 5,
+        liveKey: 'live-1',
+        modelsKey: 'mk-3',
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+        models: [
+          { ref: 'deepseek-official/deepseek-chat', name: 'DeepSeek Chat' },
+          { ref: 'local-codex-cli/gpt-5.4', name: 'GPT-5.4' },
+        ],
+      }
+    },
+    async onCallBotState(endpoint, _payload, state) {
+      seenWrites.push({ endpoint, state: state as { since?: number; live?: string; models?: string } })
+      return {
+        value: [{ ref: 'local-antigravity/gemini-4-neon', name: 'Gemini 4 Neon' }],
+        state: {
+          revision: 5,
+          liveKey: 'live-1',
+          modelsKey: 'mk-2',
+          bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+          models: [
+            { ref: 'deepseek-official/deepseek-chat', name: 'DeepSeek Chat' },
+            { ref: 'local-antigravity/gemini-4-neon', name: 'Gemini 4 Neon' },
+          ],
+        },
+      }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(seenPolls[0]?.models, undefined)
+  assert.equal(h.render().team?.models?.length, 1)
+
+  await h.render().call('local-agent-models', { route: 'local-antigravity' })
+  assert.equal(seenWrites[0]?.endpoint, 'local-agent-models')
+  assert.equal(seenWrites[0]?.state?.models, 'mk-1')
+  assert.equal(h.render().team?.models?.length, 2)
+  assert.equal(h.render().team?.modelsKey, 'mk-2')
+
+  h.render().refresh()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(seenPolls[1]?.models, 'mk-2')
+  assert.equal(h.render().team?.models?.some((m: { ref: string }) => m.ref === 'local-codex-cli/gpt-5.4'), true)
+})
+
+test('direct call("state", { since: -1 }) merges fresh sideChats into team immediately', async (t) => {
+  let stateCalls = 0
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      if (stateCalls === 1) {
+        return { revision: 3, liveKey: 'lk-1', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], sideChats: { b1: [] } } as TeamState
+      }
+      return {
+        revision: 3,
+        liveKey: 'lk-2',
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+        sideChats: { b1: [{ chatId: 'sc-new', entries: [] }] },
+      } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual((h.render().team as any)?.sideChats?.b1, [])
+
+  await h.render().call('state', { since: -1 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
+})
+
+test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
+  const origSetTimeout = globalThis.setTimeout
+  const scheduledMs: number[] = []
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 1000) scheduledMs.push(ms)
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+  assert.deepEqual(scheduledMs, [], 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
+  assert.match(String(h.render().error), /wss:\/\//)
+
+  // Foreground wake must not retry a deterministic TLS configuration error either.
+  h.appState('background')
+  const timersAfterBg = scheduledMs.length
+  h.appState('active')
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
+  assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })

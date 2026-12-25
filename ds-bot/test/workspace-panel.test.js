@@ -1437,12 +1437,17 @@ test('workspace-search respects root and nested .gitignore, searches unexpanded 
   }
   const allFound = []
   let searchId = ''
-  for (let guard = 0; guard < 100; guard += 1) {
+  let searchDone = false
+  for (let guard = 0; guard < 2000; guard += 1) {
     const page = await rt.workspaceEndpoint('search', searchId ? { sessionId: 'b1', searchId, batchMs: 10 } : { sessionId: 'b1', query: 'item-', batchMs: 10 })
     allFound.push(...page.entries)
-    if (page.done) break
+    if (page.done) {
+      searchDone = true
+      break
+    }
     searchId = page.searchId
   }
+  assert.equal(searchDone, true, 'search must complete without hitting batch guard')
   assert.equal(allFound.length, 620, 'returns all 620 matching files with no artificial count cap')
 
   // AbortSignal cancellation marks incomplete + cancelled cleanly.
@@ -1620,18 +1625,32 @@ test('workspace-search time-slices inside a single wide directory without skippi
   const seen = []
   let batches = 0
   let searchId = ''
-  for (let guard = 0; guard < 200; guard += 1) {
+  let searchDone = false
+  // Every resumed batch consumes at least one directory entry even when the batchMs
+  // deadline is already reached (`processed > 0` is false for the first entry), so a
+  // single wide directory of `total` entries drains in at most `total` batches. The
+  // per-batch yield still collapses to a few entries on hosts where each `realpath`/
+  // `stat` costs milliseconds (Windows CI workers under real-time AV scanning), so the
+  // iteration budget must scale with the workload — not the machine's I/O throughput —
+  // while staying finite to catch a non-terminating resume loop. `2 * total` covers the
+  // first zero-entry batch (directory read + sort inside the initial budget) with slack.
+  const batchGuard = total * 2
+  for (let guard = 0; guard < batchGuard; guard += 1) {
     const page = await rt.workspaceEndpoint(
       'search',
       searchId ? { sessionId: 'b1', searchId, batchMs: 10 } : { sessionId: 'b1', query: 'wide-', batchMs: 10 },
     )
     batches += 1
     seen.push(...page.entries.map(e => e.path))
-    if (page.done) break
+    if (page.done) {
+      searchDone = true
+      break
+    }
     assert.ok(page.searchId, 'non-final batch must return a searchId cursor')
     searchId = page.searchId
   }
 
+  assert.equal(searchDone, true, `search must complete within ${batchGuard} batches without hitting the iteration guard (saw ${seen.length}/${total} entries in ${batches} batches)`)
   assert.equal(seen.length, total, 'must return all 1500 wide-directory matches across batches')
   assert.equal(new Set(seen).size, total, 'must not duplicate entries when resuming inside a wide directory')
   assert.ok(batches >= 2, `wide directory with ${total} entries should slice across >=2 batches at batchMs=10 (got ${batches})`)
@@ -2800,6 +2819,150 @@ test('outside-workspace read, media streaming, and reveal work while fencing pro
   await assert.rejects(
     () => rt.workspaceEndpoint('read', { sessionId: 'b1', path: mdFile, expectedRoot: workDir }),
     { code: 'bot/not-found' },
+  )
+
+  // 9. Refused primary workspace inside protected data (#4085) still permits outside-workspace
+  // absolute read/reveal for non-protected files (e.g. presented attachments on Desktop), while
+  // keeping protected data, relative paths, explicit roots, action:open, list, and non-desktop refused.
+  const protectedBotWs = join(dshHome, 'bot', 'workspace', 'sess-protected')
+  mkdirSync(protectedBotWs, { recursive: true })
+  const insideProtectedWsFile = join(protectedBotWs, 'internal.md')
+  writeFileSync(insideProtectedWsFile, 'inside protected workspace')
+  const protectedOpened = []
+  const { rt: protectedPrimaryRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bProt: { id: 'bProt', name: 'ProtectedWsBot', sessionId: 'bProt', workDir: protectedBotWs },
+    },
+    extraRt: {
+      openWorkspacePath: async (args) => { protectedOpened.push(args) },
+    },
+  })
+  t.after(() => protectedPrimaryRt.terminalDispose())
+  const readWithProtectedPrimary = await protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile })
+  assert.equal(readWithProtectedPrimary.outsideWorkspace, true)
+  assert.equal(readWithProtectedPrimary.root, null)
+  assert.equal(readWithProtectedPrimary.path, realMd)
+  assert.match(readWithProtectedPrimary.text, /External Notes/)
+  const revealWithProtectedPrimary = await protectedPrimaryRt.workspaceEndpoint('open', { sessionId: 'bProt', action: 'reveal', path: mdFile })
+  assert.deepEqual(revealWithProtectedPrimary, { ok: true, action: 'reveal', path: realMd, outsideWorkspace: true })
+  assert.equal(protectedOpened.length, 1)
+  assert.equal(protectedOpened[0].target, realMd)
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: insideProtectedWsFile }),
+    err => err?.code === 'bot/refused' && /protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: secretFile }),
+    err => err?.code === 'bot/refused' && /protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: 'relative.md' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile, expectedRoot: protectedBotWs }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile, root: protectedBotWs }),
+    { code: 'bot/refused' },
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('open', { sessionId: 'bProt', action: 'open', path: mdFile }),
+    { code: 'bot/refused' },
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('list', { sessionId: 'bProt', path: '' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  await assert.rejects(
+    () => protectedPrimaryRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile }, undefined, { remote: true }),
+    { code: 'bot/refused' },
+  )
+  // Same protection when live session cwd points into protected data (line 1762 path), while non-desktop stays refused.
+  const liveProtectedSessions = new Map([['bLiveProt', { id: 'bLiveProt', header: { cwd: protectedBotWs } }]])
+  const { rt: liveProtectedRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bLiveProt: { id: 'bLiveProt', name: 'LiveProt', sessionId: 'bLiveProt' },
+    },
+    liveSessions: liveProtectedSessions,
+  })
+  t.after(() => liveProtectedRt.terminalDispose())
+  const readWithLiveProtected = await liveProtectedRt.workspaceEndpoint('read', { sessionId: 'bLiveProt', path: mdFile })
+  assert.equal(readWithLiveProtected.outsideWorkspace, true)
+  assert.equal(readWithLiveProtected.root, null)
+  assert.equal(readWithLiveProtected.path, realMd)
+  await assert.rejects(
+    () => liveProtectedRt.workspaceEndpoint('list', { sessionId: 'bLiveProt', path: '' }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+  const { rt: protectedPluginRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: {},
+    bots: {
+      bProt: { id: 'bProt', name: 'ProtectedWsBot', sessionId: 'bProt', workDir: protectedBotWs },
+    },
+  })
+  t.after(() => protectedPluginRt.terminalDispose())
+  await assert.rejects(
+    () => protectedPluginRt.workspaceEndpoint('read', { sessionId: 'bProt', path: mdFile }),
+    err => err?.code === 'bot/refused' && /Workspace folder is inside protected data/i.test(err.message),
+  )
+
+  // 9b. Refused primary workspace + valid extraDirs: streaming media and resolveWorkspaceTarget
+  // with expectedRoot pointing at the authorized extraDir must work via resolveWorkspaceRoots
+  // while keeping the protected primary workspace excluded from authorized roots.
+  const extraDir = join(base, 'protected-primary-extra')
+  mkdirSync(extraDir, { recursive: true })
+  const extraClip = join(extraDir, 'clip.mp4')
+  writeFileSync(extraClip, mp4Bytes)
+  const realExtraDir = realpathSync.native(extraDir)
+  const realExtraClip = realpathSync.native(extraClip)
+  const { rt: protectedWithExtraRt } = createRuntime(join(base, 'separate-team'), {
+    dshHome,
+    config: { ownWindow: true },
+    bots: {
+      bProtExtra: {
+        id: 'bProtExtra',
+        name: 'ProtectedWithExtra',
+        sessionId: 'bProtExtra',
+        workDir: protectedBotWs,
+        extraDirs: [extraDir],
+      },
+    },
+    extraRt: {
+      extraDirsOf: () => [extraDir],
+    },
+  })
+  t.after(() => protectedWithExtraRt.terminalDispose())
+  const extraClipRead = await protectedWithExtraRt.workspaceEndpoint('read', { sessionId: 'bProtExtra', path: extraClip })
+  assert.equal(extraClipRead.outsideWorkspace, undefined)
+  assert.equal(extraClipRead.root, realExtraDir)
+  assert.ok(typeof extraClipRead.mediaUrl === 'string' && extraClipRead.mediaUrl.length > 0)
+  const extraMediaRes = await protectedWithExtraRt.workspaceMediaRequest(
+    new Request(`http://127.0.0.1:4321/${extraClipRead.mediaUrl}`, { method: 'GET' }),
+  )
+  assert.equal(extraMediaRes.status, 200, 'media streaming from authorized extraDir must succeed when primary root is protected')
+  assert.deepEqual(Buffer.from(await extraMediaRes.arrayBuffer()), mp4Bytes)
+  const resolvedExtraTarget = await protectedWithExtraRt.resolveWorkspaceTarget({
+    sessionId: 'bProtExtra',
+    path: 'clip.mp4',
+    expectedRoot: extraDir,
+  })
+  assert.equal(resolvedExtraTarget.root, realExtraDir)
+  assert.equal(resolvedExtraTarget.target, realExtraClip)
+  await assert.rejects(
+    () => protectedWithExtraRt.resolveWorkspaceTarget({
+      sessionId: 'bProtExtra',
+      path: 'internal.md',
+      expectedRoot: protectedBotWs,
+    }),
+    { code: 'bot/stale' },
+    'protected primary root must stay excluded from resolveWorkspaceRoots',
   )
 })
 

@@ -1,9 +1,11 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
+import { createChunkLoader } from './retryable-lazy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
+  clearDraftIfContentMatches,
   clearDraftIfMatches,
   keepDraft,
   keepDraftFiles,
@@ -18,7 +20,7 @@ import {
   setDraftPendingSend,
   takeDraft,
 } from '../../../ds-bot/src/client/draft-keep.js'
-import { lruGet, lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
@@ -29,7 +31,7 @@ import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/clien
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { parseNewPartLine } from '../../../ds-bot/src/client/new-part-syntax.js'
+import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
@@ -64,6 +66,49 @@ import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } f
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const IMAGE_MIME_BY_EXT = Object.freeze({
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+})
+const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
+
+function normalizeAttachmentMediaType(file) {
+  const raw = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : ''
+  if (raw !== '') return raw
+  const name = typeof file?.name === 'string' ? file.name.trim() : ''
+  const dot = name.lastIndexOf('.')
+  if (dot > 0 && dot < name.length - 1) {
+    const ext = name.slice(dot + 1).toLowerCase()
+    if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext)) return IMAGE_MIME_BY_EXT[ext]
+  }
+  return ''
+}
+
+function isTransientUploadFailure(error, signal) {
+  if (!error || signal?.aborted) return false
+  if (error.name === 'AbortError') return true
+  if (error.transport === true) return true
+  return error.code === 'bot/network' || error.code === 'bot/unavailable'
+}
+
+function waitAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(makeUploadAbortError())
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer?.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
 const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
 const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
@@ -262,93 +307,64 @@ function markPreSendFailure(error) {
   }
 }
 
-export async function stageSingleAttachment(item, actions, { sessionId = '', onProgress, signal } = {}) {
-  if (signal?.aborted) throw makeUploadAbortError()
-  if (typeof actions?.uploadAttachment === 'function') {
-    onProgress?.(5)
-    try {
-      const staged = await actions.uploadAttachment(item.file, {
-        isImage: item.isImage,
-        mediaType: item.mediaType,
-        name: item.name,
-        sessionId,
-        onProgress,
-        signal,
-      })
-      if (signal?.aborted) throw makeUploadAbortError()
-      onProgress?.(100)
-      return staged.id
-    } catch (error) {
-      if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-      if (error?.code !== 'bot/upload-unavailable') throw markPreSendFailure(error)
-      // Older hosts without POST /api/bot/upload fall back cleanly to base64 JSON RPC.
-    }
+const loadComposerUpload = createChunkLoader(
+  () => import('./composer-upload.js'),
+  /\/composer-upload(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+let composerUploadPromise = null
+let composerUploadAttempt = 0
+function ensureComposerUpload() {
+  if (!composerUploadPromise) {
+    const attempt = composerUploadAttempt
+    composerUploadPromise = loadComposerUpload(attempt).catch((error) => {
+      composerUploadPromise = null
+      composerUploadAttempt += 1
+      throw markPreSendFailure(error)
+    })
   }
-  onProgress?.(20)
-  try {
-    const base64 = await fileToBase64(item.file, signal)
-    if (signal?.aborted) throw makeUploadAbortError()
-    onProgress?.(65)
-    if (item.isImage) {
-      const staged = await (typeof actions?.stageImage === 'function'
-        ? actions.stageImage(item.mediaType, base64, item.name, signal)
-        : call('stage-image', { mediaType: item.mediaType, data: base64, name: item.name }, signal))
-      if (signal?.aborted) throw makeUploadAbortError()
-      onProgress?.(100)
-      return staged.id
-    }
-    const staged = await (typeof actions?.stageFile === 'function'
-      ? actions.stageFile(item.name, base64, item.mediaType, signal)
-      : call('stage-file', { name: item.name, data: base64, mediaType: item.mediaType }, signal))
-    if (signal?.aborted) throw makeUploadAbortError()
-    onProgress?.(100)
-    return staged.id
-  } catch (error) {
-    if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
-    throw markPreSendFailure(error)
-  }
+  return composerUploadPromise
+}
+const uploadHelpers = () => ({
+  bytesToBase64,
+  makeUploadAbortError,
+  markPreSendFailure,
+  stagedByteCost,
+  fallbackMaxBatchBytes: FALLBACK_MAX_BATCH_BYTES,
+})
+
+export async function stageSingleAttachment(item, actions, opts = {}) {
+  if (opts?.signal?.aborted) throw makeUploadAbortError()
+  const mod = await ensureComposerUpload().catch((error) => {
+    if (opts?.signal?.aborted) throw makeUploadAbortError()
+    throw error
+  })
+  if (opts?.signal?.aborted) throw makeUploadAbortError()
+  return mod.stageSingleAttachment(item, actions, opts, uploadHelpers())
 }
 
-export async function stageAttachmentItems(items, actions, { forceReupload = false, pendingUploads = null, limits = null, sessionId = '' } = {}) {
+export async function stageAttachmentItems(items, actions, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  const maxBatch = limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
-  const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
-  if (batchCost > maxBatch) {
-    throw markPreSendFailure(new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) })))
-  }
-  const imageItems = items.filter(item => item.isImage)
-  if (Number.isFinite(limits?.maxImagesPerMessage) && imageItems.length > limits.maxImagesPerMessage) {
-    throw markPreSendFailure(new Error(t('Too many images (max {count})', { count: limits.maxImagesPerMessage })))
-  }
-  if (Number.isFinite(limits?.maxMessageImageBytes)) {
+  if (!opts.forceReupload && items.every(item => typeof item?.stagedId === 'string' && item.stagedId !== '')) {
+    const maxBatch = opts.limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
+    const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
+    const imageItems = items.filter(item => item.isImage)
+    const tooManyImages = Number.isFinite(opts.limits?.maxImagesPerMessage) && imageItems.length > opts.limits.maxImagesPerMessage
     const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
-    if (totalImgBytes > limits.maxMessageImageBytes) {
-      throw markPreSendFailure(new Error(t('Images too large (max {size} total)', { size: fileSizeText(limits.maxMessageImageBytes) })))
-    }
-  }
-  const images = []
-  const files = []
-  const stagedById = new Map()
-  let hadPreStaged = false
-  for (const item of items) {
-    let stagedId = !forceReupload && typeof item.stagedId === 'string' && item.stagedId !== '' ? item.stagedId : null
-    if (stagedId) hadPreStaged = true
-    if (!stagedId && !forceReupload && pendingUploads?.has?.(item.id)) {
-      try {
-        stagedId = await pendingUploads.get(item.id)
-        if (stagedId) hadPreStaged = true
-      } catch {
-        stagedId = null
+    const imagesTooLarge = Number.isFinite(opts.limits?.maxMessageImageBytes) && totalImgBytes > opts.limits.maxMessageImageBytes
+    if (batchCost <= maxBatch && !tooManyImages && !imagesTooLarge) {
+      const images = []
+      const files = []
+      const stagedById = new Map()
+      for (const item of items) {
+        if (item?.id) stagedById.set(item.id, item.stagedId)
+        if (item.isImage) images.push(item.stagedId)
+        else files.push(item.stagedId)
       }
+      return { images, files, hadPreStaged: true, stagedById }
     }
-    if (!stagedId) {
-      stagedId = await stageSingleAttachment(item, actions, { sessionId })
-    }
-    if (stagedId && item?.id) stagedById.set(item.id, stagedId)
-    if (item.isImage) images.push(stagedId)
-    else files.push(stagedId)
   }
-  return { images, files, hadPreStaged, stagedById }
+  const mod = await ensureComposerUpload()
+  return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
 }
 
 export function bytesToBase64(bytes) {
@@ -362,38 +378,6 @@ export function bytesToBase64(bytes) {
   }
   if (typeof globalThis.Buffer === 'function') {
     return globalThis.Buffer.from(bytes).toString('base64')
-  }
-  return ''
-}
-
-async function fileToBase64(file, signal) {
-  if (signal?.aborted) throw makeUploadAbortError()
-  if (typeof file?.arrayBuffer === 'function') {
-    const buf = await file.arrayBuffer()
-    if (signal?.aborted) throw makeUploadAbortError()
-    return bytesToBase64(new Uint8Array(buf))
-  }
-  if (typeof globalThis.FileReader === 'function') {
-    return new Promise((resolve, reject) => {
-      const reader = new globalThis.FileReader()
-      const onAbort = () => {
-        try { reader.abort() } catch {}
-        reject(makeUploadAbortError())
-      }
-      signal?.addEventListener?.('abort', onAbort, { once: true })
-      reader.onload = () => {
-        signal?.removeEventListener?.('abort', onAbort)
-        if (signal?.aborted) { reject(makeUploadAbortError()); return }
-        const result = String(reader.result ?? '')
-        const comma = result.indexOf(',')
-        resolve(comma >= 0 ? result.slice(comma + 1) : result)
-      }
-      reader.onerror = () => {
-        signal?.removeEventListener?.('abort', onAbort)
-        reject(reader.error ?? new Error(t('Failed to read file')))
-      }
-      reader.readAsDataURL(file)
-    })
   }
   return ''
 }
@@ -451,7 +435,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const restore = () => {
         const node = field.current
         if (!node) return
-        node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -472,7 +456,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const restore = () => {
         const node = field.current
         if (!node) return
-        node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -522,36 +506,50 @@ export function clearDraftQuotes() {
   draftQuotesByChat.clear()
 }
 
-registerDraftConfirmReconciler((chatKey, confirmedIds) => {
+registerDraftConfirmReconciler((chatKey, confirmedIds, { recoveredIds } = {}) => {
   const live = liveDraftsByChat.get(chatKey)
   const pendingDraft = draftSends.get(chatKey)
   const scopeId = pendingDraft?.draftScopeId ?? live?.scopeId?.() ?? chatKey
   let matchedDraft = null
   let reqId = ''
+  let matchedRecovered = false
   if (pendingDraft) {
     const candidateId = typeof pendingDraft.request?.requestId === 'string' ? pendingDraft.request.requestId.trim() : ''
-    if (candidateId !== '' && confirmedIds.has(candidateId) && pendingDraft.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+    const isUnknownPhase = pendingDraft.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+    const isRecoveredNotDelivered = recoveredIds?.has(candidateId) === true
+      && (pendingDraft.request?.phase === undefined || pendingDraft.request?.phase === DELIVERY_PHASE.NOT_DELIVERED)
+    if (candidateId !== '' && confirmedIds.has(candidateId) && (isUnknownPhase || isRecoveredNotDelivered)) {
       matchedDraft = pendingDraft
       reqId = candidateId
+      matchedRecovered = !isUnknownPhase
       draftSends.delete(chatKey)
     }
   }
   if (!matchedDraft && scopeId) {
     const stored = readDraftPendingSend(scopeId)
-    if (stored && stored.pendingSend.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN && confirmedIds.has(stored.pendingSend.requestId)) {
-      reqId = stored.pendingSend.requestId
-      matchedDraft = {
-        chatKey,
-        draftScopeId: scopeId,
-        part: stored.part,
-        rawText: stored.text,
-        textEdited: false,
-        quotes: stored.quotes,
-        files: [],
-        items: [],
-        request: { requestId: reqId, phase: DELIVERY_PHASE.DELIVERED_UNKNOWN },
-        mode: stored.pendingSend.mode,
-        draftRev: stored.rev ?? null,
+    if (stored && confirmedIds.has(stored.pendingSend.requestId)) {
+      const isUnknownPhase = stored.pendingSend.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const isRecoveredNotDelivered = recoveredIds?.has(stored.pendingSend.requestId) === true
+        && stored.pendingSend.phase === DELIVERY_PHASE.NOT_DELIVERED
+      if (isUnknownPhase || isRecoveredNotDelivered) {
+        reqId = stored.pendingSend.requestId
+        matchedRecovered = !isUnknownPhase
+        matchedDraft = {
+          chatKey,
+          draftScopeId: scopeId,
+          part: stored.part,
+          rawText: stored.text,
+          textEdited: false,
+          quotes: stored.quotes,
+          files: [],
+          items: [],
+          request: {
+            requestId: reqId,
+            phase: isUnknownPhase ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED,
+          },
+          mode: stored.pendingSend.mode,
+          draftRev: stored.rev ?? null,
+        }
       }
     }
   }
@@ -559,16 +557,18 @@ registerDraftConfirmReconciler((chatKey, confirmedIds) => {
   // Conditionally clear shared browser storage ONLY if the live storage slot still holds
   // this exact unconfirmed draft (`requestId`, `part`, `text`, `quotes`), so a stale receipt
   // in one window can never erase a newer draft saved by another window.
+  const clearOpts = {
+    chatId: scopeId,
+    part: matchedDraft.part,
+    text: matchedDraft.rawText,
+    quotes: matchedDraft.quotes ?? [],
+    requestId: reqId,
+    expectedRev: matchedDraft.draftRev ?? null,
+    expectedEditId: matchedDraft.localEditId ?? null,
+  }
   const clearedStorage = scopeId
-    ? clearDraftIfMatches({
-        chatId: scopeId,
-        part: matchedDraft.part,
-        text: matchedDraft.rawText,
-        quotes: matchedDraft.quotes ?? [],
-        requestId: reqId,
-        expectedRev: matchedDraft.draftRev ?? null,
-        expectedEditId: matchedDraft.localEditId ?? null,
-      })
+    ? (clearDraftIfMatches(clearOpts)
+        || (matchedRecovered && pendingDraft ? clearDraftIfContentMatches(clearOpts) : false))
     : false
   if (clearedStorage) {
     draftQuotesByChat.delete(chatKey)
@@ -677,6 +677,8 @@ export const Composer = memo(function Composer({
   if (uploadControllersRef.current === undefined) uploadControllersRef.current = new Map()
   const uploadResultsRef = useRef(undefined)
   if (uploadResultsRef.current === undefined) uploadResultsRef.current = new Map()
+  const uploadTokensRef = useRef(undefined)
+  if (uploadTokensRef.current === undefined) uploadTokensRef.current = new Map()
   const abortAllUploads = useCallback(() => {
     for (const ctrl of uploadControllersRef.current.values()) {
       try { ctrl.abort() } catch {}
@@ -684,6 +686,7 @@ export const Composer = memo(function Composer({
     uploadControllersRef.current.clear()
     uploadPromisesRef.current.clear()
     uploadResultsRef.current.clear()
+    uploadTokensRef.current.clear()
   }, [])
   const abortUpload = useCallback((id) => {
     const ctrl = uploadControllersRef.current.get(id)
@@ -693,6 +696,7 @@ export const Composer = memo(function Composer({
     }
     uploadPromisesRef.current.delete(id)
     uploadResultsRef.current.delete(id)
+    uploadTokensRef.current.delete(id)
   }, [])
   const classicCommandsRef = useRef(EMPTY_LIST)
   const commandsLoadedForRef = useRef(null)
@@ -798,7 +802,7 @@ export const Composer = memo(function Composer({
     const focusComposer = () => {
       const node = field.current
       if (!node) return
-      node.focus?.()
+      node.focus?.({ preventScroll: true })
       const pos = (textRef.current ?? '').length
       node.setSelectionRange?.(pos, pos)
     }
@@ -988,6 +992,7 @@ export const Composer = memo(function Composer({
     const controllers = uploadControllersRef.current
     const promises = uploadPromisesRef.current
     const results = uploadResultsRef.current
+    const tokens = uploadTokensRef.current
     return () => {
       for (const ctrl of controllers.values()) {
         try { ctrl.abort() } catch {}
@@ -995,6 +1000,7 @@ export const Composer = memo(function Composer({
       controllers.clear()
       promises.clear()
       results.clear()
+      tokens.clear()
       for (const url of owned) {
         if (!heldFailedUrls.has(url) && !inFlightUrls.has(url)) revokeUrl(url)
       }
@@ -1018,7 +1024,7 @@ export const Composer = memo(function Composer({
 
   const startAttachmentUpload = useCallback((item) => {
     if (!item || !item.file) return undefined
-    const targetChatKey = chatKeyRef.current
+    const uploadView = draftViewRef.current
     const canStage = typeof actions?.uploadAttachment === 'function'
       || (item.isImage
         ? (typeof actions?.stageImage === 'function' || typeof fetch === 'function')
@@ -1026,41 +1032,64 @@ export const Composer = memo(function Composer({
     if (!canStage) return undefined
     abortUpload(item.id)
     const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const attemptToken = Symbol('upload')
     if (controller) uploadControllersRef.current.set(item.id, controller)
+    uploadTokensRef.current.set(item.id, attemptToken)
     uploadResultsRef.current.delete(item.id)
     patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
+    const isCurrentAttempt = () => (
+      !controller?.signal?.aborted
+      && uploadTokensRef.current.get(item.id) === attemptToken
+      && draftViewRef.current === uploadView
+    )
+    const idempotencyKey = newSendRequestId()
+    const runAttempt = async () => {
+      const stageOnce = () => stageSingleAttachment(item, actions, {
+        sessionId: sessionIdRef.current ?? '',
+        idempotencyKey,
+        signal: controller?.signal,
+        onProgress: (progress) => {
+          if (!isCurrentAttempt()) return
+          patchAttachment(item.id, { status: 'uploading', progress })
+        },
+      })
+      try {
+        return await stageOnce()
+      } catch (firstError) {
+        if (!isCurrentAttempt() || !isTransientUploadFailure(firstError, controller?.signal)) {
+          throw firstError
+        }
+        await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, controller?.signal)
+        if (!isCurrentAttempt()) throw makeUploadAbortError()
+        patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
+        return await stageOnce()
+      }
+    }
     let promise
-    promise = stageSingleAttachment(item, actions, {
-      sessionId: sessionIdRef.current ?? '',
-      signal: controller?.signal,
-      onProgress: (progress) => {
-        if (controller?.signal?.aborted) return
-        if (uploadPromisesRef.current.get(item.id) !== promise || chatKeyRef.current !== targetChatKey) return
-        patchAttachment(item.id, { status: 'uploading', progress })
-      },
-    })
+    promise = runAttempt()
       .then((stagedId) => {
-        if (controller?.signal?.aborted || uploadPromisesRef.current.get(item.id) !== promise) return stagedId
+        if (!isCurrentAttempt()) return stagedId
         const settled = { status: 'ready', progress: 100, stagedId, uploadError: null }
         uploadResultsRef.current.set(item.id, settled)
-        if (chatKeyRef.current === targetChatKey) {
-          patchAttachment(item.id, settled)
-        }
+        patchAttachment(item.id, settled)
         return stagedId
       })
       .catch((failure) => {
-        if (controller?.signal?.aborted || failure?.name === 'AbortError' || uploadPromisesRef.current.get(item.id) !== promise) {
+        if (!isCurrentAttempt()) {
           throw failure
         }
-        const msg = failure?.message || t('Upload failed')
+        const msg = failure?.name === 'AbortError'
+          ? t('Upload failed')
+          : (failure?.message || t('Upload failed'))
         const settled = { status: 'error', progress: 0, stagedId: null, uploadError: msg }
         uploadResultsRef.current.set(item.id, settled)
-        if (chatKeyRef.current === targetChatKey) {
-          patchAttachment(item.id, settled)
-        }
+        patchAttachment(item.id, settled)
         throw failure
       })
       .finally(() => {
+        if (uploadTokensRef.current.get(item.id) === attemptToken) {
+          uploadTokensRef.current.delete(item.id)
+        }
         if (uploadPromisesRef.current.get(item.id) === promise) {
           uploadPromisesRef.current.delete(item.id)
         }
@@ -1073,6 +1102,8 @@ export const Composer = memo(function Composer({
     promise.catch(() => {})
     return promise
   }, [actions, abortUpload, patchAttachment])
+  const startAttachmentUploadRef = useRef(startAttachmentUpload)
+  startAttachmentUploadRef.current = startAttachmentUpload
 
   const retryAttachment = useCallback((id) => {
     const target = (attachmentsRef.current ?? []).find(item => item.id === id)
@@ -1096,7 +1127,7 @@ export const Composer = memo(function Composer({
       const file = entry?.file ?? entry
       if (!file) continue
       const size = Number.isFinite(file.size) ? file.size : 0
-      const mediaType = typeof file.type === 'string' ? file.type : ''
+      const mediaType = normalizeAttachmentMediaType(file)
       const isImage = limits.imageTypes.has(mediaType)
       const itemMax = isImage ? limits.maxImageBytes : limits.maxFileBytes
       if (size > itemMax) {
@@ -1193,10 +1224,11 @@ export const Composer = memo(function Composer({
       setQuotes(savedQuotes)
     }
     const taken = takeDraft({ chatId: draftScopeId, part: sessionId, text: textRef.current ?? '', attached: (attachmentsRef.current ?? []).length })
-    if (taken.files.length > 0) {
+    if (taken.files.length > 0 && (attachmentsRef.current ?? []).length === 0) {
       const { next } = buildAttachmentEntries(taken.files)
       if (next.length > 0) {
         skipNextSaveRef.current = true
+        attachmentsRef.current = next
         setAttachments(current => (current.length === 0 ? next : current))
         for (const item of next) startAttachmentUpload(item)
       }
@@ -1505,7 +1537,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const msg = failure?.message ?? String(failure)
+      const msg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase } = classifyRpcFailure(failure)
       const phase = retryRequest.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -1557,11 +1589,13 @@ export const Composer = memo(function Composer({
         && currentItems.length === prevSnap.itemsCount
       if (snapMatches) {
         if (scopeId) {
-          const pendingMeta = prevSnap.canKeepIdentity
-            && (entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
+          const entryPhase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+            ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+            : (entry.code === 'bot/error' ? DELIVERY_PHASE.NOT_DELIVERED : null)
+          const pendingMeta = prevSnap.canKeepIdentity && entryPhase !== null && entry.request?.requestId
             ? {
                 requestId: entry.request.requestId,
-                phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+                phase: entryPhase,
                 ...(entry.mode ? { mode: entry.mode } : {}),
                 ...(incomingItems.length > 0 ? { attachmentCount: incomingItems.length } : {}),
               }
@@ -1622,10 +1656,13 @@ export const Composer = memo(function Composer({
     const restoredQuotes = hasStructuredQuotes ? hydrateDraftQuotes(entry.quotes) : []
     const nextQuotes = restoredQuotes.length > 0 ? [...(quotesRef.current ?? []), ...restoredQuotes] : (quotesRef.current ?? [])
     const canKeepIdentity = Boolean(entry.request) && missingAtt === 0 && composerWasEmpty
-    const pendingMeta = canKeepIdentity && (entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
+    const restoreEntryPhase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+      : (entry.code === 'bot/error' ? DELIVERY_PHASE.NOT_DELIVERED : null)
+    const pendingMeta = canKeepIdentity && restoreEntryPhase !== null && entry.request?.requestId
       ? {
           requestId: entry.request.requestId,
-          phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+          phase: restoreEntryPhase,
           ...(entry.mode ? { mode: entry.mode } : {}),
           ...(incomingItems.length > 0 ? { attachmentCount: incomingItems.length } : {}),
         }
@@ -1817,7 +1854,7 @@ export const Composer = memo(function Composer({
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
 
@@ -1828,7 +1865,7 @@ export const Composer = memo(function Composer({
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
 
@@ -2058,7 +2095,11 @@ export const Composer = memo(function Composer({
     const value = composeQuotedMessage(stagedQuotes, rawValue)
     const items = (attachmentsRef.current ?? []).slice()
     if ((value === '' && items.length === 0) || disabled) return
-    if (items.some(item => item.status === 'uploading')) {
+    const uploadingItems = items.filter(item => item.status === 'uploading')
+    if (uploadingItems.length > 0) {
+      for (const item of uploadingItems) {
+        if (!uploadTokensRef.current.has(item.id)) startAttachmentUpload(item)
+      }
       setError(t('Still uploading…'))
       return
     }
@@ -2265,6 +2306,7 @@ export const Composer = memo(function Composer({
     const previous = draftSends.get(originChatKey)
     let request
     let mode
+    let isFreshRequest = false
     if (sameSendDraft(previous, originChatKey, value, files)) {
       request = previous.request
       mode = previous.mode
@@ -2286,12 +2328,14 @@ export const Composer = memo(function Composer({
         }
         mode = storedPending.pendingSend.mode ?? options?.mode
       } else {
-        request = { requestId: newSendRequestId() }
+        request = { requestId: newSendRequestId(), fresh: true }
         mode = options?.mode
+        isFreshRequest = true
       }
     } else {
-      request = { requestId: newSendRequestId() }
+      request = { requestId: newSendRequestId(), fresh: true }
       mode = options?.mode
+      isFreshRequest = true
     }
     const requestId = request.requestId
     const preSubmitDraftRev = originDraftId ? readDraftRev(originDraftId) : null
@@ -2359,6 +2403,7 @@ export const Composer = memo(function Composer({
     try {
       const sendOptions = {
         request,
+        ...(isFreshRequest ? { fresh: true } : {}),
         ...(mode ? { mode } : {}),
         pendingUploads: uploadPromisesRef.current,
         limits: attachmentLimitsOf(rosterRef.current),
@@ -2391,7 +2436,7 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const errMsg = failure?.message ?? String(failure)
+      const errMsg = hostText(failure?.message ?? String(failure))
       const { code: errCode, transport: isTransport, phase: failurePhase, aborted } = classifyRpcFailure(failure)
       const phase = request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
         ? DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -2410,10 +2455,10 @@ export const Composer = memo(function Composer({
         }
         return { ...item }
       })
-      const pendingSendMeta = phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const pendingSendMeta = (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || errCode === 'bot/error')
         ? {
             requestId: effectiveRequestId,
-            phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+            phase,
             ...(mode ? { mode } : {}),
             ...(files.length > 0 ? { attachmentCount: files.length } : {}),
           }
@@ -2573,7 +2618,14 @@ export const Composer = memo(function Composer({
       restoreFailed({ text: restoreText, quotes: restoreQuotes, items: restoreItems, draft: failedDraft, errMsg, pendingSend }) {
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
         // started before a remount (A -> B -> A) never collides with newly added files.
-        const rekeyedItems = restoreItems.map(item => ({ ...item, id: `att-${++seqRef.current}` }))
+        const rekeyedItems = restoreItems.map((item) => {
+          const alreadyStaged = item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== ''
+          return {
+            ...item,
+            id: `att-${++seqRef.current}`,
+            ...(alreadyStaged ? {} : { status: 'ready', progress: 0, stagedId: null, uploadError: null }),
+          }
+        })
         for (const item of rekeyedItems) {
           if (item.previewUrl) ownedUrlsRef.current.add(item.previewUrl)
         }
@@ -2584,6 +2636,11 @@ export const Composer = memo(function Composer({
         setCaret(restoreText.length)
         setQuotes(restoreQuotes)
         setAttachments(rekeyedItems)
+        for (const item of rekeyedItems) {
+          if (!(item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== '')) {
+            startAttachmentUploadRef.current?.(item)
+          }
+        }
         const scopeId = draftScopeIdRef.current
         const restoredFiles = draftFilesOf(rekeyedItems)
         let restoredRev = null
@@ -2740,7 +2797,7 @@ export const Composer = memo(function Composer({
     try {
       await onStop()
     } catch (failure) {
-      setError(failure?.message ?? String(failure))
+      setError(hostText(failure?.message ?? String(failure)))
     } finally {
       setStopping(false)
     }

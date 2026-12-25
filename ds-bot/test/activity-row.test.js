@@ -155,6 +155,7 @@ test('the row shows while a turn runs, also when text streamed before a tool', (
     [{ running: true, streaming: true, tools: [{ label: 'x' }], relaying: false, bot }, true],
     [{ running: true, streaming: false, tools: [{ label: 'x' }], relaying: false, bot }, true],
     [{ running: false, streaming: false, tools: [{ label: 'x' }], relaying: false, bot }, false],
+    [{ running: false, preparing: true, streaming: false, tools: [], relaying: false, bot }, true],
     [{ running: true, streaming: true, tools: [{ relay: true }], relaying: true, bot }, false],
     [{ running: true, streaming: false, tools: [{ relay: true }], relaying: true, bot }, false],
     [{ running: true, streaming: false, tools: [], relaying: false }, false],
@@ -681,6 +682,157 @@ test('ActivityIndicator keeps the real turn clock and tool label while a steer o
     const elapsed3 = findNode(tree, n => n.props?.className === 'bt-typing-time')
     assert.match(textOf(elapsed3), /^· (20|21)s$/, 'next turn uses its own server start without leaking previous steeredAt')
   } finally {
+    unmount()
+  }
+})
+
+test('ActivityIndicator renders localized DM Preparing tools before running becomes true and hides immediately on release', async () => {
+  const { outputFiles: compFiles } = await build({
+    stdin: {
+      contents: [
+        "import './src/client/locales/all.js'",
+        "export { ActivityIndicator } from './src/client/activity-row.js'",
+        "export { installLocale } from './src/client/i18n.js'",
+      ].join('\n'),
+      resolveDir: PLUGIN,
+    },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const { React: baseReact, render: baseRender, unmount } = makeStatefulReact()
+  const deferredEffects = []
+  const pendingTimers = []
+  const React = {
+    ...baseReact,
+    useEffect: (fn, deps) => baseReact.useEffect(() => {
+      let cleanup
+      deferredEffects.push(() => { cleanup = fn() })
+      return () => { if (typeof cleanup === 'function') cleanup() }
+    }, deps),
+  }
+  const render = (el) => {
+    const tree = baseRender(el)
+    while (deferredEffects.length > 0) deferredEffects.shift()()
+    return tree
+  }
+  const compDom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"></div></body>')
+  const compMod = { exports: {} }
+  runInNewContext(compFiles[0].text, {
+    module: compMod, exports: compMod.exports,
+    document: compDom.window.document,
+    window: { matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {} },
+    Element: compDom.window.Element,
+    MutationObserver: compDom.window.MutationObserver,
+    requestAnimationFrame: fn => setTimeout(fn, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    setTimeout: (fn, ms = 0) => { pendingTimers.push({ fn, ms }); return pendingTimers.length },
+    clearTimeout: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const { ActivityIndicator, installLocale } = compMod.exports
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null
+    if (pred(node)) return node
+    for (const child of node.children ?? []) {
+      const hit = findNode(child, pred)
+      if (hit) return hit
+    }
+    return null
+  }
+  const textOf = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (!node || typeof node !== 'object') return ''
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  let activeLocale = 'en'
+  const dicts = new Map()
+  const offLocale = installLocale({
+    getLocale: () => ({ active: activeLocale, locales: [{ id: 'en', label: 'English' }, { id: 'zh', label: '中文' }] }),
+    subscribe: () => () => {},
+    addLanguage: () => () => {},
+    register: (ns, locOrMap, dict) => {
+      const pairs = typeof locOrMap === 'string' ? [[locOrMap, dict]] : Object.entries(locOrMap ?? {})
+      if (!dicts.has(ns)) dicts.set(ns, new Map())
+      for (const [loc, d] of pairs) dicts.get(ns).set(loc.toLowerCase(), d)
+      return () => {}
+    },
+    bind: ns => (key) => (activeLocale !== 'en' ? dicts.get(ns)?.get(activeLocale.toLowerCase())?.[key] : undefined) ?? key,
+  })
+
+  const prepSince = Date.now() - 3_000
+  let state = {
+    running: false,
+    work: { turns: {}, steered: {}, bots: { b1: { since: prepSince, tool: 'capabilities' } } },
+  }
+  const makeProps = () => ({
+    sessionId: 'b1-part-2',
+    away: false,
+    useRoster: sel => sel({
+      byId: { b1: { id: 'b1', sessionId: 'b1-part-2', name: 'Chief' }, 'b1-part-2': { id: 'b1', sessionId: 'b1-part-2', name: 'Chief' } },
+      roomsById: {},
+    }),
+    useSessionStatus: sel => sel(new Map([['b1-part-2', { running: state.running }]])),
+    useSession: sel => sel({ pendingSubmissions: [] }),
+    useLive: sel => sel(state.live ?? {}),
+    useWork: sel => sel(state.work),
+    actions: { clearLive() {}, reportError() {} },
+  })
+
+  try {
+    // 1. Pre-turn DM preparation (running: false, no [data-bt-running] slot yet) renders Preparing tools in English.
+    let tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const rowEn = findNode(tree, n => n.props?.className === 'bt-typing')
+    assert.ok(rowEn, 'DM ActivityIndicator must render during pre-turn capabilities preparation even while running is false')
+    assert.equal(textOf(findNode(rowEn, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
+    assert.match(textOf(findNode(rowEn, n => n.props?.className === 'bt-typing-time')), /^· (3|4)s$/)
+
+    // 2. Switching locale to Chinese localizes the preparation phrase without host hardcoding.
+    activeLocale = 'zh'
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const rowZh = findNode(tree, n => n.props?.className === 'bt-typing')
+    assert.equal(textOf(findNode(rowZh, n => n.props?.className === 'bt-typing-label')), '正在准备工具…')
+
+    // 3. Once preparation releases while still idle (running: false), the row hides immediately.
+    state = { running: false, work: { turns: {}, steered: {}, bots: {} } }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    for (const timer of pendingTimers.splice(0)) {
+      if (timer.ms <= 200) timer.fn()
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, 'DM ActivityIndicator must hide after preparation clears')
+
+    // 4. Group-scoped capabilities preparation (roomId set) must NOT leak into the Bot's 1:1 DM activity row.
+    state = { running: false, work: { turns: {}, steered: {}, bots: { b1: { since: prepSince, tool: 'capabilities', roomId: 'r1' } } } }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, 'group preparation must not leak into 1:1 DM activity row')
+
+    // 5. Transition from DM preparing (running: false) directly into a live turn (running: true, prep cleared)
+    // switches immediately off "Preparing tools" and uses the live turn's own start time.
+    activeLocale = 'en'
+    state = { running: false, work: { turns: {}, steered: {}, bots: { b1: { since: prepSince, tool: 'capabilities' } } } }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
+
+    const liveTurnStart = Date.now() - 12_000
+    state = {
+      running: true,
+      live: { 'b1-part-2': { c1: { kind: 'tool', label: 'Running shell', at: liveTurnStart + 1000 } } },
+      work: { turns: { 'b1-part-2': liveTurnStart }, steered: {}, bots: {} },
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const rowLive = findNode(tree, n => n.props?.className === 'bt-typing')
+    assert.ok(rowLive, 'ActivityIndicator stays visible when transitioning from prepare to live turn')
+    const liveLabel = textOf(findNode(rowLive, n => n.props?.className === 'bt-typing-label'))
+    assert.equal(liveLabel, 'Running shell…', 'live turn switches label off Preparing tools to running tool status')
+    assert.match(textOf(findNode(rowLive, n => n.props?.className === 'bt-typing-time')), /^· (12|13)s$/, 'live turn keeps its own start time after prepare clears')
+  } finally {
+    offLocale()
     unmount()
   }
 })
