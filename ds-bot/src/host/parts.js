@@ -26,8 +26,8 @@ import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPAT
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
-import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
-import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
+import { DEFAULT_BYTES_PER_TOKEN, DEFAULT_MIN_WORK_RESERVE_BYTES, DEFAULT_WORK_RESERVE_RATIO, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
+import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource, isSnapshotContextSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
@@ -577,11 +577,54 @@ export function install(rt) {
   // Undefined while the CLI has not said how full it is: such a part is not checked.
   const sizeOf = session => contextRuntime.measure(session, { logTokens: tokensOf(session) }).workingTokens
   const clock = createClock(config.timeZone)
+  const isBareHandoffAckMessage = (message) => {
+    if (message?.role !== 'assistant') return false
+    const content = Array.isArray(message.content) ? message.content : []
+    if (content.some(block => block?.type === 'tool-call' || block?.type === 'tool_use')) return false
+    return textOf(content).trim() === HANDOFF_ACK
+  }
+  const workAfterLastHandoff = (messages) => {
+    const lastHandoffIdx = messages.findLastIndex(message => message?.source?.handoff === true)
+    if (lastHandoffIdx === -1) return { lastHandoffIdx: -1, work: [] }
+    const afterHandoff = messages.slice(lastHandoffIdx + 1)
+    const work = afterHandoff.filter(message => message?.role !== 'system'
+      && !isContextOnlyMessage(message)
+      && !isBareHandoffAckMessage(message))
+    return { lastHandoffIdx, work }
+  }
+  const isUnworkedHandoffPart = (session) => {
+    let messages
+    try {
+      messages = session?.deriveMessages?.()
+    } catch {
+      return false
+    }
+    if (!Array.isArray(messages) || messages.length === 0) return false
+    const { lastHandoffIdx, work } = workAfterLastHandoff(messages)
+    if (lastHandoffIdx === -1 || work.length > 0) return false
+    const source = messages[lastHandoffIdx]?.source
+    return source?.kind === SOURCE_KIND && source?.handoff === true && source?.resume !== true
+  }
+  const hasCommittedHandoff = (session) => {
+    try {
+      return (session?.deriveMessages?.() ?? []).some(message => message?.source?.handoff === true)
+    } catch {
+      return false
+    }
+  }
+  const snapshotResidentKeyOf = (source) => {
+    if (isSnapshotContextSource(source)) return source.kind ?? source.form ?? 'snapshot'
+    if (source?.kind === 'agent-instructions') return 'agent-instructions'
+    if (source?.kind === 'skill-catalog' && source?.update !== true && source?.archived !== true) return 'skill-catalog'
+    return undefined
+  }
   // Replacing a handoff must shrink the request, not just create another Session.
   async function canMakeRoom(agent, carry = [], { activeTurn = false } = {}) {
     const session = agent.session
     const messages = session.deriveMessages()
-    if (!messages.some(message => message.source?.handoff === true)) return true
+    const { lastHandoffIdx, work } = workAfterLastHandoff(messages)
+    if (lastHandoffIdx === -1) return true
+    const lastHandoff = messages[lastHandoffIdx]
     const place = placeOf(agent.id)
     const taskEntry = rt.taskBySession?.(agent.id)?.task
     const room = rt.roomOf(place.roomId ?? taskEntry?.roomId)
@@ -592,7 +635,7 @@ export function install(rt) {
     const lines = await contextLines(session).catch(() => undefined)
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
     const rawCarried = await handoffLines(agent.id, { budget, group: room !== undefined, number: parts.length, activeTurn })
-    const targetWindow = await targetWindowTokensOf(rt.botOf(place.botId), session, lines?.window)
+    const targetWindow = await targetWindowTokensOf(rt.botOf(place.botId), session, lines)
     const held = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
     const carried = applyHandoffBudget(rawCarried, {
       session,
@@ -613,33 +656,54 @@ export function install(rt) {
     const meter = ctx.get?.('tokenMeter')
     const size = message => meter?.estimateMessage?.(message) ?? fallbackMessageTokens(message)
     const measured = measureOf(session)
-    // Images in the replaced history must use the same route pricing as the total.
-    const history = measured?.nodes === undefined
-      ? messages.filter(message => message.role !== 'system').reduce((total, message) => total + size(message), 0)
-      : measured.nodes.filter(node => session.eventAt(node.seq).type !== 'system/message').reduce((total, node) => total + node.tokens, 0)
+    // Resident context snapshots (own/group memory, runtime/time context) are re-injected
+    // verbatim on Part N+1 turn 1, so only the latest snapshot per kind stays fixed while
+    // genuine conversation history and superseded snapshots are replaceable.
+    let replaceableHistory = 0
+    if (measured?.nodes === undefined) {
+      const latestResidentIndex = new Map()
+      for (let i = 0; i < messages.length; i += 1) {
+        const key = snapshotResidentKeyOf(messages[i]?.source)
+        if (key !== undefined) latestResidentIndex.set(key, i)
+      }
+      const residentIndices = new Set(latestResidentIndex.values())
+      for (let i = 0; i < messages.length; i += 1) {
+        if (messages[i]?.role === 'system' || residentIndices.has(i)) continue
+        replaceableHistory += size(messages[i])
+      }
+    } else {
+      const latestResidentSeq = new Map()
+      for (const node of measured.nodes) {
+        const event = session.eventAt?.(node.seq)
+        if (event?.type !== 'user/message') continue
+        const key = snapshotResidentKeyOf(event.data?.source ?? event.data?.message?.source)
+        if (key !== undefined) latestResidentSeq.set(key, node.seq)
+      }
+      const residentSeqs = new Set(latestResidentSeq.values())
+      for (const node of measured.nodes) {
+        const event = session.eventAt?.(node.seq)
+        if (event?.type === 'system/message' || residentSeqs.has(node.seq)) continue
+        replaceableHistory += node.tokens
+      }
+    }
     const pending = [...carry, ...held].reduce((total, message) => total + size(message), 0)
-    const replacement = size({ role: 'user', content: [{ type: 'text', text }] }) + pending
+    const handoffOnly = size({ role: 'user', content: [{ type: 'text', text }] })
+    const replacement = handoffOnly + pending
     // A fresh CLI session holds only its own instructions besides the handoff.
     // Never fall back to DSH's cumulative tokenMeter on a local part: DSH holds
     // the full persistent log, not the CLI's working context.
     if (localPart(session)) {
-      const lastHandoffIdx = messages.findLastIndex(message => message.source?.handoff === true)
-      const afterHandoff = lastHandoffIdx === -1 ? messages : messages.slice(lastHandoffIdx + 1)
-      const work = afterHandoff.filter(message => message.role !== 'system'
-        && !isContextOnlyMessage(message)
-        && !(message.role === 'assistant' && textOf(message.content).trim() === HANDOFF_ACK))
       const hasShrinkableWork = work.some(message => message.role === 'assistant' || message.role === 'tool')
         || work.filter(message => message.role === 'user').length > 1
       // Allow a one-shot shrink only when a separate short text-only first request is
       // preserved verbatim inside the smaller replacement package (never dropping a
       // pending resume handoff with no separate request, never dropping images, and
       // never clipping an oversized first user message).
-      const oldHandoffSize = lastHandoffIdx === -1 ? 0 : size(messages[lastHandoffIdx])
+      const oldHandoffSize = size(messages[lastHandoffIdx])
       const onlyWork = work.length === 1 && work[0].role === 'user' ? work[0] : undefined
       const onlyText = onlyWork === undefined ? '' : textOf(onlyWork.content).trim()
       const hasNonTextBlock = Array.isArray(onlyWork?.content) && onlyWork.content.some(block => block?.type !== 'text')
-      const handoffShrinks = lastHandoffIdx !== -1
-        && onlyWork !== undefined
+      const handoffShrinks = onlyWork !== undefined
         && !hasNonTextBlock
         && onlyText !== ''
         && text.includes(onlyText)
@@ -650,9 +714,21 @@ export function install(rt) {
       return lines === undefined || replacement < lines.usable
     }
     const tokens = measured?.totalTokens
-    // The system prompt and tool definitions stay; pending input is forwarded whole.
-    return replacement < history + pending
-      && (lines === undefined || tokens === undefined || tokens - history + replacement <= lines.usable)
+    const projectedTokens = tokens === undefined ? undefined : tokens - replaceableHistory + replacement
+    // An unworked handoff part with no pending input has zero real work to compress —
+    // including a `resume: true` handoff whose unfinished prompt lives only inside the
+    // handoff body (re-rolling it via `handoffLines` would drop that prompt). When
+    // fresh input just arrived (`carry`/`held`), only allow a one-shot shrink if the
+    // replacement handoff itself is strictly smaller than the existing one AND (for
+    // non-mid-turn starts) brings the session below the hard line.
+    if (work.length === 0 && ((carry.length === 0 && held.length === 0)
+      || handoffOnly >= size(lastHandoff)
+      || (!activeTurn && lines !== undefined && projectedTokens !== undefined && projectedTokens >= lines.hard))) {
+      return false
+    }
+    // The system prompt, tool definitions, and resident context snapshots stay; pending input is forwarded whole.
+    return replacement < replaceableHistory + pending
+      && (lines === undefined || projectedTokens === undefined || projectedTokens <= lines.usable)
   }
 
   // Lines for the model the Session last routed to; undefined while it has not
@@ -669,21 +745,54 @@ export function install(rt) {
     })
   }
 
-  // Resolves the target model's usable input window (preferring the Bot's newly
-  // selected model on an engine/model switch and accounting for output reserve
-  // and learned inputCeiling so the handoff package fits the destination budget).
-  async function targetWindowTokensOf(bot, session, fallbackWindow) {
+  // Converts resolved target lines (usable + check) into the effective token ceiling
+  // for `applyHandoffBudget`, aligning with `steward.js` so fresh parts open below
+  // `lines.check` without double-penalizing small `checkTokens` with the 16 KiB reserve floor.
+  const budgetWindowFromLines = (targetLines) => {
+    if (!targetLines || !Number.isInteger(targetLines.usable) || targetLines.usable <= 0) return undefined
+    const checkShare = 1 - DEFAULT_WORK_RESERVE_RATIO
+    if (!Number.isInteger(targetLines.check) || targetLines.check <= 0) return targetLines.usable
+    const checkBytes = targetLines.check * DEFAULT_BYTES_PER_TOKEN
+    const neededBytes = Math.max(
+      Math.floor(checkBytes / checkShare),
+      Math.min(checkBytes * 2, checkBytes + DEFAULT_MIN_WORK_RESERVE_BYTES),
+    )
+    const checkAligned = Math.max(1, Math.floor(neededBytes / DEFAULT_BYTES_PER_TOKEN))
+    return Math.min(targetLines.usable, checkAligned)
+  }
+
+  // Resolves the target model's usable context budget (preferring the Bot's newly
+  // selected model on an engine/model switch and accounting for output reserve,
+  // learned inputCeiling, and check line so the handoff package fits the destination
+  // budget without immediately opening above the check line).
+  async function targetWindowTokensOf(bot, session, fallback) {
     const ref = bot === undefined ? undefined : await Promise.resolve(rt.desiredModel?.(bot)).catch(() => undefined)
     const target = splitRef(ref)
     if (target !== undefined) {
       const current = session?.requestHeader?.()?.config
-      const sameLocal = current?.provider === target.provider && current?.model === target.model && localPart(session)
-      const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: target }, { route: target }).catch(() => undefined)
+      const sameRoute = current?.provider === target.provider && current?.model === target.model
+      const targetRoute = sameRoute && Number.isInteger(current?.maxTokens) && current.maxTokens > 0
+        ? { ...target, maxTokens: current.maxTokens }
+        : target
+      const sameLocal = sameRoute && localPart(session)
+      const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: targetRoute }, { route: targetRoute }).catch(() => undefined)
       if (Number.isInteger(resolved?.window) && resolved.window > 0) {
-        return linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
+        const targetLines = linesFor({
+          window: resolved.window,
+          reserve: resolved.reserve,
+          inputCeiling: resolved.inputCeiling,
+          checkRatio: config.checkRatio,
+          checkTokens: config.checkTokens,
+        })
+        return budgetWindowFromLines(targetLines)
       }
     }
-    return Number.isInteger(fallbackWindow) && fallbackWindow > 0 ? fallbackWindow : undefined
+    if (fallback !== undefined && typeof fallback === 'object') {
+      const fromLines = budgetWindowFromLines(fallback)
+      if (fromLines !== undefined) return fromLines
+      return Number.isInteger(fallback.window) && fallback.window > 0 ? fallback.window : undefined
+    }
+    return Number.isInteger(fallback) && fallback > 0 ? fallback : undefined
   }
 
   // Estimates the fixed prompt/header overhead (system prompt messages + tool
@@ -2342,6 +2451,63 @@ export function install(rt) {
     return undefined
   }
 
+  // Fail-closed privacy guard for cross-provider auxiliary steward calls: resolve
+  // ownership across foreground chats, group sessions, background tasks, archived
+  // segments, room sessions, and subagent parentSession chains. Return true ONLY
+  // when ownership is affirmatively proven to be active, non-private, and absent
+  // from state.privateArchives; any deleted, archived-private, or unknown identity
+  // fails closed.
+  function stewardAllowsCrossProvider(agent) {
+    const archivedPrivate = Array.isArray(state.privateArchives) ? state.privateArchives : []
+    const isArchivedPrivateId = id => archivedPrivate.some(entry => entry?.id === id)
+    const isArchivedPrivateSession = sid => archivedPrivate.some(entry =>
+      entry?.id === sid || (Array.isArray(entry?.sessionIds) && entry.sessionIds.includes(sid))
+    )
+    const isProvenNonPrivateBotId = (id) => {
+      if (typeof id !== 'string' || id === '') return false
+      if (isArchivedPrivateId(id)) return false
+      const bot = rt.botOf?.(id)
+      if (bot === undefined) return false
+      return bot.private !== true && rt.isPrivate?.(id) !== true
+    }
+    const isProvenNonPrivateRoom = (roomId) => {
+      if (typeof roomId !== 'string' || roomId === '') return false
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined) return false
+      if (!Array.isArray(room.members) || room.members.length === 0) return false
+      if (!room.members.every(isProvenNonPrivateBotId)) return false
+      if (Object.keys(room.sessions ?? {}).some(isArchivedPrivateId)) return false
+      if (Object.keys(room.segments ?? {}).some(isArchivedPrivateId)) return false
+      if (Array.isArray(room.log) && room.log.some(line => isArchivedPrivateId(line?.botId))) return false
+      return true
+    }
+    const seen = new Set()
+    let cur = agent?.id
+    while (typeof cur === 'string' && cur !== '' && !seen.has(cur) && seen.size < 16) {
+      seen.add(cur)
+      if (isArchivedPrivateSession(cur)) return false
+      const botId = rt.selfOf?.(cur) ?? rt.taskOwners?.get(cur)?.botId ?? rt.pastOwners?.get(cur)?.botId
+      const roomId = rt.groupOwners?.get(cur)?.roomId
+        ?? rt.taskOwners?.get(cur)?.roomId
+        ?? rt.pastOwners?.get(cur)?.roomId
+        ?? rt.roomOwners?.get(cur)
+        ?? placeOf(cur)?.roomId
+      if (botId !== undefined) {
+        if (!isProvenNonPrivateBotId(botId)) return false
+        if (roomId !== undefined && !isProvenNonPrivateRoom(roomId)) return false
+        return true
+      }
+      if (roomId !== undefined) {
+        return isProvenNonPrivateRoom(roomId)
+      }
+      const nextParent = cur === agent?.id
+        ? agent?.session?.header?.parentSession
+        : ctx.sessions?.get?.(cur)?.header?.parentSession
+      cur = typeof nextParent === 'string' && nextParent !== '' ? nextParent : undefined
+    }
+    return false
+  }
+
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
   async function askSteward(agent, { midTurn }) {
@@ -2367,52 +2533,58 @@ export function install(rt) {
     const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
-    const route = own
-    // The decision needs no long thinking: the cheapest level first. A gateway or
-    // adaptive-only model that rejects that ask gets one retry without it — the
-    // steward failing entirely would default the decision blind (#4057).
-    // `plan` is the single object the ask actually sends, shared with the error
-    // judgment below: re-planning beside the call would let the two drift apart —
-    // including nondeterministic effort ordering — so what was judged could differ
-    // from what was sent (#4057 review).
-    const askOnce = async (plan) => {
-      const { effort, limit } = plan
-      const callOptions = {
-        provider: route.provider,
-        model: route.model,
-        ...(effort === undefined ? {} : { reasoningEffort: effort }),
-        system: STEWARD_SYSTEM,
-        messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
-        maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
-        sessionId: session.id,
-        // The steward decides whether and how room is made; it is no compaction
-        // checkpoint itself, so gateways that refuse 'compaction' still answer it,
-        // while its usage stays in the "Compaction and handoff" bucket through the tag.
-        purpose: 'steward',
-        signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+    const auxParsed = splitRef(state.prefs?.auxiliaryModel)
+    const auxAllowed = Boolean(auxParsed?.model)
+      && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
+      && (auxParsed.provider === own.provider || stewardAllowsCrossProvider(agent))
+    const askStewardOn = async (route, timeoutMs = STEWARD_TIMEOUT_MS) => {
+      const askOnce = async (plan) => {
+        const { effort, limit } = plan
+        const callOptions = {
+          provider: route.provider,
+          model: route.model,
+          ...(effort === undefined ? {} : { reasoningEffort: effort }),
+          system: STEWARD_SYSTEM,
+          messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
+          maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
+          sessionId: session.id,
+          // The steward decides whether and how room is made; it is no compaction
+          // checkpoint itself, so gateways that refuse 'compaction' still answer it,
+          // while its usage stays in the "Compaction and handoff" bucket through the tag.
+          purpose: 'steward',
+          signal: AbortSignal.timeout(timeoutMs),
+        }
+        const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+        const finish = assembler.finish
+        if (finish.kind === 'error' || finish.kind === 'aborted') {
+          throw finishFailureError(finish)
+        }
+        return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
       }
-      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
-      const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        throw finishFailureError(finish)
+      const firstPlan = await notePlan(route, { skipOff: false })
+      try {
+        return await askOnce(firstPlan)
+      } catch (error) {
+        if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
+        const retryPlan = await notePlan(route, { skipOff: true })
+        if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
+        rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
+        return askOnce(retryPlan)
       }
-      return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
     }
-    const firstPlan = await notePlan(route, { skipOff: false })
-    try {
-      return await askOnce(firstPlan)
-    } catch (error) {
-      // The retry is owed exactly when the ask that actually went out carried 'off' AND
-      // the refusal accuses the request-level thinking switch AND a positive-level
-      // retry would send something different. A first ask at any other level fails
-      // again byte-for-byte at the same or a missing level, and a bare 400 against
-      // 'off' is the ask's own shape — retrying either heals nothing (#4057 review).
-      if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
-      const retryPlan = await notePlan(route, { skipOff: true })
-      if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
-      rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
-      return askOnce(retryPlan)
+    if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
+      // Cap the optional auxiliary attempt to half the steward budget so a hung
+      // auxiliary provider never doubles total steward latency before fallback.
+      const auxTimeoutMs = Math.min(STEWARD_TIMEOUT_MS, Math.max(5_000, Math.floor(STEWARD_TIMEOUT_MS / 2)))
+      try {
+        const decision = await askStewardOn(auxParsed, auxTimeoutMs)
+        if (decision !== undefined) return decision
+        rt.warn('ds-bot: steward on auxiliary model %s/%s returned unparseable reply, falling back to session model', auxParsed.provider, auxParsed.model)
+      } catch (error) {
+        rt.warn('ds-bot: steward on auxiliary model %s/%s failed, falling back to session model: %s', auxParsed.provider, auxParsed.model, error?.message ?? error)
+      }
     }
+    return askStewardOn(own)
   }
 
   // Structured live signals proving work is still under way on this part. Checking
@@ -3257,6 +3429,21 @@ export function install(rt) {
     && !isContextOnlySource(source)
     && (WAKING_KINDS.has(source.kind) || source.kind === SOURCE_KIND)
   const isSilentRelay = message => isSilentSource(message?.source)
+  const isBareHandoffStepMessages = (session, messages) => {
+    const waking = (messages ?? []).filter(message => message?.role === 'user' && isWakingSource(message.source))
+    if (waking.length === 0 || !waking.every(message => message.source?.kind === SOURCE_KIND && message.source?.handoff === true && message.source?.resume !== true)) {
+      return false
+    }
+    // Match `llm/stream`'s bare predicate: if an earlier failed/aborted turn already
+    // committed an unanswered waking user message with no subsequent assistant/tool reply,
+    // `llm/stream` will call the model instead of synthesizing HANDOFF_ACK.
+    let committed = []
+    try { committed = session?.deriveMessages?.() ?? [] } catch { committed = [] }
+    const since = committed.findLastIndex(message => message?.role === 'assistant' || message?.role === 'tool') + 1
+    const priorWaking = committed.slice(since).filter(message => message?.role === 'user' && isWakingSource(message.source))
+    return priorWaking.every(message => message.source?.kind === SOURCE_KIND && message.source?.handoff === true && message.source?.resume !== true)
+  }
+  const isContextSwitchJob = job => !job?.folder && !job?.engine && !job?.preset && !job?.manualClean && !job?.contentBlocked && !job?.runtimeLost && !job?.toolHistoryRepair
   const isAgentIdle = agent => agent.status === 'idle' && rt.live?.get(agent.id)?.turn === undefined
 
   // Collects per-message transfer identities already pending in the target inbox,
@@ -3413,6 +3600,11 @@ export function install(rt) {
       // Register forwarded copy IDs before enqueueing so pre-step / user/message never
       // misclassify a recovery re-enqueue as fresh user input that clears the guard.
       if (recoveryEntry !== undefined) addToolHistoryRecoveryKeys(recoveryEntry.forwardedTransferIds, copy)
+      const chainEntry = autoSwitchChains.get(target)
+      if (chainEntry?.forwardedKeys instanceof Set) {
+        addMessageFailureKeys(chainEntry.forwardedKeys, message)
+        addMessageFailureKeys(chainEntry.forwardedKeys, copy)
+      }
       if (isSilentRelay(message)) {
         agent.inject(copy)
         flushNeeded = true
@@ -3937,7 +4129,7 @@ export function install(rt) {
       }
     }
     const budgetSession = sourceSession ?? fresh.session
-    const targetWindow = await targetWindowTokensOf(bot, budgetSession, lines?.window)
+    const targetWindow = await targetWindowTokensOf(bot, budgetSession, lines)
     let budgeted = applyHandoffBudget(carried, {
       session: budgetSession,
       targetWindowTokens: targetWindow,
@@ -5131,10 +5323,14 @@ export function install(rt) {
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false, source, messageId } = {}) => {
     if (typeof id !== 'string' || id === '') return
     const entry = autoSwitchChains.get(id)
     if (entry === undefined) return
+    if ((source !== undefined || messageId !== undefined) && entry.forwardedKeys instanceof Set) {
+      const keys = messageFailureKeysOf({ id: messageId, source })
+      if (keys.some(key => entry.forwardedKeys.has(key))) return
+    }
     if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
     autoSwitchChains.delete(id)
   }
@@ -5659,6 +5855,7 @@ export function install(rt) {
     job.engine ||= engineMoved(agent, job)
     const name = bot?.name ?? room?.name ?? agent.id
     const session = agent.session
+    const startedUnworked = isUnworkedHandoffPart(session)
     const tokens = sizeOf(session)
     const lines = await contextLines(session).catch(() => undefined)
     const parts = bot === undefined ? partsOf(undefined, room.id)
@@ -5679,7 +5876,7 @@ export function install(rt) {
     // reserve trim or drop any message, a summary note is still required.
     let fittedForWhole
     if (job.folder && carried !== undefined) {
-      const previewWindow = await targetWindowTokensOf(bot, session, lines?.window)
+      const previewWindow = await targetWindowTokensOf(bot, session, lines)
       const previewWholeSegment = { fallback: 'whole', ...(earlierNote.note !== undefined ? { note: earlierNote.note, noteFrom: earlierNote.noteFrom } : {}) }
       const previewHeld = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
       fittedForWhole = applyHandoffBudget(carried, {
@@ -6168,17 +6365,35 @@ export function install(rt) {
     }
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
-    if (resume || job.overflow === true) {
-      const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
-      autoSwitchChains.delete(agent.id)
+    const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0, emptyContextSwitches: 0 }
+    autoSwitchChains.delete(agent.id)
+    const nextEmptySwitches = isContextSwitchJob(job) && startedUnworked
+      ? (prevChain.emptyContextSwitches ?? 0) + 1
+      : 0
+    if (resume || job.overflow === true || nextEmptySwitches > 0) {
+      const forwardedKeys = nextEmptySwitches > 0 ? new Set() : undefined
+      if (forwardedKeys !== undefined) {
+        for (const msg of [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry]) {
+          addMessageFailureKeys(forwardedKeys, msg)
+        }
+        for (const id of job.carriedIds) {
+          if (id !== undefined) forwardedKeys.add(id)
+        }
+      }
       autoSwitchChains.set(freshId, {
-        resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
+        resumeSwitches: (resume || job.overflow === true)
+          ? (job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1)
+          : prevChain.resumeSwitches,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
-        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
+        emptyContextSwitches: nextEmptySwitches,
+        ...(forwardedKeys !== undefined ? { forwardedKeys } : {}),
+        // Keep overflow chains across Turn 1 `turn/end` even when `handoffResume` is true:
+        // `turns.js` runs `clearAutoSwitchChain` before idle `checkContext`, which either
+        // releases the chain when Turn 1 lands below `lines.check` or counts another idle
+        // overflow switch toward `AUTO_SWITCH_RESUME_LIMIT`.
+        ...(job.overflow === true || (!handoffResume && nextEmptySwitches > 0) ? { minReleaseTurn: 2 } : {}),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
-    } else {
-      autoSwitchChains.delete(agent.id)
     }
     if (job.contentBlocked) {
       rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry])
@@ -6207,7 +6422,7 @@ export function install(rt) {
       }
       if (!job.manualClean) {
         const engine = job.engine ? rt.engineNameOf?.(bot.model ?? bot.appliedModel) : undefined
-        const targetWindow = await targetWindowTokensOf(bot, session, lines?.window)
+        const targetWindow = await targetWindowTokensOf(bot, session, lines)
         // When runtime-lost recovery will forward unread requests verbatim (with
         // full text and attachments), reserve budget for those originals instead of
         // pinning a second clipped transcript copy in the handoff body.
@@ -6445,10 +6660,18 @@ export function install(rt) {
     adoptCompaction(agent)
     const job = switches.get(agent.id)
     if (job !== undefined) return joinSwitch(agent, job, payload)
+    const bareHandoffStep = isBareHandoffStepMessages(agent.session, payload.messages)
     const fresh = freshParts.get(agent.id)
-    if (fresh !== undefined) {
+    if (fresh !== undefined && !bareHandoffStep) {
       freshParts.delete(agent.id)
-      partBase.set(agent.id, (sizeOf(agent.session) ?? 0) + fresh)
+      const currentSize = sizeOf(agent.session)
+      // When Turn 1 bare HANDOFF_ACK already committed the handoff into agent.session
+      // and a queued message immediately started Turn 2 before idle checkContext ran,
+      // `currentSize` already includes the handoff — do not double-count `+ fresh`.
+      const base = hasCommittedHandoff(agent.session)
+        ? (Number.isFinite(currentSize) && currentSize > 0 ? currentSize : fresh)
+        : (currentSize ?? 0) + fresh
+      partBase.set(agent.id, base)
     }
     // Check runaway tool loops before any folder/engine/context switch so a stuck loop
     // pauses immediately instead of spending extra handoff or switch work.
@@ -6460,6 +6683,10 @@ export function install(rt) {
     if (!readOnly() && !isStalledSwitchingEntry(agent.id) && engineMoved(agent, place, payload.modelSelection)) return switchBeforeStep(agent, payload, { engine: true })
     if (offEngine(agent, place, payload.modelSelection)) return holdStep(agent, payload)
     rememberInFlightRoute(agent.id, payload.modelSelection?.provider && payload.modelSelection?.model ? payload.modelSelection : agent.session?.requestHeader?.()?.config)
+    // A bare handoff acknowledgment turn writes no model request and establishes the
+    // part's initial system/tools/memory surface; let it finish cleanly so checkContext
+    // can calibrate partBase against the full committed surface instead of re-switching.
+    if (bareHandoffStep) return next()
     // A local agent CLI condenses on its own inside a running turn, and DS Bot cannot
     // step in between its model calls: a part on one is checked when its turn ends.
     if (localPart(agent.session)) return next()
@@ -6471,7 +6698,10 @@ export function install(rt) {
           const failState = switchFailures.get(agent.id)
           const isRequeuedFailed = failState?.failedKeys instanceof Set
             && messageFailureKeysOf(msg).some(key => failState.failedKeys.has(key))
-          if (!isRequeuedFailed) {
+          const chainForwarded = autoSwitchChains.get(agent.id)?.forwardedKeys
+          const isForwardedEmptyChain = chainForwarded instanceof Set
+            && messageFailureKeysOf(msg).some(key => chainForwarded.has(key))
+          if (!isRequeuedFailed && !isForwardedEmptyChain) {
             clearAutoSwitchChain(agent.id)
             clearPartSwitchBackoff(agent.id)
           }
@@ -6759,7 +6989,9 @@ export function install(rt) {
       }
     }
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
-    if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
+    const chain = autoSwitchChains.get(agent.id)
+    if ((midTurn && (chain?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT)
+      || (!midTurn && (chain?.emptyContextSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT)) {
       autoSwitchChains.delete(agent.id)
       rt.warn('ds-bot: pausing %s after %d consecutive auto-resumed part switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
@@ -7087,24 +7319,39 @@ export function install(rt) {
   // opened before or during room estimation are never interrupted below hard.
   async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true }) {
     if (switches.has(agent.id) || !isAgentIdle(agent)) return false
-    if (overflow && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
+    if (isUnworkedHandoffPart(agent.session)) {
+      ctx.logger.info('ds-bot: skipping idle part switch for unworked handoff part %s', agent.id)
+      return false
+    }
+    const chain = autoSwitchChains.get(agent.id)
+    const overflowCapped = overflow && (chain?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT
+    const emptyCapped = (chain?.emptyContextSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT
+    if (overflowCapped || emptyCapped) {
       autoSwitchChains.delete(agent.id)
       if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: true })
       const message = `Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`
-      rt.warn('ds-bot: pausing idle overflow auto-switches for %s after %d consecutive switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
+      rt.warn(
+        overflowCapped
+          ? 'ds-bot: pausing idle overflow auto-switches for %s after %d consecutive switches'
+          : 'ds-bot: pausing idle auto-switches for %s after %d consecutive switches without progress',
+        agent.id,
+        AUTO_SWITCH_RESUME_LIMIT,
+      )
       const place = placeOf(agent.id)
+      const failure = { code: 'TURN_PAUSED_SWITCH_LIMIT', message }
       if (place?.roomId !== undefined && place?.botId !== undefined) {
-        const failure = { code: 'TURN_PAUSED_SWITCH_LIMIT', message }
         rt.blockBot?.(agent.id, agent.session, failure)
         rt.noteGroupFailure?.(place.roomId, place.botId, failure)
         rt.blockTasks?.(place.roomId, place.botId, { cause: 'failed', code: failure.code })
+      }
+      if (place?.botId !== undefined) {
         rt.noteFailure?.({
           level: 'warn',
           source: 'parts',
           code: failure.code,
           text: message,
           bot: rt.botOf(place.botId)?.name,
-          where: rt.roomOf(place.roomId)?.name,
+          ...(place.roomId !== undefined ? { where: rt.roomOf(place.roomId)?.name } : {}),
           sessionId: agent.id,
         })
       }
@@ -7145,8 +7392,55 @@ export function install(rt) {
   // the part ends up below the line, and nothing is decided again until it grows
   // past it.
   async function checkContext(agent) {
-    if (switches.has(agent.id) || freshParts.has(agent.id) || checking.has(agent.id) || readOnly()) return
+    if (switches.has(agent.id) || checking.has(agent.id) || readOnly()) return
     if (lastTurnEnd(agent)?.data?.reason?.kind === 'error') return
+    const freshEstimate = freshParts.get(agent.id)
+    const unworkedHandoff = isUnworkedHandoffPart(agent.session)
+    if (freshEstimate !== undefined || unworkedHandoff) {
+      if (unworkedHandoff) {
+        freshParts.delete(agent.id)
+        const local = localPart(agent.session)
+        const measured = local ? undefined : measureOf(agent.session)
+        const initialTokens = local ? sizeOf(agent.session) : measured?.totalTokens
+        if (Number.isFinite(initialTokens) && initialTokens > 0) {
+          const prevBase = partBase.get(agent.id)
+          if (prevBase === undefined || initialTokens > prevBase) partBase.set(agent.id, initialTokens)
+          const lines = await contextLines(agent.session).catch(() => undefined)
+          if (lines !== undefined && Number.isFinite(measured?.nodes?.[0]?.tokens)) {
+            contextRuntime.checkPrefixShare(agent.id, { prefixTokens: measured.nodes[0].tokens, usable: lines.usable })
+          }
+          if (lines !== undefined && initialTokens >= lines.check) {
+            rt.warn(
+              'ds-bot: fresh handoff part %s opened at %d tokens (check line %d, hard line %d) with no new work yet; skipping automatic handoff until real conversation progresses',
+              agent.id,
+              initialTokens,
+              lines.check,
+              lines.hard,
+            )
+          }
+        } else if (freshEstimate !== undefined) {
+          partBase.set(agent.id, freshEstimate)
+        }
+        midTurnCondensed.delete(agent.id)
+        deferredPrune.delete(agent.id)
+        deferredSwitch.delete(agent.id)
+        return
+      }
+      // If the handoff has already been logged and substantive work happened on the same
+      // turn (e.g. an earlier unanswered prompt ran alongside the handoff), drop stale
+      // `freshParts` and proceed to normal context evaluation; otherwise keep `freshParts`
+      // until Turn 1 HANDOFF_ACK commits.
+      if (!hasCommittedHandoff(agent.session)) return
+      freshParts.delete(agent.id)
+    }
+    const existingChain = autoSwitchChains.get(agent.id)
+    if (existingChain !== undefined && (existingChain.emptyContextSwitches ?? 0) > 0) {
+      if ((existingChain.resumeSwitches ?? 0) === 0 && (existingChain.runtimeLostSwitches ?? 0) === 0) {
+        autoSwitchChains.delete(agent.id)
+      } else {
+        existingChain.emptyContextSwitches = 0
+      }
+    }
     if (localPart(agent.session)) return checkLocal(agent)
     // Twice in a row stopped by the route's window (nothing written, or a short answer
     // far below any real output limit): the request is over the window the route really
@@ -7235,6 +7529,7 @@ export function install(rt) {
         if (condensed === undefined) return
         if (condensed !== false) {
           roomRetry.delete(agent.id)
+          autoSwitchChains.delete(agent.id)
           return
         }
       }
@@ -7296,6 +7591,7 @@ export function install(rt) {
         if (condensedLocal === undefined) return
         if (condensedLocal !== false) {
           roomRetry.delete(agent.id)
+          if (!condensedUnmeasured.has(agent.id)) autoSwitchChains.delete(agent.id)
           return
         }
       }
