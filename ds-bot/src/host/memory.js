@@ -1287,6 +1287,7 @@ export function install(rt) {
   // A change that was interrupted is finished when the host starts, and orphaned
   // snapshots from settled tasks or retired segments are pruned once loaded.
   let snapshotPruneStopped = false
+  let offSessionReleased
   /** @type {Set<Promise<unknown>>} */
   const activePrunes = new Set()
   // Per-session-stem serialization for snapshot `.md` / `.seen` disk mutations so
@@ -1304,6 +1305,8 @@ export function install(rt) {
     const timer = setInterval(() => void pruneInBackground(), SNAPSHOT_PRUNE_MS)
     timer.unref?.()
     return async () => {
+      offSessionReleased?.()
+      offSessionReleased = undefined
       snapshotPruneStopped = true
       clearInterval(timer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
@@ -2164,6 +2167,7 @@ export function install(rt) {
     return memoryRulesSection(bot)
   }
   const renewGen = new Map()
+  let nextRenewGen = 0
   async function sectionForAsync(sessionId) {
     if (sessionId === undefined) return ''
     const bot = rt.botOf(rt.selfOf(sessionId))
@@ -2199,16 +2203,42 @@ export function install(rt) {
   }
   const noChangeMemoryUpdates = new Map()
   const MAX_NO_CHANGE_UPDATES = 512
-  // The Session's next render freezes the memory as it is then.
-  function renewMemory(sessionId) {
-    if (sessionId === undefined) return
-    renewGen.set(sessionId, (renewGen.get(sessionId) ?? 0) + 1)
+  function clearSessionMemoryCaches(sessionId) {
     frozen.delete(sessionId)
     ownSnapshots.delete(sessionId)
     seenTimes.delete(sessionId)
-    noChangeMemoryUpdates.delete(sessionId)
     seenAtIds.delete(sessionId)
     groupSeen.delete(sessionId)
+    noChangeMemoryUpdates.delete(sessionId)
+    missingSnapshots.delete(snapshotPath(sessionId))
+  }
+  function releaseSessionMemory(sessionId, { reason } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    clearSessionMemoryCaches(sessionId)
+    if (reason === 'idle-unload') return
+    const stem = safeId(sessionId)
+    if (!activeSnapshotWrites.has(stem)) {
+      renewGen.delete(sessionId)
+      return
+    }
+    // An async snapshot read/write is in flight for this session: bump `renewGen`
+    // immediately so any in-flight `sectionForAsync()` aborts instead of repopulating
+    // `frozen`, then drop the generation fence once the queued ops drain.
+    const fence = ++nextRenewGen
+    renewGen.set(sessionId, fence)
+    return queueSnapshotOp(stem, () => {
+      if (renewGen.get(sessionId) === fence) {
+        clearSessionMemoryCaches(sessionId)
+        renewGen.delete(sessionId)
+      }
+    })
+  }
+  offSessionReleased = rt.onSessionReleased?.(releaseSessionMemory)
+  // The Session's next render freezes the memory as it is then.
+  function renewMemory(sessionId) {
+    if (sessionId === undefined) return
+    renewGen.set(sessionId, ++nextRenewGen)
+    clearSessionMemoryCaches(sessionId)
     try { unlinkSync(snapshotPath(sessionId)) } catch { /* none saved */ }
     try { unlinkSync(seenPath(sessionId)) } catch { /* none saved */ }
     const stem = safeId(sessionId)
@@ -2256,7 +2286,7 @@ export function install(rt) {
   const canPruneSnapshots = () => !snapshotPruneStopped && rt.hasLoaded?.() !== false && rt.readOnly() === undefined
     && (rt.teamWriteAccess === undefined || rt.teamWriteAccess() !== undefined)
   function pruneSnapshotMaps(live) {
-    for (const map of [frozen, ownSnapshots, seenTimes, seenAtIds, groupSeen]) {
+    for (const map of [frozen, ownSnapshots, seenTimes, seenAtIds, groupSeen, noChangeMemoryUpdates, renewGen]) {
       for (const sid of map.keys()) {
         const stem = safeId(sid)
         if (!live.has(stem) && !activeSnapshotWrites.has(stem)) map.delete(sid)

@@ -8777,7 +8777,7 @@ export function install(rt) {
     // must never recreate the deleted Bot's plaintext preview file.
     deletingBots.add(botId)
     pendingTailSnapshots.delete(botId)
-    tailWriteSeq.set(botId, (tailWriteSeq.get(botId) ?? 0) + 1)
+    tailWriteSeq.delete(botId)
     const bot = rt.botOf?.(botId)
     const ids = new Set([
       botId,
@@ -8864,6 +8864,7 @@ export function install(rt) {
     return Promise.allSettled(inFlight).finally(() => {
       tailsDisposed = true
       deletingBots.clear()
+      tailWriteSeq.clear()
     })
   }
   const projectionLatestTurn = async (sessionId) => {
