@@ -714,6 +714,7 @@ const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
 const segCanExplicitlyMatchDot = seg => seg === '.' || ((seg.startsWith('.') || seg.startsWith('[')) && seg !== '..' && globSegmentCouldMatch(seg, '.'))
 const segCanExplicitlyMatchDotDot = seg => isDotDotSegment(seg)
   || ((seg.startsWith('.') || seg.startsWith('[')) && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+const isExplicitDotDotGlob = seg => !isDotDotSegment(seg) && segCanExplicitlyMatchDotDot(seg)
 const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
 const findLastDotDotIndex = (segs) => {
   for (let i = segs.length - 1; i >= 0; i -= 1) {
@@ -5910,13 +5911,25 @@ export function install(rt) {
       if (seg === '**' && segIdx + 1 < globSegs.length) {
         enqueue(dir, segIdx + 1, depth, viaSymlink)
       }
-      if (rawSeg !== '..' && seg !== '**' && segIdx + 1 < globSegs.length && segCanExplicitlyMatchDotDot(seg)) {
-        enqueue(dirname(dir), segIdx + 1, depth + 1, viaSymlink)
+      if (rawSeg !== '..' && seg !== '**' && segCanExplicitlyMatchDotDot(seg)) {
+        const parentDir = dirname(dir)
+        const remSegs = globSegs.slice(segIdx + 1)
+        if (viaSymlink) {
+          const hit = await onSymlink(parentDir, remSegs)
+          if (hit) return { hit, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
+        }
+        if (remSegs.length > 0) enqueue(parentDir, segIdx + 1, depth + 1, viaSymlink)
       }
 
       if (seg !== '**' && !SHELL_GLOB_RE.test(seg)) {
         if (rawSeg === '..') {
-          enqueue(dirname(dir), segIdx + 1, depth + 1, viaSymlink)
+          const parentDir = dirname(dir)
+          const remSegs = globSegs.slice(segIdx + 1)
+          if (viaSymlink) {
+            const hit = await onSymlink(parentDir, remSegs)
+            if (hit) return { hit, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
+          }
+          if (remSegs.length > 0) enqueue(parentDir, segIdx + 1, depth + 1, viaSymlink)
           continue
         }
         const entryPath = join(dir, rawSeg)
@@ -6073,7 +6086,7 @@ export function install(rt) {
       return undefined
     }
     const allSegs = fold(normalized).split('/').filter(Boolean)
-    const hasDotDotGlob = allSegs.some(segCanExplicitlyMatchDotDot)
+    const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
       const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
@@ -6758,7 +6771,7 @@ export function install(rt) {
       }
     }
     const allSegs = fold(normalized).split('/').filter(Boolean)
-    const hasDotDotGlob = allSegs.some(segCanExplicitlyMatchDotDot)
+    const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
       const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
@@ -7240,7 +7253,7 @@ export function install(rt) {
         if (hasBraceRootedSecret) throw closedSecret()
         const foldedPat = fold(pat.normalizedPat)
         const patSegs = foldedPat.split('/').filter(Boolean)
-        const hasDotDotGlob = patSegs.some(seg => !isDotDotSegment(seg) && segCanExplicitlyMatchDotDot(seg))
+        const hasDotDotGlob = patSegs.some(isExplicitDotDotGlob)
         if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat) || hasDotDotGlob)) {
           if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
             throw closedSecret()

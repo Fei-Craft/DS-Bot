@@ -5065,6 +5065,51 @@ test('dot-glob parent traversals and dot-glob before trailing /.. stay fenced', 
   assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},${diaryName}}/notes.txt` }, 'b', agent)).error, CLOSED)
 })
 
+test('ordinary ../<glob> stays allowed while symlink + .. / dotdot-glob escapes stay blocked', async (t) => {
+  const { run, rt, home, team, root, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const unrelatedParent = join(root, 'repo', 'packages')
+  const unrelatedApp = join(unrelatedParent, 'app')
+  mkdirSync(unrelatedApp, { recursive: true })
+  writeFileSync(join(unrelatedParent, 'package.json'), '{}')
+  const agent = agentOf('b')
+
+  // Routine static-prefix parent globs in unrelated directories must not trigger wideGlob false positives.
+  agent.session.header.cwd = unrelatedApp
+  assert.deepEqual(await run('glob', { path: unrelatedApp, pattern: '../*.json' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls ../*.json' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls ../*' }, 'b', agent), { ran: true })
+  rt.state.bots[P].private = false
+  assert.deepEqual(await run('glob', { path: unrelatedApp, pattern: '../*.json' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls ../*.json' }, 'b', agent), { ran: true })
+
+  if (process.platform === 'win32') return
+  // Open symlink whose parent contains a Private Bot folder or `<home>/secret-files`.
+  const openSibling = join(root, 'open-sibling')
+  const work = join(root, 'work-link-escape')
+  mkdirSync(openSibling, { recursive: true })
+  mkdirSync(work, { recursive: true })
+  symlinkSync(openSibling, join(work, 'link'))
+  rt.state.bots[P].private = true
+  agent.session.header.cwd = work
+  assert.match((await run('bash', { command: 'cat */../*/*.txt' }, 'b', agent)).error, CLOSED)
+  assert.match((await run('bash', { command: 'cat */.[.]/*/*.txt' }, 'b', agent)).error, CLOSED)
+
+  const otherSecretDir = join(home, 'secret-files', 'other-bot')
+  mkdirSync(otherSecretDir, { recursive: true })
+  writeFileSync(join(otherSecretDir, 'token.key'), 'secret-key')
+  const homeWork = join(root, 'work-home-link')
+  mkdirSync(homeWork, { recursive: true })
+  symlinkSync(team, join(homeWork, 'link'))
+  rt.state.bots[P].private = false
+  agent.session.header.cwd = homeWork
+  assert.match((await run('bash', { command: 'cat */../*/*/*.key' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+  assert.match((await run('bash', { command: 'cat */.[.]/*/*/*.key' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+  assert.match((await run('bash', { command: 'cat */../secret-*/*/*.key' }, 'b', agent)).error, /secret/i)
+  // Silence unused diary check on lint if needed:
+  assert.ok(diary)
+})
+
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
   const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
   t.after(stop)
