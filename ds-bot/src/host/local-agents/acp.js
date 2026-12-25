@@ -2565,12 +2565,20 @@ export class AcpEngine {
       if (models !== undefined) {
         if (replaceModels && !stale) {
           // A full re-probe replaces the CLI-listed catalog so delisted models go
-          // away; DS Bot's synthetic effort evidence is kept but cannot revive a
-          // model the CLI no longer lists. A concurrent live write falls back to
-          // the additive union so its newer evidence is never lost.
-          const synthetic = (Array.isArray(this.listed.models) ? this.listed.models : [])
-            .filter(entry => entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true)
-          this.listed.models = synthetic.length > 0 ? unionById(models, synthetic) : unionById([], models)
+          // away; DS Bot's synthetic effort metadata only enriches ids the fresh
+          // listing still carries and never adds an entry of its own. A concurrent
+          // live write falls back to the additive union so newer evidence survives.
+          const freshIds = new Set(models.map(entry => catalogEntryId(entry)))
+          const syntheticById = new Map()
+          for (const entry of Array.isArray(this.listed.models) ? this.listed.models : []) {
+            const id = catalogEntryId(entry)
+            if (entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true && freshIds.has(id)) syntheticById.set(id, entry)
+          }
+          // Merge with the fresh entry on the `next` side of mergeCatalogEntry so
+          // its native effort list (and name) still win over observed evidence.
+          this.listed.models = syntheticById.size === 0 ? unionById([], models) : models.map(entry => (
+            syntheticById.has(catalogEntryId(entry)) ? unionById([syntheticById.get(catalogEntryId(entry))], [entry])[0] : entry
+          ))
         } else {
           this.listed.models = unionById(this.listed.models, models, { stale })
         }

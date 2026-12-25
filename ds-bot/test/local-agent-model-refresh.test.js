@@ -2,9 +2,9 @@
 // retry cooldown after a warm failure, manual single-route refresh, ACP catalog
 // replacement, and the narrow host catalog sync.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
@@ -666,6 +666,49 @@ test('local-agent-models returns only choices from the requested OpenCode folder
   assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true]])
 })
 
+test('OpenCode workspace probes without a registered team workspace run in defaultTeamFolder, never tmpdir', async (t) => {
+  await refreshSearchDirs()
+  const saved = { ...ENGINES }
+  for (const key of Object.keys(ENGINES)) delete ENGINES[key]
+  const route = 'local-opencode'
+  ENGINES[route] = { ...saved[route], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  const base = mkdtempSync(join(tmpdir(), 'dsb-default-ws-'))
+  const defaultWs = join(base, 'future-workspace')
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  t.after(async () => {
+    rmSync(base, { recursive: true, force: true })
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    for (const key of Object.keys(ENGINES)) delete ENGINES[key]
+    Object.assign(ENGINES, saved)
+  })
+  const seen = []
+  const rt = {
+    ctx, home: base, state: { bots: {}, localAgents: { custom: [], sessions: {} } },
+    save: async () => {}, cleanWorkDir: async input => input ? input : undefined,
+    teamFolder: () => undefined, defaultTeamFolder: () => defaultWs,
+  }
+  t.mock.method(AcpEngine.prototype, 'listModels', async ({ cwd, publishWorkspaceModels }) => {
+    seen.push(cwd)
+    publishWorkspaceModels?.(new Map([['ws-model', []]]))
+    return [{ id: 'ws-model' }]
+  })
+  installLocalAgents(rt, { probeSignIn: async () => true, probeVersion: async () => ({ ok: true, version: '1.0.0' }) })
+  installModels(rt)
+  await until(() => rt.isLocalAgentAvailable(route), 'route registration')
+
+  const choices = await rt.localAgentsEndpoint('local-agent-models', { route, workDir: '' })
+  assert.ok(choices.some(model => model.id === 'ws-model'))
+  assert.equal(seen.at(-1), resolve(defaultWs), 'endpoint probes the default team workspace path')
+  assert.equal(existsSync(defaultWs), true, 'probe folder is created before the CLI runs in it')
+
+  const scoped = await rt.localAgentWorkspaceModels(route, 'uncached-model', undefined)
+  assert.ok(Array.isArray(scoped))
+  assert.ok(seen.length >= 2 && seen.every(cwd => cwd === resolve(defaultWs) && cwd !== tmpdir()), 'model validation also probes the default team workspace')
+})
+
 test('workspace-only OpenCode snapshots keep their last good list on both single-route and settings expiry', async (t) => {
   const route = 'local-opencode'
   const cwd = '/workspace'
@@ -1165,6 +1208,42 @@ test('ACP refresh replaces the listed models so delisted ones leave while modes 
   assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['alpha', 'gamma'], 'a delisted model leaves the catalog')
   assert.deepEqual(engine.listed.modes.map(mode => mode.id), ['code', 'chat'], 'modes kept for session resumes')
   assert.equal(engine.listed.configOptions.find(option => option.id === 'model')?.options.some(option => option.value === 'beta'), false)
+})
+
+test('ACP replaceModels drops delisted synthetic effort entries and only enriches ids still listed', (t) => {
+  const engine = new AcpEngine('local-acp-synthetic-refresh', { name: 'Synthetic Refresh' }, {})
+  t.after(() => engine.close())
+  const modelOpt = (id, options) => ({
+    id: 'model', category: 'model', name: 'Model', currentValue: id,
+    options: options.map(value => ({ value, name: value })),
+  })
+  const thoughtOpt = current => ({
+    id: 'thought_level', category: 'thought_level', name: 'Thinking Level', currentValue: current,
+    options: [{ value: 'low', name: 'low' }, { value: 'high', name: 'high' }],
+  })
+  // Live notices synthesize effort entries for models the CLI catalog never listed.
+  engine.remember({ configOptions: [modelOpt('gone', ['gone']), thoughtOpt('high')] })
+  engine.remember({ configOptions: [modelOpt('kept', ['gone', 'kept']), thoughtOpt('high')] })
+  assert.equal(engine.listed.models.filter(entry => entry._meta?.syntheticBaseEntry === true).length, 2)
+
+  engine.remember({
+    configOptions: [modelOpt('kept', ['kept', 'native'])],
+    models: {
+      availableModels: [
+        { modelId: 'kept', name: 'Kept Fresh' },
+        { modelId: 'native', name: 'Native Fresh', _meta: { reasoningEfforts: [{ id: 'medium', name: 'medium' }] } },
+      ],
+    },
+  }, { replaceModels: true })
+
+  assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['kept', 'native'], 'delisted synthetic model does not survive')
+  const kept = engine.listed.models[0]
+  assert.equal(kept._meta.syntheticBaseEntry, undefined)
+  assert.deepEqual(kept._meta.reasoningEfforts.map(e => e.id), ['low', 'high'], 'kept id receives synthetic effort metadata')
+  assert.deepEqual(engine.listed.models[1]._meta.reasoningEfforts.map(e => e.id), ['medium'], 'fresh native effort list is never overwritten')
+  // Even the configBases.length === 0 fallback cannot surface a dropped synthetic id.
+  const parsed = engine.modelsFromListing({ configOptions: [], models: { availableModels: engine.listed.models } })
+  assert.deepEqual(parsed.map(model => model.id), ['kept', 'native'])
 })
 
 test('ACP refresh failure or empty evidence keeps the previous catalog and thinking levels', async (t) => {

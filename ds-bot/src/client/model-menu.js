@@ -444,6 +444,8 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     .join(',')
   const workspaceKeysRef = useRef({})
   const workspaceScopeRef = useRef(workDir)
+  const workspaceModelsRef = useRef(workspaceModels)
+  workspaceModelsRef.current = workspaceModels
   const modelsKeyRef = useRef(modelsKey)
   modelsKeyRef.current = modelsKey
   const [seededScope, setSeededScope] = useState(UNSEEDED_WORKSPACE_SCOPE)
@@ -464,16 +466,25 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     const openedWithKey = modelsKeyRef.current
     let live = true
     Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
-      if (!live || keys === undefined || keys === null) return
-      // Seed revisions that already existed when the menu opened so fresh mounts
-      // do not trigger a redundant invalidation read or hijack a manual refresh.
-      if (modelsKeyRef.current === openedWithKey) {
-        for (const [route, revision] of Object.entries(keys)) {
-          if (typeof revision === 'number') workspaceKeysRef.current[route] = revision
+      if (!live) return
+      if (keys !== undefined && keys !== null) {
+        // Seed revisions that already existed when the menu opened so fresh mounts
+        // do not trigger a redundant invalidation read or hijack a manual refresh.
+        // A route whose list has not landed yet may still land with older options
+        // than `revision`, so leave it at baseline 0 for the watch effect to reconcile.
+        if (modelsKeyRef.current === openedWithKey) {
+          for (const [route, revision] of Object.entries(keys)) {
+            const entry = workspaceModelsRef.current[route]
+            if (typeof revision === 'number' && entry && entry.workDir === workDir) workspaceKeysRef.current[route] = revision
+          }
         }
       }
+      // Even a null/failed seed unlocks the watch effect against baseline 0 so
+      // background revisions still reach an open menu.
       setSeededScope(workDir)
-    }).catch(() => {})
+    }).catch(() => {
+      if (live) setSeededScope(workDir)
+    })
     return () => { live = false }
   }, [isOpen, workDir, workspaceSeeded])
   useEffect(() => {
@@ -497,7 +508,9 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     return () => { live = false }
   }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded])
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
-  const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
+  // A passive OpenCode probe failure answers with only `default`; keep `current`
+  // for `useEfforts` in that case so an already-shown level slider is not wiped.
+  const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined || scopedModels.length <= 1 ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort

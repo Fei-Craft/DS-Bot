@@ -3,8 +3,9 @@
 // one DSH LLM adapter for the routes it found, keeps the custom agents and the
 // Session→CLI-session map in state, and serves the Settings page.
 import { mkdtempSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
@@ -1064,9 +1065,21 @@ export function install(rt, {
     if (!registeredRoutes.has(route)) return Promise.resolve([])
     return options?.refresh === true ? adapter.readModels(route, { refresh: true }) : adapter.probeModels(route)
   }
+  // Where a Session without a custom workDir runs: createSession falls back to
+  // ensureWorkspace(), which registers and creates defaultTeamFolder() when the
+  // registry has no team entry yet. Probe there, never in tmpdir().
+  async function defaultWorkspaceCwd() {
+    const team = rt.teamFolder?.()
+    if (team !== undefined) return team
+    const fallback = resolve(rt.defaultTeamFolder?.() ?? tmpdir())
+    await mkdir(fallback, { recursive: true }).catch(() => {})
+    return fallback
+  }
   const localAgentWorkspaceModels = (route, model, cwd, options) => {
     if (!registeredRoutes.has(route) || !adapter.specOf(route)?.modelScopedThoughtLevels) return undefined
-    return adapter.modelsInWorkspace(route, model, cwd ?? rt.teamFolder?.() ?? tmpdir(), options)
+    const resolved = cwd ?? rt.teamFolder?.()
+    if (resolved !== undefined) return adapter.modelsInWorkspace(route, model, resolved, options)
+    return defaultWorkspaceCwd().then(path => adapter.modelsInWorkspace(route, model, path, options))
   }
 
   const resolveQuotaTarget = (route) => {
@@ -1185,7 +1198,7 @@ export function install(rt, {
         const entry = found.get(baseRoute)
         const revalidate = entry === undefined ? undefined : () => probeEntryVersion(entry, { revalidate: true })
         if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
-          const cwd = await rt.cleanWorkDir(body.workDir) ?? rt.teamFolder?.() ?? tmpdir()
+          const cwd = await rt.cleanWorkDir(body.workDir) ?? await defaultWorkspaceCwd()
           const stale = adapter.isWorkspaceModelCacheStale(route, cwd) === true
           return adapter.selectableModelsInWorkspace(route, cwd, { refresh, beforeRefresh: stale ? revalidate : undefined })
         }

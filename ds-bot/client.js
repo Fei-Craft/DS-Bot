@@ -72373,6 +72373,8 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const loadedWorkspaceKey = Object.keys(workspaceModels).filter((route) => scopedRoute(route) && workspaceModels[route]?.workDir === workDir).sort().join(",");
   const workspaceKeysRef = (0, import_react49.useRef)({});
   const workspaceScopeRef = (0, import_react49.useRef)(workDir);
+  const workspaceModelsRef = (0, import_react49.useRef)(workspaceModels);
+  workspaceModelsRef.current = workspaceModels;
   const modelsKeyRef = (0, import_react49.useRef)(modelsKey);
   modelsKeyRef.current = modelsKey;
   const [seededScope, setSeededScope] = (0, import_react49.useState)(UNSEEDED_WORKSPACE_SCOPE);
@@ -72390,14 +72392,18 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     const openedWithKey = modelsKeyRef.current;
     let live2 = true;
     Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
-      if (!live2 || keys === void 0 || keys === null) return;
-      if (modelsKeyRef.current === openedWithKey) {
-        for (const [route, revision] of Object.entries(keys)) {
-          if (typeof revision === "number") workspaceKeysRef.current[route] = revision;
+      if (!live2) return;
+      if (keys !== void 0 && keys !== null) {
+        if (modelsKeyRef.current === openedWithKey) {
+          for (const [route, revision] of Object.entries(keys)) {
+            const entry = workspaceModelsRef.current[route];
+            if (typeof revision === "number" && entry && entry.workDir === workDir) workspaceKeysRef.current[route] = revision;
+          }
         }
       }
       setSeededScope(workDir);
     }).catch(() => {
+      if (live2) setSeededScope(workDir);
     });
     return () => {
       live2 = false;
@@ -72427,7 +72433,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     };
   }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded]);
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
-  const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
+  const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 || scopedModels.length <= 1 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
   const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;

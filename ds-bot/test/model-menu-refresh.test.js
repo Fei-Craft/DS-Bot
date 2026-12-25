@@ -892,6 +892,119 @@ test('a pre-existing workspace revision seeded on open does not trigger a redund
   view.unmount()
 })
 
+test('a rejected initial workspaceModelKeys seed still unlocks revision watching for the open menu', async () => {
+  const opencode = 'local-opencode'
+  let revision = 0
+  let keyCalls = 0
+  let reads = 0
+  const actions = {
+    agentModels: async (route) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      reads += 1
+      return reads === 1 ? [{ id: 'default' }, { id: 'old' }] : [{ id: 'default' }, { id: 'new' }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => {
+      keyCalls += 1
+      if (keyCalls === 1) throw new Error('temporary reconnect')
+      return { [opencode]: revision }
+    },
+  }
+  const roster = {
+    models: [{ ref: `${opencode}/old`, provider: opencode, providerName: 'OpenCode', id: 'old', name: 'Old' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${opencode}/old`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  assert.equal(reads, 1)
+  assert.ok(keyCalls >= 1, 'the initial seed ran and rejected')
+
+  revision = 1
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(reads, 2, 'a later workspace key bump is watched despite the failed seed')
+  const local = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  assert.ok(local.props.rosterModels.some(model => model.ref === `${opencode}/new`))
+  view.unmount()
+})
+
+test('a workspace revision bump absorbed by a late seed while the list is in flight still re-reads once the list lands', async () => {
+  const opencode = 'local-opencode'
+  const firstList = deferred()
+  const seedKeys = deferred()
+  let keyCalls = 0
+  let reads = 0
+  const actions = {
+    agentModels: async (route) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      reads += 1
+      return reads === 1 ? firstList.promise : [{ id: 'default' }, { id: 'new' }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => {
+      keyCalls += 1
+      return keyCalls === 1 ? seedKeys.promise : { [opencode]: 2 }
+    },
+  }
+  const roster = {
+    models: [{ ref: `${opencode}/old`, provider: opencode, providerName: 'OpenCode', id: 'old', name: 'Old' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${opencode}/old`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  assert.equal(reads, 1)
+  // Host revision rises 1 -> 2 while both the first list and seed RPC are in flight,
+  // but the roster modelsKey has not re-rendered yet. Seed answers with revision 2 first.
+  seedKeys.resolve({ [opencode]: 2 })
+  await settle()
+  assert.equal(reads, 1)
+  // Only now the older list (read at revision 1) lands.
+  firstList.resolve([{ id: 'default' }, { id: 'old' }])
+  await settle()
+  assert.equal(reads, 2, 'the seed revision is not treated as shown for a list still in flight')
+  const local = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  assert.ok(local.props.rosterModels.some(model => model.ref === `${opencode}/new`))
+  assert.equal(local.props.rosterModels.some(model => model.ref === `${opencode}/old`), false)
+  view.unmount()
+})
+
+test('a default-only passive OpenCode reply does not wipe an already-shown thinking slider', async () => {
+  const route = 'local-opencode'
+  const current = `${route}/current`
+  const actions = {
+    agentModels: async () => [{ id: 'default', name: 'CLI default' }],
+    efforts: async () => ({ efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' }),
+    workspaceModelKeys: async () => ({}),
+  }
+  const roster = {
+    models: [{ ref: current, provider: route, id: 'current', name: 'Current' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: current, effort: 'high', workDir: '/repo-a' },
+    roster, actions, run: p => p, workDir: '/repo-a', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  await settle()
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 1, 'slider visible on mount')
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const trigger = nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0]
+  assert.ok(textOf(trigger).includes('High'), 'effort label survives a default-only workspace list')
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 1, 'slider stays after opening the menu')
+  view.unmount()
+})
+
 test('an invalidation re-read is not swallowed behind a manual refresh', async () => {
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'
