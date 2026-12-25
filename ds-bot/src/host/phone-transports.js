@@ -6,7 +6,7 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process
 import { homedir as nodeHomedir, networkInterfaces as nodeNetworkInterfaces } from 'node:os'
 import { join as joinPath } from 'node:path'
 import { promisify } from 'node:util'
-import { LINK_PATH } from '../../link.js'
+import { LINK_PATH, relayErrorMessage } from '../../link.js'
 import { readBoundedText } from '../shared/http-bounded-text.js'
 
 const execFileAsync = promisify(nodeExecFile)
@@ -1003,10 +1003,25 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
       let json = null
       try { json = body !== null ? JSON.parse(body) : null } catch { json = null }
       if (json && typeof json === 'object' && (json.authMode === 'required' || json.authMode === 'optional' || json.authMode === 'off')) {
+        if (json.capacityCode === 'SERVER_FULL' || json.capacityCode === 'RATE_LIMITED') {
+          return {
+            ok: false,
+            url: normalized,
+            latencyMs,
+            status: authRes.status,
+            code: json.capacityCode,
+            error: relayErrorMessage(json.capacityCode),
+          }
+        }
         const authIssuer = typeof json.authIssuer === 'string' ? json.authIssuer : null
         return { ok: true, url: normalized, latencyMs, authMode: json.authMode, authIssuer, status: authRes.status }
       }
       return { ok: false, url: normalized, latencyMs, status: authRes.status, error: 'Server did not return valid DS Bot relay auth info' }
+    }
+    if (authRes.status === 429 || authRes.status === 503) {
+      await authRes.body?.cancel?.().catch(() => {})
+      const code = authRes.status === 503 ? 'SERVER_FULL' : 'RATE_LIMITED'
+      return { ok: false, url: normalized, latencyMs, status: authRes.status, code, error: relayErrorMessage(code) }
     }
     await authRes.body?.cancel?.().catch(() => {})
     // Older self-hosted relay servers without /v1/auth-info still answer /healthz with "ok".
@@ -1024,6 +1039,10 @@ export async function testRelayServer(rawUrl, { fetchFn = fetch } = {}) {
       return { ok: false, url: normalized, latencyMs: healthLatency, status: healthRes.status, error: 'Server did not answer as a DS Bot relay' }
     }
     await healthRes.body?.cancel?.().catch(() => {})
+    if (healthRes.status === 429 || healthRes.status === 503) {
+      const code = healthRes.status === 503 ? 'SERVER_FULL' : 'RATE_LIMITED'
+      return { ok: false, url: normalized, latencyMs: healthLatency, status: healthRes.status, code, error: relayErrorMessage(code) }
+    }
     return { ok: false, url: normalized, latencyMs: healthLatency, status: healthRes.status, error: `Server answered HTTP ${healthRes.status}` }
   } catch (error) {
     return {
