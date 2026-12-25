@@ -1350,7 +1350,7 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
   const delegateTool = host.rt.teamTools.find(d => d.name === 'delegate_work')
   assert.ok(delegateTool, 'delegate_work tool registered on runtime')
 
-  await delegateTool.execute({ to: 'Writer', goal: 'check invoice A', when: 'queue' }, { agent: { id: 'a' } })
+  await delegateTool.execute({ to: 'Writer', goal: 'check invoice A', when: 'queue', deliver_to: 'me' }, { agent: { id: 'a' } })
   const bAgent = host.agentOf('b')
   const original = bAgent.inbox.nextTurn.find(m => (m.content?.[0]?.text ?? '').includes('check invoice A'))
   assert.ok(original, 'original request queued on Writer old part')
