@@ -12,7 +12,7 @@ import { SESSION_IDLE_SWEEP_MS, SESSION_IDLE_UNLOAD_MS } from './constants.js'
 import { rootOf, serviceOf, unwrapService } from './services.js'
 
 const DSH_AGENT_PKG = '@deepseek-ai/dsh-agent'
-const DSH_FORK_PKG = '@deepseek-ai/dsh-session/fork'
+const DSH_FORK_PKGS = ['@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session/fork']
 const ARCHIVED_IDLE_WAIT_MS = 10_000
 const OWNED_HANDLES = Symbol.for('ds-bot:session-pool-handles')
 const ACTIVE_FOLLOWERS = Symbol.for('ds-bot:session-pool-followers')
@@ -288,9 +288,13 @@ export function install(rt) {
 
   function loadBuildForkSeed() {
     if (buildForkSeedPromise === undefined) {
-      buildForkSeedPromise = importOptional(DSH_FORK_PKG).then(mod => (
-        typeof mod?.buildForkSeed === 'function' ? mod.buildForkSeed : undefined
-      ))
+      buildForkSeedPromise = (async () => {
+        for (const pkg of DSH_FORK_PKGS) {
+          const mod = await importOptional(pkg)
+          if (typeof mod?.buildForkSeed === 'function') return mod.buildForkSeed
+        }
+        return undefined
+      })()
     }
     return buildForkSeedPromise
   }
@@ -957,14 +961,14 @@ export function install(rt) {
     try {
       await service('sessions')?.flush?.(handle.agent.session)
     } catch (error) {
-      await handle.dispose().catch(() => {})
+      await Promise.resolve(handle.dispose()).catch(() => {})
       throw error
     }
     if (workspace !== undefined) {
       try {
         await workspace.attachSession(sessionId)
       } catch (error) {
-        await handle.dispose().catch(() => {})
+        await Promise.resolve(handle.dispose()).catch(() => {})
         throw new RemoteError(
           'session/workspace-attach-failed',
           `session "${sessionId}" was created but could not attach to workspace "${workspace.id}": ${String(error)}`,
@@ -1013,7 +1017,11 @@ export function install(rt) {
     const { sessionId: fromSessionId, atSeq, allowMigration } = request
     const buildForkSeed = await loadBuildForkSeed()
     if (!canOwnAgents() || buildForkSeed === undefined) {
-      return ctx.sessionController.fork(request)
+      const controller = service('sessionController')
+      if (typeof controller?.fork !== 'function') {
+        throw new RemoteError('session/fork-unavailable', 'Session fork is not available on this host')
+      }
+      return controller.fork(request)
     }
     if (allowMigration === false && service('sessions')?.get?.(fromSessionId) === undefined) {
       const stored = await service('sessionPersistence')?.stat?.(fromSessionId)
@@ -1081,14 +1089,14 @@ export function install(rt) {
         }
         await service('sessions')?.flush?.(handle.agent.session)
       } catch (error) {
-        await handle.dispose().catch(() => {})
+        await Promise.resolve(handle.dispose()).catch(() => {})
         throw error
       }
       if (workspace !== undefined) {
         try {
           await workspace.attachSession(childId)
         } catch (error) {
-          await handle.dispose().catch(() => {})
+          await Promise.resolve(handle.dispose()).catch(() => {})
           throw new RemoteError(
             'session/workspace-attach-failed',
             `session "${childId}" was forked but could not attach to workspace "${workspace.id}": ${String(error)}`,
@@ -1115,6 +1123,7 @@ export function install(rt) {
     if (rt.hasPendingApproval?.(sessionId) === true || rt.waitsForApproval?.(sessionId) === true) return true
     if (state?.switching?.[sessionId] !== undefined || rt.isSwitchingPart?.(sessionId) === true || rt.isCheckingContext?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) return true
     if (rt.hasSubagents?.(sessionId) === true) return true
+    if (rt.hasDispatchedSessions?.(sessionId) === true) return true
     if (typeof rt.runningJobs === 'function' && rt.runningJobs(sessionId).length > 0) return true
     const taskOwner = rt.taskOwners?.get?.(sessionId)
     if (taskOwner !== undefined) {
@@ -1201,6 +1210,11 @@ export function install(rt) {
     // locking a resident client Session instance.
     if (!allowFollowed && (activeFollowers.get(sessionId) ?? 0) > 0) return false
     if (!force && Date.now() - (lastActiveAt.get(sessionId) ?? 0) < graceMs) return false
+    // Respect a warm local-agent CLI session's bounded idle keepalive (45m) during
+    // periodic sweeps so unfollowed tabs do not cold-restart the CLI after 5m;
+    // once the adapter's own timer closes the CLI (or on archive/force eviction),
+    // the Session unloads normally.
+    if (!force && graceMs > 0 && rt.hasWarmLocalAgentSession?.(sessionId) === true) return false
     return true
   }
 

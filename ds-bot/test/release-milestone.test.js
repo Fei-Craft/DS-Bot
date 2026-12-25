@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import * as milestoneGuard from '../../scripts/check-release-milestone.mjs'
 import {
-  collectClosingIssuesFromGit,
-  collectGitRangeState,
+  RT_CONTRACT_BASELINE_FILE,
+  STYLE_DEBT_FILE,
+  UI_GUARD_ENFORCEMENT_FILES,
   compareSemver,
   evaluatePrMergeGuard,
   evaluateReleaseMilestone,
   extractClosingIssueNumbers,
+  extractEffectiveClosingIssueNumbers,
   findMilestoneForVersion,
+  markdownCodeLineMask,
   parseSemver,
   resolveActiveDevMilestone,
   runPrMergeGuard,
@@ -21,8 +25,10 @@ import {
 } from '../../scripts/check-release-milestone.mjs'
 import {
   discoverTopLevelTests,
+  parseCliArgs,
   parseShardSpec,
   partitionTestFiles,
+  runShardFiles,
   selectShardFiles,
 } from '../scripts/run-tests-shard.mjs'
 
@@ -31,6 +37,70 @@ const PLUGIN_ROOT = join(__dirname, '..')
 const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const MILESTONE_SCRIPT = join(REPO_ROOT, 'scripts', 'check-release-milestone.mjs')
 const SHARD_SCRIPT = join(PLUGIN_ROOT, 'scripts', 'run-tests-shard.mjs')
+
+function makeMockGraphqlPr({
+  number,
+  repo = 'acme/ds-bot',
+  merged = true,
+  mergedAt = '2026-11-27T10:00:00Z',
+  baseRefName = 'dev',
+  mergeCommitSha = null,
+  title = 'fix: sample',
+  body = '',
+  lastEditedAt = null,
+  timelineNodes = [],
+  editPages = null,
+}) {
+  return {
+    number,
+    merged,
+    mergedAt,
+    baseRefName,
+    baseRepository: { nameWithOwner: repo },
+    mergeCommit: mergeCommitSha ? { oid: mergeCommitSha } : null,
+    title,
+    body,
+    lastEditedAt,
+    timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: timelineNodes },
+    _editPages: editPages,
+  }
+}
+
+function respondGraphqlPrs(rawBody, prsByRepo) {
+  const { query, variables } = JSON.parse(rawBody)
+  const slug = `${variables.owner}/${variables.name}`.toLowerCase()
+  const prMap = prsByRepo[slug] || {}
+  if (query.includes('userContentEdits')) {
+    const pr = prMap[variables.number]
+    const pages = pr?._editPages || [{ pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }]
+    const pageIdx = variables.after ? Number(String(variables.after).replace('e-cursor-', '')) : 0
+    const page = pages[pageIdx] || { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }
+    return { data: { repository: { pullRequest: { userContentEdits: page } } } }
+  }
+  const repository = {}
+  const errors = []
+  for (const m of query.matchAll(/pr_(\d+):\s*pullRequest\(number:\s*(\d+)\)/gu)) {
+    const num = Number(m[2])
+    const alias = `pr_${m[1]}`
+    const fixture = prMap[num]
+    if (!fixture) {
+      repository[alias] = null
+      errors.push({ type: 'NOT_FOUND', path: ['repository', alias], message: `PR #${num} not found` })
+    } else {
+      const { _editPages, ...node } = fixture
+      repository[alias] = node
+    }
+  }
+  return errors.length > 0 ? { data: { repository }, errors } : { data: { repository } }
+}
+
+function readReqBody(req) {
+  return new Promise((resolve) => {
+    let data = ''
+    req.on('data', (chunk) => { data += chunk.toString('utf8') })
+    req.on('end', () => resolve(data))
+  })
+}
 
 describe('release milestone gate', () => {
   it('parses and compares semver versions numerically including v0.4.2 vs v0.4.10 and prereleases', () => {
@@ -542,11 +612,38 @@ describe('release milestone gate', () => {
     const mergedPrSha = git(['rev-parse', 'HEAD'])
     git(['update-ref', 'refs/remotes/origin/dev', mergedPrSha])
 
-    assert.deepEqual([...collectClosingIssuesFromGit({ baseRef: 'origin/main', headRef: 'origin/dev', cwd: gitDir })], [201])
+    const serverPrs = {
+      'acme/reopened': {
+        400: makeMockGraphqlPr({
+          number: 400,
+          repo: 'acme/reopened',
+          mergedAt: '2026-11-01T10:00:00Z',
+          mergeCommitSha: oldMainPrSha,
+          title: 'fix: earlier fix already shipped in main',
+          body: 'Fixes #203',
+        }),
+      },
+      'acme/ds-bot': {
+        500: makeMockGraphqlPr({
+          number: 500,
+          repo: 'acme/ds-bot',
+          mergedAt: '2026-11-27T10:00:00Z',
+          mergeCommitSha: mergedPrSha,
+          title: 'fix: resolve 202',
+          body: 'Fixes #202',
+        }),
+      },
+    }
 
-    const server = createServer((req, res) => {
+    const server = createServer(async (req, res) => {
       res.setHeader('connection', 'close')
       const url = new URL(req.url, 'http://127.0.0.1')
+      if (req.method === 'POST' && url.pathname === '/graphql') {
+        const body = await readReqBody(req)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(respondGraphqlPrs(body, serverPrs)))
+        return
+      }
       if (url.pathname === '/repos/acme/reopened/milestones') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify([{ number: 7, title: 'v0.4.2', state: 'open', open_issues: 1, closed_issues: 0 }]))
@@ -875,9 +972,26 @@ describe('release milestone gate', () => {
 
     // HTTP + CLI integration check with mock GitHub API
     let blockerList = [{ number: 3001, title: 'Critical blocker', state: 'open', labels: [{ name: 'release-blocker' }] }]
-    const server = createServer((req, res) => {
+    const dailyPrs = {
+      'acme/daily': {
+        2555: makeMockGraphqlPr({
+          number: 2555,
+          repo: 'acme/daily',
+          mergedAt: '2026-11-29T00:00:00Z',
+          mergeCommitSha: 'deadbeef',
+          title: 'feat: finish tracking item',
+          body: 'Fixes #2432',
+        }),
+      },
+    }
+    const server = createServer(async (req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1')
       res.setHeader('content-type', 'application/json')
+      if (req.method === 'POST' && url.pathname === '/graphql') {
+        const body = await readReqBody(req)
+        res.end(JSON.stringify(respondGraphqlPrs(body, dailyPrs)))
+        return
+      }
       if (url.pathname === '/repos/acme/daily/milestones') {
         res.end(JSON.stringify([{ number: 4, title: 'v0.4.3', state: 'open', open_issues: 1 }]))
         return
@@ -1002,12 +1116,36 @@ describe('release milestone gate', () => {
     const revert2555Sha = g(['rev-parse', 'HEAD'])
     g(['update-ref', 'refs/remotes/origin/dev', revert2555Sha])
 
-    assert.deepEqual([...collectClosingIssuesFromGit({ baseRef: 'origin/main', headRef: 'origin/dev', repo: 'acme/rev', cwd: dir })], [])
-
     let replacementPr = null
-    const server = createServer((req, res) => {
+    const server = createServer(async (req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1')
       res.setHeader('content-type', 'application/json')
+      if (req.method === 'POST' && url.pathname === '/graphql') {
+        const body = await readReqBody(req)
+        const revPrs = {
+          'acme/rev': {
+            2555: makeMockGraphqlPr({
+              number: 2555,
+              repo: 'acme/rev',
+              mergedAt: '2026-11-29T00:00:00Z',
+              mergeCommitSha: pr2555Sha,
+              title: 'feat: tracking item (Fixes #2432)',
+              body: 'Fixes #2432',
+            }),
+            2557: makeMockGraphqlPr({
+              number: 2557,
+              repo: 'acme/rev',
+              mergedAt: '2026-11-29T01:00:00Z',
+              mergeCommitSha: revert2555Sha,
+              title: 'Revert "feat: tracking item (Fixes #2432)"',
+              body: `Reverts acme/rev#2555\n\n* Revert "feat: tracking item (Fixes #2432)"\n\nThis reverts commit ${pr2555Sha}.`,
+            }),
+            ...(replacementPr ? { [replacementPr.number]: replacementPr } : {}),
+          },
+        }
+        res.end(JSON.stringify(respondGraphqlPrs(body, revPrs)))
+        return
+      }
       if (url.pathname === '/repos/acme/rev/milestones') {
         res.end(JSON.stringify([{ number: 4, title: 'v0.4.3', state: 'open', open_issues: 1 }]))
         return
@@ -1102,15 +1240,14 @@ describe('release milestone gate', () => {
     g(['commit', '-m', 'Merge pull request #2556 from acme/feat-2432-v2'])
     const pr2556Sha = g(['rev-parse', 'HEAD'])
     g(['update-ref', 'refs/remotes/origin/dev', pr2556Sha])
-    replacementPr = {
+    replacementPr = makeMockGraphqlPr({
       number: 2556,
-      merged: true,
-      merged_at: '2026-11-30T00:00:00Z',
-      base: { ref: 'dev' },
+      repo: 'acme/rev',
+      mergedAt: '2026-11-30T00:00:00Z',
+      mergeCommitSha: pr2556Sha,
       title: 'feat: tracking item v2',
       body: 'Fixes #2432',
-      merge_commit_sha: pr2556Sha,
-    }
+    })
 
     const restoredRes = await runReleaseMilestoneCheck({
       version: 'v0.4.3',
@@ -1125,287 +1262,140 @@ describe('release milestone gate', () => {
     assert.deepEqual(restoredRes.resolvedPendingMain.map(i => i.number).sort((a, b) => a - b), [201, 2432])
   })
 
-  it('honors author-written Fixes in revert commit bodies while stripping the auto-quoted reverted subject', async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsb-milestone-revert-body-'))
-    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
-    const g = (args) => {
-      const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
-      assert.equal(r.status, 0, r.stderr)
-      return r.stdout.trim()
-    }
-    g(['init', '-b', 'main'])
-    g(['config', 'user.email', 'test@example.com'])
-    g(['config', 'user.name', 'Test'])
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'base'])
-    g(['update-ref', 'refs/remotes/origin/main', g(['rev-parse', 'HEAD'])])
+  it('extractEffectiveClosingIssueNumbers strips revert/reapply subject boilerplate while preserving author-written Fixes', () => {
+    const repo = 'acme/rev'
 
-    // Fix whose SUBJECT carries the closing keyword, then reverted. The revert author
-    // explicitly fixes blocker #244 in the revert body: it must count, while the auto-quoted
-    // `Fixes #201` inside the `Revert "..."` subject line must not.
-    writeFileSync(join(dir, 'file.txt'), 'fix-201\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'fix: issue 201 (Fixes #201)'])
-    const fix201Sha = g(['rev-parse', 'HEAD'])
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "fix: issue 201 (Fixes #201)"',
-      '-m', `This reverts commit ${fix201Sha}.`,
-      '-m', 'Rolling back a bad interaction with the parser.\n\nFixes #244',
-    ])
-    g(['update-ref', 'refs/remotes/origin/dev', g(['rev-parse', 'HEAD'])])
-
+    // Revert commit body with author-written Fixes #244 must count, while auto-quoted Fixes #201 must not.
     assert.deepEqual(
-      [...collectClosingIssuesFromGit({ baseRef: 'origin/main', headRef: 'origin/dev', repo: 'acme/rev', cwd: dir })],
+      [...extractEffectiveClosingIssueNumbers(
+        'Revert "fix: issue 201 (Fixes #201)"\n\nThis reverts commit 1234567890abcdef.\n\nRolling back a bad interaction with the parser.\n\nFixes #244',
+        repo,
+      )],
       [244],
       'revert commit must honor its own author-written Fixes #244 while stripping the auto-quoted Fixes #201',
     )
 
-    // A plain revert WITHOUT author-written Fixes must add nothing at all.
-    writeFileSync(join(dir, 'other.txt'), 'x\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'chore: unrelated change (Resolves #245)'])
-    const otherSha = g(['rev-parse', 'HEAD'])
-    writeFileSync(join(dir, 'other.txt'), '')
-    g(['add', '.'])
-    g(['commit', '-m', 'Revert "chore: unrelated change (Resolves #245)"', '-m', `This reverts commit ${otherSha}.`])
-    g(['update-ref', 'refs/remotes/origin/dev', g(['rev-parse', 'HEAD'])])
-
+    // Plain revert without author-written Fixes adds nothing.
     assert.deepEqual(
-      [...collectClosingIssuesFromGit({ baseRef: 'origin/main', headRef: 'origin/dev', repo: 'acme/rev', cwd: dir })],
-      [244],
+      [...extractEffectiveClosingIssueNumbers(
+        'Revert "chore: unrelated change (Resolves #245)"\n\nThis reverts commit 1234567890abcdef.',
+        repo,
+      )],
+      [],
       'revert without author-written Fixes must strip the quoted subject and close nothing new',
     )
 
-    // Squash-merged GitHub Revert PR (`Revert "..." (#501)`), merge-commit Revert PR
-    // (`Merge pull request #502 ...\n\nRevert "..."`), and external-target `Reapply "..."`
-    // must never leak reverted closing keywords from their quoted subjects.
-    writeFileSync(join(dir, 'sq.txt'), 'a\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'fix: squash target (Fixes #246) (#500)'])
-    const sqSha = g(['rev-parse', 'HEAD'])
-    writeFileSync(join(dir, 'sq.txt'), '')
-    g(['add', '.'])
-    g(['commit', '-m', 'Revert "fix: squash target (Fixes #246) (#500)" (#501)', '-m', `This reverts commit ${sqSha}.`])
-    writeFileSync(join(dir, 'mg.txt'), 'b\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'Merge pull request #502 from acme/revert-247', '-m', 'Revert "fix: merge target (Fixes #247)"'])
-    writeFileSync(join(dir, 'reapply.txt'), 'c\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'Reapply "fix: shipped earlier (Fixes #248)"', '-m', 'This reverts commit deadbeef1234.'])
-    writeFileSync(join(dir, 'bullet.txt'), 'd\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'chore: rollback multi-commit revert (#503)', '-m', '* Revert "fix: bullet target (Fixes #249)"\n- fix lint'])
-    g(['update-ref', 'refs/remotes/origin/dev', g(['rev-parse', 'HEAD'])])
-
+    // Squash revert PR, merge-commit revert PR, Reapply subject, and bulleted revert summary must not leak quoted Fixes.
     assert.deepEqual(
-      [...collectClosingIssuesFromGit({ baseRef: 'origin/main', headRef: 'origin/dev', repo: 'acme/rev', cwd: dir })],
-      [244],
-      'squash revert PRs, merge-commit revert PRs, bulleted revert summaries, and external Reapply commits must not leak quoted Fixes',
-    )
-  })
-
-  it('processes reverts strictly after their targets inside merge topologies despite skewed committer dates', async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsb-milestone-topo-'))
-    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
-    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
-    const g = (args, envExtra = {}) => {
-      const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: { ...gitEnv, ...envExtra } })
-      assert.equal(r.status, 0, r.stderr)
-      return r.stdout.trim()
-    }
-    const at = (date) => ({ GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
-    g(['init', '-b', 'main'])
-    g(['config', 'user.email', 'test@example.com'])
-    g(['config', 'user.name', 'Test'])
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'base'], at('2024-12-31T00:00:00'))
-    g(['update-ref', 'refs/remotes/origin/main', g(['rev-parse', 'HEAD'])])
-
-    // Feature branch: fix commit T (very old date) plus follow-up work.
-    g(['checkout', '-b', 'feature'])
-    writeFileSync(join(dir, 'fix.txt'), 'fix\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'fix: crash (Fixes #210)'], at('2025-01-01T00:00:00'))
-    const fixSha = g(['rev-parse', 'HEAD'])
-    writeFileSync(join(dir, 'f2.txt'), 'f2\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'f2'], at('2025-01-02T00:00:00'))
-
-    // Mainline merges the feature branch, then reverts T with a heavily skewed (ancient)
-    // committer date. With default date ordering the revert can surface BEFORE its target
-    // when the target re-enters the priority queue through a second merge path, which would
-    // treat T as an external revert and leak Fixes #210. --topo-order must prevent that.
-    g(['checkout', 'main'])
-    writeFileSync(join(dir, 'u1.txt'), 'u1\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'u1'], at('2025-01-03T00:00:00'))
-    g(['merge', '--no-edit', 'feature', '-m', 'm1'], at('2025-01-04T00:00:00'))
-    g(['revert', '--no-edit', fixSha], at('2020-01-01T00:00:00'))
-
-    // Second merge path so T is reachable both through and around the revert.
-    g(['checkout', 'feature'])
-    writeFileSync(join(dir, 'f3.txt'), 'f3\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'f3'], at('2025-01-05T00:00:00'))
-    g(['checkout', 'main'])
-    g(['merge', '--no-edit', 'feature', '-m', 'm2'], at('2025-01-06T00:00:00'))
-    g(['update-ref', 'refs/remotes/origin/dev', g(['rev-parse', 'HEAD'])])
-
-    const state = collectGitRangeState({ baseRef: 'origin/main', headRef: 'origin/dev', repo: 'acme/rev', cwd: dir })
-    assert.deepEqual(
-      [...state.closingIssues],
+      [...extractEffectiveClosingIssueNumbers(
+        'Revert "fix: squash target (Fixes #246) (#500)" (#501)\n\nThis reverts commit 1234567890abcdef.',
+        repo,
+      )],
       [],
-      'skewed-date revert inside a merge topology must still exclude the reverted fix',
     )
-    assert.ok(
-      state.revertedShas.has(fixSha.toLowerCase()),
-      'reverted target commit must be recorded in revertedShas',
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(
+        'Merge pull request #502 from acme/revert-247\n\nRevert "fix: merge target (Fixes #247)"',
+        repo,
+      )],
+      [],
+    )
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(
+        'Reapply "fix: shipped earlier (Fixes #248)"\n\nThis reverts commit deadbeef1234.',
+        repo,
+      )],
+      [],
+    )
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(
+        'chore: rollback multi-commit revert (#503)\n\n* Revert "fix: bullet target (Fixes #249)"\n- fix lint',
+        repo,
+      )],
+      [],
     )
   })
 
-  it('collectGitRangeState strips quoted original Fixes from edited revert subjects while keeping author-written Fixes', (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsb-edited-revert-'))
-    t.after(() => { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
-    const g = (args) => {
-      const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
-      assert.equal(res.status, 0, res.stderr || res.stdout)
-      return res.stdout.trim()
-    }
-    g(['init', '-b', 'main'])
-    g(['config', 'user.name', 'Test'])
-    g(['config', 'user.email', 'test@example.com'])
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'chore: base'])
-    const baseSha = g(['rev-parse', 'HEAD'])
-    g(['update-ref', 'refs/remotes/origin/main', baseSha])
+  it('extractEffectiveClosingIssueNumbers strips quoted Fixes from edited revert subjects while keeping author-written Fixes', () => {
+    const editedRevert = [
+      'Revert "fix: parser crash (Fixes #201)" due to a regression',
+      '',
+      'This reverts commit 1234567890abcdef.',
+      '',
+      'Fixes #202',
+    ].join('\n')
 
-    // Original fix commit mentioning Fixes #201 in its subject.
-    writeFileSync(join(dir, 'file.txt'), 'fix-201\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'fix: parser crash (Fixes #201)'])
-    const fixSha = g(['rev-parse', 'HEAD'])
-
-    // Edited revert subject with trailing explanation AND a separate author-written Fixes #202 in the body.
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "fix: parser crash (Fixes #201)" due to a regression',
-      '-m', `This reverts commit ${fixSha}.\n\nFixes #202`,
-    ])
-    const revertSha = g(['rev-parse', 'HEAD'])
-    g(['update-ref', 'refs/remotes/origin/dev', revertSha])
-
-    const state = collectGitRangeState({ baseRef: 'origin/main', headRef: 'origin/dev', cwd: dir })
     assert.deepEqual(
-      [...state.closingIssues],
+      [...extractEffectiveClosingIssueNumbers(editedRevert)],
       [202],
       'quoted Fixes #201 in edited revert subject must be stripped while body Fixes #202 is preserved',
     )
-    assert.ok(state.revertedShas.has(fixSha.toLowerCase()))
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(editedRevert, undefined, ['fix: parser crash (Fixes #201)'])],
+      [202],
+      'verified targetSubjects must also preserve body Fixes #202 while stripping quoted Fixes #201',
+    )
   })
 
-  it('collectGitRangeState strips inner-quoted revert subjects and Markdown blockquotes without leaking Fixes', (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsb-quoted-revert-'))
-    t.after(() => { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
-    const g = (args) => {
-      const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
-      assert.equal(res.status, 0, res.stderr || res.stdout)
-      return res.stdout.trim()
-    }
-    g(['init', '-b', 'main'])
-    g(['config', 'user.name', 'Test'])
-    g(['config', 'user.email', 'test@example.com'])
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'chore: base'])
-    const baseSha = g(['rev-parse', 'HEAD'])
-    g(['update-ref', 'refs/remotes/origin/main', baseSha])
-
-    // Commit 1: original subject contains unescaped double quotes before Fixes #201.
-    writeFileSync(join(dir, 'file.txt'), 'fix-201\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'fix: handle "Ready" label (Fixes #201)'])
-    const fix201Sha = g(['rev-parse', 'HEAD'])
-
-    // Standard revert of Commit 1 + Markdown blockquote quoting the original PR text.
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "fix: handle "Ready" label (Fixes #201)"',
-      '-m', `This reverts commit ${fix201Sha}.\n\n> Original PR:\n> Fixes #201\n> Revert "fix: handle "Ready" label (Fixes #201)"`,
-    ])
-
-    // Commit 2: original subject has inner double quotes, and edited revert appends a quoted reason + Fixes #204.
-    writeFileSync(join(dir, 'file.txt'), 'fix-203\n')
-    g(['add', '.'])
-    g(['commit', '-m', 'fix: quote "Draft" state (Fixes #203)'])
-    const fix203Sha = g(['rev-parse', 'HEAD'])
-
-    writeFileSync(join(dir, 'file.txt'), 'base\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "fix: quote "Draft" state (Fixes #203)" due to "flaky" CI (Fixes #204)',
-      '-m', `This reverts commit ${fix203Sha}.`,
-    ])
-
-    // Commit 3: external revert (target not in range) with inner double quotes in subject (tests fallback path).
-    writeFileSync(join(dir, 'file.txt'), 'ext\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "fix: external "Beta" flag (Fixes #205)" (#999)',
-      '-m', 'This reverts commit deadbeef1234567890deadbeef1234567890dead.',
-    ])
-
-    // Commit 4: blockquote separating "fix" from a later "#206" reference must NEVER join them into "fix #206".
-    writeFileSync(join(dir, 'file.txt'), 'quote-sep\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'docs: follow-up notes',
-      '-m', '## Follow-up fix\n> Do not change the wire format.\n#206 tracks the remaining work.',
-    ])
-
-    // Commit 5: unknown-SHA revert whose original subject contains inner quotes around a
-    // closing directive AND a trailing explanation must fail closed and NEVER leak #207.
-    writeFileSync(join(dir, 'file.txt'), 'ext-adversarial\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "docs: document the trailer "- Fixes #207:" syntax" (roll back confusing copy)',
-      '-m', 'This reverts commit cafebabe1234567890cafebabe1234567890cafe.',
-    ])
-
-    // Commit 6: revert of an older commit already on main (verified via git show -s --format=%s)
-    // preserves author-written Fixes #208 even before a quoted word in the trailing explanation.
-    writeFileSync(join(dir, 'file.txt'), 'revert-main\n')
-    g(['add', '.'])
-    g([
-      'commit',
-      '-m', 'Revert "chore: base" (Fixes #208, see "base" note)',
-      '-m', `This reverts commit ${baseSha}.`,
-    ])
-
-    g(['update-ref', 'refs/remotes/origin/dev', g(['rev-parse', 'HEAD'])])
-
-    const state = collectGitRangeState({ baseRef: 'origin/main', headRef: 'origin/dev', cwd: dir })
+  it('extractEffectiveClosingIssueNumbers handles inner-quoted revert subjects (with and without targetSubjects) and Markdown blockquotes', () => {
+    // Inner double quotes + Markdown blockquote quoting original PR text.
     assert.deepEqual(
-      [...state.closingIssues].sort((a, b) => a - b),
-      [204, 208],
-      'reverted inner-quoted Fixes (#201, #203, #205, #207) and blockquote-bridged #206 must be excluded while verified #204 and #208 are preserved',
+      [...extractEffectiveClosingIssueNumbers(
+        'Revert "fix: handle "Ready" label (Fixes #201)"\n\nThis reverts commit 1234567890abcdef.\n\n> Original PR:\n> Fixes #201\n> Revert "fix: handle "Ready" label (Fixes #201)"',
+        undefined,
+        ['fix: handle "Ready" label (Fixes #201)'],
+      )],
+      [],
     )
-    assert.ok(state.revertedShas.has(fix201Sha.toLowerCase()))
-    assert.ok(state.revertedShas.has(fix203Sha.toLowerCase()))
+
+    // With verified targetSubjects, trailing author-written Fixes #204 after inner-quoted subject and quoted reason is preserved.
+    const editedInnerQuoted = 'Revert "fix: quote "Draft" state (Fixes #203)" due to "flaky" CI (Fixes #204)\n\nThis reverts commit 1234567890abcdef.'
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(editedInnerQuoted, undefined, ['fix: quote "Draft" state (Fixes #203)'])],
+      [204],
+      'verified targetSubjects must strip inner-quoted Fixes #203 while preserving trailing Fixes #204',
+    )
+    // Without targetSubjects, trailing Fixes #204 after the last quote still survives while #203 is stripped.
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(editedInnerQuoted)],
+      [204],
+    )
+
+    // Verified targetSubjects preserves author-written Fixes #208 even before a quoted word in the trailing explanation,
+    // whereas without targetSubjects the fallback fails closed through the rightmost quote.
+    const quotedTrailing = 'Revert "chore: base" (Fixes #208, see "base" note)\n\nThis reverts commit 1234567890abcdef.'
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(quotedTrailing, undefined, ['chore: base'])],
+      [208],
+      'verified targetSubjects must preserve Fixes #208 before a quoted word in trailing explanation',
+    )
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(quotedTrailing)],
+      [],
+      'without targetSubjects, fallback must fail closed through the rightmost quote',
+    )
+
+    // External/unknown-target reverts with inner double quotes must fail closed and never leak #205 or #207.
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(
+        'Revert "fix: external "Beta" flag (Fixes #205)" (#999)\n\nThis reverts commit deadbeef1234567890deadbeef1234567890dead.',
+      )],
+      [],
+    )
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(
+        'Revert "docs: document the trailer "- Fixes #207:" syntax" (roll back confusing copy)\n\nThis reverts commit cafebabe1234567890cafebabe1234567890cafe.',
+      )],
+      [],
+    )
+
+    // Blockquote separating "fix" from a later "#206" reference must NEVER join them into "fix #206".
+    assert.deepEqual(
+      [...extractEffectiveClosingIssueNumbers(
+        'docs: follow-up notes\n\n## Follow-up fix\n> Do not change the wire format.\n#206 tracks the remaining work.',
+      )],
+      [],
+    )
   })
 
   it('timeline lookup fails closed when a revert PR title quotes an original PR title containing inner quotes', async (t) => {
@@ -1437,8 +1427,23 @@ describe('release milestone gate', () => {
     const revertMergeSha = g(['rev-parse', 'HEAD'])
     g(['update-ref', 'refs/remotes/origin/dev', revertMergeSha])
 
-    const fakeFetch = async (url) => {
+    const fakeFetch = async (url, init = {}) => {
       const u = String(url)
+      if (u.endsWith('/graphql')) {
+        const data = respondGraphqlPrs(init.body, {
+          'fei-craft/ds-bot': {
+            555: makeMockGraphqlPr({
+              number: 555,
+              repo: 'Fei-Craft/DS-Bot',
+              mergedAt: '2026-12-01T00:00:00Z',
+              mergeCommitSha: revertMergeSha,
+              title: 'Revert "fix: allow empty alt="" (Fixes #42)" (roll back)',
+              body: `This reverts commit ${origSha}.`,
+            }),
+          },
+        })
+        return new Response(JSON.stringify(data), { status: 200 })
+      }
       if (u.includes('/milestones')) {
         return new Response(JSON.stringify([{ number: 1, title: 'v0.4.6', state: 'open' }]), { status: 200 })
       }
@@ -1453,14 +1458,7 @@ describe('release milestone gate', () => {
         ]), { status: 200 })
       }
       if (u.includes('/pulls/555')) {
-        return new Response(JSON.stringify({
-          number: 555,
-          merged: true,
-          merged_at: '2026-12-01T00:00:00Z',
-          merge_commit_sha: revertMergeSha,
-          title: 'Revert "fix: allow empty alt="" (Fixes #42)" (roll back)',
-          body: `This reverts commit ${origSha}.`,
-        }), { status: 200 })
+        throw new Error('Milestone check must verify PRs via GraphQL merge snapshot, never raw REST pulls/{num}')
       }
       return new Response(JSON.stringify([]), { status: 200 })
     }
@@ -1475,6 +1473,326 @@ describe('release milestone gate', () => {
       fetchImpl: fakeFetch,
     })
     assert.equal(result.ok, false, 'revert PR quoting inner-quoted original PR title must NOT exempt blocker #42')
+  })
+
+  it('rejects post-merge PR edits, same-second ambiguous edits, negated phrases, and code blocks in Milestone exemption and verifiedClosingIssues (P1-2)', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-milestone-snapshot-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+    const g = (args) => {
+      const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+      return res.stdout.trim()
+    }
+    g(['init', '-b', 'main'])
+    g(['config', 'user.name', 'Test'])
+    g(['config', 'user.email', 'test@example.com'])
+    writeFileSync(join(dir, 'file.txt'), 'base\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'chore: base'])
+    const baseSha = g(['rev-parse', 'HEAD'])
+    g(['update-ref', 'refs/remotes/origin/main', baseSha])
+
+    // Commit 1: negated & code-block-only mentions of #801 must NEVER exempt #801
+    writeFileSync(join(dir, 'file.txt'), 'v1\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'docs: notes\n\nDoes not close #801.\n\n    Fixes #801\n\n````md\n```\nFixes #801\n```\n````'])
+
+    // Commit 2: merged PR #700 whose body was edited POST-MERGE to smuggle `Fixes #802`
+    writeFileSync(join(dir, 'file.txt'), 'v2\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'Merge pull request #700 from acme/snap/fix-safe\n\nfix: unrelated'])
+    const sha700 = g(['rev-parse', 'HEAD'])
+
+    // Commit 3: merged PR #701 with genuine pre-merge `Fixes #803` (and negated #804)
+    writeFileSync(join(dir, 'file.txt'), 'v3\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'Merge pull request #701 from acme/snap/fix-803\n\nfix: real 803'])
+    const sha701 = g(['rev-parse', 'HEAD'])
+    g(['update-ref', 'refs/remotes/origin/dev', sha701])
+
+    const prFixtures = {
+      'acme/snap': {
+        700: makeMockGraphqlPr({
+          number: 700,
+          repo: 'acme/snap',
+          mergedAt: '2026-12-10T10:00:00Z',
+          mergeCommitSha: sha700,
+          title: 'fix: unrelated (Fixes #802)',
+          body: 'Unrelated change\nFixes #802',
+          lastEditedAt: '2026-12-10T12:00:00Z',
+          timelineNodes: [
+            { __typename: 'MergedEvent', createdAt: '2026-12-10T10:00:00Z' },
+            { __typename: 'RenamedTitleEvent', createdAt: '2026-12-10T11:00:00Z', previousTitle: 'fix: unrelated', currentTitle: 'fix: unrelated (Fixes #802)' },
+          ],
+          editPages: [{
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              { editedAt: '2026-12-10T12:00:00Z', diff: 'Unrelated change\nFixes #802', deletedAt: null },
+              { editedAt: '2026-12-10T09:00:00Z', diff: 'Unrelated change', deletedAt: null },
+            ],
+          }],
+        }),
+        701: makeMockGraphqlPr({
+          number: 701,
+          repo: 'acme/snap',
+          mergedAt: '2026-12-11T10:00:00Z',
+          mergeCommitSha: sha701,
+          title: 'fix: real 803',
+          body: 'Fixes #803\nDoes not close #804.\n```md\nFixes #805',
+          timelineNodes: [{ __typename: 'MergedEvent', createdAt: '2026-12-11T10:00:00Z' }],
+        }),
+      },
+    }
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      if (u.endsWith('/graphql')) {
+        return new Response(JSON.stringify(respondGraphqlPrs(init.body, prFixtures)), { status: 200 })
+      }
+      if (u.includes('/milestones')) {
+        return new Response(JSON.stringify([{ number: 9, title: 'v0.4.14', state: 'open', open_issues: 5 }]), { status: 200 })
+      }
+      if (u.includes('/issues?milestone=9')) {
+        return new Response(JSON.stringify([
+          { number: 801, title: 'Code-block only mention', state: 'open' },
+          { number: 802, title: 'Post-merge edited PR smuggling', state: 'open' },
+          { number: 803, title: 'Genuinely fixed pre-merge', state: 'open' },
+          { number: 804, title: 'Negated in PR body', state: 'open' },
+          { number: 805, title: 'Inside unclosed fence in PR body', state: 'open' },
+        ]), { status: 200 })
+      }
+      if (u.includes('/issues/802/timeline')) {
+        return new Response(JSON.stringify([
+          { event: 'cross-referenced', source: { issue: { number: 700, state: 'closed', pull_request: {}, repository: { full_name: 'acme/snap' } } } },
+        ]), { status: 200 })
+      }
+      if (u.includes('/pulls/')) {
+        throw new Error('Must never call unverified REST /pulls/{num} endpoint during milestone check')
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+
+    const result = await runReleaseMilestoneCheck({
+      version: 'v0.4.14',
+      repo: 'acme/snap',
+      baseRef: 'origin/main',
+      headRef: 'origin/dev',
+      cwd: dir,
+      token: 'test-token',
+      fetchImpl: fakeFetch,
+    })
+
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.verifiedClosingIssues, [803])
+    assert.deepEqual(result.resolvedPendingMain.map((i) => i.number), [803])
+    assert.deepEqual(result.blockingItems.map((i) => i.number).sort((a, b) => a - b), [801, 802, 804, 805])
+  })
+
+  it('never exempts Milestone issues mentioned only inside list-item / blockquote code blocks (P1-1)', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-milestone-list-code-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }))
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+    const g = (args) => {
+      const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+      return res.stdout.trim()
+    }
+    g(['init', '-b', 'main'])
+    g(['config', 'user.name', 'Test'])
+    g(['config', 'user.email', 'test@example.com'])
+    writeFileSync(join(dir, 'file.txt'), 'base\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'chore: base'])
+    const baseSha = g(['rev-parse', 'HEAD'])
+    g(['update-ref', 'refs/remotes/origin/main', baseSha])
+
+    writeFileSync(join(dir, 'file.txt'), 'v1\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'docs: list code\n\n- ```text\n  Fixes #481\n  ```\n- item\n\n      Fixes #483'])
+
+    writeFileSync(join(dir, 'file.txt'), 'v2\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'Merge pull request #710 from acme/snap/fix-482\n\nfix: real 482'])
+    const sha710 = g(['rev-parse', 'HEAD'])
+    g(['update-ref', 'refs/remotes/origin/dev', sha710])
+
+    const prFixtures = {
+      'acme/snap': {
+        710: makeMockGraphqlPr({
+          number: 710,
+          repo: 'acme/snap',
+          mergedAt: '2026-12-11T10:00:00Z',
+          mergeCommitSha: sha710,
+          title: 'fix: real 482',
+          body: 'Fixes #482\n\n- ```text\n  Fixes #481\n  ```\n> 1. ~~~\n>    Closes #484\n>    ~~~',
+          timelineNodes: [{ __typename: 'MergedEvent', createdAt: '2026-12-11T10:00:00Z' }],
+        }),
+      },
+    }
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      if (u.endsWith('/graphql')) {
+        return new Response(JSON.stringify(respondGraphqlPrs(init.body, prFixtures)), { status: 200 })
+      }
+      if (u.includes('/milestones')) {
+        return new Response(JSON.stringify([{ number: 9, title: 'v0.4.14', state: 'open', open_issues: 4 }]), { status: 200 })
+      }
+      if (u.includes('/issues?milestone=9')) {
+        return new Response(JSON.stringify([
+          { number: 481, title: 'List-item fenced code only', state: 'open' },
+          { number: 482, title: 'Genuinely fixed', state: 'open' },
+          { number: 483, title: 'List-item indented code only', state: 'open' },
+          { number: 484, title: 'Blockquote list fenced code only', state: 'open' },
+        ]), { status: 200 })
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+
+    const result = await runReleaseMilestoneCheck({
+      version: 'v0.4.14',
+      repo: 'acme/snap',
+      baseRef: 'origin/main',
+      headRef: 'origin/dev',
+      cwd: dir,
+      token: 'test-token',
+      fetchImpl: fakeFetch,
+    })
+
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.verifiedClosingIssues, [482])
+    assert.deepEqual(result.blockingItems.map((i) => i.number).sort((a, b) => a - b), [481, 483, 484])
+  })
+
+  it('never exempts Milestone issues from title/body joins, lazy blockquote lines, or soft-wrapped negations (P1-1 / P1-2)', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-gate-softbreak-'))
+    t.after(() => { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+    const g = (args) => {
+      const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+      return res.stdout.trim()
+    }
+    g(['init', '-b', 'main'])
+    g(['config', 'user.name', 'Test'])
+    g(['config', 'user.email', 'test@example.com'])
+    writeFileSync(join(dir, 'file.txt'), 'base\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'chore: base'])
+    g(['update-ref', 'refs/remotes/origin/main', g(['rev-parse', 'HEAD'])])
+
+    writeFileSync(join(dir, 'file.txt'), 'v1\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'fix: partial\n\nDoes not\nfix #493 yet.\n\n> Reporter wrote:\nFixes #494 lazily quoted\n\nFixes #490'])
+    writeFileSync(join(dir, 'file.txt'), 'v2\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'Merge pull request #720 from acme/snap/fix-491\n\nfix: snapshot'])
+    const sha720 = g(['rev-parse', 'HEAD'])
+    g(['update-ref', 'refs/remotes/origin/dev', sha720])
+
+    const prFixtures = {
+      'acme/snap': {
+        720: makeMockGraphqlPr({
+          number: 720,
+          repo: 'acme/snap',
+          mergedAt: '2026-12-11T10:00:00Z',
+          mergeCommitSha: sha720,
+          title: 'fix: snapshot',
+          body: '2. ```\n   Fixes #495\n   ```\n\nDoes not fix\n#496 here.\n\n> quoted\nCloses #497 lazily\n\nFixes #491',
+          timelineNodes: [{ __typename: 'MergedEvent', createdAt: '2026-12-11T10:00:00Z' }],
+        }),
+      },
+    }
+    const milestoneIssues = [490, 491, 493, 494, 495, 496, 497].map((number) => ({ number, title: `Issue ${number}`, state: 'open' }))
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      if (u.endsWith('/graphql')) return new Response(JSON.stringify(respondGraphqlPrs(init.body, prFixtures)), { status: 200 })
+      if (u.includes('/milestones')) {
+        return new Response(JSON.stringify([{ number: 9, title: 'v0.4.14', state: 'open', open_issues: milestoneIssues.length }]), { status: 200 })
+      }
+      if (u.includes('/issues?milestone=9')) return new Response(JSON.stringify(milestoneIssues), { status: 200 })
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+
+    const result = await runReleaseMilestoneCheck({
+      version: 'v0.4.14',
+      repo: 'acme/snap',
+      baseRef: 'origin/main',
+      headRef: 'origin/dev',
+      cwd: dir,
+      token: 'test-token',
+      fetchImpl: fakeFetch,
+    })
+
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.verifiedClosingIssues, [490, 491])
+    assert.deepEqual(result.blockingItems.map((i) => i.number).sort((a, b) => a - b), [493, 494, 495, 496, 497])
+  })
+
+  it('never exempts Milestone issues negated through Markdown emphasis such as "does **not** fix #N" (P1-3)', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-gate-emphasis-'))
+    t.after(() => { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+    const g = (args) => {
+      const res = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', env: gitEnv })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+      return res.stdout.trim()
+    }
+    g(['init', '-b', 'main'])
+    g(['config', 'user.name', 'Test'])
+    g(['config', 'user.email', 'test@example.com'])
+    writeFileSync(join(dir, 'file.txt'), 'base\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'chore: base'])
+    g(['update-ref', 'refs/remotes/origin/main', g(['rev-parse', 'HEAD'])])
+
+    writeFileSync(join(dir, 'file.txt'), 'v1\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'fix: partial\n\nThis change does **not** fix #123.\nIt __does not__ close #124 either.\n\nFixes #120'])
+    writeFileSync(join(dir, 'file.txt'), 'v2\n')
+    g(['add', '.'])
+    g(['commit', '-m', 'Merge pull request #730 from acme/snap/fix-121\n\nfix: snapshot'])
+    const sha730 = g(['rev-parse', 'HEAD'])
+    g(['update-ref', 'refs/remotes/origin/dev', sha730])
+
+    const prFixtures = {
+      'acme/snap': {
+        730: makeMockGraphqlPr({
+          number: 730,
+          repo: 'acme/snap',
+          mergedAt: '2026-12-11T10:00:00Z',
+          mergeCommitSha: sha730,
+          title: 'fix: snapshot',
+          body: 'This change does *not* fix #125.\nThis PR ~~does not~~ resolve #126 and _never_ fixes #127.\n\nFixes #121',
+          timelineNodes: [{ __typename: 'MergedEvent', createdAt: '2026-12-11T10:00:00Z' }],
+        }),
+      },
+    }
+    const milestoneIssues = [120, 121, 123, 124, 125, 126, 127].map((number) => ({ number, title: `Issue ${number}`, state: 'open' }))
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      if (u.endsWith('/graphql')) return new Response(JSON.stringify(respondGraphqlPrs(init.body, prFixtures)), { status: 200 })
+      if (u.includes('/milestones')) {
+        return new Response(JSON.stringify([{ number: 9, title: 'v0.4.14', state: 'open', open_issues: milestoneIssues.length }]), { status: 200 })
+      }
+      if (u.includes('/issues?milestone=9')) return new Response(JSON.stringify(milestoneIssues), { status: 200 })
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+
+    const result = await runReleaseMilestoneCheck({
+      version: 'v0.4.14',
+      repo: 'acme/snap',
+      baseRef: 'origin/main',
+      headRef: 'origin/dev',
+      cwd: dir,
+      token: 'test-token',
+      fetchImpl: fakeFetch,
+    })
+
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.verifiedClosingIssues, [120, 121])
+    assert.deepEqual(result.blockingItems.map((i) => i.number).sort((a, b) => a - b), [123, 124, 125, 126, 127])
   })
 })
 
@@ -1510,26 +1828,608 @@ describe('Windows test shard runner', () => {
     assert.deepEqual(selectShardFiles(entries, 2, 4), forward[1])
   })
 
-  it('lists all ds-bot top-level tests across 4 CLI shards with zero drops or duplicates', () => {
+  it('lists all ds-bot top-level tests across 6 CLI shards with zero drops or duplicates', () => {
     const all = discoverTopLevelTests().map(e => e.file).sort()
     assert.ok(all.length > 50, `expected >50 top-level tests, got ${String(all.length)}`)
 
     const seen = new Set()
     const collected = []
-    for (let shard = 1; shard <= 4; shard += 1) {
-      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/4`, '--list'], {
+    for (let shard = 1; shard <= 6; shard += 1) {
+      const run = spawnSync(process.execPath, [SHARD_SCRIPT, '--shard', `${String(shard)}/6`, '--list'], {
         cwd: PLUGIN_ROOT,
         encoding: 'utf8',
       })
       assert.equal(run.status, 0, run.stderr)
       const files = run.stdout.trim().split(/\r?\n/).filter(Boolean)
-      assert.ok(files.length > 0, `shard ${String(shard)}/4 must not be empty`)
+      assert.ok(files.length > 0, `shard ${String(shard)}/6 must not be empty`)
       for (const file of files) {
-        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/4`)
+        assert.ok(!seen.has(file), `duplicate test file ${file} in shard ${String(shard)}/6`)
         seen.add(file)
         collected.push(file)
       }
     }
     assert.deepEqual(collected.sort(), all)
+  })
+
+  it('parses --retries and --timeout flags with local defaults and validates invalid values', () => {
+    const defaults = parseCliArgs(['--shard', '1/6'], {})
+    assert.equal(defaults.index, 1)
+    assert.equal(defaults.total, 6)
+    assert.equal(defaults.concurrency, 2)
+    assert.equal(defaults.timeoutMs, 120_000)
+    assert.equal(defaults.retries, 0)
+
+    const configured = parseCliArgs(['--shard=3/6', '--retries', '1', '--timeout=240000'], {})
+    assert.equal(configured.index, 3)
+    assert.equal(configured.total, 6)
+    assert.equal(configured.retries, 1)
+    assert.equal(configured.timeoutMs, 240_000)
+
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', '-1'], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', 'abc'], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries='], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', ''], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries', '   '], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--retries'], {}), /retries/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout', '0'], {}), /timeout/i)
+    assert.throws(() => parseCliArgs(['--shard', '1/6', '--timeout='], {}), /timeout/i)
+  })
+
+  it('retries only failing files sequentially, logs a flake warning on recovery, and still fails on persistent errors', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-shard-retry-'))
+    try {
+      const passFile = join(dir, 'pass.test.js')
+      const flakyFile = join(dir, 'flaky.test.js')
+      const alwaysFailFile = join(dir, 'always-fail.test.js')
+      const passCountPath = join(dir, 'pass-count.txt')
+      const flakyCountPath = join(dir, 'flaky-count.txt')
+
+      writeFileSync(passFile, [
+        "import { appendFileSync } from 'node:fs'",
+        "import test from 'node:test'",
+        `test('passes once', () => { appendFileSync(${JSON.stringify(passCountPath)}, '1\\n') })`,
+      ].join('\n'))
+
+      writeFileSync(flakyFile, [
+        "import assert from 'node:assert/strict'",
+        "import { existsSync, writeFileSync } from 'node:fs'",
+        "import test from 'node:test'",
+        `const marker = ${JSON.stringify(flakyCountPath)}`,
+        "test('fails first then passes', () => {",
+        "  if (!existsSync(marker)) { writeFileSync(marker, '1'); assert.fail('transient flake') }",
+        '})',
+      ].join('\n'))
+
+      writeFileSync(alwaysFailFile, [
+        "import assert from 'node:assert/strict'",
+        "import test from 'node:test'",
+        "test('always fails', () => { assert.fail('real regression') })",
+      ].join('\n'))
+
+      // Strip NODE_TEST_CONTEXT so nested `node --test` does not skip execution as a recursive run.
+      const { NODE_TEST_CONTEXT: _ignored, ...cleanEnv } = process.env
+
+      // Flaky file passes on retry with a warning, and passing files are NOT re-executed.
+      const flakeLogs = []
+      const flakeOutcome = runShardFiles({
+        files: ['pass.test.js', 'flaky.test.js'],
+        concurrency: 2,
+        timeoutMs: 30_000,
+        retries: 1,
+        cwd: dir,
+        importModule: null,
+        env: { ...cleanEnv, GITHUB_ACTIONS: 'true' },
+        log: line => flakeLogs.push(line),
+      })
+      assert.equal(flakeOutcome.status, 0, flakeLogs.join('\n'))
+      assert.deepEqual(flakeOutcome.flaked, ['flaky.test.js'])
+      assert.deepEqual(flakeOutcome.failed, [])
+      assert.equal(readFileSync(passCountPath, 'utf8').trim().split('\n').length, 1, 'passing file must not be rerun during retry')
+      assert.ok(
+        flakeLogs.some(line => line.includes('::warning::') && line.includes('flaky.test.js')),
+        `expected flake warning in logs, got:\n${flakeLogs.join('\n')}`,
+      )
+
+      // Persistent failure still exits non-zero even with retries enabled.
+      const persistLogs = []
+      const persistOutcome = runShardFiles({
+        files: ['pass.test.js', 'always-fail.test.js'],
+        concurrency: 2,
+        timeoutMs: 30_000,
+        retries: 1,
+        cwd: dir,
+        importModule: null,
+        env: cleanEnv,
+        log: line => persistLogs.push(line),
+      })
+      assert.notEqual(persistOutcome.status, 0)
+      assert.deepEqual(persistOutcome.failed, ['always-fail.test.js'])
+      assert.ok(
+        persistLogs.some(line => line.includes('persistent failure') && line.includes('always-fail.test.js')),
+        `expected persistent failure log, got:\n${persistLogs.join('\n')}`,
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('closing keyword sanitization across HTML comments and HTML code elements', () => {
+  const ids = (text) => [...extractEffectiveClosingIssueNumbers(text, 'Fei-Craft/DS-Bot')].sort((a, b) => a - b)
+
+  it('keeps a negation intact across an inline HTML comment inside one visible paragraph (P1-4)', () => {
+    assert.deepEqual(ids('This does not <!-- note -->\nfix #123'), [])
+    assert.deepEqual(ids('This does not<!-- note --> fix #124'), [])
+    assert.deepEqual(ids('This does not <!-- a\nmulti-line note --> fix #125'), [])
+    assert.deepEqual(ids('Does not fix #126 <!-- x --> or close #127.'), [])
+    // An HTML comment never joins a positive keyword to its issue ref.
+    assert.deepEqual(ids('Fixes <!-- x --> #128'), [])
+    // A comment on its own line is an HTML block (paragraph boundary), not part of the negation.
+    assert.deepEqual(ids('This does not apply.\n<!-- note -->\n\nFixes #129'), [129])
+    assert.deepEqual(ids('Does not\n<!-- note -->\nfix #130'), [130])
+    assert.deepEqual(ids('Does not <!-- note\n\nstill comment -->\nfix #131'), [131])
+  })
+
+  it('never extracts closing keywords from HTML <pre> / <code> examples (P1-4)', () => {
+    assert.deepEqual(ids('<pre>\nFixes #200\n</pre>\n\nFixes #201'), [201])
+    assert.deepEqual(ids('Use <code>Fixes #202</code> to close an issue.'), [])
+    assert.deepEqual(ids('<PRE lang="md">Fixes #203\nCloses #204</PRE>'), [])
+    assert.deepEqual(ids('<code class="x">\nresolves #205\n</code> and Fixes #206'), [206])
+    // An unclosed <pre> block runs to the end of the document (fail closed).
+    assert.deepEqual(ids('Fixes #207\n<pre>\nFixes #208'), [207])
+    // An unclosed <code> element runs to the end of its paragraph.
+    assert.deepEqual(ids('See <code>Fixes #209\n\nFixes #210'), [210])
+    // Tags that merely start with "pre"/"code" are not code elements.
+    assert.deepEqual(ids('<preview>Fixes #211</preview>'), [211])
+  })
+
+  it('skips HTML comments inside <pre> / <code> blocks and masks <pre> examples in markdownCodeLineMask (R6-8)', () => {
+    // A `<!-- </pre> -->` or `<!-- </code> -->` HTML comment inside a code element must not close it early.
+    assert.deepEqual(ids('<pre>\n<!-- </pre> -->\nFixes #220\n</pre>\n\nFixes #221'), [221])
+    assert.deepEqual(ids('<code><!-- </code> -->Fixes #222</code> and Fixes #223'), [223])
+    // An unterminated HTML comment inside `<pre>` fails closed to EOF.
+    assert.deepEqual(ids('<pre>\n<!-- </pre>\nFixes #224\n</pre>\nFixes #225'), [])
+
+    const doc = [
+      'Intro',
+      '<pre>',
+      '<!-- </pre> -->',
+      '<!-- auto-fixes -->',
+      'Fixes #226',
+      '<!-- /auto-fixes -->',
+      '</pre>',
+      '<!-- auto-fixes -->',
+      'Fixes #227',
+      '<!-- /auto-fixes -->',
+    ].join('\n')
+    assert.deepEqual(markdownCodeLineMask(doc), [false, true, true, true, true, true, true, false, false, false])
+  })
+})
+
+describe('PR merge guard baselines, enforcement files, workflow parity, and CODEOWNERS', () => {
+  const openMilestones = [{ number: 1, title: 'v0.4.2', state: 'open' }]
+
+  it('protects all host, desktop, mobile, triage, and ownership enforcement files against unapproved edits or renames', () => {
+    const newlyProtected = [
+      'ds-bot/scripts/rt-contract.mjs',
+      'ds-bot/test/rt-contract.test.js',
+      'ds-bot/scripts/host-cycles.mjs',
+      'ds-bot/test/host-cycles.test.js',
+      'app/test/ui-cycles.test.mjs',
+      'scripts/check-desktop-selectors.mjs',
+      'mobile/src/ui/architecture-guard.test.ts',
+      '.github/workflows/pr-triage-labels.yml',
+      '.github/CODEOWNERS',
+    ]
+
+    for (const filePath of newlyProtected) {
+      assert.ok(
+        UI_GUARD_ENFORCEMENT_FILES.includes(filePath),
+        `UI_GUARD_ENFORCEMENT_FILES must include ${filePath}`,
+      )
+
+      const blockedDirect = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: [],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: { changedFiles: [filePath] },
+      })
+      assert.equal(blockedDirect.ok, false, `direct edit to ${filePath} must be blocked`)
+      assert.equal(blockedDirect.reasons[0].code, 'ui-guard-enforcement-modified')
+
+      const blockedRename = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: [],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: {
+          changedFiles: [{ filename: 'docs/renamed-guard.txt', previous_filename: filePath }],
+        },
+      })
+      assert.equal(blockedRename.ok, false, `rename of ${filePath} must be blocked`)
+      assert.equal(blockedRename.reasons[0].code, 'ui-guard-enforcement-modified')
+
+      const approved = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: ['ui-slot-approved'],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: { changedFiles: [filePath], uiSlotApprovedVerified: true },
+      })
+      assert.equal(approved.ok, true, `verified ui-slot-approved must unblock ${filePath}`)
+    }
+  })
+
+  it('enforces ratchet-down checks on ds-bot/test/rt-contract-baseline.json', () => {
+    const baseBaseline = {
+      overwrites: {
+        load: ['src/host/btw.js', 'src/host/side.js', 'src/host/store.js'],
+        refresh: ['src/host/btw.js', 'src/host/side.js'],
+      },
+      externalHooks: {
+        dshSpawn: 'test spawn override in dsh-update.js',
+        pushFetch: 'test/host fetch override in phone.js',
+      },
+    }
+
+    // Shrinking overwrites (removing a key or provider) and removing externalHooks passes freely.
+    const shrunkOk = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: {
+            load: ['src/host/btw.js', 'src/host/store.js'],
+          },
+          externalHooks: {
+            dshSpawn: 'updated description for existing hook',
+          },
+        },
+      },
+    })
+    assert.equal(shrunkOk.ok, true)
+
+    // Adding a new externalHooks key fails without ui-slot-approved.
+    const addedHookBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, newHook: 'brand new hook' },
+        },
+      },
+    })
+    assert.equal(addedHookBlocked.ok, false)
+    assert.equal(addedHookBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Adding a new overwrites key fails without ui-slot-approved.
+    const addedOverwriteKeyBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: { ...baseBaseline.overwrites, extra: ['src/host/a.js', 'src/host/b.js'] },
+          externalHooks: baseBaseline.externalHooks,
+        },
+      },
+    })
+    assert.equal(addedOverwriteKeyBlocked.ok, false)
+    assert.equal(addedOverwriteKeyBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Adding a new provider file to an existing overwrites key fails without ui-slot-approved.
+    const addedProviderBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: {
+            ...baseBaseline.overwrites,
+            refresh: ['src/host/btw.js', 'src/host/side.js', 'src/host/new-provider.js'],
+          },
+          externalHooks: baseBaseline.externalHooks,
+        },
+      },
+    })
+    assert.equal(addedProviderBlocked.ok, false)
+    assert.equal(addedProviderBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Prototype property names (e.g. toString) are treated as new keys, never inherited.
+    const protoKeyBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: [],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, toString: 'prototype key' },
+        },
+      },
+    })
+    assert.equal(protoKeyBlocked.ok, false)
+    assert.equal(protoKeyBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Verified maintainer ui-slot-approved unblocks intentional expansion; unverified label does not.
+    const approvedExpansion = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, newHook: 'approved hook' },
+        },
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(approvedExpansion.ok, true)
+
+    const unverifiedExpansion = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: baseBaseline,
+        headRtContractBaseline: {
+          overwrites: baseBaseline.overwrites,
+          externalHooks: { ...baseBaseline.externalHooks, newHook: 'unverified hook' },
+        },
+        uiSlotApprovedVerified: false,
+      },
+    })
+    assert.equal(unverifiedExpansion.ok, false)
+    assert.equal(unverifiedExpansion.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    // Base read error and invalid/deleted head JSON fail closed even with verified ui-slot-approved.
+    const baseReadErrBlocked = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['ui-slot-approved'],
+      prMilestoneTitle: 'v0.4.2',
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      uiGuard: {
+        changedFiles: [RT_CONTRACT_BASELINE_FILE],
+        rtContractBaselineTouched: true,
+        baseRtContractBaseline: null,
+        baseRtContractBaselineError: true,
+        headRtContractBaseline: baseBaseline,
+        uiSlotApprovedVerified: true,
+      },
+    })
+    assert.equal(baseReadErrBlocked.ok, false)
+    assert.equal(baseReadErrBlocked.reasons[0].code, 'ui-guard-read-error')
+
+    for (const badHead of [
+      null,
+      {},
+      { overwrites: [], externalHooks: {} },
+      { overwrites: { load: 'not-an-array' }, externalHooks: {} },
+      { overwrites: { load: [''] }, externalHooks: {} },
+      { overwrites: {}, externalHooks: { dshSpawn: 123 } },
+      { overwrites: {}, externalHooks: { dshSpawn: '   ' } },
+    ]) {
+      const invalidHeadBlocked = evaluatePrMergeGuard({
+        baseRef: 'dev',
+        labels: ['ui-slot-approved'],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        uiGuard: {
+          changedFiles: [RT_CONTRACT_BASELINE_FILE],
+          rtContractBaselineTouched: true,
+          baseRtContractBaseline: baseBaseline,
+          headRtContractBaseline: badHead,
+          uiSlotApprovedVerified: true,
+        },
+      })
+      assert.equal(invalidHeadBlocked.ok, false)
+      assert.equal(invalidHeadBlocked.reasons[0].code, 'rt-contract-baseline-expansion')
+    }
+  })
+
+  it('runPrMergeGuard fetches and evaluates style-debt.json and rt-contract-baseline.json', async () => {
+    const encodeJson = (obj) => ({ content: Buffer.from(JSON.stringify(obj), 'utf8').toString('base64') })
+    const makeFetch = ({ files, baseContents, headContents, labels = [] }) => async (url) => {
+      const u = new URL(String(url))
+      if (u.pathname === '/repos/acme/ds-bot/pulls/42') {
+        return new Response(JSON.stringify({
+          number: 42,
+          state: 'open',
+          changed_files: files.length,
+          labels: labels.map(name => ({ name })),
+          milestone: { title: 'v0.4.2' },
+          base: { ref: 'dev', sha: 'base-sha' },
+          head: { sha: 'head-sha', repo: { full_name: 'acme/ds-bot' } },
+        }), { status: 200 })
+      }
+      if (u.pathname === '/repos/acme/ds-bot/milestones') {
+        return new Response(JSON.stringify(openMilestones), { status: 200 })
+      }
+      if (u.pathname === '/repos/acme/ds-bot/pulls/42/files') {
+        return new Response(JSON.stringify(files.map(filename => ({ filename }))), { status: 200 })
+      }
+      if (u.pathname.startsWith('/repos/acme/ds-bot/contents/')) {
+        const relPath = decodeURIComponent(u.pathname.replace('/repos/acme/ds-bot/contents/', ''))
+        const ref = u.searchParams.get('ref')
+        const map = ref === 'head-sha' ? headContents : baseContents
+        if (Object.hasOwn(map, relPath)) {
+          return new Response(JSON.stringify(encodeJson(map[relPath])), { status: 200 })
+        }
+        return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 })
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    }
+
+    // Standalone rt-contract-baseline.json expansion blocks; reduction passes.
+    const rtExpanded = await runPrMergeGuard({
+      prNumber: 42,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      fetchImpl: makeFetch({
+        files: [RT_CONTRACT_BASELINE_FILE],
+        baseContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a' } } },
+        headContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a', b: 'hook b' } } },
+      }),
+    })
+    assert.equal(rtExpanded.ok, false)
+    assert.equal(rtExpanded.reasons[0].code, 'rt-contract-baseline-expansion')
+
+    const rtShrunk = await runPrMergeGuard({
+      prNumber: 42,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      fetchImpl: makeFetch({
+        files: [RT_CONTRACT_BASELINE_FILE],
+        baseContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a', b: 'hook b' } } },
+        headContents: { [RT_CONTRACT_BASELINE_FILE]: { overwrites: {}, externalHooks: { a: 'hook a' } } },
+      }),
+    })
+    assert.equal(rtShrunk.ok, true)
+
+    // Co-edit of style-debt.json (lowered) + enforcement file with ui-slot-approved evaluates real JSON.
+    const coEditOk = await runPrMergeGuard({
+      prNumber: 42,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      fetchImpl: makeFetch({
+        files: [STYLE_DEBT_FILE, 'ds-bot/scripts/style-debt.mjs'],
+        labels: ['ui-slot-approved'],
+        baseContents: { [STYLE_DEBT_FILE]: { importants: { 'styles.js': { '!important': 10 } } } },
+        headContents: { [STYLE_DEBT_FILE]: { importants: { 'styles.js': { '!important': 9 } } } },
+      }),
+    })
+    assert.equal(coEditOk.ok, true)
+  })
+
+  it('keeps .github/workflows/pr-merge-guard.yml in parity with every exported baseline constant and failure code', () => {
+    const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'pr-merge-guard.yml'), 'utf8')
+    const baselineConstants = Object.keys(milestoneGuard).filter(key => key.endsWith('_FILE')).sort()
+    assert.ok(baselineConstants.length >= 4, `expected at least 4 *_FILE exports, got ${baselineConstants.join(', ')}`)
+    assert.ok(baselineConstants.includes('STYLE_DEBT_FILE'))
+    assert.ok(baselineConstants.includes('RT_CONTRACT_BASELINE_FILE'))
+
+    const importBlockMatch = workflow.match(/const\s*\{([\s\S]*?)\}\s*=\s*await import\(pathToFileURL\(guardPath\)\.href\)/)
+    assert.ok(importBlockMatch, 'pr-merge-guard.yml must destructure exports from check-release-milestone.mjs')
+    const importBlock = importBlockMatch[1]
+
+    for (const constantName of baselineConstants) {
+      assert.match(
+        importBlock,
+        new RegExp(`\\b${constantName}\\b`),
+        `pr-merge-guard.yml must import ${constantName}`,
+      )
+      assert.match(
+        workflow,
+        new RegExp(`changedFiles\\.includes\\(${constantName}\\)`),
+        `pr-merge-guard.yml must check changedFiles.includes(${constantName})`,
+      )
+      assert.match(
+        workflow,
+        new RegExp(`readRepoJson\\(owner,\\s*repo,\\s*${constantName},\\s*baseRef\\)`),
+        `pr-merge-guard.yml must fetch base ${constantName} via readRepoJson`,
+      )
+      assert.match(
+        workflow,
+        new RegExp(`readRepoJson\\(headOwner,\\s*headRepo,\\s*${constantName},\\s*headRef\\)`),
+        `pr-merge-guard.yml must fetch head ${constantName} via readRepoJson`,
+      )
+    }
+
+    // Milestone refresh recheck filter must match ui-*, style-debt-increase, and rt-contract-baseline-expansion.
+    const recheckRegexMatch = workflow.match(/existingStatus\.state !== 'success' && (\/[^/]+\/)\.test\(String\(existingStatus\.description \|\| ''\)\)/)
+    assert.ok(recheckRegexMatch, 'pr-merge-guard.yml must define a milestone refresh recheck regex')
+    const recheckRegex = new RegExp(recheckRegexMatch[1].slice(1, -1))
+    for (const code of [
+      'ui-slot-allowlist-expansion: PR expands composer-slot allowlist',
+      'ui-debt-increase: PR increases UI architecture debt',
+      'ui-guard-enforcement-modified: PR modifies UI guard enforcement files',
+      'style-debt-increase: PR increases style debt',
+      'rt-contract-baseline-expansion: PR expands host rt contract baseline',
+    ]) {
+      assert.ok(recheckRegex.test(code), `milestone refresh regex must match "${code}"`)
+    }
+    assert.equal(recheckRegex.test('future-milestone: PR targets dev'), false)
+  })
+
+  it('maintains a valid .github/CODEOWNERS covering all protected enforcement files and baselines', () => {
+    const raw = readFileSync(join(REPO_ROOT, '.github', 'CODEOWNERS'), 'utf8')
+    const rules = raw
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line.length > 0 && !line.startsWith('#'))
+
+    assert.ok(rules.length > 0, '.github/CODEOWNERS must define ownership rules')
+    const patterns = []
+    for (const rule of rules) {
+      const parts = rule.split(/\s+/)
+      assert.ok(parts.length >= 2, `invalid CODEOWNERS line (missing owner): ${rule}`)
+      const [pattern, ...owners] = parts
+      for (const owner of owners) {
+        assert.match(owner, /^@[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/, `invalid CODEOWNERS handle "${owner}" in "${rule}"`)
+      }
+      patterns.push(pattern)
+    }
+
+    const isCoveredByCodeowners = (relPath) => {
+      const anchored = `/${relPath}`
+      return patterns.some((pattern) => {
+        if (pattern === anchored || pattern === relPath) return true
+        if (pattern.endsWith('/') && anchored.startsWith(pattern)) return true
+        return false
+      })
+    }
+
+    const baselinePaths = Object.entries(milestoneGuard)
+      .filter(([key]) => key.endsWith('_FILE'))
+      .map(([, value]) => value)
+
+    for (const protectedPath of [...UI_GUARD_ENFORCEMENT_FILES, ...baselinePaths]) {
+      assert.ok(
+        isCoveredByCodeowners(protectedPath),
+        `.github/CODEOWNERS must cover protected file ${protectedPath}`,
+      )
+    }
   })
 })

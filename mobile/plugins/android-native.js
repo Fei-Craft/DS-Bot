@@ -18,6 +18,8 @@ const KOTLIN_FILES = [
   'DsBotBackgroundService.kt',
   'DsBotBootReceiver.kt',
   'DsBotHeadlessRunner.kt',
+  'DsBotLiveActivity.kt',
+  'DsBotLiveContent.kt',
   'DsBotMediaModule.kt',
   'DsBotNotificationsModule.kt',
   'DsBotNotifyHelper.kt',
@@ -25,6 +27,8 @@ const KOTLIN_FILES = [
   'DsBotSyncJobService.kt',
   'DsBotUnifiedPushReceiver.kt',
   'DsBotUpdaterModule.kt',
+  'DsBotVendorInfo.kt',
+  'DsBotXiaomiFocus.kt',
 ]
 
 const REQUIRED_PERMISSIONS = [
@@ -34,6 +38,7 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.WAKE_LOCK',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.POST_PROMOTED_NOTIFICATIONS',
 ]
 
 function patchMainApplication(contents) {

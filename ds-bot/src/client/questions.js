@@ -464,19 +464,20 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
       h(PendingQuestion, { key: JSON.stringify([sessionId, question.id]), sessionId, question, actions, inline: true, enterToSend: sendsOnEnter(roster.prefs), bare: true }))
   }
   if (closed === undefined) return h(CellEmpty, { className: 'bt-q-gone' })
-  const asked = { question: arg('question') ?? '', detail: arg('detail'), options: argValue('options') ?? [], multiSelect: argValue('multiSelect') === true }
+  const rawOptions = argValue('options')
+  const asked = { question: arg('question') ?? '', detail: arg('detail'), options: Array.isArray(rawOptions) ? rawOptions : [], multiSelect: argValue('multiSelect') === true }
   return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(SettledQuestion, { question: asked, closed }))
 }
 
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
-export function QuestionTail({ ctx }) {
+export function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx
   const question = use.roster(value => value.questions?.[sessionId])
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
   const drawn = ctx.useDrawn(question?.callId)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inPart && Boolean(question?.callId) && drawn && !held
+  const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held
   const visible = question !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, question: undefined, handedOff: false })

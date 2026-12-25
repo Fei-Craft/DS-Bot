@@ -168,6 +168,42 @@ test('plugin CSS bridges body- and container-scoped --dsh-* tokens onto --bt-* w
     assert.equal(actual.pasteGap, '6px', '.composerStack --dsh-composer-stack-gap must reach --bt-composer-gap')
     assert.equal(actual.queueMaxW, '992px', 'container --dsh-composer-card-max-width must reach .bt-queue-dock')
     assert.equal(actual.queueInset, '8px', 'container --dsh-composer-dock-inset must reach .bt-queue-dock')
+
+    // Inside a Bot conversation, DSH_CONVERSATION_CSS aligns --bt-composer-max-w with
+    // [data-composer-card] (812px) so .bt-queue-dock never stretches to a wider host 992px measure.
+    await tab.setContent(`<!doctype html><html><head><style>${sheet}</style><style>
+      .dsh_body{--dsh-chat-content-width:960px;--dsh-composer-card-max-width:992px;--dsh-composer-side-clearance:16px;--dsh-composer-dock-inset:8px;width:1200px}
+      .dsh_composerStack{--dsh-composer-stack-gap:6px;width:100%}
+      .dsh_composerStack>.dsh_root{width:100%;box-sizing:border-box}
+      [data-composer-card]{width:100%;margin:0 auto;box-sizing:border-box}
+    </style></head>
+    <body>
+      <div data-slot="main.conversation">
+        <div class="dsh_root">
+          <div class="dsh_body">
+            <div class="dsh_composerStack">
+              <div class="bt-queue-dock" id="conv-queue"><div class="bt-queue-panel">queued</div></div>
+              <div class="dsh_root"><div data-composer-card id="conv-card">composer</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>`)
+    const conv = await tab.evaluate(() => {
+      const queue = document.getElementById('conv-queue')
+      const card = document.getElementById('conv-card')
+      const cs = el => getComputedStyle(el)
+      return {
+        queueVar: cs(queue).getPropertyValue('--bt-composer-max-w').trim(),
+        cardVar: cs(card).getPropertyValue('--bt-composer-max-w').trim(),
+        queueWidth: Math.round(queue.getBoundingClientRect().width),
+        cardWidth: Math.round(card.getBoundingClientRect().width),
+      }
+    })
+    assert.equal(conv.queueVar, 'min(812px,100%)', 'Bot conversation must align --bt-composer-max-w on .bt-queue-dock')
+    assert.equal(conv.cardVar, 'min(812px,100%)', 'Bot conversation must align --bt-composer-max-w on [data-composer-card]')
+    assert.equal(conv.cardWidth, 812, 'Bot conversation [data-composer-card] must clamp to 812px')
+    assert.equal(conv.queueWidth, 796, 'Bot conversation .bt-queue-dock must clamp to 812px minus 2*8px dock inset (not 976px)')
   } finally {
     await browser.close()
   }

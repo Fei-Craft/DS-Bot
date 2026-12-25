@@ -237,10 +237,18 @@ export function install(rt) {
     if (policy !== undefined) {
       const presets = ctx.get?.('permissionPresets')
       if (agent?.session !== undefined && policy.resolve({ session: agent.session }).mode === 'danger-full-access') {
-        if (presets === undefined) return
-        try {
-          if (presets.current?.(agent.session) === 'danger-full-access') return
-        } catch { /* fail closed: keep checking affected places */ }
+        if (typeof rt.isFullAccessSession === 'function') {
+          if (rt.isFullAccessSession(agent)) {
+            if (exec.signal?.aborted) throw new Error('The approval was cancelled, so nothing changed.')
+            return
+          }
+        } else if (presets === undefined) {
+          return
+        } else {
+          try {
+            if (presets.current?.(agent.session) === 'danger-full-access') return
+          } catch { /* fail closed: keep checking affected places */ }
+        }
       }
       const fallback = policy.resolve().mode
       const presetMode = (name) => {
@@ -257,6 +265,14 @@ export function install(rt) {
         if (rt.inspectSession !== undefined) {
           const inspected = await rt.inspectSession(id, session => policy.resolve({ session }).mode)
           if (inspected?.ok) return inspected.value
+        }
+        if (typeof rt.observeSession === 'function') {
+          const observed = await rt.observeSession(id, (obs) => {
+            const proj = obs?.projections?.values?.sandboxPolicy?.mode
+            if (typeof proj === 'string') return proj
+            return obs?.header !== undefined ? policy.resolve({ session: { id, header: obs.header } }).mode : undefined
+          }, { projectionMode: 'all' }).catch(() => undefined)
+          if (typeof observed === 'string') return observed
         }
         const entry = await rt.resolveAgent(id)
         return policy.resolve({ session: entry.session }).mode

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -20,6 +20,7 @@ import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 
 const SessionPersistence = typeof Jsonl.apply === 'function' ? Jsonl : Jsonl.default
 
@@ -206,7 +207,7 @@ async function createRealDshHost(t, {
     },
   })
   if (workingDirectory) await root.plugin(WorkingDirectory)
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   // Spy on underlying DSH ApiSessionAgentController prototype methods before DS Bot
   // installs its own-property wrappers on the controller instance: team Sessions
@@ -858,24 +859,45 @@ test('real DSH SessionController: idle unload restores cold SessionSummary via a
   // 5. A bounded cold resume cancels the shared single-flight instead of letting one
   // hung activation pin every later wake-up for the same Session.
   let resumeCalls = 0
+  const resumeEntered = Promise.withResolvers()
+  let abortObserved = false
   root.agents.resume = async (options) => {
     resumeCalls += 1
     if (resumeCalls > 1) return origResume(options)
+    resumeEntered.resolve()
     return new Promise((resolve, reject) => {
       if (options?.signal?.aborted) {
+        abortObserved = true
         reject(options.signal.reason)
         return
       }
-      options?.signal?.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+      options?.signal?.addEventListener('abort', () => {
+        abortObserved = true
+        reject(options.signal.reason)
+      }, { once: true })
     })
   }
   try {
+    // Wait until the first activation actually enters `agents.resume` before arming the
+    // short hard-cancel timer via a joining caller; otherwise a slow `observeSession`
+    // under CI load can time out pre-resume, leaving `resumeCalls === 0` so the retry
+    // enters the hung mock branch instead of `origResume`.
+    const startedAt = Date.now()
+    const first = rt.resolveAgent(sid)
+    await resumeEntered.promise
+    const cancelAfterMs = Math.max(30, (Date.now() - startedAt) + 30)
     await assert.rejects(
-      () => rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 30 }),
-      err => err?.code === 'session/activation-timeout' && /did not finish within 30ms/.test(err?.message ?? ''),
+      () => rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: cancelAfterMs }),
+      err => err?.code === 'session/activation-timeout' && err?.timeoutMs === cancelAfterMs,
       'bounded cold resume must time out explicitly',
     )
-    const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+    await assert.rejects(
+      first,
+      err => err?.code === 'session/activation-timeout',
+      'original single-flight caller must also observe hard cancellation',
+    )
+    assert.equal(abortObserved, true, 'hung agents.resume must receive abort signal')
+    const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
     assert.ok(recovered, 'a later retry starts a fresh activation instead of rejoining the hung one')
     assert.equal(resumeCalls, 2, 'the timed-out single-flight did not pin the retry')
   } finally {
@@ -1055,7 +1077,7 @@ test('real DSH SessionController: cancelled cold activation is not handed out be
 
   gate.resolve()
   await settle(() => root.agents.get(sid) === undefined, 3000, 'cancelled temporary Agent unregisters')
-  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered)
   assert.notEqual(recovered, temporary, 'post-rollback activation is a fresh ready Agent')
 
@@ -1289,7 +1311,7 @@ test('real DSH SessionController: pre-write cold activation cancellation lets a 
   await settle(() => joinedOutcome === 'session/activation-timeout', 500, 'pre-write cancellation settles a joined unbudgeted caller')
   await joinedBeforeCancel
 
-  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered, 'retry resumes immediately instead of waiting for the abandoned pre-write observation')
   assert.ok(observations >= 2, 'retry issued its own cold observation')
   gate.resolve()
@@ -1335,7 +1357,7 @@ test('real DSH SessionController: hot reload inherits unready activation ownersh
   await firstRejection
   await assert.rejects(second)
   await settle(() => root.agents.get(sid) === undefined, 3000, 'failed temporary Agent rolls back')
-  const recovered = await rt2.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt2.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered)
   assert.notEqual(recovered, temporary, 'post-rollback activation is a fresh ready Agent')
 })
@@ -1381,7 +1403,7 @@ test('real DSH SessionController: a caller joined before hard cancellation exits
 
   gate.resolve()
   await settle(() => root.agents.get(sid) === undefined, 3000, 'cancelled temporary Agent unregisters')
-  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered)
   assert.notEqual(recovered, temporary, 'post-rollback activation is a fresh ready Agent')
 })
@@ -1974,6 +1996,50 @@ test('real DSH cold startup: heldBack automatically hands off to the new foregro
   assert.equal(calls(), 1, 'forwarded input must reach the model strictly once')
 })
 
+test('real DSH restarts after an unreferenced archived session is moved offline and reads it again after restore', async (t) => {
+  const { root, rt, baseDir, home, teamDir } = await createRealDshHost(t)
+  await rt.load()
+
+  const { sessionId: discarded } = await rt.createManagedSession({ cwd: teamDir })
+  const { sessionId: earlierPart } = await rt.createManagedSession({ cwd: teamDir })
+  const bot = await rt.createBot({ name: 'Kept', role: 'Tester', model: 'pool-test/m1' })
+  const current = rt.chatOf(bot.id)
+  await waitKickoffs(root, rt, undefined, [current])
+  rt.state.bots[bot.id].segments = [{ number: 1, sessionId: earlierPart }, { number: 2, sessionId: current }]
+  await rt.save()
+  await root.workspaceRegistry.archiveSession(discarded, { stopActivity: true })
+  await root.workspaceRegistry.archiveSession(earlierPart, { stopActivity: true })
+  assert.equal(rt.isTeamSession(discarded), false)
+  assert.equal(rt.isTeamSession(earlierPart), true)
+  await root.fiber.dispose()
+
+  const sessions = join(baseDir, 'dsh', 'sessions')
+  const matching = readdirSync(sessions, { withFileTypes: true })
+    .filter(project => project.isDirectory() && readdirSync(join(sessions, project.name)).includes(discarded))
+  assert.equal(matching.length, 1)
+  const [{ name: project }] = matching
+  const original = join(sessions, project, discarded)
+  assert.ok(readdirSync(original).some(name => /^session\.v4\.jsonl(?:\.zstd)?$/.test(name)))
+  const backupProject = join(baseDir, 'offline-backup', project)
+  mkdirSync(backupProject, { recursive: true })
+  const backup = join(backupProject, discarded)
+  renameSync(original, backup)
+
+  const cold = await createRealDshHost(t, { existingRootDir: baseDir, existingHome: home })
+  await cold.rt.load()
+  assert.ok(cold.root.workspaceRegistry.archivedSessionIds.includes(discarded))
+  assert.ok(cold.root.workspaceRegistry.archivedSessionIds.includes(earlierPart))
+  assert.equal(await cold.rt.readSessionInbox(discarded, { allowHydration: false }), undefined)
+  for (const id of [current, earlierPart]) {
+    assert.equal((await cold.rt.readSessionInbox(id, { allowHydration: false }))?.header?.id, id)
+  }
+  await cold.root.fiber.dispose()
+  renameSync(backup, original)
+
+  const restored = await createRealDshHost(t, { existingRootDir: baseDir, existingHome: home })
+  assert.equal((await restored.rt.readSessionInbox(discarded, { allowHydration: false }))?.header?.id, discarded)
+})
+
 test('real DSH SessionPool distinguishes archived sessions (archived: true), retries transient disposal, and cold-recovers archived held input', { timeout: 45_000 }, async (t) => {
   const { root, rt, teamDir, baseDir, home, seenPrompts } = await createRealDshHost(t, {
     idleUnloadMs: 60_000,
@@ -2077,4 +2143,123 @@ test('real DSH SessionPool distinguishes archived sessions (archived: true), ret
     'queued input from archived source must be cold-read and forwarded to successor',
   )
   assert.ok(reopened.root.agents.get(oldPartId) === undefined, 'handoff must leave the archived source cold')
+})
+
+test('real DSH SessionPool respects warm idle local-agent CLI keepalive, never pins suspended sessions, and unloads on force or post-expiry', async (t) => {
+  const { root, rt, seenPrompts } = await createRealDshHost(t, {
+    idleUnloadMs: 120,
+    sessionIdleSweepMs: 60_000,
+  })
+  await rt.load()
+
+  let clockNow = 0
+  const pendingTimers = new Map()
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const handle = {}
+      pendingTimers.set(handle, { at: clockNow + ms, fn })
+      return handle
+    },
+    clearTimeout: (handle) => { pendingTimers.delete(handle) },
+    advance(ms) {
+      const target = clockNow + ms
+      for (;;) {
+        let due
+        for (const [handle, entry] of pendingTimers) {
+          if (entry.at <= target && (due === undefined || entry.at < pendingTimers.get(due).at)) due = handle
+        }
+        if (due === undefined) break
+        const entry = pendingTimers.get(due)
+        pendingTimers.delete(due)
+        clockNow = Math.max(clockNow, entry.at)
+        entry.fn()
+      }
+      clockNow = target
+    },
+  }
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    idleCloseMs: 10 * 60_000,
+    idleSessionCloseMs: 45 * 60_000,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    spawnEngine: () => ({
+      async closeSession() {},
+      forget() {},
+      async close() {},
+    }),
+  })
+  t.after(() => adapter.dispose())
+
+  const seedLive = (sid, state) => {
+    const live = adapter.createLive({
+      sessionId: sid,
+      route: 'local-antigravity',
+      spec: { name: 'Antigravity', kind: 'acp', sessionPerProcess: true },
+      engine: { async closeSession() {}, forget() {}, async close() {} },
+      model: 'default',
+      effectivePreset: 'workspace-write',
+    })
+    live.engineSession = { acpSessionId: `acp-${sid}` }
+    live.state = state
+    adapter.live.set(sid, live)
+    live.scheduleIdle()
+    return live
+  }
+
+  const warmBot = await rt.createBot({ name: 'WarmCli', role: 'Worker', model: 'pool-test/m1' })
+  const forceBot = await rt.createBot({ name: 'ForceCli', role: 'Worker', model: 'pool-test/m1' })
+  const suspendedBot = await rt.createBot({ name: 'SuspendedCli', role: 'Worker', model: 'pool-test/m1' })
+  const exitedBot = await rt.createBot({ name: 'ExitedCli', role: 'Worker', model: 'pool-test/m1' })
+  const sidWarm = rt.chatOf(warmBot.id)
+  const sidForce = rt.chatOf(forceBot.id)
+  const sidSuspended = rt.chatOf(suspendedBot.id)
+  const sidExited = rt.chatOf(exitedBot.id)
+  await waitKickoffs(root, rt, seenPrompts, [sidWarm, sidForce, sidSuspended, sidExited])
+
+  assert.equal(typeof rt.hasWarmLocalAgentSession, 'function', 'createRuntime wires rt.hasWarmLocalAgentSession from local-agents')
+  assert.equal(rt.hasWarmLocalAgentSession(sidWarm), false, 'non-CLI session reports not warm')
+
+  const warmLive = seedLive(sidWarm, 'idle')
+  seedLive(sidForce, 'idle')
+  seedLive(sidSuspended, 'suspended')
+  const exitedLive = seedLive(sidExited, 'idle')
+  exitedLive.engineSession.dead = true
+  rt.hasWarmLocalAgentSession = id => adapter.hasWarmSession(id)
+
+  assert.equal(adapter.hasWarmSession(sidWarm), true, 'idle live with armed 45m timer reports warm')
+  assert.equal(adapter.hasWarmSession(sidForce), true)
+  assert.equal(adapter.hasWarmSession(sidSuspended), false, 'suspended live must NOT be treated as bounded warm keepalive')
+  assert.equal(adapter.hasWarmSession(sidExited), false, 'exited CLI handle must NOT report warm')
+
+  // Periodic sweeps past idleUnloadMs keep warm idle CLI sessions alive,
+  // while suspended or exited CLI handles are evicted normally.
+  await delay(180)
+  const swept = await rt.evictIdleSessions()
+  assert.deepEqual(new Set(swept.evicted), new Set([sidSuspended, sidExited]), 'periodic sweep skips warm idle sessions but evicts suspended and exited CLI sessions')
+  assert.ok(root.agents.get(sidWarm) !== undefined)
+  assert.ok(root.agents.get(sidForce) !== undefined)
+  assert.equal(root.agents.get(sidSuspended), undefined)
+  assert.equal(root.agents.get(sidExited), undefined)
+
+  // Explicit forceIds eviction still unloads immediately even while warm.
+  const forced = await rt.evictIdleSessions({ forceIds: [sidForce] })
+  assert.deepEqual(forced.evicted, [sidForce])
+  assert.equal(root.agents.get(sidForce), undefined)
+
+  // Advancing past 10m still keeps the warm CLI session alive (45m keepalive).
+  clock.advance(25 * 60_000)
+  assert.equal(warmLive.dead, false)
+  assert.equal(adapter.hasWarmSession(sidWarm), true)
+  assert.deepEqual((await rt.evictIdleSessions()).evicted, [])
+
+  // Once the adapter's own 45m keepalive expires and closes the CLI live,
+  // hasWarmSession flips to false and periodic idle unload evicts the Session.
+  clock.advance(20 * 60_000)
+  await delay(20)
+  assert.equal(warmLive.dead, true)
+  assert.equal(adapter.hasWarmSession(sidWarm), false)
+  const expired = await rt.evictIdleSessions()
+  assert.deepEqual(expired.evicted, [sidWarm])
+  assert.equal(root.agents.get(sidWarm), undefined)
 })

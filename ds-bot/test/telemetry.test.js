@@ -1179,13 +1179,14 @@ test('telemetry blocks noteError and marks private-member rooms and private arch
 })
 
 async function waitForPing(env, expectedCount, expectedDay) {
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 400; i += 1) {
     if (env.sent.length >= expectedCount && env.rt.telemetry.status().lastPingDay === expectedDay) {
-      await new Promise(r => setTimeout(r, 10))
+      await new Promise(r => setTimeout(r, 20))
       return
     }
-    await new Promise(r => setTimeout(r, 5))
+    await new Promise(r => setTimeout(r, 10))
   }
+  assert.fail(`waitForPing timed out waiting for count=${expectedCount} day=${expectedDay} (sent=${env.sent.length}, lastPingDay=${env.rt.telemetry.status().lastPingDay})`)
 }
 
 test('prev_day settlement reports coarse non-private model usage and full turns for full post-consent days only', async () => {
@@ -1512,6 +1513,67 @@ test('prev_day survives restart across midnight and integrates with real usage.s
     assert.equal(validatePayload(env2.sent[0], day3).ok, true)
     await env2.dispose()
   } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('provider alias normalization, prototype safety, 100B cap, and fail-closed mixed-room privacy', async () => {
+  // 1. Built-in aliases and catalog providers normalize cleanly, and prototype keys never throw.
+  assert.equal(normalizeProvider('deepseek/deepseek-chat'), 'deepseek-official')
+  assert.equal(normalizeProvider('deepseek-account-platform/default'), 'deepseek-account')
+  assert.equal(normalizeProvider('amazon-bedrock/claude'), 'bedrock')
+  assert.equal(normalizeProvider('google-vertex/gemini'), 'vertex')
+  assert.equal(normalizeProvider('openai-codex/gpt-5'), 'openai-chatgpt')
+  assert.equal(normalizeProvider('github-copilot/gpt-5'), 'github-copilot')
+  assert.equal(normalizeProvider('nvidia/llama'), 'nvidia')
+  assert.equal(normalizeProvider('my-private-gateway/model-x'), 'custom')
+  assert.equal(normalizeProvider('constructor/model-x'), 'custom')
+  assert.equal(normalizeProvider('__proto__/model-x'), 'custom')
+  assert.equal(normalizeProvider('toString/model-x'), 'custom')
+
+  // 2. Proven public sessions settle up to the 100B / 500K caps, while an unloaded subagent session
+  //    billed to a public Bot (which could originate from a mixed-member private room) remains fail-closed.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-tel-cap-and-privacy-'))
+  let currentNow = Date.parse('2026-11-23T09:00:00Z')
+  const env = makeRt(home, { now: () => currentNow })
+  env.rt.usageDayRows = async (day) => {
+    if (day !== '2026-11-24') return []
+    return [
+      // Known public bot direct session with >10B cache_read (25B) and >100K calls (200K)
+      { session: 'pub1', owner: 'pub1', provider: 'deepseek-account-platform', input: 500_000, cacheRead: 25_000_000_000, cacheWrite: 0, output: 100_000, calls: 200_000 },
+      // Extreme >100B value clamps cleanly to 10_000_000 (100B) and >500K calls clamps to 500_000
+      { session: 'pub2', owner: 'pub2', provider: 'amazon-bedrock', input: 2_000_000_000_000, cacheRead: 0, cacheWrite: 0, output: 0, calls: 999_999 },
+      // Prototype-key custom provider must collapse to 'custom' without throwing
+      { session: 'pub1', owner: 'pub1', provider: 'constructor', input: 20_000, cacheRead: 0, cacheWrite: 0, output: 10_000, calls: 2 },
+      // Unloaded subagent session billed to a public Bot (e.g. mixed-member private room) -> MUST fail closed
+      { session: 'rPriv-pub-unloaded-subagent', owner: 'pub1', provider: 'anthropic', input: 100_000, cacheRead: 0, cacheWrite: 0, output: 10_000, calls: 5 },
+      // Empty session under agent:* -> MUST fail closed when private Bots exist
+      { session: '', owner: 'agent:classic', provider: 'openai', input: 100_000, cacheRead: 0, cacheWrite: 0, output: 10_000, calls: 5 },
+    ]
+  }
+  try {
+    await env.rt.telemetry.update({ noticeAccepted: true, usage: true, errors: false })
+    await waitForPing(env, 1, '2026-11-23')
+
+    currentNow = Date.parse('2026-11-24T09:00:00Z')
+    assert.equal(await env.rt.telemetry.maybeSendDaily(), true)
+
+    currentNow = Date.parse('2026-11-25T09:00:00Z')
+    assert.equal(await env.rt.telemetry.maybeSendDaily(), true)
+
+    const p3 = env.sent.at(-1)
+    assert.deepEqual(p3.prev_day, {
+      day: '2026-11-24',
+      turns_bucket: '0',
+      model_usage: [
+        { provider: 'bedrock', in_10k: 10_000_000, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 500_000 },
+        { provider: 'custom', in_10k: 2, cr_10k: 0, cw_10k: 0, out_10k: 1, calls: 2 },
+        { provider: 'deepseek-account', in_10k: 50, cr_10k: 2_500_000, cw_10k: 0, out_10k: 10, calls: 200_000 },
+      ],
+    })
+    assert.equal(validatePayload(p3, currentNow).ok, true)
+  } finally {
+    await env.dispose()
     rmSync(home, { recursive: true, force: true })
   }
 })

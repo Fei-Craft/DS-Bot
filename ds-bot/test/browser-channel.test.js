@@ -8,9 +8,34 @@ test('a read with no window that shows the Bot answers at once', async () => {
   const channel = createBrowserChannel()
   assert.deepEqual(await channel.read('bot-a'), { absent: true })
   const other = channel.wait('window-1', { 'bot-b': {} })
-  assert.deepEqual(await channel.read('bot-a'), { absent: true })
+  // The window is connected but shows another Bot's page: still absent, now marked.
+  assert.deepEqual(await channel.read('bot-a'), { absent: true, clientPresent: true })
   channel.dispose()
   assert.deepEqual(await other, [])
+})
+
+test('a read with a connected window that has no page for the Bot reports clientPresent', async () => {
+  const channel = createBrowserChannel({ waitMs: 5000 })
+  // No window at all: absent without clientPresent.
+  const nobody = await channel.read('bot-a')
+  assert.equal(nobody.absent, true)
+  assert.equal(nobody.clientPresent, undefined)
+  // A polling window that has no page for this Bot: absent, but the desktop client is there.
+  const polled = channel.wait('window-1', { 'bot-b': { url: 'https://example.com/' } })
+  const connected = await channel.read('bot-a')
+  assert.equal(connected.absent, true)
+  assert.equal(connected.clientPresent, true)
+  channel.dispose()
+  await polled
+})
+
+test('a read with a polling window that reports no pages at all reports clientPresent', async () => {
+  const channel = createBrowserChannel({ waitMs: 5000 })
+  const polled = channel.wait('window-1', {})
+  const connected = await channel.read('bot-a')
+  assert.deepEqual(connected, { absent: true, clientPresent: true })
+  channel.dispose()
+  await polled
 })
 
 test('a read wakes the waiting window and resolves with its result', async () => {

@@ -726,6 +726,10 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
     const noteEditor = secondMount.host.querySelector('.dsb-quote-note-input')
     assert.ok(noteEditor, 'inline annotation editor renders')
     assert.equal(noteEditor.tagName.toLowerCase(), 'textarea', 'inline annotation editor renders a textarea to preserve newlines')
+    assert.ok(noteEditor.classList.contains('bt-annotation-field'))
+    const editingRow = noteEditor.closest('.dsb-quote-row')
+    assert.equal(editingRow?.getAttribute('data-editing'), 'true')
+    assert.ok(editingRow.querySelector('.dsb-quote-x'))
     assert.equal(noteEditor.value, 'Line 1\nLine 2')
     await React.act(async () => {
       reactProps(noteEditor).onChange?.({ target: { value: 'Line 1 edited\nLine 2 kept' } })
@@ -809,6 +813,7 @@ test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote o
   const withReply = `${longQuote}\n\n我建议保留，你看看这段`
   const longBody = Array.from({ length: 30 }, (_, i) => `正文第 ${i + 1} 行：详细说明修改理由`).join('\n')
   const withLongBody = `${longQuote}\n\n${longBody}`
+  const indentedPlain = `${Array(28).fill(`  > ${'文'.repeat(31)}`).join('\n')}\n\n好的`
 
   const roster = { bots: [], byId: {}, rooms: [], roomsById: {} }
   const renderUserText = ({ text, fullText, time, mentionRefs, revealedSecrets, onToggleSecret }) => React.createElement(UserMessageText, {
@@ -825,6 +830,7 @@ test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote o
       { kind: 'user', seq: 1, text: longQuote },
       { kind: 'user', seq: 2, text: withReply },
       { kind: 'user', seq: 3, text: withLongBody },
+      { kind: 'user', seq: 4, text: indentedPlain },
     ],
     sessionId: 'room-1',
     roster,
@@ -833,7 +839,7 @@ test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote o
   }))
   try {
     const bubbles = Array.from(view.host.querySelectorAll('.bt-ububble'))
-    assert.equal(bubbles.length, 3)
+    assert.equal(bubbles.length, 4)
 
     // 1. Pure 2,354-char quote: clamped by UserQuoteBlock, NOT outer-folded by useFold.
     assert.equal(bubbles[0].hasAttribute('data-folded'), false)
@@ -852,6 +858,11 @@ test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote o
     assert.ok(bubbles[2].querySelector('.bt-fold'))
     assert.ok(bubbles[2].querySelector('.dsb-uquote')?.textContent.includes('引用第 35 行'))
     assert.ok(bubbles[2].textContent.includes('正文第 1 行'))
+
+    // 4. Indented `  > ...` is plain text in UserMessageText (column-0 only), so EarlierUser still folds it.
+    assert.equal(bubbles[3].hasAttribute('data-folded'), true)
+    assert.equal(bubbles[3].querySelector('.dsb-uquote'), null)
+    assert.ok(bubbles[3].querySelector('.bt-fold'))
   } finally {
     view.unmount()
   }
