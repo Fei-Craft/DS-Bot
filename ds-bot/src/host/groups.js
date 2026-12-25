@@ -1130,6 +1130,7 @@ export function install(rt) {
       || rt.deletingRooms?.has(roomId)
       || rt.readOnly?.() !== undefined
       || rt.roomOf(roomId) === undefined
+      || isStoppingRoom(roomId)
     ) {
       clearPendingRoomLedgerRetry(roomId)
       return
@@ -2490,7 +2491,105 @@ export function install(rt) {
     }
     return { persistedSeqs: seqList, unpersistedSeqs: [] }
   }
-  const readMemberSessionReceiptState = async (sessionId, cache) => {
+  // A room session archive can be far larger than the fast read allows: the read is aborted, the
+  // receipt stays unknown, and every attempt aborts the same way, so the dispatch is deferred
+  // forever (#3856). The bound comes from the archive's own size rather than from a retry: a big
+  // archive gets one long read, a small one keeps the bound it has today, and a read that never
+  // returns still costs its bound once. A retry made that last path several times slower, which
+  // is the opposite of what this is for.
+  const MEMBER_RECEIPT_READ_TIMEOUT_MS = 2_000
+  // Well past the 5-12s a large archive takes to unpack.
+  const MEMBER_RECEIPT_LARGE_READ_TIMEOUT_MS = 30_000
+  // Above this an archive is one of the big ones that cannot unpack inside the fast bound.
+  const MEMBER_RECEIPT_LARGE_ARCHIVE_BYTES = 2 * 1024 * 1024
+  // A test shortens these to drive the real abort path; production never sets them.
+  const memberReceiptReadBounds = () => {
+    const override = rt.memberReceiptReadBounds?.()
+    const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback)
+    return {
+      first: pick(override?.first, MEMBER_RECEIPT_READ_TIMEOUT_MS),
+      large: pick(override?.large, MEMBER_RECEIPT_LARGE_READ_TIMEOUT_MS),
+      largeBytes: pick(override?.largeBytes, MEMBER_RECEIPT_LARGE_ARCHIVE_BYTES),
+    }
+  }
+  // A long archive read must not outlive the work that asked for it: an unload, or a room stop
+  // while it unpacks, otherwise keeps decompressing for the rest of the bound.
+  const disposeAbort = new AbortController()
+  // Reads in flight, per room. A stop aborts the controller that is live at that moment, so a read
+  // that already started ends with it; looking the room up only when the read starts would miss
+  // every read that began before the stop.
+  const roomReadAborts = new Map()
+  const beginRoomRead = (roomId) => {
+    const noop = () => {}
+    if (disposed) return { signal: AbortSignal.abort(), done: noop }
+    if (typeof roomId !== 'string' || roomId === '') return { signal: disposeAbort.signal, done: noop }
+    if (isStoppingRoom(roomId)) return { signal: AbortSignal.abort(), done: noop }
+    let entry = roomReadAborts.get(roomId)
+    if (entry === undefined) {
+      entry = { controller: new AbortController(), count: 0 }
+      roomReadAborts.set(roomId, entry)
+    }
+    entry.count += 1
+    let released = false
+    return {
+      signal: AbortSignal.any([disposeAbort.signal, entry.controller.signal]),
+      done: () => {
+        if (released) return
+        released = true
+        entry.count -= 1
+        if (entry.count <= 0 && roomReadAborts.get(roomId) === entry) roomReadAborts.delete(roomId)
+      },
+    }
+  }
+  // End the reads this room has in flight. New ones see `isStoppingRoom` and start aborted.
+  const stopRoomReads = (roomId) => {
+    const entry = typeof roomId === 'string' && roomId !== '' ? roomReadAborts.get(roomId) : undefined
+    if (entry === undefined) return
+    roomReadAborts.delete(roomId)
+    entry.controller.abort()
+  }
+  // A cancelled read answers nothing about the archive: the caller must not record it as unknown,
+  // warn about it, or schedule a retry for it.
+  const isRoomReadCancelled = (roomId) => (
+    disposed || (typeof roomId === 'string' && roomId !== '' && isStoppingRoom(roomId))
+  )
+  const boundedSignal = (timeoutMs, lifecycleSignal) => (
+    lifecycleSignal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([lifecycleSignal, AbortSignal.timeout(timeoutMs)])
+  )
+  // The stored size decides the bound. A backend that cannot report one, or a session that is not
+  // stored yet, keeps the fast bound: that is exactly what this path did before.
+  const archiveSizeBytes = async (sessionId, lifecycleSignal) => {
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return undefined
+    try {
+      const snapshot = await persistence.stat(sessionId, { signal: boundedSignal(memberReceiptReadBounds().first, lifecycleSignal) })
+      const size = snapshot?.sizeBytes
+      return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : undefined
+    } catch {
+      return undefined
+    }
+  }
+  // One read of a session archive: pick the bound from its stored size, then read it once under a
+  // signal that also ends with the plugin or the room. `read.signal` carries only those two and
+  // never the timeout, so an aborted signal here always means cancelled, never "the bound ran out".
+  // Errors stay thrown, so every caller keeps its own failure handling.
+  const readEvidenceWithSizeBound = async (sessionId, roomId) => {
+    const { first, large, largeBytes } = memberReceiptReadBounds()
+    const read = beginRoomRead(roomId)
+    try {
+      const size = await archiveSizeBytes(sessionId, read.signal)
+      // A handle can settle after the stop already unwound, when the room no longer reads as
+      // stopping: the abort flag is the durable record of the cancellation.
+      if (read.signal.aborted) return { status: 'cancelled', cancelled: true }
+      const bound = size !== undefined && size >= largeBytes ? large : first
+      const evidence = await rt.readSessionEvidence(sessionId, boundedSignal(bound, read.signal), { preferPersisted: true })
+      if (read.signal.aborted || isRoomReadCancelled(roomId)) return { status: 'cancelled', cancelled: true }
+      return evidence
+    } finally {
+      read.done()
+    }
+  }
+  const readMemberSessionReceiptState = async (sessionId, cache, roomId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return { status: 'not_found', sessionId }
     if (cache?.has(sessionId)) return cache.get(sessionId)
     const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
@@ -2508,7 +2607,11 @@ export function install(rt) {
       }
     } else if (typeof rt.readSessionEvidence === 'function') {
       try {
-        const evidence = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(2_000), { preferPersisted: true })
+        const evidence = await readEvidenceWithSizeBound(sessionId, roomId)
+        if (evidence?.cancelled === true || isRoomReadCancelled(roomId)) {
+          // A cancelled read says nothing about the archive: it must not be cached as unknown.
+          return { status: 'error', sessionId, cancelled: true }
+        }
         if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
           entry = {
             status: 'ok',
@@ -2527,6 +2630,7 @@ export function install(rt) {
           entry = { status: 'error', sessionId, error: evidence?.error }
         }
       } catch (error) {
+        if (isRoomReadCancelled(roomId)) return { status: 'error', sessionId, cancelled: true }
         entry = { status: 'error', sessionId, error }
       }
     } else {
@@ -2540,7 +2644,10 @@ export function install(rt) {
     let hasUnknown = false
     let unknownError
     for (const sid of sids) {
-      const state = await readMemberSessionReceiptState(sid, cache)
+      const state = await readMemberSessionReceiptState(sid, cache, room?.id)
+      // A cancelled read says nothing about this receipt: hold the dispatch without calling the
+      // member unreadable. The stop cancels the seq itself, so nothing is delivered either way.
+      if (state.cancelled === true) return { status: 'cancelled', sessionId: sid, cancelled: true }
       if (state.status === 'ok') {
         const status = inspectRoomLedgerReceiptInEvents(state.events, room.id, seq, botId, {
           liveStatus: state.liveStatus,
@@ -2797,12 +2904,16 @@ export function install(rt) {
   }
   const reconcileRoomLedgerWithMemberSessions = async (room, pendingItems) => {
     if (room === undefined || !Array.isArray(pendingItems) || pendingItems.length === 0) {
-      return { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map() }
+      return { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map(), cancelledReadBySeq: new Map() }
     }
     const cache = new Map()
     const claimedBySeq = new Map()
     const unknownBySeq = new Map()
     const cancelledBySeq = new Map()
+    // A receipt read that was cancelled (a stop, an unload) says nothing about the ledger: the seq
+    // is not cancelled, so it is held like an unreadable receipt instead of being dropped as a
+    // terminal cancellation (#3903 review).
+    const cancelledReadBySeq = new Map()
     const addToMap = (map, seq, botId) => {
       let set = map.get(seq)
       if (set === undefined) { set = new Set(); map.set(seq, set) }
@@ -2818,6 +2929,10 @@ export function install(rt) {
           continue
         }
         const receipt = await checkMemberRoomLedgerReceipt(room, peer.id, seq, cache)
+        if (receipt.status === 'cancelled') {
+          addToMap(cancelledReadBySeq, seq, peer.id)
+          continue
+        }
         const resolved = receipt.status === 'queued'
           ? await resolveQueuedMemberLedgerReceipt(room, peer, seq, receipt)
           : receipt.status
@@ -2842,7 +2957,7 @@ export function install(rt) {
         }
       }
     }
-    return { marked, claimedBySeq, unknownBySeq, cancelledBySeq }
+    return { marked, claimedBySeq, unknownBySeq, cancelledBySeq, cancelledReadBySeq }
   }
 
   const rowsDerivedFor = (roomId, book, ledgerRecords, readOnly) => {
@@ -9178,6 +9293,7 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    disposeAbort.abort()
     creatingGroupSessions.clear()
     presented.clear()
     explicitCallsByExchange.clear()
@@ -12021,8 +12137,17 @@ export function install(rt) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
+    // Registration and the work it protects share one `try`: a throw between them would otherwise
+    // leave the room marked as stopping with an aborted signal, cancelling every later read.
+    let stopGuard
+    let releaseColdBoundary = () => {}
+    try {
     clearRoomScanCaches(room.id)
     stoppingRoomDepth.set(room.id, (stoppingRoomDepth.get(room.id) ?? 0) + 1)
+    // A recovery already unpacking this room's archives has nothing left to do for a stop: end
+    // its reads now instead of letting them finish the bound. The stop's own boundary read below
+    // takes its own signal, so it is not affected.
+    stopRoomReads(room.id)
     // Capture the exact pre-stop runtime boundary SYNCHRONOUSLY before any `await` (including
     // cold session evidence reads) so any message, agent, round, or member work confirmed after
     // stop entry is strictly outside this stop's cancellation and slot-abort scope.
@@ -12044,13 +12169,13 @@ export function install(rt) {
       && typeof roomSid === 'string'
       && roomSid !== ''
     const coldBoundaryGate = needsColdBoundary ? Promise.withResolvers() : undefined
-    const stopGuard = {
+    stopGuard = {
       postStopKeys: new Set(),
       restoring: false,
       coldBoundaryReady: coldBoundaryGate?.promise,
       preStepStripDone: new Set(),
     }
-    const releaseColdBoundary = () => {
+    releaseColdBoundary = () => {
       if (coldBoundaryGate !== undefined) {
         stopGuard.coldBoundaryReady = undefined
         coldBoundaryGate.resolve()
@@ -12062,7 +12187,6 @@ export function install(rt) {
       activeStopGuards.set(room.id, guards)
     }
     guards.add(stopGuard)
-    try {
     const failures = []
     const attempt = async (work) => {
       try {
@@ -12837,9 +12961,15 @@ export function install(rt) {
         const roomSid = rt.sessionOfRoom(room)
         if (typeof roomSid === 'string' && roomSid !== '') {
           try {
-            const evidence = await rt.readSessionEvidence(roomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+            const evidence = await readEvidenceWithSizeBound(roomSid, room.id)
             if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
+              clearPendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            // A stop is not a deletion: the room still owes this reconstruction when it restarts,
+            // so the marker stays and only the retry is dropped.
+            if (evidence?.cancelled === true || isRoomReadCancelled(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
@@ -12892,6 +13022,10 @@ export function install(rt) {
           } catch (error) {
             if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
+              clearPendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            if (isStoppingRoom(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
@@ -13025,7 +13159,11 @@ export function install(rt) {
     } else if (typeof rt.readSessionEvidence === 'function') {
       if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
         try {
-          const evidence = await rt.readSessionEvidence(currentRoomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+          const evidence = await readEvidenceWithSizeBound(currentRoomSid, room.id)
+          if (evidence?.cancelled === true || isRoomReadCancelled(room.id)) {
+            clearPendingRoomLedgerRetry(room.id)
+            return 0
+          }
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
@@ -13065,6 +13203,10 @@ export function install(rt) {
             return 0
           }
         } catch (error) {
+          if (disposed || isStoppingRoom(room.id)) {
+            clearPendingRoomLedgerRetry(room.id)
+            return 0
+          }
           rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
           schedulePendingRoomLedgerRetry(room.id)
           return 0
@@ -13108,8 +13250,12 @@ export function install(rt) {
         continue
       }
       try {
-        const evidence = await rt.readSessionEvidence(srcSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+        const evidence = await readEvidenceWithSizeBound(srcSid, room.id)
         if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+          clearPendingRoomLedgerRetry(room.id)
+          return 0
+        }
+        if (evidence?.cancelled === true || isRoomReadCancelled(room.id)) {
           clearPendingRoomLedgerRetry(room.id)
           return 0
         }
@@ -13123,6 +13269,10 @@ export function install(rt) {
           recordSessionRefs(srcSid, undefined, false)
         }
       } catch {
+        if (disposed || isStoppingRoom(room.id)) {
+          clearPendingRoomLedgerRetry(room.id)
+          return 0
+        }
         unreadableSessions.add(srcSid)
         recordSessionRefs(srcSid, undefined, false)
       }
@@ -13279,9 +13429,9 @@ export function install(rt) {
     }
     // Reconcile against target members' group sessions so a crash after member admission
     // was flushed (but before `onDelivered` persisted `dispatched`) never re-executes the invite.
-    const { marked, claimedBySeq, unknownBySeq, cancelledBySeq } = memberCheckItems.length > 0
+    const { marked, claimedBySeq, unknownBySeq, cancelledBySeq, cancelledReadBySeq } = memberCheckItems.length > 0
       ? await reconcileRoomLedgerWithMemberSessions(room, memberCheckItems)
-      : { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map() }
+      : { marked: 0, claimedBySeq: new Map(), unknownBySeq: new Map(), cancelledBySeq: new Map(), cancelledReadBySeq: new Map() }
     if (marked > 0) {
       const book = bookOf(room.id)
       try {
@@ -13293,6 +13443,20 @@ export function install(rt) {
     if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
+    }
+    if (isRoomReadCancelled(room.id) || cancelledReadBySeq.size > 0) {
+      // A stop (or an unload) ended the member receipt read above. A stop is not a deletion: the
+      // pending rows and cold-reconstruction markers stay, but a pass that was cancelled does not
+      // dispatch or re-arm the retry for them — the next start recovers the room instead of a
+      // timer firing now. The exception is a stop that threw before it cancelled its dispatches:
+      // the room is readable again and the seqs are still pending, so they fall through to the
+      // FIFO loop as a transient hold and the retry below is scheduled.
+      const stopped = isRoomReadCancelled(room.id) || [...cancelledReadBySeq].every(([seq, bots]) =>
+        [...bots].every(botId => isRoomLedgerSeqCancelled(room, seq, botId) || isRoomLedgerSeqClosed(room, seq, botId)))
+      if (stopped) {
+        clearPendingRoomLedgerRetry(room.id)
+        return 0
+      }
     }
     // Re-read pending dispatches synchronously right before `trackRecoveredDispatches` (zero awaits
     // between snapshot and claim) so concurrent callers can never double-dispatch the same seq.
@@ -13388,16 +13552,20 @@ export function install(rt) {
           ...(claimedBySeq.get(seq) ?? []),
           ...(unknownBySeq.get(seq) ?? []),
           ...(cancelledBySeq.get(seq) ?? []),
+          ...(cancelledReadBySeq.get(seq) ?? []),
         ])
         if (held.size === 0) {
           runnable.push(item)
           continue
         }
-        const hasTransientHold = item.speakers.some(peer => claimedBySeq.get(seq)?.has(peer.id) || unknownBySeq.get(seq)?.has(peer.id))
+        const hasTransientHold = item.speakers.some(peer => claimedBySeq.get(seq)?.has(peer.id)
+          || unknownBySeq.get(seq)?.has(peer.id)
+          || cancelledReadBySeq.get(seq)?.has(peer.id))
         const speakers = item.speakers.filter(peer => !held.has(peer.id))
         if (speakers.length === 0) {
-          // Non-terminal holds (in-flight claim or unreadable member receipt proof) block later
-          // items from jumping ahead; fully cancelled items are terminal and do not block FIFO.
+          // Non-terminal holds (in-flight claim, unreadable member receipt proof, a receipt read
+          // that was cancelled) block later items from jumping ahead; fully cancelled items are
+          // terminal and do not block FIFO.
           if (hasTransientHold) break
           continue
         }
@@ -13420,13 +13588,14 @@ export function install(rt) {
       && !hasDeferredNativeHead
       && unknownBySeq.size === 0
       && claimedBySeq.size === 0
+      && cancelledReadBySeq.size === 0
       && !hasUnpersistedRoomSupersedes(room.id)
       && !failedRoomLedgerHandovers.has(room.id)
       && !pendingColdRoomReconstructions.has(room.id)
     ) {
       return await recoverPendingRoomLedgerDispatchesInner(roomId, agent, { uncheckedReentry: true })
     }
-    const hasDeferred = hasMissingReferences || hasUnverifiedLegacyColdRow || hasUncheckedMemberReceipt || hasDeferredInFlightHead || hasDeferredNativeHead || unknownBySeq.size > 0 || claimedBySeq.size > 0 || hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id)
+    const hasDeferred = hasMissingReferences || hasUnverifiedLegacyColdRow || hasUncheckedMemberReceipt || hasDeferredInFlightHead || hasDeferredNativeHead || unknownBySeq.size > 0 || claimedBySeq.size > 0 || cancelledReadBySeq.size > 0 || hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id)
     if (hasDeferred) {
       schedulePendingRoomLedgerRetry(room.id)
     } else if (pending.length === 0 && !inFlightRecoveredDispatches.has(room.id)) {
