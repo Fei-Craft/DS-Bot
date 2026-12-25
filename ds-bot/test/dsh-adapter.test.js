@@ -5618,6 +5618,125 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await approvalPromise.catch(() => {})
   })
 
+  it('#3532 R3b #1a: cancelling work A never stops child-c whose prior call wait resolved before idle catalog rebuild', async (t) => {
+    const rig = continuableSubagentRig(t)
+    const workA = rig.rt.coordDb.createWork({ workId: 'w-r3b-1a', botId: 'callee', kind: 'task', sessionId: rig.callee.id }).work
+    rig.rt.liveOf(rig.callee.id).turn = 1
+    rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workA.workId }
+    rig.rt.liveOf(rig.callee.id).adopted = false
+    rig.emitScopedStart({ id: 'child-c', runId: 'run-r3b-1a', provider: 'spawn', local: true })
+    for (const w of rig.rt.coordDb.listWaits({ workId: workA.workId, status: 'open' })) {
+      rig.rt.coordDb.resolveWait({ waitId: w.wait_id ?? w.waitId })
+    }
+    rig.rt.coordDb.updateWorkMeta(workA.workId, m => ({
+      ...m,
+      externalWaits: { sessionId: rig.callee.id, jobIds: [], subagentIds: ['child-c'] },
+    }))
+    // Simulate idle catalog rebuild where child-c carries no workId key.
+    rig.rt.live.delete(rig.callee.id)
+    rig.emitCatalog('child-c')
+    rig.rt.coordDb.parkWaiting(workA.workId)
+    rig.childAgent.cancelled.length = 0
+    await rig.rt.abortWorkExecution(workA.workId, { reason: 'cancel A' })
+    assert.equal(rig.childAgent.cancelled.length, 0,
+      'cancelling work A must not stop child-c whose prior call wait already resolved before cancellation')
+  })
+
+  it('#3532 R3b #1b: cancelWork followed by abortWorkExecution still stops work A live native subagent', async (t) => {
+    const rig = continuableSubagentRig(t)
+    const workA = rig.rt.coordDb.createWork({ workId: 'w-r3b-1b', botId: 'callee', kind: 'task', sessionId: rig.callee.id }).work
+    rig.rt.liveOf(rig.callee.id).turn = 1
+    rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workA.workId }
+    rig.rt.liveOf(rig.callee.id).adopted = false
+    rig.emitScopedStart({ id: 'child-c', runId: 'run-r3b-1b', provider: 'spawn', local: true })
+    rig.emitCatalog('child-c')
+    rig.rt.live.delete(rig.callee.id)
+    rig.rt.coordDb.parkWaiting(workA.workId)
+    const snapshot = rig.rt.cancelWork(workA.workId, { by: 'user', reason: 'cancel A via user', cascadeChildren: true })
+    assert.ok(snapshot, 'cancelWork must return a snapshot')
+    rig.childAgent.cancelled.length = 0
+    await rig.rt.abortWorkExecution(snapshot, { reason: 'cancel A via user', by: 'user' })
+    assert.ok(rig.childAgent.cancelled.length > 0,
+      'abortWorkExecution after cancelWork marks the call wait cancelled must still stop work A live native subagent')
+  })
+
+  it('#3532 R3b #2a: idle catalog-rebuilt subagent without workId never attaches approval to unrelated running work C', async (t) => {
+    const rig = continuableSubagentRig(t)
+    rig.rt.hasLoaded = () => true
+    installApprovals(rig.rt)
+    rig.emitCatalog('child-c')
+    const workC = await rig.start()
+    rig.begin(2)
+    const handler = rig.ctx.listeners.get('approval/request')[0]
+    const ac = new AbortController()
+    const approvalPromise = handler({
+      agent: rig.childAgent,
+      callId: 'r3b-sub-idle-1',
+      toolName: 'bash',
+      reason: 'background user helper',
+      signal: ac.signal,
+    }, () => new Promise(resolve => {
+      ac.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+    }))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rig.rt.coordDb.listWaits({ workId: workC.workId, kind: 'approval', status: 'open' }).length, 0,
+      'approval from workId-absent subagent must NOT attach to unrelated running work C')
+    rig.end(2, 'Clean answer from C')
+    await rig.rt.kickScheduler()
+    assert.equal(rig.rt.coordDb.getWork(workC.workId).status, 'done')
+    ac.abort()
+    await approvalPromise.catch(() => {})
+  })
+
+  it('#3532 R3b #2b: two-hop nested subagent Y under work A subagent X attaches approval to A, not unrelated running work C', async (t) => {
+    const childY = makeFakeAgent('child-y', { status: 'running' })
+    childY.session.header = { origin: 'subagent', parentSession: 'child-c' }
+    const childX = makeFakeAgent('child-c', { status: 'running' })
+    childX.session.header = { origin: 'subagent', parentSession: 'sess-callee' }
+    const rig = delegationWaitRig(t, { jobs: [], agents: [childX, childY] })
+    installHandoffs(rig.rt)
+    rig.rt.chatOwners = new Map([[rig.callee.id, 'callee']])
+    rig.rt.selfOf = id => (id === rig.callee.id || id === rig.nextPart.id ? 'callee' : undefined)
+    rig.rt.groupOwners = new Map()
+    rig.rt.hasLoaded = () => true
+    installApprovals(rig.rt)
+    const workA = rig.rt.coordDb.createWork({ workId: 'w-r3b-2b-a', botId: 'callee', kind: 'task', sessionId: rig.callee.id }).work
+    rig.rt.liveOf(rig.callee.id).turn = 1
+    rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workA.workId }
+    rig.rt.liveOf(rig.callee.id).adopted = false
+    const startX = scopeTarget({}, rig.callee)
+    for (const fn of rig.ctx.listeners.get('subagent/start') ?? []) fn.call(startX, { id: 'child-c', runId: 'run-r3b-2b-x', provider: 'spawn', local: true })
+    rig.rt.liveOf('child-c').turn = 3
+    rig.rt.liveOf('child-c').info = undefined
+    rig.rt.liveOf('child-c').adopted = false
+    const startY = scopeTarget({}, childX)
+    for (const fn of rig.ctx.listeners.get('subagent/start') ?? []) fn.call(startY, { id: 'child-y', runId: 'run-r3b-2b-y', provider: 'spawn', local: true })
+    rig.rt.live.delete(rig.callee.id)
+    rig.rt.coordDb.parkWaiting(workA.workId)
+    const workC = await rig.start()
+    rig.begin(2)
+    assert.equal(rig.rt.subagentOwnerWorkId('child-y'), workA.workId,
+      'two-hop nested subagent Y must resolve owning work A through X')
+    const handler = rig.ctx.listeners.get('approval/request')[0]
+    const ac = new AbortController()
+    const approvalPromise = handler({
+      agent: childY,
+      callId: 'r3b-sub-y-1',
+      toolName: 'bash',
+      reason: 'nested helper command',
+      signal: ac.signal,
+    }, () => new Promise(resolve => {
+      ac.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+    }))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rig.rt.coordDb.listWaits({ workId: workA.workId, kind: 'approval', status: 'open' }).length, 1,
+      'approval from nested subagent Y must attach to work A')
+    assert.equal(rig.rt.coordDb.listWaits({ workId: workC.workId, kind: 'approval', status: 'open' }).length, 0,
+      'approval from nested subagent Y must NOT attach to unrelated running work C')
+    ac.abort()
+    await approvalPromise.catch(() => {})
+  })
+
   it('#3532: startup preserves a legacy idle child while its session has a live job', async (t) => {
     const home = makeHome()
     const jobs = [{ id: 'restart-owned', status: 'running' }]

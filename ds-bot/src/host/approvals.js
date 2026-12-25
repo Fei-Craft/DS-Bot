@@ -211,13 +211,28 @@ export function install(rt) {
       // Attribute subagent approvals to the subagent's own owning work rather than
       // whichever unrelated work happens to be running on the parent session.
       if (owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId && typeof rt.subagentOwnerWorkId === 'function') {
-        const subWorkId = rt.subagentOwnerWorkId(owner.sessionId)
+        const subLineage = [owner.sessionId, ...(owner.lineageSessionIds ?? []).filter(id => id && id !== owner.sessionId && id !== owner.ownerSessionId)]
+        let subWorkId
+        for (const sid of subLineage) {
+          const resolved = rt.subagentOwnerWorkId(sid)
+          if (resolved !== undefined) {
+            subWorkId = resolved
+            break
+          }
+        }
         if (subWorkId === null) return undefined
         if (typeof subWorkId === 'string' && subWorkId !== '') {
           const bySub = db.getWork(subWorkId)
           if (bySub && !TERMINAL_WORK_STATUSES.has(bySub.status)) return bySub
           return undefined
         }
+        // Keep a work row bound directly to the subagent session itself, while refusing
+        // to fall back to a live (non-archived) parent session that may be running another work.
+        const bySelf = db.getWorkBySessionId(owner.sessionId)
+        if (bySelf && !TERMINAL_WORK_STATUSES.has(bySelf.status)) {
+          if (owner.archived !== true || bySelf.status === 'running' || bySelf.kind === 'foreground') return bySelf
+        }
+        if (owner.archived !== true) return undefined
       }
       if (owner.taskId !== undefined && owner.archived !== true) {
         const byTask = db.getWork(`task:${owner.taskId}`) ?? db.getWork(owner.taskId)

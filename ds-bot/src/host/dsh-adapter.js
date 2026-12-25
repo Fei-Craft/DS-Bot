@@ -4571,10 +4571,10 @@ export function install(rt) {
     return Boolean(sw && sw.archiveOnly !== true && sw.orphanOnly !== true && sw.stalled !== true)
   }
 
-  const closedSubagentsFor = (work, sessionId) => {
+  const closedSubagentsFor = (work, sessionId, options) => {
     if (rt.hasSubagents?.(sessionId) !== true) return undefined
     const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-    return db?.subagentsWithClosedWaits?.(work.workId)
+    return db?.subagentsWithClosedWaits?.(work.workId, options)
   }
 
   const workExternalActivity = (work, sessionId, turn, excludedSubagents = closedSubagentsFor(work, sessionId)) => {
@@ -7369,10 +7369,11 @@ export function install(rt) {
         const baseSaved = Array.isArray(recorded.subagentIds) ? recorded.subagentIds : []
         const savedIds = [...new Set([...baseSaved, ...historicalSubagentIds])]
         if (!workId && savedIds.length === 0) continue
-        // Do not pass closedSubagentsFor on cancel: stopWork above already cancelled this
-        // work's own open `call` waits, and subagentsForWork/stopSubagents still filter
-        // strictly by `info.workId === workId` so other works' or user-owned children stay safe.
-        const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+        // Exclude only waits closed before cancellation (e.g. resolved), never waits marked
+        // `cancelled` by `cancelWork`/`stopWork` for this cancellation, so stale historical
+        // `savedIds` never stop an unrelated idle child while live owned children still stop.
+        const excludedIds = workId ? closedSubagentsFor({ workId }, recorded.sessionId, { excludeCancelled: true }) : undefined
+        const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
         if (childIds.length === 0) continue
         for (const childId of childIds) stoppedElsewhere.add(childId)
         await rt.stopSubagents?.(recorded.sessionId, { workId, childIds }).catch(() => {})
@@ -7402,7 +7403,8 @@ export function install(rt) {
             .filter(record => record.sessionId === sessionId)
             .flatMap(record => Array.isArray(record.subagentIds) ? record.subagentIds : [])
           const savedIds = [...new Set([...saved, ...historicalSubagentIds])]
-          const childIds = (rt.subagentsForWork?.(sessionId, workId, { savedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+          const excludedIds = closedSubagentsFor({ workId }, sessionId, { excludeCancelled: true })
+          const childIds = (rt.subagentsForWork?.(sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
           if (childIds.length > 0) {
             await rt.stopSubagents?.(sessionId, { workId, childIds }).catch((error) => {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })

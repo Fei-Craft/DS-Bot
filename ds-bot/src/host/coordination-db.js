@@ -6066,16 +6066,35 @@ export function openCoordinationDb({
 
   // A native subagent session can have several runs. A closed call releases its wait
   // only when no other call for the same parent work still waits on that session.
-  function subagentsWithClosedWaits(workId) {
-    const rows = prepareCached(`
-      SELECT json_extract(child.meta_json, '$.child') AS child_id
-      FROM waits AS wait
-      JOIN works AS child ON child.work_id = wait.target_work_id
-      WHERE wait.work_id = ? AND wait.kind = 'call'
-        AND json_type(child.meta_json, '$.child') = 'text'
-      GROUP BY child_id
-      HAVING SUM(wait.status = 'open') = 0
-    `).all(workId)
+  // When `excludeCancelled` is true (during cancellation), waits marked `cancelled` or
+  // resolved with `outcome = 'stopped'` (cascade-stopped by `cancelWork`/`stopWork`)
+  // stay eligible so live owned subagents are still stopped while previously resolved
+  // waits stay excluded.
+  function subagentsWithClosedWaits(workId, { excludeCancelled = false } = {}) {
+    const sql = excludeCancelled
+      ? `
+        SELECT json_extract(child.meta_json, '$.child') AS child_id
+        FROM waits AS wait
+        JOIN works AS child ON child.work_id = wait.target_work_id
+        WHERE wait.work_id = ? AND wait.kind = 'call'
+          AND json_type(child.meta_json, '$.child') = 'text'
+        GROUP BY child_id
+        HAVING SUM(
+          CASE WHEN wait.status IN ('open', 'cancelled')
+            OR (wait.status = 'resolved' AND json_extract(wait.resolution_json, '$.outcome') = 'stopped')
+          THEN 1 ELSE 0 END
+        ) = 0
+      `
+      : `
+        SELECT json_extract(child.meta_json, '$.child') AS child_id
+        FROM waits AS wait
+        JOIN works AS child ON child.work_id = wait.target_work_id
+        WHERE wait.work_id = ? AND wait.kind = 'call'
+          AND json_type(child.meta_json, '$.child') = 'text'
+        GROUP BY child_id
+        HAVING SUM(wait.status = 'open') = 0
+      `
+    const rows = prepareCached(sql).all(workId)
     return new Set(rows.map(row => row.child_id))
   }
 

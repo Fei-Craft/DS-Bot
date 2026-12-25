@@ -650,13 +650,23 @@ export function install(rt) {
       if (parentId !== undefined) {
         const info = subagentsByParent.get(parentId)?.get(cur)
         if (info !== undefined && 'workId' in info) return info.workId
+        const curRunParent = rt.subWorkRun?.(cur, new Set())?.parent
+        if (typeof curRunParent === 'string' && curRunParent !== '') return curRunParent
         cur = parentId
+        continue
+      }
+      const curRunParent = rt.subWorkRun?.(cur, new Set())?.parent
+      if (typeof curRunParent === 'string' && curRunParent !== '') return curRunParent
+      // Multi-hop native subagents (e.g. Y -> X -> S) may not be recorded in `subagentParent`
+      // because `noteSubagentStart` only tracks direct children of Bot/room/past-owner sessions.
+      const header = ctx.get?.('agents')?.get?.(cur)?.session?.header
+      if (header?.origin === 'subagent' && typeof header.parentSession === 'string' && header.parentSession !== '') {
+        cur = header.parentSession
         continue
       }
       break
     }
-    const subRunParent = rt.subWorkRun?.(childSessionId, new Set())?.parent
-    return typeof subRunParent === 'string' && subRunParent !== '' ? subRunParent : undefined
+    return undefined
   }
 
   const subagentDoingOf = (id) => {
