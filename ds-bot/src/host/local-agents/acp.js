@@ -664,7 +664,10 @@ export class AcpEngine {
         cancelAckTimeoutMs: this.cancelAckTimeoutMs,
         closeTimeoutMs: this.closeTimeoutMs,
         unloadWaitTimeoutMs: this.unloadWaitTimeoutMs,
-        ...(catalog !== undefined ? {} : { onListedUpdate: (update, configSeq, extra) => this.remember(update, { ...(configSeq === undefined ? {} : { configSeq }), ...extra }) }),
+        // A temporary probe worker has no catalog of its own: its evidence must
+        // reach the family only through the guarded sync in listModels(), never
+        // by a live config notification writing straight into the parent.
+        ...(isolated || catalog !== undefined ? {} : { onListedUpdate: (update, configSeq, extra) => this.remember(update, { ...(configSeq === undefined ? {} : { configSeq }), ...extra }) }),
         ...(isolated ? {} : { catalog: catalog ?? this.catalog }),
         ...(secretEnv !== undefined ? { secretEnv } : {}),
         ...(secretIsolated ? { secretIsolated: true } : {}),
@@ -2457,7 +2460,7 @@ export class AcpEngine {
     }
   }
 
-  remember(reply, { epoch, configSeq, configStale = false, contextModel } = {}) {
+  remember(reply, { epoch, configSeq, configStale = false, contextModel, replaceModels = false } = {}) {
     // A probe passes the generation it started in. After an invalidation its
     // evidence is from before the refresh and drops entirely; after ordinary
     // concurrent writes only its replacing slots (config, modes) drop, while
@@ -2559,7 +2562,27 @@ export class AcpEngine {
         }
       }
       if (modes !== undefined) this.listed.modes = modes
-      if (models !== undefined) this.listed.models = unionById(this.listed.models, models, { stale })
+      if (models !== undefined) {
+        if (replaceModels && !stale) {
+          // A full re-probe replaces the CLI-listed catalog so delisted models go
+          // away; DS Bot's synthetic effort metadata only enriches ids the fresh
+          // listing still carries and never adds an entry of its own. A concurrent
+          // live write falls back to the additive union so newer evidence survives.
+          const freshIds = new Set(models.map(entry => catalogEntryId(entry)))
+          const syntheticById = new Map()
+          for (const entry of Array.isArray(this.listed.models) ? this.listed.models : []) {
+            const id = catalogEntryId(entry)
+            if (entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true && freshIds.has(id)) syntheticById.set(id, entry)
+          }
+          // Merge with the fresh entry on the `next` side of mergeCatalogEntry so
+          // its native effort list (and name) still win over observed evidence.
+          this.listed.models = syntheticById.size === 0 ? unionById([], models) : models.map(entry => (
+            syntheticById.has(catalogEntryId(entry)) ? unionById([syntheticById.get(catalogEntryId(entry))], [entry])[0] : entry
+          ))
+        } else {
+          this.listed.models = unionById(this.listed.models, models, { stale })
+        }
+      }
     }
     // A model-scoped CLI (OpenCode) records per-model evidence in
     // catalog.modelThoughtOptions through its probe instead: the upserts below
@@ -2676,15 +2699,22 @@ export class AcpEngine {
     return options !== undefined && this.catalog.modelThoughtWorkspace === workspace && targets.every(target => options.has(target))
   }
 
-  async probeThoughtOptions(peer, reply, { target, previousThoughtOptions }) {
+  async probeThoughtOptions(peer, reply, { target, previousThoughtOptions, refresh = false }) {
     const model = configOptionsOf(reply.configOptions ?? [], 'model')
     const modelThoughtOptions = new Map(previousThoughtOptions)
     if (model?.currentValue === undefined) return modelThoughtOptions
     const deadline = Date.now() + MODEL_EFFORT_PROBE_BUDGET_MS
-    modelThoughtOptions.set(model.currentValue, configOptionsOf(reply.configOptions, 'thought_level')?.options ?? [])
+    const current = model.currentValue
+    const listed = new Set(typeof current === 'string' ? [current] : [])
     for (const entry of model.options ?? []) {
       const value = entry.value ?? entry.id
-      if (typeof value !== 'string' || modelThoughtOptions.has(value)) continue
+      if (typeof value === 'string') listed.add(value)
+    }
+    modelThoughtOptions.set(current, configOptionsOf(reply.configOptions, 'thought_level')?.options ?? [])
+    for (const entry of model.options ?? []) {
+      const value = entry.value ?? entry.id
+      if (typeof value !== 'string') continue
+      if (value === current || (!refresh && modelThoughtOptions.has(value))) continue
       if (target !== undefined && value !== target) continue
       const remaining = deadline - Date.now()
       if (remaining <= 0 || this.peer !== peer) break
@@ -2710,6 +2740,14 @@ export class AcpEngine {
         // trusted, so the walk ends here and the missing models stay
         // unprobed, free for a targeted retry (#2564).
         if (TIMEOUT_ERROR.test(String(error?.message ?? error))) break
+      }
+    }
+    // A refresh is authoritative for the listed set: ids the CLI no longer
+    // offers leave, while models the walk could not reach keep their previous
+    // evidence instead of losing their levels.
+    if (refresh && target === undefined) {
+      for (const id of [...modelThoughtOptions.keys()]) {
+        if (!listed.has(id)) modelThoughtOptions.delete(id)
       }
     }
     return modelThoughtOptions
@@ -2813,7 +2851,7 @@ export class AcpEngine {
     return withModelEffortEvidence(reply, evidence)
   }
 
-  async probeOnOwnPeer({ cwd, mcp, probe, target, previousThoughtOptions }) {
+  async probeOnOwnPeer({ cwd, mcp, probe, target, previousThoughtOptions, refresh = false }) {
     const peer = await this.ensure({ probe })
     const listing = this.probeModelsListing()
     const reply = await this.newSession(peer, { cwd, mcp })
@@ -2824,7 +2862,7 @@ export class AcpEngine {
     if (reply?.sessionId !== undefined) {
       try {
         if (this.engine.modelScopedThoughtLevels) {
-          evidence.modelThoughtOptions = await this.probeThoughtOptions(peer, evidence, { target, previousThoughtOptions })
+          evidence.modelThoughtOptions = await this.probeThoughtOptions(peer, evidence, { target, previousThoughtOptions, refresh })
         } else {
           evidence = await this.probeModelEffortEvidence(peer, evidence, target).catch(() => evidence)
         }
@@ -2861,11 +2899,14 @@ export class AcpEngine {
   }
 
   // Models (and per-model thinking levels) the agent advertises on a probe session.
-  async listModels({ cwd, mcp, workspace, target, publishModels, publishWorkspaceModels }) {
+  // `refresh` asks for an independent full listing that replaces the shared
+  // catalog's model set (delisted models leave); a failed or empty refresh
+  // leaves the previous catalog, modes and config untouched.
+  async listModels({ cwd, mcp, workspace, target, refresh = false, publishModels, publishWorkspaceModels }) {
     const epoch = this.catalogEpoch()
     const fresherModels = modelThoughtOptions => this.modelsFromListing({ configOptions: this.listed.configOptions, models: { availableModels: this.listed.models }, modelThoughtOptions }, workspace)
     if (this.engine.cwdPerProcess) {
-      const live = this.engine.sessionPerProcess ? undefined : this.activeWorker()
+      const live = this.engine.sessionPerProcess || refresh ? undefined : this.activeWorker()
       if (live !== undefined) {
         live.inFlight += 1
         try {
@@ -2894,6 +2935,14 @@ export class AcpEngine {
       try {
         const reply = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target })
         const models = this.modelsFromListing(reply)
+        if (refresh) {
+          const fresh = this.modelsFromListing(reply, workspace)
+          if (fresh.length === 0) return []
+          if (this.catalogEpochMatches(epoch)) this.caps.image = temp.caps.image
+          this.remember(reply, { epoch, replaceModels: true })
+          const merged = fresherModels()
+          return merged.length > 0 ? merged : fresh
+        }
         if (this.catalogEpochMatches(epoch)) {
           this.caps.image = temp.caps.image
           this.remember(reply, { epoch })
@@ -2915,7 +2964,8 @@ export class AcpEngine {
     }
     // Reuse a live peer unless the probe switches models. Without a live peer,
     // isolate probeEnv so a concurrent session never inherits MISE_OFFLINE=1.
-    if (!this.secretIsolated && !this.engine.modelScopedThoughtLevels && (this.peer !== undefined || this.starting !== undefined)) {
+    // A refresh always probes in its own temporary process for independent evidence.
+    if (!refresh && !this.secretIsolated && !this.engine.modelScopedThoughtLevels && (this.peer !== undefined || this.starting !== undefined)) {
       const probe = await this.probeOnOwnPeer({ cwd, mcp, probe: false, target })
       this.remember(probe, { epoch })
       // The merged catalog the probe's evidence just enriched is what the
@@ -2931,8 +2981,12 @@ export class AcpEngine {
     this.probeWorkers.add(temp)
     try {
       if (this.engine.modelScopedThoughtLevels) {
-        const previousThoughtOptions = this.hasProbedThoughtOptions(workspace) ? this.catalog.modelThoughtOptions : undefined
-        const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target, previousThoughtOptions })
+        // A refresh re-walks every listed model while passing the old catalog's
+        // map only as fallback evidence for models the walk cannot reach.
+        const previousThoughtOptions = publishWorkspaceModels === undefined && this.hasProbedThoughtOptions(workspace)
+          ? this.catalog.modelThoughtOptions
+          : undefined
+        const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target, previousThoughtOptions, refresh })
         if (publishWorkspaceModels !== undefined) {
           const models = this.modelsFromListing(probe)
           publishWorkspaceModels(probe.modelThoughtOptions)
@@ -2940,6 +2994,19 @@ export class AcpEngine {
         }
         probe.modelThoughtWorkspace = workspace
         const stale = !this.catalogEpochMatches(epoch)
+        if (refresh) {
+          // An empty refresh reply is a failure even when a live session wrote
+          // meanwhile: never fall back to the old/live list and report success.
+          const freshModels = this.modelsFromListing(probe, workspace)
+          if (freshModels.length === 0) return []
+          const fresher = stale ? fresherModels(probe.modelThoughtOptions) : []
+          const models = unionById(fresher, freshModels, { stale })
+          if (publishModels?.(models) !== false) {
+            this.remember(probe, { epoch, replaceModels: true })
+            if (!stale) this.caps.image = temp.caps.image
+          }
+          return models
+        }
         const fresher = stale ? fresherModels(probe.modelThoughtOptions) : []
         const models = fresher.length > 0 ? fresher : this.modelsFromListing(probe)
         if (publishModels?.(models) !== false) {
@@ -2950,6 +3017,16 @@ export class AcpEngine {
       }
       const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target })
       const stale = !this.catalogEpochMatches(epoch)
+      if (refresh) {
+        // Same rule as the model-scoped branch: an empty fresh probe fails the
+        // refresh regardless of concurrent live writes, keeping the live catalog.
+        const freshModels = this.modelsFromListing(probe, workspace)
+        if (freshModels.length === 0) return []
+        this.remember(probe, { epoch, replaceModels: true })
+        if (!stale) this.caps.image = temp.caps.image
+        const fresher = fresherModels()
+        return fresher.length > 0 ? fresher : freshModels
+      }
       this.remember(probe, { epoch })
       if (!stale) this.caps.image = temp.caps.image
       // The adapter caches what this returns, so it must be the merged

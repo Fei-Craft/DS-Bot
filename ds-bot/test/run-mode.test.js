@@ -243,6 +243,23 @@ for (const pick of ['ptc', 'removed']) {
   })
 }
 
+test('a copied Bot validates a local model in its workspace when the catalog no longer lists it', async (t) => {
+  const saved = team({
+    b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2, model: CLI, appliedModel: CLI },
+  })
+  const env = await start(t, { saved })
+  await until(() => env.llm.routes.has('local-acp-fake'), 'the local route')
+  // A confirmed identity change clears the route catalog; the saved model is
+  // still served in the Bot's workspace, so its copy must keep it.
+  env.rt.localAgentWorkspaceModels = async (route, model) => route === 'local-acp-fake'
+    ? [{ id: model, name: 'CLI default' }]
+    : undefined
+  await env.rt.updateLocalAgentCatalog('local-acp-fake', [])
+  const copy = await env.call('duplicate-bot', { id: 'b' })
+  assert.equal(copy.ok, true, JSON.stringify(copy))
+  assert.equal(copy.value.model, CLI)
+})
+
 // -----------------------------------------------------------------------------
 // Who may change what a Bot runs on.
 

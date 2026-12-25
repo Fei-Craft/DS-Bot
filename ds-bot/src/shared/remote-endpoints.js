@@ -29,7 +29,7 @@ export const TEAM_ENDPOINTS = new Set([
   'hello', 'im-add', 'im-chat', 'im-login-start',
   'im-login-wait', 'im-pair', 'im-remove', 'im-retry',
   'im-unpair', 'im-update', 'image', 'learning-answer',
-  'local-agent-add', 'local-agent-models', 'local-agent-profile-add', 'local-agent-profile-remove',
+  'local-agent-add', 'local-agent-models', 'local-agent-workspace-keys', 'local-agent-profile-add', 'local-agent-profile-remove',
   'local-agent-profile-update', 'local-agent-refresh', 'local-agent-remove', 'local-agent-update',
   'local-agents', 'mail-account-add', 'mail-account-remove', 'mail-rule-set',
   'mail-send-answer', 'mail-sign-in-code', 'markdown-image', 'memory-add',

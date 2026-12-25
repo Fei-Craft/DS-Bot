@@ -553,6 +553,8 @@ var init_zh = __esm({
       "{count} models": "{count} 个模型",
       "Refresh models": "刷新模型列表",
       "Refreshing…": "正在刷新…",
+      "Refresh {name} models": "刷新 {name} 的模型",
+      "Could not refresh models.": "无法刷新模型。",
       "Models from the endpoint": "接口返回的模型",
       "Upstream didn't return": "上游未返回",
       "Keep the ids you still want by hand.": "想保留的 ID 请手动勾选。",
@@ -5010,6 +5012,8 @@ var init_ja = __esm({
       "{count} models": "{count} 個のモデル",
       "Refresh models": "モデル一覧を更新",
       "Refreshing…": "更新中…",
+      "Refresh {name} models": "{name} のモデルを更新",
+      "Could not refresh models.": "モデルを更新できませんでした。",
       "Models from the endpoint": "エンドポイントのモデル",
       "Upstream didn't return": "上流から返されませんでした",
       "Keep the ids you still want by hand.": "残したい ID は手動で選択してください。",
@@ -9734,6 +9738,8 @@ var init_ko = __esm({
       "{count} models": "모델 {count}개",
       "Refresh models": "모델 새로고침",
       "Refreshing…": "새로고침 중…",
+      "Refresh {name} models": "{name} 모델 새로고침",
+      "Could not refresh models.": "모델을 새로고침하지 못했습니다.",
       "Models from the endpoint": "엔드포인트의 모델",
       "Upstream didn't return": "업스트림에서 반환되지 않음",
       "Keep the ids you still want by hand.": "남기고 싶은 ID는 직접 선택하세요.",
@@ -14500,6 +14506,8 @@ var init_es = __esm({
       "{count} models": "{count} modelos",
       "Refresh models": "Actualizar modelos",
       "Refreshing…": "Actualizando…",
+      "Refresh {name} models": "Actualizar modelos de {name}",
+      "Could not refresh models.": "No se pudieron actualizar los modelos.",
       "Models from the endpoint": "Modelos del endpoint",
       "Upstream didn't return": "No devuelto por el upstream",
       "Keep the ids you still want by hand.": "Marca a mano los ID que quieras conservar.",
@@ -19263,6 +19271,8 @@ var init_fr = __esm({
       "{count} models": "{count} modèles",
       "Refresh models": "Actualiser les modèles",
       "Refreshing…": "Actualisation…",
+      "Refresh {name} models": "Actualiser les modèles de {name}",
+      "Could not refresh models.": "Impossible d’actualiser les modèles.",
       "Models from the endpoint": "Modèles de l’endpoint",
       "Upstream didn't return": "Non renvoyé par l’amont",
       "Keep the ids you still want by hand.": "Cochez à la main les ID que vous voulez garder.",
@@ -23987,6 +23997,8 @@ var init_de = __esm({
       "{count} models": "{count} Modelle",
       "Refresh models": "Modelle aktualisieren",
       "Refreshing…": "Wird aktualisiert…",
+      "Refresh {name} models": "Modelle von {name} aktualisieren",
+      "Could not refresh models.": "Modelle konnten nicht aktualisiert werden.",
       "Models from the endpoint": "Modelle vom Endpunkt",
       "Upstream didn't return": "Vom Upstream nicht zurückgegeben",
       "Keep the ids you still want by hand.": "Behalte gewünschte IDs manuell.",
@@ -41226,9 +41238,17 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call2("presets"),
     // One local agent's models: the first look starts its CLI, later ones read what it said.
-    agentModels: (route) => after(call2("local-agent-models", { route })).catch(() => {
-    }),
-    efforts: (ref) => call2("efforts", { ref }),
+    // A forced refresh keeps its error so the menu can report it; a normal read stays quiet.
+    agentModels: (route, options = {}) => {
+      const refresh = options?.refresh === true;
+      const workDir = options?.workDir;
+      const response = call2("local-agent-models", { route, ...refresh ? { refresh: true } : {}, ...workDir !== void 0 ? { workDir } : {} });
+      const request2 = workDir === void 0 ? after(response) : response;
+      return refresh ? request2 : request2.catch(() => {
+      });
+    },
+    efforts: (ref, workDir) => call2("efforts", { ref, ...workDir !== void 0 ? { workDir } : {} }),
+    workspaceModelKeys: () => call2("local-agent-workspace-keys"),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call2("providers"),
     chatgpt: () => call2("chatgpt"),
@@ -71637,6 +71657,9 @@ function CliList({ agents, known, scanning, refresh, selected, onPick, actions }
     onPick: () => onPick(agent)
   })));
 }
+function hasLocalModels(rosterModels, route) {
+  return route !== "" && (rosterModels ?? []).some((model) => routeOf(model.ref) === route && model.id !== "default");
+}
 function localAgentModelsFor(rosterModels, agent) {
   const list = (rosterModels ?? []).filter((model) => routeOf(model.ref) === agent.route);
   if (list.length > 0) return list;
@@ -71707,7 +71730,31 @@ function CliGroupSignIn({ command }) {
     onClick: copy2
   }, copied ? t("Copied") : t("Sign in"));
 }
-function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose }) {
+function isStaticLocalAgent(route) {
+  const base = splitProfileRoute(route)?.baseRoute ?? route;
+  return base === "local-claude-code";
+}
+function CliRefreshButton({ route, name, busy = false, onRefresh }) {
+  return (0, import_react48.createElement)(
+    HoverTip,
+    { label: busy ? t("Refreshing…") : t("Refresh models"), className: "bt-cli-refresh-wrap" },
+    (0, import_react48.createElement)("button", {
+      type: "button",
+      className: "bt-icon-btn bt-cli-refresh",
+      "aria-label": t("Refresh {name} models", { name: name ?? route }),
+      "aria-busy": busy || void 0,
+      disabled: busy,
+      "data-busy": busy ? "" : void 0,
+      "data-route": route,
+      onClick: (event) => {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        if (!busy) onRefresh?.(route);
+      }
+    }, (0, import_react48.createElement)(RefreshIcon))
+  );
+}
+function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", readingRoutes = {}, readErrors = {}, onExpand, onRefresh, onPick, actions, onClose }) {
   const [state, setState] = (0, import_react48.useState)({ opening, manual: NO_MANUAL });
   const expandedRef = (0, import_react48.useRef)("");
   const merged = mergeLocalAgents(agents, rosterModels, currentEngine);
@@ -71762,6 +71809,9 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
   return groups.map(({ agent, models: models2 }) => {
     const open = openOf(agent.route);
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : "";
+    const reading = readingRoutes?.[agent.route] !== void 0 || readingRoute === agent.route;
+    const cached = hasLocalModels(rosterModels, agent.route);
+    const error = readErrors?.[agent.route];
     return (0, import_react48.createElement)(
       import_react48.Fragment,
       { key: `cli:${agent.route}` },
@@ -71789,8 +71839,15 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
           (0, import_react48.createElement)("span", { className: "bt-menu-label" }, agent.name),
           statusLabel ? (0, import_react48.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ),
-        agent.signedIn === false && agent.signIn ? (0, import_react48.createElement)(CliGroupSignIn, { command: agent.signIn }) : null
+        agent.signedIn === false && agent.signIn ? (0, import_react48.createElement)(CliGroupSignIn, { command: agent.signIn }) : null,
+        typeof onRefresh === "function" && !isStaticLocalAgent(agent.route) ? (0, import_react48.createElement)(CliRefreshButton, {
+          route: agent.route,
+          name: agent.name,
+          busy: reading,
+          onRefresh: (target) => onRefresh(target)
+        }) : null
       ),
+      error ? (0, import_react48.createElement)("div", { className: "bt-cli-refresh-error", role: "alert" }, error) : null,
       open ? (0, import_react48.createElement)(
         import_react48.Fragment,
         null,
@@ -71808,7 +71865,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
           (0, import_react48.createElement)("span", { className: "bt-menu-label" }, localModelLabel(model)),
           (0, import_react48.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, model.ref === current2 ? (0, import_react48.createElement)(CheckIcon) : null)
         )),
-        readingRoute === agent.route ? (0, import_react48.createElement)("div", { className: "bt-model-none bt-cli-reading", role: "status" }, t("Reading models…")) : null
+        reading && !cached ? (0, import_react48.createElement)("div", { className: "bt-model-none bt-cli-reading", role: "status" }, t("Reading models…")) : null
       ) : null
     );
   });
@@ -71904,6 +71961,11 @@ var AGENT_CARDS_CSS = `
 .bt-cli-menu-dot[data-state=true]{background:var(--bt-green)}
 .bt-cli-menu-dot[data-state=false]{background:var(--bt-warn)}
 .bt-cli-menu-login{flex:none;min-height:22px;padding:0 6px}
+.bt-cli-refresh-wrap{flex:none}
+.bt-cli-refresh{flex:none}
+.bt-cli-refresh[data-busy] svg{animation:bt-model-spin .9s linear infinite}
+.bt-cli-refresh-error{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
+.bt-model-scroll>.bt-cli-refresh-error{padding-left:8px}
 .bt-menu button.bt-cli-model-item{padding-left:28px}
 .bt-cli-reading{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-runmode{display:flex;flex-direction:column;gap:12px;padding:0 12px 12px}
@@ -71925,7 +71987,7 @@ var AGENT_CARDS_CSS = `
 .bt-runmode-drawer .bt-runmode-target-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-runmode-drawer .bt-runmode-notes{gap:5px;padding-left:14px;line-height:18px;text-wrap:pretty}
 .bt-runmode-drawer .bt-runmode-notes li::marker{color:var(--bt-ink-3)}
-@media (prefers-reduced-motion:reduce){.bt-loading-spin{animation-duration:2s}}
+@media (prefers-reduced-motion:reduce){.bt-loading-spin{animation-duration:2s}.bt-cli-refresh[data-busy] svg{animation:none}}
 `;
 
 // src/client/model-menu.js
@@ -71961,7 +72023,19 @@ function modelOf(bot, roster) {
   return { ref, name: served === void 0 ? rest.join("/") : nameOf(served), provider: served?.providerName ?? provider, served: served !== void 0 };
 }
 var effortCache = /* @__PURE__ */ new Map();
-function useEfforts(served, ref, actions, version2 = 0) {
+var effortRouteVersions = /* @__PURE__ */ new Map();
+var effortGlobalVersion = 0;
+var effortStampOf = (ref) => `${effortGlobalVersion}:${effortRouteVersions.get(routeOf(ref)) ?? 0}`;
+function invalidateRouteEfforts(route) {
+  if (!route) return;
+  effortRouteVersions.set(route, (effortRouteVersions.get(route) ?? 0) + 1);
+  for (const ref of effortCache.keys()) if (routeOf(ref) === route) effortCache.delete(ref);
+}
+function clearEffortCache() {
+  effortCache.clear();
+  effortGlobalVersion += 1;
+}
+function useEfforts(served, ref, actions, version2 = 0, workDir) {
   const [fetched, setFetched] = (0, import_react49.useState)(void 0);
   (0, import_react49.useEffect)(() => {
     if (ref === void 0 || served?.reasoning !== void 0 || actions?.efforts === void 0) {
@@ -71969,18 +72043,20 @@ function useEfforts(served, ref, actions, version2 = 0) {
       return void 0;
     }
     let live2 = true;
-    if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref));
-    else void Promise.resolve(actions.efforts(ref)).then((value) => {
+    const stamp = effortStampOf(ref);
+    if (workDir === void 0 && effortCache.has(ref)) setFetched(lruGet(effortCache, ref));
+    else void Promise.resolve(workDir === void 0 ? actions.efforts(ref) : actions.efforts(ref, workDir)).then((value) => {
+      if (effortStampOf(ref) !== stamp) return;
       const reasoning = value?.efforts ? value : null;
-      lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE);
+      if (workDir === void 0) lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE);
       if (live2) setFetched(reasoning);
     }).catch(() => {
-      if (live2) setFetched(null);
+      if (live2 && effortStampOf(ref) === stamp) setFetched(null);
     });
     return () => {
       live2 = false;
     };
-  }, [ref, served?.reasoning !== void 0, actions, version2]);
+  }, [ref, served?.reasoning !== void 0, actions, version2, workDir]);
   return served?.reasoning ?? fetched;
 }
 var EFFORT_RANK = new Map(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"].map((id, rank) => [id, rank]));
@@ -72180,34 +72256,192 @@ function ModelRows({ roster, current: current2, onPick, query = "", filtering = 
 }
 var Caret = () => (0, import_react49.createElement)("svg", { className: "bt-model-caret", width: 12, height: 12, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react49.createElement)("path", { d: "M5.5 8l4.5 4.5L14.5 8" }));
 function useAgentModels(actions) {
-  const [readingRoute, setReadingRoute] = (0, import_react49.useState)("");
-  const reading = readingRoute !== "";
-  const read = (route) => {
-    if (!route || actions?.agentModels === void 0) return;
-    setReadingRoute(route);
-    void Promise.resolve(actions.agentModels(route)).finally(() => {
-      setReadingRoute((current2) => current2 === route ? "" : current2);
+  const [readingRoutes, setReadingRoutes] = (0, import_react49.useState)({});
+  const [readErrors, setReadErrors] = (0, import_react49.useState)({});
+  const [revisions, setRevisions] = (0, import_react49.useState)({});
+  const [workspaceModels, setWorkspaceModels] = (0, import_react49.useState)({});
+  const tokensRef = (0, import_react49.useRef)({});
+  const refreshingRef = (0, import_react49.useRef)(/* @__PURE__ */ new Set());
+  const read = (route, options = {}) => {
+    if (!route || actions?.agentModels === void 0) return Promise.resolve(void 0);
+    const refresh = options?.refresh === true;
+    if (!refresh && refreshingRef.current.has(route)) {
+      if (options.clearWorkspace !== true) return Promise.resolve(void 0);
+      refreshingRef.current.delete(route);
+    }
+    if (refresh) refreshingRef.current.add(route);
+    const token = (tokensRef.current[route] ?? 0) + 1;
+    tokensRef.current[route] = token;
+    if (!refresh && options.workDir === void 0) {
+      invalidateRouteEfforts(route);
+      setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
+    }
+    setReadingRoutes((previous) => ({ ...previous, [route]: token }));
+    setReadErrors((previous) => {
+      if (!(route in previous)) return previous;
+      const next = { ...previous };
+      delete next[route];
+      return next;
     });
+    if (options.onDispatch !== void 0) options.onDispatch();
+    let request2;
+    try {
+      request2 = actions.agentModels(route, options);
+    } catch (error) {
+      request2 = Promise.reject(error);
+    }
+    return Promise.resolve(request2).then(
+      (value) => {
+        if (tokensRef.current[route] !== token) return value;
+        if (options.workDir !== void 0) {
+          if (Array.isArray(value)) {
+            setWorkspaceModels((previous) => ({ ...previous, [route]: { workDir: options.workDir, models: value } }));
+          } else if (options.clearWorkspace === true) {
+            setWorkspaceModels((previous) => {
+              if (!(route in previous)) return previous;
+              const next = { ...previous };
+              delete next[route];
+              return next;
+            });
+          }
+        }
+        if (refresh || options.clearWorkspace === true) {
+          if (refresh) refreshingRef.current.delete(route);
+          if (options.workDir === void 0) invalidateRouteEfforts(route);
+          setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
+        }
+        setReadingRoutes((previous) => {
+          if (previous[route] !== token) return previous;
+          const next = { ...previous };
+          delete next[route];
+          return next;
+        });
+        return value;
+      },
+      (error) => {
+        if (tokensRef.current[route] !== token) return void 0;
+        if (refresh) refreshingRef.current.delete(route);
+        if (options.workDir !== void 0 && options.clearWorkspace === true) {
+          setWorkspaceModels((previous) => {
+            if (!(route in previous)) return previous;
+            const next = { ...previous };
+            delete next[route];
+            return next;
+          });
+        }
+        setReadingRoutes((previous) => {
+          if (previous[route] !== token) return previous;
+          const next = { ...previous };
+          delete next[route];
+          return next;
+        });
+        if (refresh) setReadErrors((previous) => ({ ...previous, [route]: error?.message || t("Could not refresh models.") }));
+        return void 0;
+      }
+    );
   };
-  return [reading, read, readingRoute];
+  const reading = Object.keys(readingRoutes).length > 0;
+  const clearErrors = () => setReadErrors((previous) => Object.keys(previous).length === 0 ? previous : {});
+  return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels];
 }
-function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
-  const [reading, readModels, readingRoute] = useAgentModels(actions);
+var UNSEEDED_WORKSPACE_SCOPE = /* @__PURE__ */ Symbol("unseeded-workspace-scope");
+function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
+  const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
+  const scopedRoute = (route) => workDir !== void 0 && (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
+  const modelsKey = roster?.modelsKey;
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
-  const shown = modelOf({ ...bot, model: current2 }, roster);
   const currentEngine = botEngineOf(bot);
   const local = isLocalRoute(current2);
-  const served = servedOf(roster, current2);
+  const currentRoute = local ? routeOf(current2) : "";
+  const scopedResultFor = (route) => workspaceModels[route]?.workDir === workDir ? workspaceModels[route]?.models : void 0;
+  const choicesFor = (route) => (scopedResultFor(route) ?? [{ id: "default", name: "CLI default" }]).map((model) => ({
+    ...model,
+    ref: `${route}/${model.id}`,
+    provider: route,
+    providerName: roster.models?.find((entry) => entry.provider === route)?.providerName ?? "OpenCode"
+  }));
+  const scoped2 = scopedRoute(currentRoute);
+  const scopedModels = scoped2 ? choicesFor(currentRoute) : void 0;
+  const served = scoped2 ? scopedModels.find((model) => model.ref === current2) : servedOf(roster, current2);
+  const shown = modelOf({ ...bot, model: current2 }, scoped2 ? { models: [...scopedModels, ...roster.models ?? []] } : roster);
   const [opening, setOpening] = (0, import_react49.useState)(0);
   const [query, setQuery] = (0, import_react49.useState)("");
   const [tab, setTab] = (0, import_react49.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
-  const reasoning = useEfforts(served, withEfforts ? current2 : void 0, actions, opening);
+  const loadedWorkspaceKey = Object.keys(workspaceModels).filter((route) => scopedRoute(route) && workspaceModels[route]?.workDir === workDir).sort().join(",");
+  const workspaceKeysRef = (0, import_react49.useRef)({});
+  const workspaceScopeRef = (0, import_react49.useRef)(workDir);
+  const workspaceModelsRef = (0, import_react49.useRef)(workspaceModels);
+  workspaceModelsRef.current = workspaceModels;
+  const modelsKeyRef = (0, import_react49.useRef)(modelsKey);
+  modelsKeyRef.current = modelsKey;
+  const [seededScope, setSeededScope] = (0, import_react49.useState)(UNSEEDED_WORKSPACE_SCOPE);
+  const workspaceSeeded = seededScope === workDir;
+  (0, import_react49.useEffect)(() => {
+    if (workspaceScopeRef.current !== workDir) {
+      workspaceScopeRef.current = workDir;
+      workspaceKeysRef.current = {};
+    }
+    if (!isOpen || workspaceSeeded || typeof actions?.workspaceModelKeys !== "function") return void 0;
+    if (loadedWorkspaceKey !== "") {
+      setSeededScope(workDir);
+      return void 0;
+    }
+    const openedWithKey = modelsKeyRef.current;
+    let live2 = true;
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live2) return;
+      if (keys !== void 0 && keys !== null) {
+        if (modelsKeyRef.current === openedWithKey) {
+          for (const [route, revision] of Object.entries(keys)) {
+            const entry = workspaceModelsRef.current[route];
+            if (typeof revision === "number" && entry && entry.workDir === workDir) workspaceKeysRef.current[route] = revision;
+          }
+        }
+      }
+      setSeededScope(workDir);
+    }).catch(() => {
+      if (live2) setSeededScope(workDir);
+    });
+    return () => {
+      live2 = false;
+    };
+  }, [isOpen, workDir, workspaceSeeded]);
+  (0, import_react49.useEffect)(() => {
+    if (!isOpen || !workspaceSeeded || modelsKey === void 0 || !loadedWorkspaceKey || typeof actions?.workspaceModelKeys !== "function") return void 0;
+    let live2 = true;
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live2 || keys === void 0 || keys === null) return;
+      for (const route of Object.keys(workspaceModels)) {
+        const entry = workspaceModels[route];
+        if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue;
+        const revision = keys[route] ?? 0;
+        const known = workspaceKeysRef.current[route] ?? 0;
+        if (known === revision) continue;
+        let dispatched = false;
+        void readModels(route, { clearWorkspace: true, onDispatch: () => {
+          dispatched = true;
+        } });
+        if (dispatched) workspaceKeysRef.current[route] = revision;
+      }
+    }).catch(() => {
+    });
+    return () => {
+      live2 = false;
+    };
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded]);
+  const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
+  const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 || scopedModels.length <= 1 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
   const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;
-  const models2 = allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current2);
+  const models2 = allowEngineSwitch ? modelsFor(roster.models) : scopedModels ?? modelsFor(roster.models, current2);
+  const localModels = allowEngineSwitch && workDir !== void 0 ? [
+    ...(roster.models ?? []).filter((model) => !scopedRoute(routeOf(model.ref))),
+    ...[.../* @__PURE__ */ new Set([currentRoute, ...Object.keys(workspaceModels), ...(roster.models ?? []).map((model) => routeOf(model.ref))])].filter(scopedRoute).flatMap(choicesFor)
+  ] : roster.models;
   const activeTab = allowEngineSwitch ? tab : local ? "local" : "model";
   const manageLocal = actions?.openSettings ? () => actions.openSettings("local-agents") : void 0;
   return {
@@ -72223,11 +72457,13 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     picked,
     effortLabel,
     models: models2,
+    localModels,
     opening,
     query,
     setQuery,
     reading,
-    readingRoute,
+    readingRoutes,
+    readErrors,
     readModels,
     withEfforts,
     allowEngineSwitch,
@@ -72242,17 +72478,18 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
       if (next === "local") {
         if (currentEngine) readModels(currentEngine);
       } else {
-        effortCache.clear();
+        clearEffortCache();
         void actions?.refreshModels?.();
       }
     },
     // DSH settings can change the list at any time, so opening asks again.
     opened: () => {
       const startTab = local ? "local" : "model";
+      clearReadErrors();
       if (allowEngineSwitch) setTab(startTab);
       if (local) readModels(routeOf(current2));
       else {
-        effortCache.clear();
+        clearEffortCache();
         void actions?.refreshModels?.();
       }
       setQuery("");
@@ -72336,13 +72573,16 @@ var modelEngineTabs = (picker) => {
     )
   );
 };
-var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
+var modelSearch = ({ models: models2, localModels, query, setQuery, allowEngineSwitch, tab, localAgents, currentEngine, local, current: current2, shown, readingRoutes, readModels, actions }, menu) => {
   const inLocal = allowEngineSwitch && tab === "local";
-  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0 : models2.length > 0;
-  return show2 ? (0, import_react49.createElement)(
+  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, localModels, currentEngine).length > 0 : models2.length > 0;
+  const singleRoute = !allowEngineSwitch && local ? routeOf(current2) || currentEngine || "" : "";
+  const canRefresh = singleRoute !== "" && !isStaticLocalAgent(singleRoute) && actions?.agentModels !== void 0;
+  if (!show2 && !canRefresh) return null;
+  return (0, import_react49.createElement)(
     "div",
     { className: "bt-model-search", role: "presentation" },
-    (0, import_react49.createElement)("input", {
+    show2 ? (0, import_react49.createElement)("input", {
       type: "search",
       className: "bt-input bt-model-search-input",
       placeholder: inLocal ? t("Search local agents…") : t("Search models…"),
@@ -72355,30 +72595,42 @@ var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, l
       onKeyDown: (event) => {
         if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) stepMenuFocus(menu.current, event, event.currentTarget);
       }
-    })
-  ) : null;
+    }) : null,
+    canRefresh ? (0, import_react49.createElement)(CliRefreshButton, {
+      route: singleRoute,
+      name: shown?.provider || singleRoute,
+      busy: readingRoutes?.[singleRoute] !== void 0,
+      onRefresh: (route) => readModels(route, { refresh: true })
+    }) : null
+  );
 };
 var modelScroll = (picker, pick2, unsetLabel, close) => {
-  const { roster, models: models2, current: current2, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
+  const { roster, models: models2, localModels, current: current2, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
   if (allowEngineSwitch && tab === "local") {
     return (0, import_react49.createElement)(
       "div",
       { className: "bt-model-scroll" },
       (0, import_react49.createElement)(LocalAgentMenuList, {
         ...localAgents,
-        rosterModels: roster.models,
+        rosterModels: localModels,
         current: current2,
         currentEngine,
         query,
         opening,
-        readingRoute,
+        readingRoutes,
+        readErrors,
         onExpand: (route) => readModels(route),
+        onRefresh: actions?.agentModels !== void 0 ? (route) => readModels(route, { refresh: true }) : void 0,
         onPick: pick2,
         actions,
         onClose: close
       })
     );
   }
+  const singleRoute = !allowEngineSwitch && local ? routeOf(current2) || currentEngine || "" : "";
+  const reading = singleRoute !== "" && readingRoutes?.[singleRoute] !== void 0;
+  const cached = hasLocalModels(models2, singleRoute);
+  const error = singleRoute !== "" ? readErrors?.[singleRoute] : void 0;
   return (0, import_react49.createElement)(
     "div",
     { className: "bt-model-scroll" },
@@ -72389,7 +72641,8 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
       (0, import_react49.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react49.createElement)(CheckIcon) : null)
     ) : null,
     models2.length > 0 ? (0, import_react49.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local && !allowEngineSwitch ? null : (0, import_react49.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
-    reading && !allowEngineSwitch ? (0, import_react49.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
+    reading && !cached && !allowEngineSwitch ? (0, import_react49.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null,
+    error ? (0, import_react49.createElement)("div", { className: "bt-cli-refresh-error", role: "alert" }, error) : null
   );
 };
 var manageButton = (manage, close, isLocalTab = false) => (0, import_react49.createElement)(
@@ -72403,11 +72656,11 @@ var manageButton = (manage, close, isLocalTab = false) => (0, import_react49.cre
 );
 var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
-  return props.inline ? (0, import_react49.createElement)(InlineModelMenu, props) : (0, import_react49.createElement)(PopupModelMenu, props);
+  return (0, import_react49.createElement)(props.inline ? InlineModelMenu : PopupModelMenu, { ...props, key: props.workDir });
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
-  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
+  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, workDir });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
   (0, import_react49.useEffect)(() => {
@@ -72474,9 +72727,9 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     ), portalRef?.current ?? document.body) : null
   );
 }
-function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch }) {
+function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu();
-  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen });
+  const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen, workDir });
   const { manage, hasEfforts } = picker;
   const [pending, setPending] = (0, import_react49.useState)(null);
   const [confirming, setConfirming] = (0, import_react49.useState)(false);
@@ -72787,7 +73040,7 @@ var MODEL_CSS = `
 .bt-model-tabs{flex:none;padding:6px 6px 0}
 .bt-model-tabs .bt-seg{width:100%}
 .bt-model-tabs .bt-seg button{height:28px;font-size:12px;padding:0 8px}
-.bt-model-search{flex:none;display:flex;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
+.bt-model-search{flex:none;display:flex;align-items:center;gap:4px;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
 .bt-model-search-input{flex:1 1 auto;width:100%;box-sizing:border-box;height:28px;padding:4px 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:18px;outline:0}
 .bt-model-search-input:focus-visible{box-shadow:inset 0 0 0 1px var(--bt-accent)}
 .bt-model-search-input::placeholder{color:var(--bt-ink-3)}
@@ -77372,6 +77625,7 @@ function RunModeCard({ bot, roster, actions, run: run2, Card: CardBox = SettingC
     roster,
     actions,
     run: run2,
+    workDir: bot.workDir ?? "",
     disabled: disabled || confirming,
     allowEngineSwitch: true,
     onStageEngineSwitch: (next) => {
@@ -93264,6 +93518,7 @@ var import_react88 = require("react");
 init_i18n();
 init_mentions();
 var pick = (list) => list[Math.floor(Math.random() * list.length)];
+var workspaceScoped = (route) => (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
 var randomLook = (avoid = {}) => {
   const shapes = DEFAULT_SHAPES.filter((shape) => shape !== avoid.shape);
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
@@ -93291,7 +93546,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const dialogRef = (0, import_react88.useRef)(null);
   const portalRef = inline ? void 0 : dialogRef;
   const localAgents = useLocalAgents(mode === "local");
-  const [reading, readModels] = useAgentModels(actions);
+  const [reading, readModels, readingRoutes] = useAgentModels(actions);
   const [role, setRole] = (0, import_react88.useState)("");
   const [instructions, setInstructions] = (0, import_react88.useState)("");
   const [workDir, setWorkDir] = (0, import_react88.useState)("");
@@ -93339,11 +93594,15 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       setAgentModel(next);
       setAgentEffort(void 0);
     }
-    readModels(agent.route);
+    if (!workspaceScoped(agent.route)) readModels(agent.route);
   };
   const defaultInfo = defaultPreset(presets, dsBotDefault);
   const createPresetError = Boolean(presetError) || agentPreset === null && defaultInfo.error;
   const createPresetNote = presetError ? t("The preset list could not be loaded.") : pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : !agentPreset && (defaultInfo.fallback || defaultInfo.error) ? defaultInfo.description : null;
+  const chosenRoute = local && chosen !== "" ? routeOf(chosen) : "";
+  const scoped2 = workspaceScoped(chosenRoute);
+  const readingChosen = chosenRoute !== "" ? readingRoutes?.[chosenRoute] !== void 0 : reading;
+  const cachedChosen = hasLocalModels(roster.models, chosenRoute);
   const worn = local && chosen !== "" && !ownLook ? agentAvatar(routeOf(chosen))?.image : void 0;
   const previewLook = image ? { ...look, image } : worn ? { ...look, image: worn } : look;
   const card = (0, import_react88.createElement)(
@@ -93448,6 +93707,11 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           actions,
           run: runFolder,
           onCommit: ({ workDir: nextDir = "", extraDirs: nextExtras = [] }) => {
+            const agentRoute = routeOf(agentModel);
+            if (workspaceScoped(agentRoute) && nextDir !== workDir) {
+              setAgentModel(`${agentRoute}/default`);
+              setAgentEffort(void 0);
+            }
             setWorkDir(nextDir);
             setExtraDirs(nextExtras);
           }
@@ -93467,8 +93731,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       !local || chosen !== "" ? (0, import_react88.createElement)(
         "div",
         { className: "bt-field" },
-        (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react88.createElement)(ReadingModels) : null),
-        (0, import_react88.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
+        (0, import_react88.createElement)("span", { className: "bt-field-label" }, t("Model"), local && readingChosen && !cachedChosen ? (0, import_react88.createElement)(ReadingModels) : null),
+        (0, import_react88.createElement)(ModelMenu, { key: scoped2 ? JSON.stringify([chosenRoute, workDir]) : void 0, workDir: scoped2 ? workDir : void 0, bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
           if (local) {
             if (ref !== agentModel) {
               setAgentModel(ref);
@@ -126133,7 +126397,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           "div",
           { key: "model", className: "bt-drawer-model" },
           (0, import_react145.createElement)("div", { className: "bt-section-title" }, t("Model")),
-          (0, import_react145.createElement)(ModelMenu, { bot, roster, actions, run: run2, wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
+          (0, import_react145.createElement)(ModelMenu, { bot, roster, actions, run: run2, workDir: bot.workDir ?? "", wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : (0, import_react145.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react145.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),

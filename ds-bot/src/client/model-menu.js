@@ -6,9 +6,9 @@ import { BotMark } from './mark.js'
 import { KeyIcon } from './secret-card.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, Segmented, spring, stepMenuFocus, useLinger } from './motion.js'
 import { t } from './i18n.js'
-import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
+import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf, splitProfileRoute } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
-import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
+import { AgentLogo, CliRefreshButton, EngineSwitchConfirm, LocalAgentMenuList, hasLocalModels, isStaticLocalAgent, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
 import { Slider } from './ui/slider.js'
 import { DeepView } from './ui/deep-view.js'
@@ -56,7 +56,19 @@ export function modelOf(bot, roster) {
 // The thinking levels of one model, `{efforts, defaultEffort?}` or undefined when it
 // has none. The catalog carries them for models Bots use; any other ref asks the host.
 export const effortCache = new Map()
-function useEfforts(served, ref, actions, version = 0) {
+const effortRouteVersions = new Map()
+let effortGlobalVersion = 0
+const effortStampOf = ref => `${effortGlobalVersion}:${effortRouteVersions.get(routeOf(ref)) ?? 0}`
+function invalidateRouteEfforts(route) {
+  if (!route) return
+  effortRouteVersions.set(route, (effortRouteVersions.get(route) ?? 0) + 1)
+  for (const ref of effortCache.keys()) if (routeOf(ref) === route) effortCache.delete(ref)
+}
+function clearEffortCache() {
+  effortCache.clear()
+  effortGlobalVersion += 1
+}
+function useEfforts(served, ref, actions, version = 0, workDir) {
   const [fetched, setFetched] = useState(undefined)
   useEffect(() => {
     if (ref === undefined || served?.reasoning !== undefined || actions?.efforts === undefined) {
@@ -64,16 +76,18 @@ function useEfforts(served, ref, actions, version = 0) {
       return undefined
     }
     let live = true
-    if (effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
-    else void Promise.resolve(actions.efforts(ref)).then((value) => {
+    const stamp = effortStampOf(ref)
+    if (workDir === undefined && effortCache.has(ref)) setFetched(lruGet(effortCache, ref))
+    else void Promise.resolve(workDir === undefined ? actions.efforts(ref) : actions.efforts(ref, workDir)).then((value) => {
+      if (effortStampOf(ref) !== stamp) return
       const reasoning = value?.efforts ? value : null
-      lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
+      if (workDir === undefined) lruSet(effortCache, ref, reasoning, MAX_EFFORT_CACHE)
       if (live) setFetched(reasoning)
     }).catch(() => {
-      if (live) setFetched(null)
+      if (live && effortStampOf(ref) === stamp) setFetched(null)
     })
     return () => { live = false }
-  }, [ref, served?.reasoning !== undefined, actions, version])
+  }, [ref, served?.reasoning !== undefined, actions, version, workDir])
   return served?.reasoning ?? fetched
 }
 
@@ -289,48 +303,231 @@ export function ModelRows({ roster, current, onPick, query = '', filtering = fal
 export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, height: 12, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M5.5 8l4.5 4.5L14.5 8' }))
 
 // A local agent's list comes from its CLI, which only its own menu asks: the menu opens
-// at once and fills in when the CLI has answered.
+// at once and fills in when the CLI has answered. Each route keeps its own in-flight
+// state, and a late answer cannot clear a newer request for the same route.
 export function useAgentModels(actions) {
-  const [readingRoute, setReadingRoute] = useState('')
-  const reading = readingRoute !== ''
-  const read = (route) => {
-    if (!route || actions?.agentModels === undefined) return
-    setReadingRoute(route)
-    void Promise.resolve(actions.agentModels(route)).finally(() => {
-      setReadingRoute(current => (current === route ? '' : current))
+  const [readingRoutes, setReadingRoutes] = useState({})
+  const [readErrors, setReadErrors] = useState({})
+  const [revisions, setRevisions] = useState({})
+  const [workspaceModels, setWorkspaceModels] = useState({})
+  const tokensRef = useRef({})
+  const refreshingRef = useRef(new Set())
+  const read = (route, options = {}) => {
+    if (!route || actions?.agentModels === undefined) return Promise.resolve(undefined)
+    const refresh = options?.refresh === true
+    if (!refresh && refreshingRef.current.has(route)) {
+      // An invalidation re-read must not be swallowed behind a manual refresh: the
+      // probe in flight belongs to the identity that just went away, so this read
+      // takes over that slot and asks at the new one.
+      if (options.clearWorkspace !== true) return Promise.resolve(undefined)
+      refreshingRef.current.delete(route)
+    }
+    if (refresh) refreshingRef.current.add(route)
+    const token = (tokensRef.current[route] ?? 0) + 1
+    tokensRef.current[route] = token
+    if (!refresh && options.workDir === undefined) {
+      invalidateRouteEfforts(route)
+      setRevisions(previous => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }))
+    }
+    setReadingRoutes(previous => ({ ...previous, [route]: token }))
+    setReadErrors((previous) => {
+      if (!(route in previous)) return previous
+      const next = { ...previous }
+      delete next[route]
+      return next
     })
+    // Told once the read really goes out, so a caller can record what it asked
+    // for only when it asked at all.
+    if (options.onDispatch !== undefined) options.onDispatch()
+    let request
+    try {
+      request = actions.agentModels(route, options)
+    } catch (error) {
+      request = Promise.reject(error)
+    }
+    return Promise.resolve(request).then(
+      (value) => {
+        if (tokensRef.current[route] !== token) return value
+        if (options.workDir !== undefined) {
+          if (Array.isArray(value)) {
+            setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value } }))
+          } else if (options.clearWorkspace === true) {
+            // A normal read reports a failed probe as a fulfilled undefined:
+            // an invalidation re-read must still drop the old identity's list.
+            setWorkspaceModels((previous) => {
+              if (!(route in previous)) return previous
+              const next = { ...previous }
+              delete next[route]
+              return next
+            })
+          }
+        }
+        if (refresh || options.clearWorkspace === true) {
+          if (refresh) refreshingRef.current.delete(route)
+          // Models moved on while the request was out: drop effort data gathered during
+          // the probe and let a mounted menu ask again with the new generation.
+          if (options.workDir === undefined) invalidateRouteEfforts(route)
+          setRevisions(previous => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }))
+        }
+        setReadingRoutes((previous) => {
+          if (previous[route] !== token) return previous
+          const next = { ...previous }
+          delete next[route]
+          return next
+        })
+        return value
+      },
+      (error) => {
+        if (tokensRef.current[route] !== token) return undefined
+        if (refresh) refreshingRef.current.delete(route)
+        if (options.workDir !== undefined && options.clearWorkspace === true) {
+          setWorkspaceModels((previous) => {
+            if (!(route in previous)) return previous
+            const next = { ...previous }
+            delete next[route]
+            return next
+          })
+        }
+        setReadingRoutes((previous) => {
+          if (previous[route] !== token) return previous
+          const next = { ...previous }
+          delete next[route]
+          return next
+        })
+        if (refresh) setReadErrors(previous => ({ ...previous, [route]: error?.message || t('Could not refresh models.') }))
+        return undefined
+      },
+    )
   }
-  return [reading, read, readingRoute]
+  const reading = Object.keys(readingRoutes).length > 0
+  const clearErrors = () => setReadErrors(previous => (Object.keys(previous).length === 0 ? previous : {}))
+  return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels]
 }
 
 export { engineSwitchPatch }
 
+const UNSEEDED_WORKSPACE_SCOPE = Symbol('unseeded-workspace-scope')
+
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
-  const [reading, readModels, readingRoute] = useAgentModels(actions)
+function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
+  const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
+  const scopedRoute = route => workDir !== undefined && (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
+  const modelsKey = roster?.modelsKey
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
-  const shown = modelOf({ ...bot, model: current }, roster)
   const currentEngine = botEngineOf(bot)
   const local = isLocalRoute(current)
-  const served = servedOf(roster, current)
+  const currentRoute = local ? routeOf(current) : ''
+  const scopedResultFor = route => workspaceModels[route]?.workDir === workDir ? workspaceModels[route]?.models : undefined
+  const choicesFor = route => (scopedResultFor(route) ?? [{ id: 'default', name: 'CLI default' }]).map(model => ({
+    ...model, ref: `${route}/${model.id}`, provider: route,
+    providerName: roster.models?.find(entry => entry.provider === route)?.providerName ?? 'OpenCode',
+  }))
+  const scoped = scopedRoute(currentRoute)
+  const scopedModels = scoped ? choicesFor(currentRoute) : undefined
+  const served = scoped ? scopedModels.find(model => model.ref === current) : servedOf(roster, current)
+  const shown = modelOf({ ...bot, model: current }, scoped ? { models: [...scopedModels, ...(roster.models ?? [])] } : roster)
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
-  const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, opening)
+  // A background workspace refresh changes the host's workspace key. Refresh
+  // only the scoped routes this picker already loaded for this workspace, so a
+  // menu with OpenCode expanded under another engine receives its new choices
+  // without probing groups that were never opened, and nothing refreshes after
+  // the menu closed. The loaded routes belong to the dependencies: a list that
+  // lands after the key change would otherwise never be revisited.
+  const loadedWorkspaceKey = Object.keys(workspaceModels)
+    .filter(route => scopedRoute(route) && workspaceModels[route]?.workDir === workDir)
+    .sort()
+    .join(',')
+  const workspaceKeysRef = useRef({})
+  const workspaceScopeRef = useRef(workDir)
+  const workspaceModelsRef = useRef(workspaceModels)
+  workspaceModelsRef.current = workspaceModels
+  const modelsKeyRef = useRef(modelsKey)
+  modelsKeyRef.current = modelsKey
+  const [seededScope, setSeededScope] = useState(UNSEEDED_WORKSPACE_SCOPE)
+  const workspaceSeeded = seededScope === workDir
+  useEffect(() => {
+    if (workspaceScopeRef.current !== workDir) {
+      workspaceScopeRef.current = workDir
+      workspaceKeysRef.current = {}
+    }
+    if (!isOpen || workspaceSeeded || typeof actions?.workspaceModelKeys !== 'function') return undefined
+    // If routes are already loaded for this workspace (e.g. reopened before the
+    // initial seed settled), let the watch effect reconcile against baseline 0
+    // rather than absorbing newer host revisions as already shown.
+    if (loadedWorkspaceKey !== '') {
+      setSeededScope(workDir)
+      return undefined
+    }
+    const openedWithKey = modelsKeyRef.current
+    let live = true
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live) return
+      if (keys !== undefined && keys !== null) {
+        // Seed revisions that already existed when the menu opened so fresh mounts
+        // do not trigger a redundant invalidation read or hijack a manual refresh.
+        // A route whose list has not landed yet may still land with older options
+        // than `revision`, so leave it at baseline 0 for the watch effect to reconcile.
+        if (modelsKeyRef.current === openedWithKey) {
+          for (const [route, revision] of Object.entries(keys)) {
+            const entry = workspaceModelsRef.current[route]
+            if (typeof revision === 'number' && entry && entry.workDir === workDir) workspaceKeysRef.current[route] = revision
+          }
+        }
+      }
+      // Even a null/failed seed unlocks the watch effect against baseline 0 so
+      // background revisions still reach an open menu.
+      setSeededScope(workDir)
+    }).catch(() => {
+      if (live) setSeededScope(workDir)
+    })
+    return () => { live = false }
+  }, [isOpen, workDir, workspaceSeeded])
+  useEffect(() => {
+    if (!isOpen || !workspaceSeeded || modelsKey === undefined || !loadedWorkspaceKey || typeof actions?.workspaceModelKeys !== 'function') return undefined
+    let live = true
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live || keys === undefined || keys === null) return
+      for (const route of Object.keys(workspaceModels)) {
+        const entry = workspaceModels[route]
+        if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue
+        const revision = keys[route] ?? 0
+        const known = workspaceKeysRef.current[route] ?? 0
+        if (known === revision) continue
+        let dispatched = false
+        void readModels(route, { clearWorkspace: true, onDispatch: () => { dispatched = true } })
+        // Recorded only once the read goes out: one swallowed behind another request
+        // is retried for this same revision.
+        if (dispatched) workspaceKeysRef.current[route] = revision
+      }
+    }).catch(() => {})
+    return () => { live = false }
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded])
+  const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
+  // A passive OpenCode probe failure answers with only `default`; keep `current`
+  // for `useEfforts` in that case so an already-shown level slider is not wiped.
+  const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined || scopedModels.length <= 1 ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
   const currentEffort = picked ?? reasoning?.defaultEffort
   const effortLabel = currentEffort === undefined
     ? (reasoning?.efforts?.length > 0 ? t('Default') : undefined)
     : reasoning.efforts.find(effort => effort.id === currentEffort)?.name ?? currentEffort
-  const models = allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current)
+  const models = allowEngineSwitch ? modelsFor(roster.models) : scopedModels ?? modelsFor(roster.models, current)
+  const localModels = allowEngineSwitch && workDir !== undefined
+    ? [...(roster.models ?? []).filter(model => !scopedRoute(routeOf(model.ref))),
+        ...[...new Set([currentRoute, ...Object.keys(workspaceModels), ...(roster.models ?? []).map(model => routeOf(model.ref))])]
+          .filter(scopedRoute).flatMap(choicesFor)]
+    : roster.models
   const activeTab = allowEngineSwitch ? tab : (local ? 'local' : 'model')
   const manageLocal = actions?.openSettings ? () => actions.openSettings('local-agents') : undefined
   return {
-    bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, opening, query, setQuery,
-    reading, readingRoute, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
+    bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, localModels, opening, query, setQuery,
+    reading, readingRoutes, readErrors, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
     manage: allowEngineSwitch
       ? (activeTab === 'local' ? manageLocal : manageModels(actions))
       : (local ? undefined : manageModels(actions)),
@@ -342,17 +539,18 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       if (next === 'local') {
         if (currentEngine) readModels(currentEngine)
       } else {
-        effortCache.clear()
+        clearEffortCache()
         void actions?.refreshModels?.()
       }
     },
     // DSH settings can change the list at any time, so opening asks again.
     opened: () => {
       const startTab = local ? 'local' : 'model'
+      clearReadErrors()
       if (allowEngineSwitch) setTab(startTab)
       if (local) readModels(routeOf(current))
       else {
-        effortCache.clear()
+        clearEffortCache()
         void actions?.refreshModels?.()
       }
       setQuery('')
@@ -419,13 +617,18 @@ const modelEngineTabs = (picker) => {
 // the input the step starts from before the first row and lands on the first (or, going
 // up, the last) menuitemradio, matching how the trigger behaves. Escape is left to
 // bubble so the menu's window handler closes it from the input too.
-const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
+const modelSearch = ({ models, localModels, query, setQuery, allowEngineSwitch, tab, localAgents, currentEngine, local, current, shown, readingRoutes, readModels, actions }, menu) => {
   const inLocal = allowEngineSwitch && tab === 'local'
   const show = inLocal
-    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
+    ? mergeLocalAgents(localAgents.agents, localModels, currentEngine).length > 0
     : models.length > 0
-  return show ? h('div', { className: 'bt-model-search', role: 'presentation' },
-    h('input', {
+  // A single-CLI picker has one route to refresh; the unified picker puts one button
+  // on each CLI group instead.
+  const singleRoute = !allowEngineSwitch && local ? (routeOf(current) || currentEngine || '') : ''
+  const canRefresh = singleRoute !== '' && !isStaticLocalAgent(singleRoute) && actions?.agentModels !== undefined
+  if (!show && !canRefresh) return null
+  return h('div', { className: 'bt-model-search', role: 'presentation' },
+    show ? h('input', {
       type: 'search', className: 'bt-input bt-model-search-input',
       placeholder: inLocal ? t('Search local agents…') : t('Search models…'),
       'aria-label': inLocal ? t('Search local agents') : t('Search models'),
@@ -434,34 +637,47 @@ const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAge
       onKeyDown: event => {
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) stepMenuFocus(menu.current, event, event.currentTarget)
       },
-    })) : null
+    }) : null,
+    canRefresh ? h(CliRefreshButton, {
+      route: singleRoute,
+      name: shown?.provider || singleRoute,
+      busy: readingRoutes?.[singleRoute] !== undefined,
+      onRefresh: route => readModels(route, { refresh: true }),
+    }) : null)
 }
 
 const modelScroll = (picker, pick, unsetLabel, close) => {
-  const { roster, models, current, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
+  const { roster, models, localModels, current, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
   if (allowEngineSwitch && tab === 'local') {
     return h('div', { className: 'bt-model-scroll' },
       h(LocalAgentMenuList, {
         ...localAgents,
-        rosterModels: roster.models,
+        rosterModels: localModels,
         current,
         currentEngine,
         query,
         opening,
-        readingRoute,
+        readingRoutes,
+        readErrors,
         onExpand: route => readModels(route),
+        onRefresh: actions?.agentModels !== undefined ? route => readModels(route, { refresh: true }) : undefined,
         onPick: pick,
         actions,
         onClose: close,
       }))
   }
+  const singleRoute = !allowEngineSwitch && local ? (routeOf(current) || currentEngine || '') : ''
+  const reading = singleRoute !== '' && readingRoutes?.[singleRoute] !== undefined
+  const cached = hasLocalModels(models, singleRoute)
+  const error = singleRoute !== '' ? readErrors?.[singleRoute] : undefined
   return h('div', { className: 'bt-model-scroll' },
     unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
       h('span', { className: 'bt-menu-label' }, unsetLabel),
       h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
     models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
       : local && !allowEngineSwitch ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
-    reading && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
+    reading && !cached && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null,
+    error ? h('div', { className: 'bt-cli-refresh-error', role: 'alert' }, error) : null)
 }
 
 const manageButton = (manage, close, isLocalTab = false) => h('button', { type: 'button', role: 'menuitem', onClick: () => { close(); manage() } },
@@ -477,13 +693,13 @@ const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
 // `allowEngineSwitch: true` unifies built-in models and local CLIs in one picker with an
 // inline confirmation whenever a pick crosses engines.
 export function ModelMenu(props) {
-  return props.inline ? h(InlineModelMenu, props) : h(PopupModelMenu, props)
+  return h(props.inline ? InlineModelMenu : PopupModelMenu, { ...props, key: props.workDir })
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, workDir })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
   useEffect(() => {
@@ -539,9 +755,9 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
 
 // The list opens under the trigger and pushes what follows it down; the Thinking slider
 // stays under the trigger, or under the list while it is open.
-function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch }) {
+function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu()
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen })
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen, workDir })
   const { manage, hasEfforts } = picker
   const [pending, setPending] = useState(null)
   const [confirming, setConfirming] = useState(false)
@@ -843,7 +1059,7 @@ export const MODEL_CSS = `
 .bt-model-tabs{flex:none;padding:6px 6px 0}
 .bt-model-tabs .bt-seg{width:100%}
 .bt-model-tabs .bt-seg button{height:28px;font-size:12px;padding:0 8px}
-.bt-model-search{flex:none;display:flex;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
+.bt-model-search{flex:none;display:flex;align-items:center;gap:4px;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
 .bt-model-search-input{flex:1 1 auto;width:100%;box-sizing:border-box;height:28px;padding:4px 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:18px;outline:0}
 .bt-model-search-input:focus-visible{box-shadow:inset 0 0 0 1px var(--bt-accent)}
 .bt-model-search-input::placeholder{color:var(--bt-ink-3)}

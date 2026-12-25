@@ -1074,6 +1074,8 @@ export interface HostRuntime {
   localAgentTools: any
   /** @owner src/host/local-agents/index.js */
   localAgentWorkspaceModels: any
+  /** @owner src/host/local-agents/index.js */
+  localAgentWorkspaceModelsKey: any
   /** @owner src/host/feed.js */
   localFeedClientCount: any
   /** @owner src/host/threads.js */
@@ -1960,6 +1962,8 @@ export interface HostRuntime {
   updateBot: any
   /** @owner src/host/update.js */
   updateCheck: any
+  /** @owner src/host/models.js */
+  updateLocalAgentCatalog: any
   /** @owner src/host/roster.js */
   updateRoom: any
   /** @owner src/host/update.js */

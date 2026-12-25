@@ -69,7 +69,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'update-check', 'update-install', 'release-notes-claim', 'dsh-update-install', 'repo-stars',
   'browser-frame', 'browser-wait', 'browser-result', 'browser-takeover', 'browser-give-back', 'browser-stop',
   'im-add', 'im-update', 'im-remove', 'im-pair', 'im-unpair', 'im-chat', 'im-retry', 'im-login-start', 'im-login-wait',
-  'local-agents', 'local-agent-models', 'local-agent-quota', 'local-agent-quotas', 'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove', 'local-agent-profile-add', 'local-agent-profile-update', 'local-agent-profile-remove',
+  'local-agents', 'local-agent-models', 'local-agent-workspace-keys', 'local-agent-quota', 'local-agent-quotas', 'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove', 'local-agent-profile-add', 'local-agent-profile-update', 'local-agent-profile-remove',
   'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-send', 'bot-task-read',
   'deepseek-services', 'deepseek-services-config', 'deepseek-synthesize',
   'speech-catalog', 'speech-configure', 'speech-prepare', 'speech-cancel', 'speech-transcribe',
@@ -319,14 +319,19 @@ export function install(rt) {
   // changes the view without a new revision.
   let cachedModelsKeyCatalog
   let cachedModelsKeyDefault
+  let cachedModelsKeyWorkspace
   let cachedModelsKeyStr = ''
   const modelsKey = () => {
     const catalog = rt.cachedCatalog()
     const def = rt.cachedDefault() ?? ''
-    if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault) return cachedModelsKeyStr
+    const workspace = rt.localAgentWorkspaceModelsKey?.() ?? ''
+    if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault && workspace === cachedModelsKeyWorkspace) return cachedModelsKeyStr
     cachedModelsKeyCatalog = catalog
     cachedModelsKeyDefault = def
-    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}`
+    cachedModelsKeyWorkspace = workspace
+    // The display fields matter too: a renamed model (same ref) must still
+    // reach an open picker through a same-revision roster update.
+    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}\u0000${entry.name ?? ''}\u0000${entry.providerName ?? ''}${entry.input ? `\u0001${entry.input.join('+')}` : ''}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}|${workspace}`
     return cachedModelsKeyStr
   }
   const publicCards = (cards, decorate) => Object.fromEntries(Object.entries(cards ?? {}).map(([sessionId, raw]) => {
@@ -771,7 +776,7 @@ export function install(rt) {
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
   // Explicitly registered domain routes declare `readOnly: true` on their own entries.
-  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-detail', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-mentions', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-list', 'workspace-search', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-settings-list', 'engine-account-state', 'engine-account-running-tasks', 'engine-plugins-list', 'engine-plugins-inventory', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
+  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-detail', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'local-agent-workspace-keys', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'session-mentions', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-list', 'workspace-search', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'terminal-shells', 'engine-settings-list', 'engine-account-state', 'engine-account-running-tasks', 'engine-plugins-list', 'engine-plugins-inventory', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-credentials-describe', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
   READS.add('engine-inactive-sessions')
   READS.add('chatgpt')
   READS.add('local-agent-quota')
@@ -1127,8 +1132,11 @@ export function install(rt) {
         // replace the Bot's own prompt, so the picker shows it as unusable.
         case 'presets':
           return ok(await rt.agentPresetCatalog())
-        case 'efforts':
-          return ok(await rt.reasoningOf(String(body.ref ?? '')) ?? { efforts: [] })
+        case 'efforts': {
+          if (body.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
+          const cwd = body.workDir === undefined ? undefined : await rt.cleanWorkDir(body.workDir)
+          return ok(await rt.reasoningOf(String(body.ref ?? ''), body.workDir === undefined ? undefined : { cwd, discoverDefault: true }) ?? { efforts: [] })
+        }
         // A Turn's exact thinking time, from the timed stream in its events; `ms`
         // omitted when the stream carries no reasoning records.
         case 'thinking': {
@@ -2014,6 +2022,7 @@ export function install(rt) {
           return ok(await rt.imEndpoint(endpoint, body))
         case 'local-agents':
         case 'local-agent-models':
+        case 'local-agent-workspace-keys':
         case 'local-agent-quota':
         case 'local-agent-quotas':
         case 'local-agent-refresh':

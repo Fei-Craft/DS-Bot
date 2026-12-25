@@ -105,6 +105,27 @@ runInNewContext(runStatsBundle.outputFiles[0].text, {
 })
 const { RunStats } = runStatsModule.exports
 
+// A Bot's drawer is the Bot's own chat and its turns run in the Bot's folder, so its
+// model menu probes that folder. A group opens the group overview, which has no model
+// menu at all: the two subjects index by their own ids in indexRoster, never meeting.
+test('a Bot drawer probes the Bot folder and a group drawer has no model menu', () => {
+  const modelMenu = node => {
+    if (Array.isArray(node)) return node.map(modelMenu).find(Boolean) ?? null
+    if (node === null || typeof node !== 'object') return null
+    if (node.type?.name === 'ModelMenu') return node
+    for (const child of node.children ?? []) {
+      const found = modelMenu(child)
+      if (found) return found
+    }
+    return null
+  }
+  assert.equal(modelMenu(drawer('a', {}, { ...roster, byId: { a: { ...bot, workDir: '/bot' } } }))?.props.workDir, '/bot')
+  // No folder on the Bot falls back to the team workspace, the folder its turns use.
+  assert.equal(modelMenu(drawer('a', {}))?.props.workDir, '')
+  assert.equal(modelMenu(drawer('g', {})), null)
+})
+
+
 // 公开#456: the Bot drawer and DSH's right column never share the window; whichever
 // the user asked for last wins. The column's state lives on the frame's attributes.
 test('the frame attributes read as the column state', () => {

@@ -867,11 +867,23 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (bot.private === true) throw new Error(`${bot.name} is private, so it cannot be copied`)
-    const served = (await rt.catalog()).some(entry => entry.ref === bot.model)
-    const model = served ? bot.model : undefined
     // A folder that went away since leaves the copy in the team workspace.
     const workDir = bot.workDir !== undefined && await rt.isFolder(bot.workDir) ? bot.workDir : undefined
     const extraDirs = (await Promise.all((bot.extraDirs ?? []).map(async dir => (await rt.isFolder(dir) ? dir : undefined)))).filter(Boolean)
+    // A local agent's saved model can be served only in the copy's workspace:
+    // validate it there instead of treating absence from the route catalog as gone.
+    let model
+    let served = false
+    if (bot.model !== undefined) {
+      if (rt.isLocalAgentRef?.(bot.model) === true) {
+        const resolved = await rt.resolveModel(bot.model, { cwd: workDir }).catch(() => undefined)
+        served = resolved === bot.model
+        model = served ? bot.model : undefined
+      } else {
+        served = (await rt.catalog()).some(entry => entry.ref === bot.model)
+        model = served ? bot.model : undefined
+      }
+    }
     let avatar
     try {
       avatar = cleanAvatar(bot.avatar, { engine: rt.localAgentBadge?.(model) })

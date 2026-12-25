@@ -180,6 +180,27 @@ test('a thinking level picked for a local agent reaches the creation payload', a
   assert.equal(created[0].effort, 'high')
 })
 
+test('Create Bot shows Reading models only when the picked CLI has no cached list yet', () => {
+  const seen = []
+  const pending = () => new Promise(() => {})
+  render({ models: MODELS })
+  props.actions = { createBot: async () => ({ id: 'new' }), agentModels: (route, options) => { seen.push([route, options]); return pending() } }
+  rerender()
+  button('Local agent').props.onClick()
+  cliListProps.onPick({ route: 'local-codex-cli' })
+  assert.equal(JSON.stringify(seen), JSON.stringify([['local-codex-cli', {}]]))
+  assert.match(flatten(concrete).join(' '), /Reading models…/)
+
+  // A real cached model under the route means the picker shows the list directly.
+  const cached = [...MODELS, { ref: 'local-codex-cli/gpt-5', provider: 'local-codex-cli', id: 'gpt-5', name: 'GPT-5', providerName: 'Codex CLI' }]
+  render({ models: cached })
+  props.actions = { createBot: async () => ({ id: 'new' }), agentModels: () => pending() }
+  rerender()
+  button('Local agent').props.onClick()
+  cliListProps.onPick({ route: 'local-codex-cli' })
+  assert.doesNotMatch(flatten(concrete).join(' '), /Reading models…/)
+})
+
 test('picking the CLI default level on a local agent clears the effort to null', async () => {
   const created = []
   render({ models: MODELS })
@@ -211,6 +232,26 @@ test('a thinking level picked for a DS Bot model reaches the creation payload', 
   assert.equal(created.length, 1)
   assert.equal(created[0].effort, 'low')
   assert.equal(created[0].model, MODELS[0].ref)
+})
+
+test('the OpenCode picker follows the working folder and clears a selection from the old folder', () => {
+  const route = 'local-opencode@work'
+  render({ models: MODELS })
+  button('Local agent').props.onClick()
+  cliListProps.onPick({ route })
+  assert.equal(modelMenuProps.workDir, '')
+  const teamKey = modelMenuProps.key
+  modelMenuProps.onPick(`${route}/team-only`)
+  modelMenuProps.onPickEffort('high')
+  folderMenuProps.onCommit({ workDir: '/other', extraDirs: ['/extra'] })
+  assert.equal(modelMenuProps.workDir, '/other')
+  assert.notEqual(modelMenuProps.key, teamKey)
+  assert.equal(modelMenuProps.bot.model, `${route}/default`)
+  assert.equal(modelMenuProps.bot.effort, undefined)
+
+  modelMenuProps.onPick(`${route}/other-only`)
+  folderMenuProps.onCommit({ workDir: '/other', extraDirs: ['/extra-2'] })
+  assert.equal(modelMenuProps.bot.model, `${route}/other-only`)
 })
 
 test('re-picking the current model keeps the selected thinking level on both modes', async () => {

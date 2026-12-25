@@ -52,6 +52,25 @@ function makeFakeClock() {
   }
 }
 
+test('Codex model refresh bypasses the warm peer without closing it', async (t) => {
+  const engine = makeCodexEngine()
+  const warmPeer = {}
+  engine.peer = warmPeer
+  const calls = []
+  t.mock.method(CodexEngine.prototype, 'listModelsOnOwnPeer', async function ({ probe }) {
+    calls.push([this === engine, probe])
+    return [{ id: probe ? 'fresh-model' : 'warm-model' }]
+  })
+  const close = t.mock.method(CodexEngine.prototype, 'close', async function () {
+    assert.notEqual(this, engine)
+  })
+  assert.deepEqual(await engine.listModels(), [{ id: 'warm-model' }])
+  assert.deepEqual(await engine.listModels({ refresh: true }), [{ id: 'fresh-model' }])
+  assert.deepEqual(calls, [[true, false], [false, true]])
+  assert.equal(close.mock.callCount(), 1)
+  assert.equal(engine.peer, warmPeer)
+})
+
 async function flushPump() {
   for (let i = 0; i < 3; i += 1) await new Promise(resolve => setImmediate(resolve))
 }
