@@ -32,6 +32,7 @@ import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND } from './constants.js'
+import { warnPersistenceError } from './errors.js'
 import { isActiveTask, openSessions } from './threads.js'
 import { replaceFile, replaceFileSync, syncDir, syncFile, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { assembleLlmStream } from './models.js'
@@ -2069,7 +2070,9 @@ export function install(rt) {
     if (snapshotOps.has(stem)) {
       void withSnapshotWrite(sessionId, async () => {
         if (canWriteNow() && seenTimes.get(sessionId) === time) {
-          await writeText(seenPath(sessionId), time).catch(() => {})
+          await writeText(seenPath(sessionId), time).catch((error) => {
+            warnPersistenceError(rt, `saving memory place for ${sessionId}`, error)
+          })
         }
       })
     }
@@ -2145,7 +2148,9 @@ export function install(rt) {
               void withSnapshotWrite(sessionId, async () => {
                 if (canWriteNow() && frozen.get(sessionId) === snap.text) {
                   missingSnapshots.delete(path)
-                  await writeText(path, snap.text).catch(() => {})
+                  await writeText(path, snap.text).catch((error) => {
+                    warnPersistenceError(rt, `saving memory snapshot for ${sessionId}`, error)
+                  })
                 }
               })
             }
@@ -2341,7 +2346,9 @@ export function install(rt) {
           if (snapshotOps.has(stem)) {
             void withSnapshotWrite(sessionId, async () => {
               if (canWriteNow() && frozen.get(sessionId) === ownFullLegacy) {
-                await writeText(path, ownFullLegacy).catch(() => {})
+                await writeText(path, ownFullLegacy).catch((error) => {
+                  warnPersistenceError(rt, `saving memory snapshot for ${bot.name}`, error)
+                })
               }
             })
           }
@@ -3226,7 +3233,7 @@ export function install(rt) {
           if (fenced) probe = fenced[1].trim()
         }
         if (probe.startsWith('{') && probe.endsWith('}')) {
-          try { JSON.parse(probe); validJson = true } catch {}
+          try { JSON.parse(probe); validJson = true } catch { /* non-JSON probe */ }
         }
         if (!validJson) reply = stripReasoning(rawReply).trim()
       }

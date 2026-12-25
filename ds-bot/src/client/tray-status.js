@@ -1,10 +1,10 @@
 // Tray menu Bot summary & Retina icon rasterizer for the desktop shell.
 // Kept free of Settings / heavy UI imports so cold start stays lean.
 import { activityTime } from '../shared/conversation-order.js'
-import { characterStandaloneSvg, fnv1a, lookOf, shapeId, shapeRevision } from './characters.js'
+import { characterStandaloneSvg, fnv1a, lookOf, shapeId, shapeRevision } from '../shared/characters.js'
 import { t } from './i18n.js'
 import { waitsOf } from './inbox-summary.js'
-import { lruGet, lruSet } from './lru.js'
+import { lruGet, lruSet } from '../shared/lru.js'
 import { currentPart } from './text.js'
 
 const STATE_PRIORITY = { waiting: 3, working: 2, unread: 1, idle: 0 }

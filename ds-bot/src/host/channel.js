@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -819,6 +820,8 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  const liveVoiceLifetime = new AbortController()
+  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1184,10 +1187,22 @@ export function install(rt) {
         }
         // A long Bot post's file (attachLong), for the group chat's "Show all".
         case 'file-text': {
-          if (typeof body.file?.attachmentId !== 'string') return fail('No file named', 'bot/invalid')
+          if (typeof body.file?.attachmentId !== 'string' || body.file.attachmentId.trim() === '') return fail('No file named', 'bot/invalid')
           await rt.load()
           await rt.loadSecrets()
-          const read = await rt.fileText(body.file, undefined, rt.roomFileTextMask())
+          // Remote callers must never pass an unverified attachmentId (or spoof a team
+          // sessionId) to read attachments belonging to isolated Classic Agents or
+          // unadopted standalone DSH sessions. Resolve the server-owned attachment record
+          // strictly within the caller's authorized sessions before reading bytes.
+          const resolvedFile = remote
+            ? (typeof rt.mobileEndpoint === 'function'
+                ? await rt.mobileEndpoint('file-text-resolve', body, {
+                    allowAgents: meta?.browser === true ? meta?.allowBrowserAgents === true : true,
+                  })
+                : undefined)
+            : body.file
+          if (resolvedFile === undefined) return fail('This file cannot be read here', 'bot/unavailable')
+          const read = await rt.fileText(resolvedFile, undefined, rt.roomFileTextMask())
           return read === undefined ? fail('This file cannot be read here', 'bot/unavailable') : ok(read)
         }
         case 'earlier':
@@ -1257,7 +1272,12 @@ export function install(rt) {
         case 'room-progress': {
           // Any part id of the group's own Session means the group itself.
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
-          return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === (room?.id ?? body.roomId)).map(([callId, entry]) => ({ callId, replies: rt.groupRows(entry.roomId, entry.from, undefined, entry.anchor), speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id) })))
+          const targetRoomId = room?.id ?? body.roomId
+          const hasProgress = room !== undefined && [...rt.roomProgress.values()].some(entry => entry.roomId === room.id)
+          if (hasProgress && typeof rt.ledger?.openAsync === 'function') {
+            await rt.ledger.openAsync(`group-${room.id}`)
+          }
+          return ok([...rt.roomProgress.entries()].filter(([, entry]) => entry.roomId === targetRoomId).map(([callId, entry]) => ({ callId, replies: rt.groupRows(entry.roomId, entry.from, undefined, entry.anchor), speaking: entry.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id) })))
         }
         // Search a group's messages, newest first, each hit with its neighbours.
         // `before` (a seq) or `offset` continues into older hits.
@@ -1265,6 +1285,7 @@ export function install(rt) {
           await rt.load()
           const room = rt.roomOf(body.roomId) ?? rt.roomOf(rt.pastOwners.get(body.roomId)?.roomId)
           if (room === undefined) return fail('Unknown group chat', 'bot/not-found')
+          if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(`group-${room.id}`)
           return ok(rt.groupSearch(room.id, body.query, { before: body.before, offset: body.offset }))
         }
         // Whether a turn's change review can still be opened: the Host serves a turn's
@@ -1278,15 +1299,19 @@ export function install(rt) {
           const from = Number(body.from)
           const to = body.to === undefined ? undefined : Number(body.to)
           if (room === undefined || !Number.isInteger(from) || (to !== undefined && !Number.isInteger(to))) return ok({ rows: [], open: false, speaking: [] })
+          if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(`group-${room.id}`)
           const view = rt.groupRowsView(room.id, from, to, typeof body.anchor === 'string' ? body.anchor : undefined)
           // The newest call's rows grow while the group works; who is answering shows under them.
           const active = view.open && rt.roomActive(room.id)
           const speaking = active ? [...rt.roomProgress.values()].filter(round => round.roomId === room.id).flatMap(round => round.slots.filter(slot => slot.status === 'speaking').map(slot => slot.id)) : []
           return ok({ ...view, active, speaking })
         }
-        case 'group-relay-replies':
+        case 'group-relay-replies': {
           await rt.load()
+          const room = rt.roomOf(body.sessionId) ?? rt.roomOf(rt.pastOwners.get(body.sessionId)?.roomId)
+          if (room !== undefined && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(`group-${room.id}`)
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
+        }
         case 'create-bot': {
           await rt.bootstrap()
           const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
@@ -1541,6 +1566,7 @@ export function install(rt) {
             typeof body.parentSessionId === 'string' && body.parentSessionId !== '' ? body.parentSessionId : undefined,
           ))
         case 'dismiss-question':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.questions, body.sessionId) !== undefined) {
             const card = state.questions[body.sessionId]
@@ -1557,6 +1583,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'dismiss-view':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]
@@ -1813,6 +1840,8 @@ export function install(rt) {
               ...(entry.name ? { name: entry.name } : {}),
             })))
             const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+            const liveHeader = formatLiveContextHeader(body.liveContext)
+            const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
             delivered = await rt.sendUser({
               sessionId: body.sessionId,
               requestId,
@@ -1822,7 +1851,7 @@ export function install(rt) {
               mode,
               ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
               content: [
-                ...(text === '' ? [] : [{ type: 'text', text }]),
+                ...(promptText === '' ? [] : [{ type: 'text', text: promptText }]),
                 ...imageBlocks,
               ],
               ...(files.length > 0 ? { files } : {}),
@@ -3617,6 +3646,7 @@ export function install(rt) {
     // next owner.
     return () => {
       disposed = true
+      liveVoiceLifetime.abort()
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       stagedUploads.disposeSync()
       staged.clear()
