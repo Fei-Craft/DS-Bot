@@ -4677,6 +4677,123 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('keeps lost approvals as silent context after a crash without retrying uncertain tools (#3144)', async (t) => {
+    const crashed = (source, reason = { kind: 'interrupted' }) => [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'user/message', data: { source } },
+      { type: 'tool/call', data: { callId: 'one', name: 'bash' } },
+      { type: 'tool/result', data: { message: { source: { callId: 'one' } }, error: { code: 'TOOL_OUTCOME_UNKNOWN' } } },
+      { type: 'tool/call', data: { callId: 'two', name: 'write_file' } },
+      { type: 'turn/end', data: { turn: 1, reason } },
+    ]
+    const history = new Map([
+      ['chat', crashed({ kind: 'user' })],
+      ['other', crashed({ kind: 'user' })],
+      ['stopped', crashed({ kind: 'user' }, { kind: 'aborted', reason: { kind: 'user' } })],
+      ['task', crashed({ kind: SOURCE_KIND, idempotencyKey: 'task-open' })],
+      ['reply', crashed({ kind: SOURCE_KIND, idempotencyKey: 'reply-open' })],
+    ])
+    const agentsMap = new Map()
+    const ctx = makeFakeCtx({ sessionEvents: history, agentsMap })
+    t.after(() => ctx.dispose())
+    ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const bots = Object.fromEntries([...history.keys()].map(id => [id, { id, sessionId: id }]))
+    const rt = {
+      ctx, home: makeHome(), state: { bots, rooms: {} },
+      load: async () => {}, readOnly: () => undefined, chatOf: id => bots[id]?.sessionId,
+      async *eventsBackwards(id) { yield* [...history.get(id)].reverse() },
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+    installResume(rt)
+    rt.kickScheduler = async () => {}
+    const db = rt.coordDb
+    for (const id of Object.keys(bots)) {
+      db.ensureForegroundWork({ botId: id, sessionId: id })
+      db.noteForegroundTurn(id, id, 1)
+    }
+    const { work: task } = db.createWork({ kind: 'task', botId: 'task', sessionId: 'task' })
+    db.recordDirectDeliveryAttempt({ workId: task.workId, sessionId: 'task', idempotencyKey: 'task-open' })
+    const chat = db.getForegroundWork('chat')
+    const reply = db.getForegroundWork('reply')
+    db.receiveMessage({ workId: reply.workId, kind: 'result', wake: true, payload: { text: 'done' } })
+    const claim = db.claimReady({ workId: reply.workId })
+    db.beginDeliveryAttempt({
+      workId: reply.workId, claimToken: claim.claimToken, throughSeq: claim.claimedInboxSeq,
+      sessionId: 'reply', idempotencyKey: 'reply-open',
+    })
+    const wait = (work, tool, meta = {}) => db.addWait({
+      workId: work.workId, kind: 'approval', targetId: 'approval:' + tool,
+      meta: { sessionId: work.sessionId, tool, ...meta },
+    })
+    wait(chat, 'bash', { reason: 'private detail', privacy: true })
+    wait(chat, 'child_tool', { sessionId: 'child', ownerSessionId: 'chat' })
+    wait(chat, 'old_tool', { sessionId: 'retired' })
+    wait(db.getForegroundWork('other'), 'stale', { sessionId: 'prior' })
+    wait(db.getForegroundWork('stopped'), 'stopped_tool')
+    wait(task, 'write_file')
+    wait(reply, 'reply_tool')
+
+    await rt.adoptLiveWork()
+    await rt.adoptLiveWork()
+
+    assert.equal(db.listWaits({ kind: 'approval', status: 'open' }).length, 0)
+    assert.equal(db.getWork(chat.workId).status, 'idle')
+    assert.equal(db.getWork(task.workId).status, 'needs_verification')
+    assert.equal(db.getWork(task.workId).pauseReason, 'interrupted_tools')
+    assert.equal(db.peekReady({ botId: 'chat' }).length, 0)
+    for (const id of ['other', 'stopped']) assert.deepEqual(db.listInbox(db.getForegroundWork(id).workId), [])
+    for (const id of history.keys()) agentsMap.set(id, makeFakeAgent(id, { zeroWakeNote: true }))
+    const preStep = (id, source) => {
+      const messages = [{ source }]
+      return ctx.runHook('agent/pre-step', {
+        agent: agentsMap.get(id), step: 1, messages,
+      }, async () => ({ kind: 'enter', messages }))
+    }
+    const direct = { kind: 'user' }
+    const delegated = { kind: SOURCE_KIND, coordWorkId: task.workId }
+    // A direct follow-up reaches pre-step before the user/message event
+    // releases a foreground delivery held for verification.
+    assert.equal(db.getWork(reply.workId).pauseReason, 'interrupted_tools')
+    const followUp = await preStep('reply', direct)
+    assert.equal(followUp.messages.length, 2)
+    assert.match(followUp.messages[0].content[0].text, /reply_tool/)
+    assert.equal(db.getWork(reply.workId).status, 'needs_verification')
+    for (const work of [chat, task]) {
+      const inbox = db.listInbox(work.workId, { unreadOnly: true })
+      assert.deepEqual(inbox.map(row => row.kind), ['note'])
+      // Native replay is session-wide. A different work in this same chat must
+      // neither see the warning nor take it away from the interrupted work.
+      assert.equal(await rt.drainPendingNotes(work.sessionId), 0)
+      const unrelated = await preStep(work.sessionId, { kind: SOURCE_KIND, coordWorkId: 'another-task' })
+      assert.equal(unrelated.messages.length, 1)
+      if (work === task) {
+        assert.equal(db.peekReady({ botId: 'task' }).length, 0)
+        assert.equal((await preStep('task', direct)).messages.length, 1)
+        assert.equal(db.resumeWork(task.workId).resumed, true)
+      }
+      const step = await preStep(work.sessionId, work === chat ? direct : delegated)
+      assert.equal(step.messages.length, 2)
+      const [note] = step.messages
+      assert.equal(note.source.silent, true)
+      const text = note.content[0].text
+      assert.match(text, /approval.*expired/i)
+      assert.match(text, /verify/i)
+      assert.doesNotMatch(text, /private detail|old_tool|finish the task/)
+      if (work === chat) {
+        assert.match(text, /bash/)
+        assert.match(text, /child_tool/)
+        assert.doesNotMatch(text, /write_file/)
+      } else {
+        assert.match(text, /write_file/)
+        assert.doesNotMatch(text, /bash|child_tool/)
+      }
+    }
+    db.stopWork(task.workId, { by: 'user' })
+    assert.equal((await preStep('task', direct)).messages.length, 1)
+    assert.equal((await preStep('task', delegated)).messages.length, 1)
+  })
+
   it('B2a adoptLiveWork wakes parked queued delivery without duplicating and settles on turn/ended (native & fallback)', async () => {
     // 1. Native D2 mode (`agent.send` with `idempotencyKey`)
     {

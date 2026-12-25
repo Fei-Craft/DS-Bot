@@ -1987,6 +1987,9 @@ export function install(rt) {
     })
     let appended = 0
     for (const { work, workId: noteWorkId, note } of unreadNotes) {
+      // Native appendNote targets the whole session. Only pre-step knows which
+      // work is waking, so keep work-specific notes in SQLite until then.
+      if (note.payload?.workOnly === true) continue
       if (work !== undefined && !currentNote(work, note)) continue
       if (!noteBelongsToSession(work, note, targetSid)) continue
       const built = buildStoredNoteMessage(noteWorkId, note)
@@ -2070,7 +2073,15 @@ export function install(rt) {
     const toPrepend = []
     const attachedEntries = []
     const committedCandidates = []
-    for (const { workId: noteWorkId, note } of unreadNotes) {
+    for (const { work, workId: noteWorkId, note } of unreadNotes) {
+      if (note.payload?.workOnly === true) {
+        if (TERMINAL_WORK_STATUSES.has(work.status) || work.status === 'paused') continue
+        // Direct input reaches pre-step before user/message releases the foreground hold.
+        const direct = work.kind === 'foreground' && decision.messages.some(msg =>
+          isWakingPreStepMessage(msg) && msg?.source?.kind === 'user' && !msg.source.coordWorkId)
+        if (work.status === 'needs_verification' && !(direct && work.pauseReason === 'interrupted_tools')) continue
+        if (!direct && !decision.messages.some(msg => isWakingPreStepMessage(msg) && msg?.source?.coordWorkId === noteWorkId)) continue
+      }
       const built = buildStoredNoteMessage(noteWorkId, note)
       if (built === undefined) continue
       if (isNoteAlreadyPresent(already, noteWorkId, note, built.key, built.exchangeId)) {
