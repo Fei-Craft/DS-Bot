@@ -1658,3 +1658,106 @@ test('#4057: the Off level can be cancelled through the real pointer path and th
   render()
   assert.deepEqual(pressed().filter(label => label !== 'Off').length > 0, true)
 })
+
+test('#3876: custom-namespace provider keeps API key input editable, savable, and testable while non-writable keys stay visually disabled', async () => {
+  const customAdapterDetail = (extra = {}) => ({
+    id: 'modelgo',
+    name: 'ModelGo',
+    family: null,
+    declared: false,
+    sponsored: true,
+    keyUrl: 'https://modelgo.ai/?utm_source=dsbot',
+    revision: 3,
+    writable: false,
+    removable: false,
+    key: { ref: 'MODELGO_API_KEY', configured: false, writable: true },
+    env: [],
+    fields: [],
+    displayName: { value: '', placeholder: 'ModelGo' },
+    baseURL: { value: '', placeholder: 'https://api.modelgo.ai', env: [] },
+    api: { value: '', choices: [] },
+    models: {
+      user: null,
+      overrides: null,
+      inherited: [],
+      installed: [],
+      served: [],
+      defaults: { contextWindow: 128000, maxTokens: 16384, input: ['text'] },
+      reasoningLevels: [],
+      listable: false,
+    },
+    retry: null,
+    ...extra,
+  })
+
+  const tested = []
+  const calls = await open('provider:modelgo', {
+    detail: customAdapterDetail(),
+    acts: {
+      testProvider: async (body) => {
+        tested.push(structuredClone(body))
+        return { ok: true, mode: 'models', count: 2, latencyMs: 42 }
+      },
+      saveProvider: async (body) => {
+        calls.save.push(structuredClone(body))
+        return customAdapterDetail({
+          key: { ref: 'MODELGO_API_KEY', configured: true, writable: true, source: 'file', masked: 'mgk_••••1234' },
+          models: {
+            ...customAdapterDetail().models,
+            served: [{ id: 'claude-sonnet-4-5', ref: 'modelgo/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+          },
+        })
+      },
+    },
+  })
+
+  // Key input must stay interactive even though detail.writable is false (fields === []).
+  const keyBox = () => byClass('bt-pv-key')[0]
+  assert.equal(input('API key').props.disabled, false)
+  assert.equal(keyBox().props['data-disabled'], undefined)
+
+  type(input('API key'), 'mgk_live_1234')
+  assert.equal(button('Save').props.disabled, false)
+
+  // Clicking Test sends the typed key to connection discovery without requiring an endpoint field.
+  click('Test')
+  await settle()
+  assert.deepEqual(tested.at(-1), { provider: 'modelgo', key: 'mgk_live_1234' })
+  assert.match(textOf(byClass('bt-pv-conn-status')[0]), /Connected · 2 models/)
+
+  click('Save')
+  await settle()
+  assert.deepEqual(calls.save[0], { provider: 'modelgo', revision: calls.revision, patch: {}, key: 'mgk_live_1234' })
+
+  // After models are served, typing a replacement key and clicking Test still probes via connection
+  // discovery (model omitted) so the typed key can be verified before saving.
+  type(input('API key'), 'mgk_next_5678')
+  click('Test')
+  await settle()
+  assert.deepEqual(tested.at(-1), { provider: 'modelgo', key: 'mgk_next_5678' })
+
+  // A genuinely non-writable key (e.g. read-only credential store) stays disabled and marks data-disabled.
+  await open('provider:modelgo', {
+    detail: customAdapterDetail({
+      key: { ref: 'MODELGO_API_KEY', configured: false, writable: false },
+    }),
+  })
+  assert.equal(input('API key').props.disabled, true)
+  assert.equal(byClass('bt-pv-key')[0].props['data-disabled'], '')
+
+  // On a new provider page with read-only settings, the key input stays disabled because adding writes settings.
+  await open('new:modelgo', {
+    detail: {
+      ...customAdapterDetail(),
+      family: 'pi-ai',
+      declared: true,
+      isNew: true,
+      preset: true,
+      writable: false,
+      fields: ['displayName', 'baseURL', 'api', 'models', 'retryPolicy'],
+      key: { ref: 'MODELGO_API_KEY', configured: false, writable: true },
+    },
+  })
+  assert.equal(input('API key').props.disabled, true)
+  assert.equal(byClass('bt-pv-key')[0].props['data-disabled'], '')
+})

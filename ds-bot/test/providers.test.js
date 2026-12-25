@@ -2372,3 +2372,89 @@ test('boot-time repairRoutes self-heals oversized maxTokens idempotently across 
   assert.deepEqual(writes, [])
   assert.equal(clearedWindows, beforeSecond)
 })
+
+test('#3876: custom-namespace adapter providers keep API keys writable, save without mutating settings, and test via their own discovery namespace', async () => {
+  const { rt, store, writes } = dsh()
+  const origDescribe = rt.ctx.get('settings').describe
+  rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'modelgo',
+      revision: 3,
+      value: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      base: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      user: {},
+    },
+  ]
+  const origList = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => [
+    ...origList(),
+    {
+      provider: 'modelgo',
+      displayName: 'ModelGo',
+      settingsNs: 'modelgo',
+      settingsPath: ['sites', 'modelgo'],
+      declared: false,
+      defaultBaseURL: 'https://api.modelgo.ai',
+    },
+  ]
+  const discoveryCalls = []
+  rt.ctx.llm.discoverModels = async (ns, req) => {
+    discoveryCalls.push([ns, req])
+    if (req?.apiKey === 'mgk_bad_secret') {
+      throw Object.assign(new Error('401 Unauthorized for key mgk_bad_secret'), { status: 401 })
+    }
+    return [
+      { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', contextWindow: 200000 },
+      { id: 'gpt-5', name: 'GPT-5', contextWindow: 128000 },
+    ]
+  }
+
+  const detail = await rt.providerDetail('modelgo')
+  assert.equal(detail.family, null)
+  assert.deepEqual(detail.fields, [])
+  assert.equal(detail.writable, false)
+  assert.deepEqual(detail.key, { ref: 'MODELGO_API_KEY', configured: false, writable: true })
+
+  // Testing with a typed key delegates to the adapter's own `settingsNs` instead of failing on missing baseURL.
+  const okProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_probe_ok' })
+  assert.equal(okProbe.ok, true)
+  assert.equal(okProbe.mode, 'models')
+  assert.equal(okProbe.count, 2)
+  assert.deepEqual(discoveryCalls.at(-1), ['modelgo', { provider: 'modelgo', apiKey: 'mgk_probe_ok' }])
+
+  // Failed discovery sanitizes the typed key from the returned error message.
+  const badProbe = await rt.testProvider({ provider: 'modelgo', key: 'mgk_bad_secret' })
+  assert.equal(badProbe.ok, false)
+  assert.equal(badProbe.status, 401)
+  assert.doesNotMatch(badProbe.error, /mgk_bad_secret/)
+
+  // Staging key removal must not fall back to the stored key during connection test.
+  const countBeforeRemoved = discoveryCalls.length
+  const removedProbe = await rt.testProvider({ provider: 'modelgo', key: null })
+  assert.equal(removedProbe.ok, false)
+  assert.equal(removedProbe.code, 'MISSING_CREDENTIAL')
+  assert.equal(discoveryCalls.length, countBeforeRemoved)
+
+  // Saving and removing the key writes directly to credentials without calling settings.mutate.
+  writes.length = 0
+  const afterSave = await rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: 'mgk_saved_123' })
+  assert.equal(store.MODELGO_API_KEY, 'mgk_saved_123')
+  assert.deepEqual(writes, [['set', 'MODELGO_API_KEY']])
+  assert.equal(afterSave.key.configured, true)
+  assert.equal(afterSave.key.writable, true)
+
+  writes.length = 0
+  const afterRemove = await rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: null })
+  assert.equal('MODELGO_API_KEY' in store, false)
+  assert.deepEqual(writes, [['unset', 'MODELGO_API_KEY']])
+  assert.equal(afterRemove.key.configured, false)
+
+  // A pi-ai provider without a named apiKeyEnv requires settings.mutate to attach one, so
+  // read-only settings must report its key as non-writable.
+  const ro = dsh({ catalog: { anthropic: ['claude-sonnet-4-5'] }, user: { providers: { anthropic: {} } } })
+  ro.rt.ctx.get('settings').writable = false
+  const roDetail = await ro.rt.providerDetail('anthropic')
+  assert.equal(roDetail.writable, false)
+  assert.equal(roDetail.key.writable, false)
+})

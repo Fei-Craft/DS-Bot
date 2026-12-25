@@ -1258,6 +1258,33 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       throw invalid('Use ChatGPT sign-in to refresh its models')
     }
 
+    if (entry !== undefined && family === undefined) {
+      if (keyRemoved) {
+        throw Object.assign(new Error('Missing API key'), { code: 'MISSING_CREDENTIAL' })
+      }
+      if (typeof ctx.llm.discoverModels !== 'function') {
+        throw Object.assign(new Error(`No model discovery is available for ${provider}`), { code: 'NO_DISCOVERY' })
+      }
+      const request = {
+        provider,
+        ...(typedKey !== undefined ? { apiKey: typedKey } : {}),
+      }
+      let models
+      try {
+        models = await ctx.llm.discoverModels(entry.settingsNs, request, signal)
+      } catch (error) {
+        const status = statusFromError(error)
+        if (signal.aborted && error?.code === 'ABORTED') {
+          throw Object.assign(new Error('Connection timed out'), { code: 'TIMEOUT' })
+        }
+        throw Object.assign(new Error(sanitizeProbeError(error?.message ?? String(error), typedKey)), {
+          ...(error?.code ? { code: error.code } : {}),
+          ...(status !== undefined ? { status } : {}),
+        })
+      }
+      return mapDiscovered(models)
+    }
+
     const profile = entry !== undefined && entry.settingsNs === PI_AI ? profileOf(entry, map) : undefined
     const stored = entry !== undefined && entry.settingsNs === PI_AI
       && (profile !== undefined || entry.declared === false)
@@ -1645,7 +1672,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const info = await credentials.describe(keyRefFor(entry.provider)).catch(() => undefined)
       const configured = isNew && info?.configured === true
       key = {
-        ref: keyRefFor(entry.provider), configured, writable: info?.writable !== false,
+        ref: keyRefFor(entry.provider),
+        configured,
+        writable: settings.writable !== false && info?.writable !== false,
         ...(configured && typeof info?.source === 'string' ? { source: info.source } : {}),
         ...(configured && typeof info?.masked === 'string' && info.masked !== '' ? { masked: info.masked } : {}),
       }
@@ -2008,7 +2037,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         dropRef = named
         // A catalog route that authenticates natively goes back to it once the key this
         // page derived is gone; any other reference stays for its environment fallback.
-        if (family === 'pi-ai' && entry.nativeAuth !== undefined && user.apiKeyEnv === keyRefFor(provider) && profileOf(entry, map, 'base')?.apiKeyEnv === undefined) {
+        if (settings.writable !== false && family === 'pi-ai' && entry.nativeAuth !== undefined && user.apiKeyEnv === keyRefFor(provider) && profileOf(entry, map, 'base')?.apiKeyEnv === undefined) {
           ops.push({ op: 'unset', path: sectionPath(entry, 'apiKeyEnv') })
         }
       } else {

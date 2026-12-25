@@ -104685,7 +104685,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   };
   const testConnection = () => {
-    const firstModel = modelRows(detail, draft).rows[0]?.id ?? "";
+    const keyEdited = draft.key === null || typeof draft.key === "string" && draft.key.trim() !== "";
+    const firstModel = detail.family === null && keyEdited ? "" : modelRows(detail, draft).rows[0]?.id ?? "";
     void runTest(firstModel, { asConnection: true });
   };
   const remove = () => {
@@ -104720,12 +104721,13 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const connLatency = connTest?.status === "ok" ? formatLatency(connTest.latencyMs) : "";
   const connText = connTest?.status === "ok" ? connTest.mode === "models" ? connLatency ? t("Connected · {count} models · {latency}", { count: connTest.count ?? 0, latency: connLatency }) : t("Connected · {count} models", { count: connTest.count ?? 0 }) : connTest.model && connLatency ? t("Connected · {model} · {latency}", { model: connTest.model, latency: connLatency }) : connLatency ? t("Connected · {latency}", { latency: connLatency }) : t("Connected") : connTest?.status === "error" ? connTest.model ? `${connTest.model} · ${connTest.message}` : connTest.message : "";
   const safeKeyUrl = typeof detail.keyUrl === "string" && /^https:\/\//i.test(detail.keyUrl) ? detail.keyUrl : "";
+  const keyWritable = customFields ? writable : detail.key !== null && detail.key !== void 0 && detail.key.writable !== false && (kind === "provider" || writable);
   const keyField = !isPlan && (detail.key !== null || customFields) ? (0, import_react105.createElement)(KeyField, {
     key: "key",
     info: detail.key,
     env: detail.env ?? [],
     value: draft.key,
-    disabled: !writable && !customFields,
+    disabled: !keyWritable,
     autoFocus: kind === "new",
     removable: kind === "provider",
     required: needsKey2,
@@ -104957,6 +104959,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
   const typed = typeof value === "string" ? value : "";
   const detected = env.find((entry) => entry.configured);
   const masked = !shown && typed !== "";
+  const locked = disabled || outside;
   const placeholder = outside ? info.masked ?? t("Set outside DS Bot") : removing ? t("Removed when you save") : saved ? info.masked ?? "••••••••••••" : fromEnv ? t("Using {name}", { name: info.ref }) : detected ? t("Using {name}", { name: detected.name }) : t("Paste the API key");
   const hint = outside ? t("This key comes from outside DS Bot, such as an environment variable, and cannot be changed here.") : typed !== "" && saved ? t("Replaces the saved key when you save") : required && typed === "" ? t("This protocol needs an API key") : fromEnv && typed === "" ? t("Found {name} in the environment", { name: info.ref }) : detected && !saved && typed === "" ? t("Found {name} in the environment", { name: detected.name }) : "";
   return (0, import_react105.createElement)(
@@ -104964,7 +104967,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
     { label: t("API key"), hint },
     (0, import_react105.createElement)(
       "div",
-      { className: "bt-pv-key", "data-saved": saved && typed === "" && !removing ? "" : void 0, "data-removing": removing || void 0 },
+      { className: "bt-pv-key", "data-saved": saved && typed === "" && !removing ? "" : void 0, "data-removing": removing || void 0, "data-disabled": locked ? "" : void 0 },
       (0, import_react105.createElement)(KeyIcon),
       (0, import_react105.createElement)("input", {
         className: "bt-secret-input bt-pv-key-input",
@@ -104973,7 +104976,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
         value: typed,
         placeholder,
         autoFocus,
-        disabled: disabled || outside || removing,
+        disabled: locked || removing,
         autoComplete: "new-password",
         autoCorrect: "off",
         autoCapitalize: "off",
@@ -104992,7 +104995,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
             event.preventDefault();
             onEnter?.();
           }
-          if ((event.key === "Backspace" || event.key === "Delete") && typed === "" && saved && removable) {
+          if ((event.key === "Backspace" || event.key === "Delete") && typed === "" && saved && removable && !locked) {
             event.preventDefault();
             onChange(null);
           }
@@ -105129,6 +105132,8 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-key-input{font-size:13px;line-height:18px}
 .bt-pv-key[data-saved] .bt-pv-key-input::placeholder{color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
 .bt-pv-key[data-removing] .bt-pv-key-input::placeholder{color:var(--bt-danger)}
+.bt-pv-key[data-disabled]{background:var(--bt-hover);cursor:not-allowed}
+.bt-pv-key[data-disabled] .bt-pv-key-input{color:var(--bt-ink-3);cursor:not-allowed}
 .bt-pv-key-eye{flex:none;width:28px;height:28px}
 .bt-pv-key-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--bt-green)}
 .bt-pv-key-tag svg{width:13px;height:13px}
