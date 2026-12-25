@@ -29,12 +29,13 @@ const seedTeam = (bot = {}) => ({
 })
 
 // A host on fake DSH services, with quick times. `home` starts it again on saved state.
-async function start(t, { bot, home: at, times, refuse = false } = {}) {
+async function start(t, { bot, home: at, times, refuse = false, running = [], loading } = {}) {
   const home = at ?? mkdtempSync(join(tmpdir(), 'ds-bot-initiative-'))
   if (at === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(seedTeam(bot)))
   const steps = []
   const gate = {}
-  const agents = new Map()
+  const agents = new Map(running.map(agent => [agent.id, agent]))
+  agents.list = () => [...agents.values()]
   const agentOf = (sessionId) => {
     if (!agents.has(sessionId)) {
       agents.set(sessionId, {
@@ -67,6 +68,10 @@ async function start(t, { bot, home: at, times, refuse = false } = {}) {
   const { register } = ctx.connection.fetch
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
   const rt = createRuntime(ctx, { home, initiativeTimes: { quietMs: 40, tickMs: 5, lostMs: 400, minWaitMs: 20, ...times } })
+  if (loading !== undefined) {
+    const { adoptLiveTurnMaps } = rt
+    rt.adoptLiveTurnMaps = async () => { await loading; return adoptLiveTurnMaps() }
+  }
   // What the windows are told of a Bot.
   const shown = async (id = 'b') => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }) }))
@@ -512,6 +517,18 @@ test('what a watch wakes the Bot for stays its own once the user approved a secr
   host.worked('a')
   const [{ message }] = await host.until(() => host.started('event').length === 1 && host.started('event'), 'the event')
   assert.equal(message.source.duty, true)
+})
+
+test('the time a Bot names is shown, also when an event came before its first look', async (t) => {
+  const host = await start(t)
+  host.open('b', host.userWrites('b', 'Take care of the checks'))
+  await host.call('update_bot', { duty: DUTY })
+  assert.equal(host.bot().pace.look.soon, true)
+  host.say('b', 'On it.'); host.end('b')
+  host.open('b', { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', duty: true, exchangeId: 'e1' } })
+  await host.comeBack({ in_minutes: 60, for: 'See the checks' })
+  assert.equal((await host.shown()).nextLook?.for, 'See the checks')
+  host.end('b')
 })
 
 test('a new Bot greets the user before it looks for work', async (t) => {
@@ -1167,6 +1184,32 @@ test('a restart takes up what was due, and what it cut off', async (t) => {
   const third = await start(t, { home: first.home })
   third.bot().pace.look.at = Date.now()
   assert.match((await third.look()).content[0].text, /Look again/)
+})
+
+test('a turn that goes on while the plugin is loaded again is not started twice', async (t) => {
+  const first = await start(t)
+  first.open('b', first.userWrites('b'))
+  await first.comeBack({ in_minutes: 5, for: 'See the build' })
+  first.end('b')
+  first.bot().pace.next.at = Date.now()
+  const [{ message }] = await first.until(() => first.started('come-back').length === 1 && first.started('come-back'), 'the return')
+  const turn = first.open('b', message)
+  await first.rt.save()
+  await first.close()
+  const agent = first.agentOf('b')
+  agent.session.snapshotEvents = () => [{ type: 'turn/start', data: { turn } }, { type: 'user/message', data: message }]
+  // Nothing is started before it is known what still runs.
+  let loaded
+  const second = await start(t, { home: first.home, running: [agent], loading: new Promise((resolve) => { loaded = resolve }), times: { lostMs: 20 } })
+  await second.quiet()
+  assert.equal(second.bot().pace.turn?.exchangeId, message.source.exchangeId)
+  loaded()
+  await second.quiet()
+  assert.deepEqual([second.bot().pace.turn?.exchangeId, second.bot().pace.next], [message.source.exchangeId, undefined])
+  second.emit('b', 'turn/end', { turn, reason: { kind: 'completed' } })
+  agent.status = 'idle'
+  await second.quiet()
+  assert.deepEqual([second.bot().pace.turn, second.bot().pace.next], [undefined, undefined])
 })
 
 test('a return the user joined is not given back by a restart', async (t) => {

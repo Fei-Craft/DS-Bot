@@ -486,8 +486,10 @@ export function install(rt) {
   // Nothing else runs it: resume.js takes up what the user wrote, never one of these.
   async function restore() {
     await rt.load()
+    // Not one that still runs: dsh keeps its turns when it loads this plugin again.
+    await rt.adoptLiveTurnMaps?.()
     if (stopped || rt.readOnly?.() !== undefined) return
-    const cutOff = Object.values(state.bots).filter(bot => bot.pace?.turn !== undefined)
+    const cutOff = Object.values(state.bots).filter(bot => bot.pace?.turn !== undefined && rt.live?.get(rt.chatOf(bot.id))?.turn === undefined)
     for (const bot of cutOff) putBack(bot, bot.pace.turn, Date.now())
     if (cutOff.length > 0) await rt.save()
   }
@@ -550,7 +552,7 @@ export function install(rt) {
       if (!Number.isFinite(new Date(at).getTime())) refuse('That is too far away.')
       const replaced = before === undefined ? '' : ` It replaces the return at ${clock(before.at)} (${before.for}).`
       if (before !== undefined) drop()
-      if (own) pace.look = { ...pace.look, at, for: about }
+      if (own) pace.look = { ...(pace.look?.idle === undefined ? {} : { idle: pace.look.idle }), at, for: about }
       else {
         const imOrigin = rt.captureImOrigin?.(id)
         // The exchange it is set in: that stays the same when the chat moves on in the middle.
@@ -566,8 +568,12 @@ export function install(rt) {
   }))
 
   ctx.effect(() => {
-    void restore().catch(error => rt.warn('ds-bot: restoring what Bots were due failed: %s', error?.message ?? error))
+    let restored = false
+    void restore()
+      .catch(error => rt.warn('ds-bot: restoring what Bots were due failed: %s', error?.message ?? error))
+      .finally(() => { restored = true })
     const timer = setInterval(() => {
+      if (!restored) return
       try {
         tick()
       } catch (error) {
