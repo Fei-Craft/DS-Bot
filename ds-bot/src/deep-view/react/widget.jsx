@@ -1344,12 +1344,19 @@ export function ViewMenuList({ charts, pick, t: tProp }) {
   const t = tProp ?? ui.t ?? english
   const runPick = fn => (pick ? pick(fn) : fn)
   const menu = useRef(null)
-  // Focus moves into the menu when it opens and back to its button when it closes.
+  // Focus moves into the menu when it opens and back to its button when it closes, except
+  // when a press elsewhere closed it.
   useLayoutEffect(() => {
     const node = menu.current
     const opener = document.activeElement
     node?.querySelector('[role=menuitem]')?.focus({ preventScroll: true })
-    return () => { if (node?.contains(document.activeElement)) opener?.focus?.({ preventScroll: true }) }
+    let pressedAway = false
+    const press = (event) => { pressedAway = !node?.contains(event.target) }
+    document.addEventListener('pointerdown', press, true)
+    return () => {
+      document.removeEventListener('pointerdown', press, true)
+      if (!pressedAway && node?.contains(document.activeElement)) opener?.focus?.({ preventScroll: true })
+    }
   }, [])
   return (
     <div ref={menu} className="dv-menu dv-view-menu" role="menu" onKeyDown={event => stepListFocus(event, '[role=menuitem]')}>

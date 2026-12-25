@@ -58,7 +58,7 @@ class ClipboardItem {
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver,
+  document: { hidden: false, addEventListener() {}, removeEventListener() {} }, TextEncoder, MutationObserver: FakeObserver,
   navigator: { clipboard }, ClipboardItem, Blob,
   setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
   clearTimeout: timer => timers.delete(timer),
