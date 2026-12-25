@@ -787,8 +787,8 @@ export function install(rt) {
     const count = Math.min(raw.count, GOAL_FAILURE_MAX_COUNT)
     const holdMs = failureHoldOf({ count })
     const dueAt = typeof raw.dueAt === 'number' && Number.isFinite(raw.dueAt)
-      ? Math.min(raw.dueAt, raw.at + holdMs)
-      : raw.at + holdMs
+      ? Math.min(raw.dueAt, raw.at + holdMs, Date.now() + holdMs)
+      : Math.min(raw.at + holdMs, Date.now() + holdMs)
     return {
       goalId: goal.id,
       adminId: room.admin,
@@ -821,10 +821,11 @@ export function install(rt) {
 
   const scheduleExpiredWake = (room, entry) => {
     if (goalsDisposed || rt.readOnly?.() !== undefined || entry.woke === true || entry.wakePending === true) return
+    stopFailureTimer(entry)
     entry.wakePending = true
     queueMicrotask(() => {
       if (goalFailures.get(room.id) !== entry) return
-      if (goalsDisposed || rt.readOnly?.() !== undefined) {
+      if (goalsDisposed || rt.readOnly?.() !== undefined || entry.woke === true) {
         entry.wakePending = false
         return
       }
@@ -849,7 +850,7 @@ export function install(rt) {
   // transient failure recovers without the user and a persistent one keeps failing its
   // way down to the idle park below. One timer per room, never left behind.
   const armGoalFailureTimer = (room, entry) => {
-    if (goalsDisposed || rt.readOnly?.() !== undefined || entry.woke === true || entry.timer !== undefined) return
+    if (goalsDisposed || rt.readOnly?.() !== undefined || entry.woke === true || entry.wakePending === true || entry.timer !== undefined) return
     const remaining = Math.min(failureHoldOf(entry), Math.max(0, entry.dueAt - Date.now()))
     const timer = setTimeout(() => {
       if (goalFailures.get(room.id) !== entry) return
@@ -863,7 +864,7 @@ export function install(rt) {
         else clearGoalTurnFailures(room.id)
         return
       }
-      void goalSettled(current).catch(error => rt.warn('ds-bot: goal failure wake in %s failed: %s', current.name, error))
+      scheduleExpiredWake(current, entry)
     }, remaining)
     timer?.unref?.()
     entry.timer = timer
