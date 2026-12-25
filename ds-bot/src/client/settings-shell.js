@@ -301,6 +301,8 @@ export function SettingsShell(props) {
       notesUrl: rnKept.notesUrl ?? updateNotesUrl,
       leaving: rnLeaving,
       readOnly: Boolean(roster.readOnly),
+      prefs: roster.prefs ?? null,
+      platform: 'plugin',
       actions,
       onClose: () => actions.closeReleaseNotes?.(),
     }), document.body)) : null,

@@ -18,6 +18,7 @@ import {
 import {
   cleanSemver,
   compareSemver,
+  filterReleaseCards,
   getReleaseEntry,
   pendingReleaseVersions,
   RELEASE_NOTES,
@@ -1501,4 +1502,207 @@ test('SettingsShell keeps keyboard focus inside Settings dialog after sponsor Co
   assert.ok(settingsDialog, 'Settings dialog remains open')
   assert.notEqual(dom.window.document.activeElement, dom.window.document.body, 'focus must not drop to document.body')
   assert.ok(settingsDialog.contains(dom.window.document.activeElement), 'focus moves inside the underlying Settings dialog')
+}))
+
+test('validateReleaseNotes and filterReleaseCards validate interactive feature cards and enforce user-facing copy rules', () => {
+  const valid = validateReleaseNotes([
+    {
+      version: '0.5.0',
+      date: '2026-12-25',
+      notes: {
+        zh: {
+          intro: '全新设置窗与扩展目录升级。',
+          cards: [
+            {
+              id: 'settings-layout',
+              title: '设置页更新',
+              preview: 'settings-layout',
+              platforms: ['desktop', 'plugin'],
+              action: {
+                type: 'choice',
+                key: 'settingsLayout',
+                options: [
+                  { value: 'legacy', label: '保留旧版设置页', statusLabel: '已保留旧版' },
+                  { value: 'intent', label: '启用新版设置页', statusLabel: '已启用新版' },
+                ],
+              },
+            },
+            {
+              id: 'mobile-card',
+              title: '随身同步',
+              summary: '电脑端与手机端无缝衔接。',
+              preview: 'code-mode',
+              platforms: ['mobile'],
+            },
+          ],
+          items: ['全新设置窗现已上线'],
+        },
+      },
+    },
+  ])
+  const picked = selectReleaseNotes(valid[0], 'zh-CN')
+  assert.equal(picked.cards.length, 2)
+  assert.deepEqual(filterReleaseCards(picked.cards, 'desktop').map(c => c.id), ['settings-layout'])
+  assert.deepEqual(filterReleaseCards(picked.cards, 'mobile').map(c => c.id), ['mobile-card'])
+
+  // Rejects duplicate card ids, duplicate choice values, unknown platforms, and jargon.
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [
+      { id: 'dup', title: 'One', preview: 'settings-layout' },
+      { id: 'dup', title: 'Two', preview: 'extensions-hub' },
+    ] } },
+  }]), /duplicated/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [{
+      id: 'bad-choice', title: 'Bad', preview: 'settings-layout',
+      action: { type: 'choice', key: 'settingsLayout', options: [
+        { value: 'same', label: 'A' },
+        { value: 'same', label: 'B' },
+      ] },
+    }] } },
+  }]), /duplicated/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [{ id: 'bad-plat', title: 'Bad', preview: 'settings-layout', platforms: ['fridge'] }] } },
+  }]), /unknown platform/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
+    notes: { zh: { items: ['正常'], cards: [{ id: 'jargon', title: '升级', summary: '改用 SQLite 加速读取', preview: 'code-mode' }] } },
+  }]), /internal technical jargon/)
+})
+
+test('ReleaseNotesDialog renders swipeable feature card carousel, persists settingsLayout, rolls back on failure, and supports navigate & readOnly', withDom(async ({ dom, root }) => {
+  const { ReleaseNotesDialog } = loadWithRealReact(await getUiBundleCode())
+  const sampleReleases = [
+    {
+      version: '0.5.0',
+      date: '2026-12-25',
+      notes: {
+        en: {
+          intro: 'Redesigned settings and unified extensions.',
+          cards: [
+            {
+              id: 'settings-layout',
+              title: 'Redesigned settings',
+              preview: 'settings-layout',
+              platforms: ['desktop', 'plugin'],
+              action: {
+                type: 'choice',
+                key: 'settingsLayout',
+                options: [
+                  { value: 'legacy', label: 'Keep classic settings', statusLabel: 'Classic active' },
+                  { value: 'intent', label: 'Use new settings', statusLabel: 'New active' },
+                ],
+              },
+            },
+            {
+              id: 'extensions-hub',
+              title: 'Unified Extensions',
+              summary: 'Plugins and Connectors together.',
+              preview: 'extensions-hub',
+              platforms: ['desktop', 'plugin'],
+              action: { type: 'navigate', page: 'plugins', label: 'Open Extensions' },
+            },
+            {
+              id: 'unknown-action',
+              title: 'Future setting',
+              preview: 'unknown-preview',
+              action: { type: 'choice', key: 'nonExistentPref', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+            },
+          ],
+          items: ['New Settings bar'],
+        },
+      },
+    },
+  ]
+
+  const prefCalls = []
+  const opened = []
+  let closed = 0
+  let failSave = false
+  const actions = {
+    setPrefs: async (patch) => {
+      prefCalls.push(patch)
+      if (failSave) throw new Error('disk full')
+    },
+    openSettings: (page, targetId) => { opened.push([page, targetId]) },
+  }
+
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: { settingsExpanded: false },
+      platform: 'desktop',
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+
+  const dialog = dom.window.document.querySelector('.bt-rn-dialog')
+  assert.ok(dialog.classList.contains('bt-rn-dialog-rich'), 'rich class applied when cards exist')
+  const slides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(slides.length, 3)
+  assert.equal(slides[0].getAttribute('data-active'), 'true')
+  assert.equal(slides[1].getAttribute('aria-hidden'), 'true')
+  assert.equal(slides[1].querySelector('button').tabIndex, -1, 'inactive slide buttons are removed from tab order')
+
+  // Unknown allowlist action key fails closed without rendering choice controls.
+  assert.equal(slides[2].querySelector('.bt-rn-card-seg'), null, 'unknown action key renders no controls')
+
+  // Initial state reflects prefs.settingsExpanded === false -> intent mode.
+  const preview = slides[0].querySelector('.bt-rn-preview-settings')
+  assert.equal(preview.getAttribute('data-mode'), 'intent')
+  const [legacyBtn, intentBtn] = [...slides[0].querySelectorAll('.bt-rn-card-seg button')]
+  assert.equal(intentBtn.getAttribute('aria-pressed'), 'true')
+  assert.equal(legacyBtn.getAttribute('aria-pressed'), 'false')
+
+  // Clicking "Keep classic settings" morphs preview and persists settingsExpanded: true.
+  await act(async () => { legacyBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.deepEqual(prefCalls, [{ settingsExpanded: true }])
+  assert.equal(preview.getAttribute('data-mode'), 'legacy')
+  assert.equal(slides[0].querySelector('.bt-rn-card-status').textContent, 'Classic active')
+
+  // Save failure rolls back optimistic state to the previous confirmed mode and shows an inline error alert.
+  failSave = true
+  await act(async () => { intentBtn.click() })
+  await act(async () => { await Promise.resolve() })
+  assert.equal(preview.getAttribute('data-mode'), 'legacy', 'reverts back to previous confirmed mode on save error')
+  assert.ok(slides[0].querySelector('.bt-rn-card-error'), 'renders inline save error alert')
+
+  // Next arrow switches carousel to slide 2 and navigate CTA closes dialog & opens Plugins.
+  const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
+  const prevBtn = dom.window.document.querySelector('.bt-rn-nav-prev')
+  assert.equal(prevBtn.disabled, true)
+  assert.equal(nextBtn.disabled, false)
+  await act(async () => { nextBtn.click() })
+  assert.equal(slides[1].getAttribute('data-active'), 'true')
+  assert.equal(prevBtn.disabled, false)
+
+  const ctaBtn = slides[1].querySelector('.bt-rn-card-cta')
+  await act(async () => { ctaBtn.click() })
+  assert.equal(closed, 1)
+  assert.deepEqual(opened, [['plugins', undefined]])
+
+  // Read-only mode disables choice & navigate controls while keeping carousel browsing enabled.
+  await act(async () => {
+    root.render(React.createElement(ReleaseNotesDialog, {
+      current: '0.5.0',
+      releases: sampleReleases,
+      prefs: { settingsExpanded: true },
+      platform: 'desktop',
+      readOnly: true,
+      actions,
+      onClose: () => { closed += 1 },
+    }))
+  })
+  const roSlides = [...dom.window.document.querySelectorAll('.bt-rn-slide')]
+  assert.equal(roSlides[0].querySelector('.bt-rn-preview-settings').getAttribute('data-mode'), 'legacy')
+  for (const btn of roSlides[0].querySelectorAll('.bt-rn-card-seg button')) {
+    assert.equal(btn.disabled, true)
+  }
+  assert.equal(dom.window.document.querySelector('.bt-rn-nav-next').disabled, false)
 }))

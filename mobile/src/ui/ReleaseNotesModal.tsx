@@ -2,13 +2,20 @@ import { useEffect, useMemo, useState } from 'react'
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   cleanSemver,
+  filterReleaseCards,
   getReleaseEntry,
   RELEASE_NOTES,
   safeHttpsUrl,
   selectReleaseNotes,
 } from '../../../ds-bot/src/shared/release-notes.js'
 import { currentAppVersion } from '../team/app-version.ts'
-import { closeMobileReleaseNotes, useMobileReleaseNotes, type MobileReleaseNotesEntry, type MobileReleaseSponsorNote } from '../team/release-notes.ts'
+import {
+  closeMobileReleaseNotes,
+  useMobileReleaseNotes,
+  type MobileReleaseFeatureCard,
+  type MobileReleaseNotesEntry,
+  type MobileReleaseSponsorNote,
+} from '../team/release-notes.ts'
 import { getLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
@@ -63,9 +70,25 @@ export function ReleaseNotesModal({
     [current, releases],
   )
   const block = useMemo(
-    () => (entry ? (selectReleaseNotes(entry, locale) as { intro?: string; items: string[]; outro?: string; sponsor?: MobileReleaseSponsorNote } | null) : null),
+    () => (entry
+      ? (selectReleaseNotes(entry, locale) as {
+          intro?: string
+          cards?: MobileReleaseFeatureCard[]
+          items: string[]
+          outro?: string
+          sponsor?: MobileReleaseSponsorNote
+        } | null)
+      : null),
     [entry, locale],
   )
+  const cards = useMemo(
+    () => (block?.cards ? (filterReleaseCards(block.cards, 'mobile') as MobileReleaseFeatureCard[]) : []),
+    [block],
+  )
+  const [cardIndex, setCardIndex] = useState(0)
+  useEffect(() => {
+    setCardIndex(0)
+  }, [modal.open, current, cards.length])
 
   if (!modal.open || !ownsModal) return null
 
@@ -109,6 +132,57 @@ export function ReleaseNotesModal({
             {entry && block ? (
               <View style={styles.section}>
                 {block.intro ? <Text style={[styles.intro, { color: p.ink2 }]}>{block.intro}</Text> : null}
+                {cards.length > 0 ? (
+                  <View style={styles.featureWrap}>
+                    <View style={[styles.featureCard, { backgroundColor: p.sidebar, borderColor: p.line2 }]}>
+                      <View style={styles.featureTop}>
+                        <Text style={[styles.featureTitle, { color: p.ink }]}>{cards[Math.min(cardIndex, cards.length - 1)].title}</Text>
+                        {cards.length > 1 ? (
+                          <View style={styles.featureNav}>
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={cardIndex <= 0}
+                              onPress={() => setCardIndex(i => Math.max(0, i - 1))}
+                              style={[styles.featureNavBtn, { borderColor: p.line2, opacity: cardIndex <= 0 ? 0.35 : 1 }]}
+                            >
+                              <Text style={{ color: p.ink, fontSize: 13 }}>‹</Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={cardIndex >= cards.length - 1}
+                              onPress={() => setCardIndex(i => Math.min(cards.length - 1, i + 1))}
+                              style={[styles.featureNavBtn, { borderColor: p.line2, opacity: cardIndex >= cards.length - 1 ? 0.35 : 1 }]}
+                            >
+                              <Text style={{ color: p.ink, fontSize: 13 }}>›</Text>
+                            </Pressable>
+                          </View>
+                        ) : null}
+                      </View>
+                      {cards[Math.min(cardIndex, cards.length - 1)].summary ? (
+                        <Text style={[styles.featureSummary, { color: p.ink2 }]}>
+                          {cards[Math.min(cardIndex, cards.length - 1)].summary}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {cards.length > 1 ? (
+                      <View style={styles.featureDots}>
+                        {cards.map((c, idx) => (
+                          <Pressable
+                            key={c.id}
+                            onPress={() => setCardIndex(idx)}
+                            style={[
+                              styles.featureDot,
+                              {
+                                backgroundColor: idx === Math.min(cardIndex, cards.length - 1) ? p.accent : p.line2,
+                                width: idx === Math.min(cardIndex, cards.length - 1) ? 18 : 6,
+                              },
+                            ]}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
                 <View style={styles.list}>
                   {block.items.map((item, idx) => (
                     <View key={`${entry.version}-${idx}`} style={styles.item}>
@@ -210,6 +284,55 @@ const styles = StyleSheet.create({
   intro: {
     fontSize: 13,
     lineHeight: 20,
+  },
+  featureWrap: {
+    gap: 8,
+  },
+  featureCard: {
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 6,
+  },
+  featureTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  featureTitle: {
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+  },
+  featureSummary: {
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  featureNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  featureNavBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  featureDots: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  featureDot: {
+    height: 6,
+    borderRadius: radius.pill,
   },
   list: {
     gap: 10,

@@ -12,7 +12,7 @@ export const isFrontPage = (page, id) => (page === undefined || page === null ||
 /** The Settings window. */
 export function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id)
-  const [opened, setOpened] = useState(direct)
+  const [opened, setOpened] = useState(() => direct || roster?.prefs?.settingsExpanded === true)
   if (direct && !opened) setOpened(true)
   // The hit the input sent the pages to; a new object each time, so the same one works twice.
   const [arrival, setArrival] = useState(null)

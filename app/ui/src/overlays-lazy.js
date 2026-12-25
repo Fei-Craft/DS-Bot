@@ -430,6 +430,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       notesUrl: releaseNotesOpen.notesUrl ?? updateNotesUrl,
       leaving: releaseNotesLeaving,
       readOnly: Boolean(roster.readOnly),
+      prefs: roster.prefs ?? null,
+      platform: 'desktop',
       actions,
       onClose: closeReleaseNotes,
     })), document.body)) : null)

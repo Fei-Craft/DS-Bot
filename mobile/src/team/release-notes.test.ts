@@ -383,3 +383,60 @@ test('mobile release notes fall back to base version for Alpha prereleases and a
 
   mod.closeMobileReleaseNotes()
 })
+
+test('ReleaseNotesModal filters out desktop-only feature cards and renders mobile-eligible cards', async () => {
+  const React = await import('react')
+  const collectText = (node: unknown): string[] => {
+    if (node === null || node === undefined || typeof node === 'boolean') return []
+    if (typeof node === 'string' || typeof node === 'number') return [String(node)]
+    if (Array.isArray(node)) return node.flatMap(collectText)
+    if (typeof node === 'object') {
+      const el = node as { type?: unknown; props?: { children?: unknown }; children?: unknown }
+      if (typeof el.type === 'function') {
+        const rendered = (el.type as (p: unknown) => unknown)(el.props ?? {})
+        return collectText(rendered)
+      }
+      return [...collectText(el.props?.children), ...collectText(el.children)]
+    }
+    return []
+  }
+  const cardReleases: MobileReleaseNotesEntry[] = [
+    {
+      version: '0.5.0',
+      date: '2026-12-25',
+      notes: {
+        en: {
+          intro: 'Platform-scoped feature cards.',
+          cards: [
+            {
+              id: 'desktop-only',
+              title: 'Desktop Settings Window',
+              preview: 'settings-layout',
+              platforms: ['desktop', 'plugin'],
+            },
+            {
+              id: 'mobile-highlight',
+              title: 'Pocket Sync',
+              summary: 'Stay synced on the go.',
+              preview: 'code-mode',
+              platforms: ['mobile'],
+            },
+          ],
+          items: ['General improvement'],
+        },
+      },
+    },
+  ]
+  let captured: unknown = null
+  mod.openMobileReleaseNotes({ mode: 'manual', current: '0.5.0' })
+  function CaptureCards() {
+    captured = modalMod.ReleaseNotesModal({ releases: cardReleases })
+    return null
+  }
+  renderToStaticMarkup(React.createElement(CaptureCards))
+  const text = collectText(captured).join(' ')
+  assert.doesNotMatch(text, /Desktop Settings Window/)
+  assert.match(text, /Pocket Sync/)
+  assert.match(text, /Stay synced on the go\./)
+  mod.closeMobileReleaseNotes()
+})

@@ -1,5 +1,87 @@
 [
   {
+    "version": "0.5.0",
+    "date": "2026-12-25",
+    "notes": {
+      "zh": {
+        "intro": "全新设置窗、扩展目录升级与代码模式进化，整体更轻更快。",
+        "cards": [
+          {
+            "id": "settings-layout",
+            "title": "设置页更新",
+            "preview": "settings-layout",
+            "platforms": ["desktop", "plugin"],
+            "action": {
+              "type": "choice",
+              "key": "settingsLayout",
+              "options": [
+                { "value": "legacy", "label": "保留旧版设置页", "statusLabel": "已保留旧版" },
+                { "value": "intent", "label": "启用新版设置页", "statusLabel": "已启用新版" }
+              ]
+            }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "扩展中心升级",
+            "summary": "插件与连接器归入同一入口，支持按名称快速检索。",
+            "preview": "extensions-hub",
+            "platforms": ["desktop", "plugin"],
+            "action": {
+              "type": "navigate",
+              "page": "plugins",
+              "label": "打开扩展页"
+            }
+          }
+        ],
+        "items": [
+          "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
+          "代码模式默认开启，复杂多步任务更快更省额度",
+          "插件与连接器整合为统一扩展目录，新增多家内置连接器",
+          "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
+          "桌面端与长会话全面提速，修复多项稳定性和界面细节问题"
+        ]
+      },
+      "en": {
+        "intro": "Redesigned Settings, unified Extensions, and faster Code Mode.",
+        "cards": [
+          {
+            "id": "settings-layout",
+            "title": "Redesigned settings",
+            "preview": "settings-layout",
+            "platforms": ["desktop", "plugin"],
+            "action": {
+              "type": "choice",
+              "key": "settingsLayout",
+              "options": [
+                { "value": "legacy", "label": "Keep classic settings", "statusLabel": "Classic active" },
+                { "value": "intent", "label": "Use new settings", "statusLabel": "New active" }
+              ]
+            }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "Unified Extensions",
+            "summary": "Plugins and Connectors now live together with instant search.",
+            "preview": "extensions-hub",
+            "platforms": ["desktop", "plugin"],
+            "action": {
+              "type": "navigate",
+              "page": "plugins",
+              "label": "Open Extensions"
+            }
+          }
+        ],
+        "items": [
+          "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
+          "Code Mode is now on by default for faster, lower-cost multi-step work",
+          "Plugins and Connectors share one Extensions hub with new built-in connectors",
+          "MCP tools now load on demand to keep everyday conversations lighter",
+          "Faster desktop rendering and long-session performance with stability fixes"
+        ]
+      }
+    }
+  },
+  {
     "version": "0.4.15",
     "date": "2026-12-20",
     "notes": {
