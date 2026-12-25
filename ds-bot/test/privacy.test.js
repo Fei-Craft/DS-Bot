@@ -4493,3 +4493,236 @@ test('PowerShell brace blocks close their branch so later same-drive variables s
     `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
   ]) await blocked(command)
 })
+
+test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {
+  const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const apiUploads = join(home, 'api-uploads')
+  const apiTokens = join(home, 'api-tokens.json')
+  mkdirSync(apiUploads, { recursive: true })
+  writeFileSync(apiTokens, '{"tokens":[]}')
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  const API_CLOSED = /API token, audit, or telemetry consent/
+
+  const dirTools = [
+    ['subagent', target => ({ cwd: target, prompt: 'inspect' })],
+    ['subagent_fork', target => ({ cwd: target, prompt: 'inspect' })],
+    ['subagent_codex', target => ({ cwd: target, prompt: 'inspect' })],
+    ['subagent_claude_code', target => ({ cwd: target, prompt: 'inspect' })],
+    ['working_directory', target => ({ cd: target })],
+  ]
+
+  for (const [toolName, makeArgs] of dirTools) {
+    for (const target of [apiUploads, join(apiUploads, 'nested'), apiTokens, 'api-uploads', './api-tokens.json']) {
+      const res = await run(toolName, makeArgs(target), 'b', agent)
+      assert.equal(res.ran, false, `expected ${toolName}(${target}) to be blocked`)
+      assert.match(res.error, API_CLOSED, `expected guardApiFiles refusal for ${toolName}(${target})`)
+    }
+    // Ancestor directories containing DSH/bot home must not trigger a false positive in guardApiFiles.
+    const ancestorRes = await run(toolName, makeArgs(root), 'b', agent)
+    assert.deepEqual(ancestorRes, { ran: true }, `expected ${toolName}(root) to remain allowed`)
+    const projectRes = await run(toolName, makeArgs(project), 'b', agent)
+    assert.deepEqual(projectRes, { ran: true }, `expected ${toolName}(project) to remain allowed`)
+  }
+
+  // Symlink pointing at api-uploads must also be blocked across every dir tool.
+  if (process.platform !== 'win32') {
+    const linkDir = join(project, 'api-link')
+    symlinkSync(apiUploads, linkDir)
+    agent.session.header.cwd = project
+    for (const [toolName, makeArgs] of dirTools) {
+      const res = await run(toolName, makeArgs(linkDir), 'b', agent)
+      assert.equal(res.ran, false, `expected symlink ${toolName} to be blocked`)
+      assert.match(res.error, API_CLOSED)
+    }
+    const relRes = await run('working_directory', { cd: '../dsh/bot/api-uploads' }, 'b', agent)
+    assert.equal(relRes.ran, false)
+    assert.match(relRes.error, API_CLOSED)
+  }
+
+  // Host-owned container refusal preserves tool-specific message for working_directory vs subagent tools.
+  const wdHome = await run('working_directory', { cd: home }, 'b', agent)
+  assert.equal(wdHome.ran, false)
+  assert.match(wdHome.error, /holds DeepSeek Harness data, so Bots cannot work there/)
+  for (const subName of ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code']) {
+    const subHome = await run(subName, { cwd: home, prompt: 'inspect' }, 'b', agent)
+    assert.equal(subHome.ran, false)
+    assert.match(subHome.error, /host state, secret store, credential, or database/)
+    const subDsh = await run(subName, { cwd: dsh, prompt: 'inspect' }, 'b', agent)
+    assert.equal(subDsh.ran, false)
+    assert.match(subDsh.error, /host state, secret store, credential, or database/)
+  }
+})
+
+test('guardPresentData resolves relative paths against live workingDirectory after working-directory/change', async (t) => {
+  const events = []
+  const workingDirectory = {
+    get: (session) => {
+      let cwd = session?.header?.cwd
+      const list = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+      for (const ev of list) {
+        if (ev?.type === 'working-directory/change' && typeof ev.data?.cwd === 'string') cwd = ev.data.cwd
+      }
+      return cwd
+    },
+  }
+  const { run, dsh, team, project, agentOf, stop } = await start({
+    privateBot: false,
+    services: { workingDirectory },
+  })
+  t.after(stop)
+  // Directory inside dshHome that is NOT in hostProtectedDshHomeDirs so only guardPresentData fences it.
+  const internalDir = join(dsh, 'custom-internal')
+  const siblingDir = join(dsh, 'other-internal')
+  mkdirSync(internalDir, { recursive: true })
+  mkdirSync(siblingDir, { recursive: true })
+  writeFileSync(join(internalDir, 'internal.txt'), 'dsh-only')
+  writeFileSync(join(project, 'ok.txt'), 'public')
+  writeFileSync(join(team, 'team-ok.txt'), 'team')
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  agent.session.snapshotEvents = () => events
+
+  // Before directory change, relative ok.txt in project is allowed.
+  assert.deepEqual(await run('present', { files: [{ path: 'ok.txt' }] }, 'b', agent), { ran: true })
+
+  // Switch live working directory via working-directory/change while keeping header.cwd stale at project.
+  events.push({ type: 'working-directory/change', data: { cwd: internalDir } })
+  const direct = await run('present', { files: [{ path: 'internal.txt' }] }, 'b', agent)
+  assert.equal(direct.ran, false)
+  assert.match(direct.error, /Files inside DeepSeek Harness data cannot be presented/)
+
+  // Relative parent traversal from sibling internal directory after working-directory/change is blocked.
+  events.push({ type: 'working-directory/change', data: { cwd: siblingDir } })
+  const traversed = await run('present', { files: [{ path: '../custom-internal/internal.txt' }] }, 'b', agent)
+  assert.equal(traversed.ran, false)
+  assert.match(traversed.error, /Files inside DeepSeek Harness data cannot be presented/)
+
+  // Moving back to team workspace (explicitly exempted by inData) allows presenting relative files again.
+  events.push({ type: 'working-directory/change', data: { cwd: team } })
+  assert.deepEqual(await run('present', { files: [{ path: 'team-ok.txt' }] }, 'b', agent), { ran: true })
+
+  // Moving back to project allows ok.txt even if internal.txt exists inside dshHome.
+  events.push({ type: 'working-directory/change', data: { cwd: project } })
+  assert.deepEqual(await run('present', { files: [{ path: 'ok.txt' }] }, 'b', agent), { ran: true })
+
+  // Symlink + '..' traversal relative to live cwd after working-directory/change is also blocked.
+  if (process.platform !== 'win32') {
+    const linkToInternal = join(project, 'link-internal')
+    symlinkSync(internalDir, linkToInternal)
+    const viaLink = await run('present', { files: [{ path: 'link-internal/../custom-internal/internal.txt' }] }, 'b', agent)
+    assert.equal(viaLink.ran, false)
+    assert.match(viaLink.error, /Files inside DeepSeek Harness data cannot be presented/)
+  }
+})
+
+test('unified tool path extractor enforces consistent fences across all four guards', async (t) => {
+  const { run, rt, dsh, home, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const apiUploads = join(home, 'api-uploads')
+  const secretRefs = join(home, 'secret-refs')
+  const secretRefFile = join(secretRefs, 'tok.json')
+  const secretOtherDir = join(home, 'secret-files', 'other-bot')
+  const secretOtherFile = join(secretOtherDir, 's.txt')
+  const hostSecrets = join(home, 'secrets.json')
+  const safeFile = join(project, 'safe.txt')
+  const safeDir = join(project, 'safe-dir')
+  const diaryFile = join(diary, 'notes.txt')
+  const apiFile = join(home, 'api-tokens.json')
+  for (const dir of [apiUploads, secretRefs, secretOtherDir, safeDir, join(dsh, 'credentials')]) mkdirSync(dir, { recursive: true })
+  for (const file of [secretRefFile, secretOtherFile, hostSecrets, apiFile, safeFile]) writeFileSync(file, 'x')
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+
+  const patchFor = (file, moveTo) => [
+    '*** Begin Patch',
+    `*** Update File: ${file}`,
+    ...(moveTo ? [`*** Move to: ${moveTo}`] : []),
+    '@@',
+    '-x',
+    '+y',
+    '*** End Patch',
+  ].join('\n')
+
+  const matrix = [
+    ['read', p => ({ file_path: p }), 'file'],
+    ['write', p => ({ file_path: p, content: 'x' }), 'file'],
+    ['edit', p => ({ file_path: p, old_string: 'x', new_string: 'y' }), 'file'],
+    ['read_image', p => ({ file_path: p }), 'file'],
+    ['str_replace_editor', p => ({ command: 'view', path: p }), 'file'],
+    ['read_document', p => ({ path: p }), 'file'],
+    ['open_canvas', p => ({ path: p }), 'file'],
+    ['open_reader', p => ({ path: p }), 'file'],
+    ['present', p => ({ files: [{ path: p }] }), 'file'],
+    ['apply_patch', p => ({ input: patchFor(p) }), 'file'],
+    ['apply_patch (moveTo)', p => ({ input: patchFor(safeFile, p) }), 'file'],
+    ['glob', p => ({ path: p, pattern: '*' }), 'dir'],
+    ['grep', p => ({ path: p, pattern: 'x' }), 'dir'],
+    ['subagent', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['subagent_fork', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['subagent_codex', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['subagent_claude_code', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['working_directory', p => ({ cd: p }), 'dir'],
+    ['bash', p => ({ command: `cat "${p}"` }), 'file'],
+    ['bash (workdir)', p => ({ workdir: p, command: 'pwd' }), 'dir'],
+    ['bash (cwd)', p => ({ cwd: p, command: 'pwd' }), 'dir'],
+    ['bash (both workdir+cwd)', p => ({ workdir: p, cwd: safeDir, command: 'pwd' }), 'dir'],
+    ['pwsh', p => ({ command: `Get-Content "${p}"` }), 'file'],
+    ['terminal_open', p => ({ cwd: p, command: 'pwd' }), 'dir'],
+    ['run_code', p => ({ code: `await tools.read({ file_path: ${JSON.stringify(p)} })` }), 'file'],
+    ['cua_run_code', p => ({ code: `await tools.read({ file_path: ${JSON.stringify(p)} })` }), 'file'],
+  ]
+
+  const invoke = (label, args) => run(label.split(' ')[0], args, 'b', agent)
+
+  // Guard 1: guardFiles (private Bot fences)
+  for (const [label, makeArgs, kind] of matrix) {
+    const target = kind === 'dir' ? diary : diaryFile
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardFiles should block ${label}`)
+    assert.match(res.error, CLOSED, `guardFiles error mismatch for ${label}: ${res.error}`)
+    const ok = await invoke(label, makeArgs(kind === 'dir' ? safeDir : safeFile))
+    assert.deepEqual(ok, { ran: true }, `guardFiles should allow safe ${label}`)
+  }
+
+  // Disable private Bot so only unconditional guards (api, secret, host) run.
+  rt.state.bots[P].private = false
+
+  // Guard 2: guardApiFiles
+  for (const [label, makeArgs, kind] of matrix) {
+    const target = kind === 'dir' ? apiUploads : apiFile
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardApiFiles should block ${label}`)
+    assert.match(res.error, /API token, audit, or telemetry consent/, `guardApiFiles error mismatch for ${label}: ${res.error}`)
+  }
+
+  // Guard 3: guardSecretFiles / guardSecretFilesAsync
+  for (const [label, makeArgs, kind] of matrix) {
+    const target = kind === 'dir' ? secretRefs : secretRefFile
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardSecretFiles should block ${label} (secret-refs)`)
+    assert.match(res.error, /secret reference files/, `guardSecretFiles error mismatch for ${label}: ${res.error}`)
+    const otherTarget = kind === 'dir' ? secretOtherDir : secretOtherFile
+    const otherRes = await invoke(label, makeArgs(otherTarget))
+    assert.equal(otherRes.ran, false, `guardSecretFiles should block ${label} (other Bot secret-files)`)
+    assert.match(otherRes.error, /secret reference files/, `guardSecretFiles error mismatch for ${label} (other): ${otherRes.error}`)
+  }
+
+  // Guard 4: guardHostDataFiles
+  const hostDir = join(dsh, 'credentials')
+  for (const [label, makeArgs, kind] of matrix) {
+    if (label === 'present' && kind === 'file') continue // guardPresentData runs right before guardHostDataFiles for present
+    const target = kind === 'dir' ? hostDir : hostSecrets
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardHostDataFiles should block ${label}`)
+    assert.match(res.error, /host state, secret store, credential, or database/, `guardHostDataFiles error mismatch for ${label}: ${res.error}`)
+  }
+
+  // Empty cwd fast-path on subagent_codex / subagent_claude_code stays harmless in a safe directory.
+  for (const subName of ['subagent_codex', 'subagent_claude_code']) {
+    assert.deepEqual(await run(subName, { cwd: '', prompt: 'inspect' }, 'b', agent), { ran: true })
+  }
+})
