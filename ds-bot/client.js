@@ -813,6 +813,7 @@ var init_zh = __esm({
       "example.com — leave empty for all sites": "example.com — 留空表示所有网站",
       About: "关于",
       "Show less": "收起",
+      "Interactive view": "交互视图",
       "Show more": "展开",
       "Admin leads": "管理员主持",
       "The admin answers plain messages.": "管理员回答未点名的消息。",
@@ -5264,6 +5265,7 @@ var init_ja = __esm({
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
       "Show less": "折りたたむ",
+      "Interactive view": "インタラクティブビュー",
       "Show more": "もっと見る",
       "Admin leads": "管理者が進行",
       "The admin answers plain messages.": "通常のメッセージには管理者が返信します。",
@@ -9994,6 +9996,7 @@ var init_ko = __esm({
       "example.com — leave empty for all sites": "example.com — 비워 두면 모든 사이트에 적용",
       About: "소개",
       "Show less": "접기",
+      "Interactive view": "인터랙티브 뷰",
       "Show more": "더 보기",
       "Admin leads": "관리자 진행",
       "The admin answers plain messages.": "일반 메시지에는 관리자가 답합니다.",
@@ -14760,6 +14763,7 @@ var init_es = __esm({
       "example.com — leave empty for all sites": "example.com — déjalo vacío para todos los sitios",
       About: "Acerca de",
       "Show less": "Mostrar menos",
+      "Interactive view": "Vista interactiva",
       "Show more": "Mostrar más",
       "Admin leads": "El administrador dirige",
       "The admin answers plain messages.": "El administrador responde a los mensajes sin menciones.",
@@ -19517,6 +19521,7 @@ var init_fr = __esm({
       "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
       "About": "À propos",
       "Show less": "Voir moins",
+      "Interactive view": "Vue interactive",
       "Show more": "Voir plus",
       "Admin leads": "L’admin dirige",
       "The admin answers plain messages.": "Les messages sans mention reçoivent une réponse de l’admin.",
@@ -24247,6 +24252,7 @@ var init_de = __esm({
       "example.com — leave empty for all sites": "example.com – leer lassen für alle Websites",
       About: "Über",
       "Show less": "Weniger anzeigen",
+      "Interactive view": "Interaktive Ansicht",
       "Show more": "Mehr anzeigen",
       "Admin leads": "Admin moderiert",
       "The admin answers plain messages.": "Der Admin antwortet auf Nachrichten ohne Erwähnungen.",
@@ -79944,39 +79950,137 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
-var FENCE = /^ {0,3}(`{3,}|~{3,})/;
-var UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i;
-var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
+var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
+var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
+  "dsh-ui",
+  ...DEEP_VIEW_FENCE_LANGUAGES,
+  ...DEEP_VIEW_HTML_FENCE_LANGUAGES
+]);
+var CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+var stripCR = (line) => line.endsWith("\r") ? line.slice(0, -1) : line;
 var closes = (line, open) => {
-  const marker = CLOSE.exec(line)?.[1];
+  const marker = CLOSE.exec(stripCR(line))?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
-function hasCompleteUiFence(text) {
-  if (typeof text !== "string" || !text.includes("dsh-ui")) return false;
+function parseFenceOpen(line) {
+  const clean = stripCR(line);
+  const match = BACKTICK_FENCE_OPEN.exec(clean) ?? TILDE_FENCE_OPEN.exec(clean);
+  if (match === null) return null;
+  const marker = match[1];
+  const lang = (match[2] ?? "").toLowerCase();
+  return { marker, lang, isUi: UI_FENCE_LANGUAGES.has(lang) };
+}
+function analyzeUiFences(text) {
+  if (typeof text !== "string" || !text.includes("```") && !text.includes("~~~")) {
+    return { hasCompleteUi: false, nonUiChars: typeof text === "string" ? text.length : 0, nonUiLines: 0 };
+  }
   const lines = text.split("\n");
   let open = null;
-  let isUi = false;
+  let hasCompleteUi = false;
+  let nonUiChars = 0;
+  let nonUiLines = 0;
+  let pendingChars = 0;
+  let pendingLines = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    const span = line.length + (i > 0 ? 1 : 0);
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line);
-      if (uiMatch) {
-        open = uiMatch[1];
-        isUi = true;
-        continue;
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        open = opened;
+        if (opened.isUi) {
+          pendingChars = span;
+          pendingLines = 1;
+        } else {
+          nonUiChars += span;
+          nonUiLines += 1;
+        }
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-      const anyMatch = FENCE.exec(line);
-      if (anyMatch) {
-        open = anyMatch[1];
-        isUi = false;
+    } else if (closes(line, open.marker)) {
+      if (open.isUi) {
+        hasCompleteUi = true;
+        pendingChars = 0;
+        pendingLines = 0;
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-    } else if (closes(line, open)) {
-      if (isUi) return true;
       open = null;
-      isUi = false;
+    } else if (open.isUi) {
+      pendingChars += span;
+      pendingLines += 1;
+    } else {
+      nonUiChars += span;
+      nonUiLines += 1;
     }
   }
-  return false;
+  if (open !== null && open.isUi) {
+    nonUiChars += pendingChars;
+    nonUiLines += pendingLines;
+  }
+  return { hasCompleteUi, nonUiChars, nonUiLines };
+}
+function shouldExemptUiMessage(text, limit) {
+  if (limit !== FOLD_AT || text.length > FOLD_HUGE.chars) return false;
+  const info = analyzeUiFences(text);
+  if (!info.hasCompleteUi) return false;
+  return info.nonUiChars <= limit.chars && info.nonUiLines <= limit.lines;
+}
+function findFenceClose(lines, fromLine, openMarker) {
+  for (let i = fromLine; i < lines.length; i += 1) {
+    if (closes(lines[i], openMarker)) return i;
+  }
+  return -1;
+}
+function decodeBasicEntities(text) {
+  return text.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'");
+}
+function cleanTitle(raw) {
+  const normalized2 = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (normalized2 === "") return void 0;
+  return normalized2.length > 80 ? `${cutAt(normalized2, 79)}…` : normalized2;
+}
+function extractUiFenceTitle(lang, content) {
+  const sample = String(content ?? "").slice(0, 2e3);
+  if (sample.trim() === "") return void 0;
+  if (isDeepViewHtmlFenceLanguage(lang)) {
+    const titleMatch = /<title\b[^>]*>([^<]{1,200})<\/title>/i.exec(sample);
+    if (titleMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(titleMatch[1]));
+      if (parsed) return parsed;
+    }
+    const headingMatch = /<h[12]\b[^>]*>([\s\S]{1,300}?)<\/h[12]>/i.exec(sample);
+    if (headingMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(headingMatch[1].replace(/<[^>]+>/g, " ")));
+      if (parsed) return parsed;
+    }
+    return void 0;
+  }
+  const langMatch = /^[ \t]*title[ \t]*=[ \t]*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/m.exec(sample);
+  if (langMatch) {
+    if (langMatch[1] !== void 0) {
+      try {
+        const parsed = JSON.parse(`"${langMatch[1]}"`);
+        if (typeof parsed === "string") return cleanTitle(parsed);
+      } catch {
+      }
+    } else if (langMatch[2] !== void 0) {
+      return cleanTitle(langMatch[2].replace(/\\(.)/g, (_, ch) => ch === "n" ? " " : ch === "t" ? " " : ch));
+    }
+  }
+  const jsonMatch = /"title"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(sample);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(`"${jsonMatch[1]}"`);
+      if (typeof parsed === "string") return cleanTitle(parsed);
+    } catch {
+    }
+  }
+  return void 0;
 }
 function cutAt(text, end) {
   const code = text.charCodeAt(end - 1);
@@ -79991,16 +80095,15 @@ function moreLines(text, max) {
 }
 function openedFence(lines) {
   let open = null;
-  let openLine = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    const marker = FENCE.exec(lines[i])?.[1];
-    if (marker === void 0) continue;
     if (open === null) {
-      open = marker;
-      openLine = i;
-    } else if (closes(lines[i], open)) open = null;
+      const parsed = parseFenceOpen(lines[i]);
+      if (parsed !== null) open = { ...parsed, line: i };
+    } else if (closes(lines[i], open.marker)) {
+      open = null;
+    }
   }
-  return open === null ? null : { marker: open, line: openLine };
+  return open;
 }
 function blockCode(body, fenceLine, open) {
   const lines = body.split("\n");
@@ -80012,19 +80115,46 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true) {
+function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
   let head = body.split("\n", PREVIEW_LINES).join("\n");
   if (head.length > PREVIEW_CHARS) {
-    const cut = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS);
+    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
   }
   if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
+  if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
+    head = cutAt(body, PREVIEW_CHARS);
+    opened = openedFence(head.split("\n"));
+  }
+  if (opened !== null && opened.isUi) {
+    const headLines = head.split("\n");
+    const prose = headLines.slice(0, opened.line).join("\n").replace(/[ \t\r\n]+$/, "");
+    if (prose !== "") {
+      return { start, head: prose, fade: false };
+    }
+    const bodyLines = body.split("\n");
+    const closeLine = findFenceClose(bodyLines, opened.line + 1, opened.marker);
+    if (closeLine !== -1) {
+      const closedBlock = bodyLines.slice(0, closeLine + 1).join("\n");
+      if (closedBlock.length <= FOLD_HUGE.chars) {
+        const hasTrailing = bodyLines.slice(closeLine + 1).some((line) => line.trim() !== "");
+        if (!hasTrailing && !cut) return null;
+        return { start, head: closedBlock, fade: false };
+      }
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1, closeLine).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+    if (cut) {
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+  }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
     head = cutAt(body, PREVIEW_CHARS);
     opened = openedFence(head.split("\n"));
@@ -80048,8 +80178,11 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
-  const effectiveLimit = !cut && markdown && limit === FOLD_AT && text.length <= FOLD_HUGE.chars && hasCompleteUiFence(text) ? FOLD_HUGE : limit;
-  const view = (0, import_react64.useMemo)(() => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown), [text, live2, effectiveLimit, markdown, cut]);
+  const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
+  const view = (0, import_react64.useMemo)(
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
+    [text, live2, effectiveLimit, markdown, cut]
+  );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
     if (cut) return Number.isFinite(whole2?.displayLength) ? whole2.displayLength : whole2.length;
@@ -80070,7 +80203,7 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   };
   const code = view.code === void 0 ? void 0 : !cut ? view.code : async () => {
     const loaded2 = await readWhole();
-    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown)?.code : void 0;
+    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown, { cut: false })?.code : void 0;
     if (full2 === void 0) throw new Error("Could not read the whole code block");
     return full2;
   };
@@ -80084,6 +80217,8 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
     return {
       shown,
       folded: true,
+      fade: view.fade !== false,
+      ...view.uiFolded ? { uiPlaceholder: { title: view.uiTitle } } : {},
       code,
       codeHead: view.codeHead,
       shownMentionRefs: sliceMentionRefs(mentionRefs, view.start, view.start + shown.length),
@@ -83601,16 +83736,24 @@ function FoldCodeCopy({ code, actions }) {
   };
   return (0, import_react71.createElement)("button", { type: "button", className: "bt-tool bt-fold-copy", "aria-label": copied ? t("Copied") : t("Copy"), title: copied ? t("Copied") : t("Copy"), onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon));
 }
-var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, import_react71.createElement)(
-  "div",
-  { className: "bt-fold-code" },
-  body,
-  (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
-  (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
-);
+var foldArea = (body, code, codeHead, actions, uiPlaceholder) => {
+  if (code !== void 0) {
+    return (0, import_react71.createElement)(
+      "div",
+      { className: "bt-fold-code" },
+      body,
+      (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
+      (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
+    );
+  }
+  if (uiPlaceholder !== void 0 && body === null) {
+    return (0, import_react71.createElement)("div", { className: "bt-fold-note" }, uiPlaceholder.title || t("Interactive view"));
+  }
+  return body;
+};
 var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
 var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
   const linked = (0, import_react71.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
@@ -83641,7 +83784,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
     setToolsOpen((value) => !value);
   };
   const bubble = (0, import_react71.useRef)(null);
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   return (0, import_react71.createElement)(
     "div",
     {
@@ -83660,7 +83803,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       (0, import_react71.createElement)(
         "div",
         { ref: bubble, className: "bt-bubble", title: Number.isFinite(time) ? clockLabel(time) : void 0, "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
-        control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+        control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
         control
       ),
       (0, import_react71.createElement)(ReplyGuide, { box: bubble, active: !live2 && !folded }),
@@ -84262,7 +84405,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs
   });
@@ -84302,11 +84445,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     event.preventDefault();
     actions.openSession(target);
   } }, (0, import_react71.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
-  const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
+  const showBubble = Boolean(body || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
   return (0, import_react71.createElement)(
     "div",
     { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
@@ -84314,7 +84457,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     showBubble ? (0, import_react71.createElement)(
       "div",
       { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
-      control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+      control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
       control,
       !hasRich && row.images ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null

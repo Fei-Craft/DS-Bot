@@ -907,6 +907,7 @@ export const DE = {
   'example.com — leave empty for all sites': 'example.com – leer lassen für alle Websites',
   About: 'Über',
   'Show less': 'Weniger anzeigen',
+  'Interactive view': 'Interaktive Ansicht',
   'Show more': 'Mehr anzeigen',
   'Admin leads': 'Admin moderiert',
   'The admin answers plain messages.': 'Der Admin antwortet auf Nachrichten ohne Erwähnungen.',
