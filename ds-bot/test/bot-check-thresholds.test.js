@@ -38,37 +38,65 @@ test('midTurnSoftFor lowers the soft line only when the token cap binds', () => 
   assert.equal(midTurnSoftFor({ lines: uncapped, checkRatio: 0.8 }), 946_200)
 })
 
-test('midTurnSoftFor treats a floor-raised check line equal to the cap as binding', () => {
-  const atFloor = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
-  assert.equal(atFloor.usable, 100_000)
-  assert.equal(atFloor.hard, 95_000)
-  assert.equal(atFloor.check, 32_768)
-  assert.equal(midTurnSoftFor({ lines: atFloor, checkRatio: 0.01, checkTokens: 32_768 }), 49_152)
+test('midTurnSoftFor follows the smallest valid Bot cap and unfloored legacy global caps', () => {
+  // Smallest valid Bot checkTokens binds strictly below the ratio line: check=32768, soft=49152.
+  const smallest = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 32_768 })
+  assert.equal(smallest.usable, 996_000)
+  assert.equal(smallest.hard, 946_200)
+  assert.equal(smallest.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: smallest, checkRatio: 0.8, checkTokens: 32_768 }), 49_152)
 
-  const aboveFloor = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.0103, checkTokens: 32_768 })
-  assert.equal(aboveFloor.check, 32_768)
-  assert.equal(midTurnSoftFor({ lines: aboveFloor, checkRatio: 0.0103, checkTokens: 32_768 }), 49_152)
+  // A cap above a small ratio line does not bind; the check line is floor(usable * ratio).
+  const smallRatio = linesFor({ window: 104_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
+  assert.equal(smallRatio.usable, 100_000)
+  assert.equal(smallRatio.hard, 95_000)
+  assert.equal(smallRatio.check, 1_000)
+  assert.equal(midTurnSoftFor({ lines: smallRatio, checkRatio: 0.01, checkTokens: 32_768 }), 95_000)
 
-  // Legal legacy global caps below the floor still bind at the floored check line.
+  // Legal legacy global caps below the Bot minimum bind at their own value (no floor):
+  // check 1023 -> soft 1534, aligned with cap 1024 -> 1536.
   const legacyCap = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 1_023 })
-  assert.equal(legacyCap.check, 32_768)
-  assert.equal(midTurnSoftFor({ lines: legacyCap, checkRatio: 0.8, checkTokens: 1_023 }), 49_152)
+  assert.equal(legacyCap.check, 1_023)
+  assert.equal(midTurnSoftFor({ lines: legacyCap, checkRatio: 0.8, checkTokens: 1_023 }), 1_534)
+  const aligned = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 1_024 })
+  assert.equal(aligned.check, 1_024)
+  assert.equal(midTurnSoftFor({ lines: aligned, checkRatio: 0.8, checkTokens: 1_024 }), 1_536)
 })
 
-test('global legacy small thresholds stay valid and floored while Bot tiny overrides fall back', async () => {
+test('global legacy small thresholds stay valid and unfloored while Bot tiny overrides fall back', async () => {
   const { contextRuntime: ratioRuntime } = makeRuntime({
     bots: { b1: bot('b1') }, owners: { s1: 'b1' }, global: { checkRatio: 0.005 },
   })
   assert.deepEqual(ratioRuntime.checkSettingsFor(session('s1')), { checkRatio: 0.005, checkTokens: undefined })
-  assert.equal((await ratioRuntime.linesForSession(session('s1'))).check, 32_768)
+  // usable 996,000 * 0.005 = 4,980 (no absolute floor).
+  assert.equal((await ratioRuntime.linesForSession(session('s1'))).check, 4_980)
 
   const { contextRuntime: cappedRuntime } = makeRuntime({
     bots: { b1: bot('b1') }, owners: { s1: 'b1' }, global: { checkTokens: 500 },
   })
   assert.deepEqual(cappedRuntime.checkSettingsFor(session('s1')), { checkRatio: DEFAULT_CHECK_RATIO, checkTokens: 500 })
   const cappedLines = await cappedRuntime.linesForSession(session('s1'))
-  assert.equal(cappedLines.check, 32_768)
-  assert.equal(midTurnSoftFor({ lines: cappedLines, checkRatio: DEFAULT_CHECK_RATIO, checkTokens: 500 }), 49_152)
+  assert.equal(cappedLines.check, 500)
+  assert.equal(midTurnSoftFor({ lines: cappedLines, checkRatio: DEFAULT_CHECK_RATIO, checkTokens: 500 }), 750)
+})
+
+test('Bot-level checkTokens caps the check line and binding soft line per Bot without loosening the minimum', async () => {
+  const { contextRuntime } = makeRuntime({
+    bots: { b1: bot('b1', { checkTokens: 32_768 }), b2: bot('b2', { checkTokens: 900_000 }) },
+    owners: { s1: 'b1', s2: 'b2' },
+    global: { checkRatio: 0.8 },
+  })
+  const s1 = contextRuntime.checkSettingsFor(session('s1'))
+  assert.deepEqual(s1, { checkRatio: 0.8, checkTokens: 32_768 })
+  const lines1 = await contextRuntime.linesForSession(session('s1'))
+  assert.equal(lines1.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: lines1, ...s1 }), 49_152)
+
+  const s2 = contextRuntime.checkSettingsFor(session('s2'))
+  assert.deepEqual(s2, { checkRatio: 0.8, checkTokens: 900_000 })
+  const lines2 = await contextRuntime.linesForSession(session('s2'))
+  assert.equal(lines2.check, 796_800)
+  assert.equal(midTurnSoftFor({ lines: lines2, ...s2 }), 946_200)
 })
 
 test('checkSettingsFor resolves Bot overrides field by field above global config and defaults', async () => {

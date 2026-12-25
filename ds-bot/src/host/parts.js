@@ -2776,7 +2776,6 @@ export function install(rt) {
     const after = tokensOf(agent.session) ?? before
     partBase.set(agent.id, after)
     deferredPrune.delete(agent.id)
-    if (outcome !== undefined) outcome.compacted = true
     if (inTurn && after < target && after >= lines.check) midTurnCondensed.add(agent.id)
     else midTurnCondensed.delete(agent.id)
     ctx.logger.info('ds-bot: %s condensed from %d to %d tokens (check line %d, hard line %d)', agent.id, before ?? -1, after ?? -1, lines.check, lines.hard)
@@ -6633,9 +6632,10 @@ export function install(rt) {
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
     if (lines !== undefined && tokens !== undefined && tokens < midTurnSoft) softCondenseSpent.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
-    if (tokens < lines.hard && softCondenseSpent.has(agent.id)) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
+    // Tool-result pruning always runs first even after a spent compaction pass: the
+    // soft-line latch only suppresses condense, never cheap pruning.
     if (tokens < lines.hard) {
       const pruner = prunerOf(agent)
       const canCompact = engineOf(agent) !== undefined
@@ -6652,10 +6652,19 @@ export function install(rt) {
         else lowerPartBase(agent.id, afterPrune)
         return next()
       }
-      const condensed = canCompact
-        && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+      // A cancelled step or a spent compaction pass stops before condense; the
+      // pruning above still ran.
+      if (payload.signal?.aborted || softCondenseSpent.has(agent.id)) return next()
+      let condensed = false
+      if (canCompact) {
+        condensed = await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+        // Cancellation is not a failed compaction: do not latch or mark the part.
+        if (payload.signal?.aborted) return next()
+      }
       if (!condensed && skipPruneForWarmCache) {
+        if (payload.signal?.aborted) return next()
         const fallback = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
+        if (payload.signal?.aborted) return next()
         if (fallback.pruned > 0) {
           afterPrune = tokensOf(agent.session)
           if (afterPrune !== undefined && afterPrune < midTurnSoft) {
@@ -6671,7 +6680,9 @@ export function install(rt) {
         // Throttle further mid-turn retries below hard without suppressing the idle
         // checkContext pass when the turn ends (idle check can switch parts).
         midTurnCondensed.add(agent.id)
-        softCondenseSpent.add(agent.id)
+        // Without a compaction engine there was no failed condense to latch, so
+        // every follow-up step can still prune back below the soft line.
+        if (canCompact) softCondenseSpent.add(agent.id)
       } else {
         const afterCondense = tokensOf(agent.session)
         if (afterCondense !== undefined && afterCondense < midTurnSoft) softCondenseSpent.delete(agent.id)
@@ -7199,15 +7210,6 @@ export function install(rt) {
         if (condensed !== false) {
           roomRetry.delete(agent.id)
           return
-        }
-        // A committed in-place compaction that still sits above the check line is
-        // not a failure: stay in this part instead of switching while below hard.
-        if (outcome.compacted) {
-          const after = tokensOf(agent.session)
-          if (after !== undefined && after < lines.hard) {
-            roomRetry.delete(agent.id)
-            return
-          }
         }
       }
       await tryIdleContextSwitch(agent, { tokens, lines, overflow: outcome.overflow })

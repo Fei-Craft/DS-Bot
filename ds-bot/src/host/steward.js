@@ -11,16 +11,18 @@ import { estimateTokens } from './text.js'
 // For a model that declares no window.
 export const DEFAULT_WINDOW = 128_000
 export const DEFAULT_CHECK_RATIO = 0.8
-// A check line below these bounds would be degenerate or sit inside the fixed
-// session prefix + checkpoint overhead (~13k tokens), forcing repeated in-place
-// condensation. Bot token caps must be at least 32,768 and the effective check
-// line is floored at 32,768; ratios below the floor are clamped by it.
+// Bot-level threshold bounds (write/parse validation only): no absolute floor is
+// imposed on the effective check line, so a Bot that sets no thresholds inherits
+// the same behavior as earlier versions. A Bot checkTokens of at least 32,768
+// keeps an explicit cap from degenerating below the fixed session prefix +
+// checkpoint overhead (~13k tokens); ratios below 0.01 are rejected on write.
 export const MIN_CHECK_TOKENS = 32_768
 export const MIN_CHECK_RATIO = 0.01
 export const isValidCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value >= MIN_CHECK_RATIO && value < 1
 export const isValidCheckTokens = value => Number.isSafeInteger(value) && value >= MIN_CHECK_TOKENS
-// Legacy global bot.config values predate the per-Bot minimums and stay valid:
-// the check-line floor below keeps their effective line non-degenerate.
+// Legacy global bot.config values keep their original validity ranges ((0,1) and
+// positive integers) and are not floored either; a Bot that sets no thresholds
+// behaves exactly as before.
 export const isValidGlobalCheckRatio = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1
 export const isValidGlobalCheckTokens = value => Number.isSafeInteger(value) && value > 0
 // Context sizes between requests are estimates, so the hard line stays a little
@@ -35,10 +37,12 @@ export function linesFor({ window, reserve, checkRatio, checkTokens }) {
   const usable = Math.max(declared - room, Math.floor(declared / 2))
   const hard = Math.floor(usable * HARD_SHARE)
   const ratio = isValidGlobalCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
-  const floor = Math.min(hard, MIN_CHECK_TOKENS)
-  const check = Math.min(hard, Math.max(floor, Math.floor(usable * ratio)))
+  // The check line is min(floor(usable * ratio), cap, hard): it stays strictly
+  // below hard whenever the ratio-derived line is (roll-up to hard is the
+  // established behavior), with no global absolute floor.
+  const check = Math.min(Math.floor(usable * ratio), hard)
   const cap = isValidGlobalCheckTokens(checkTokens) ? checkTokens : undefined
-  return { window: declared, usable, hard, check: cap === undefined ? check : Math.max(floor, Math.min(check, cap)) }
+  return { window: declared, usable, hard, check: cap === undefined ? check : Math.min(check, cap) }
 }
 
 // A binding token cap lowers the mid-turn soft line to 1.5x the check line so a
@@ -48,16 +52,13 @@ export function midTurnSoftFor({ lines, checkRatio, checkTokens }) {
   const ratio = isValidGlobalCheckRatio(checkRatio) ? checkRatio : DEFAULT_CHECK_RATIO
   const cap = isValidGlobalCheckTokens(checkTokens) ? checkTokens : undefined
   if (cap === undefined || lines === undefined) return lines?.hard
-  const floor = Math.min(lines.hard, MIN_CHECK_TOKENS)
-  // Compare the cap with the same floored ratio/hard line linesFor derives, so
-  // a check line raised to the floor and equal to a valid cap still counts as
-  // binding (otherwise the soft line would jump straight to hard).
-  const uncapped = Math.min(lines.hard, Math.max(floor, Math.floor(lines.usable * ratio)))
-  // Compare against linesFor's floored result: a legacy global cap below the
-  // floor still lowers the effective line to the floor and must count as binding.
-  const binding = cap <= uncapped && lines.check === Math.max(floor, cap)
+  // Compare the cap with the same uncapped ratio/hard line linesFor derives: a
+  // cap strictly below it is binding (lines.check === cap); a cap at or above
+  // it leaves the ratio line in force and the hard line as the mid-turn trigger.
+  const uncapped = Math.min(Math.floor(lines.usable * ratio), lines.hard)
+  const binding = cap < uncapped && lines.check === cap
   if (!binding) return lines.hard
-  return Math.min(lines.hard, Math.max(floor, Math.floor(lines.check * 1.5)))
+  return Math.min(lines.hard, Math.floor(lines.check * 1.5))
 }
 
 export const STEWARD_SYSTEM = [

@@ -18,10 +18,12 @@ test('a model without a window counts as the default, and odd settings fall back
   for (const checkRatio of [0, 1, 1.5, -1, 'x', undefined]) {
     assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 80_000, String(checkRatio))
   }
-  // Legacy global tiny ratios stay valid; the check-line floor keeps them usable.
-  for (const checkRatio of [0.000001, 0.009]) {
-    assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio }).check, 32_768, String(checkRatio))
-  }
+  // Legacy global tiny ratios stay valid and are not floored: the check line is
+  // floor(usable * ratio), which rounds to 0 when the ratio is tiny enough.
+  assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.000001 }).check, 0)
+  // 100000 * 0.009 is 899.9999999999999 in float math, so floor gives 899.
+  assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.009 }).check, Math.floor(100_000 * 0.009))
+  assert.equal(Math.floor(100_000 * 0.009), 899)
   // The check line never passes the hard line.
   assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.99 }).check, 95_000)
 })
@@ -36,23 +38,52 @@ test('large windows have no default ceiling, and an explicit checkTokens caps th
   for (const checkTokens of [0, -1, 1.5, 'x', undefined]) {
     assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 793_600, String(checkTokens))
   }
-  // Legacy global caps below the per-Bot minimum still apply, floored to 32,768.
-  for (const checkTokens of [1, 1_023, 32_767]) {
-    assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 32_768, String(checkTokens))
+  // Legacy global caps below the Bot minimum still apply as-is (no floor).
+  for (const checkTokens of [500, 1_023]) {
+    assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, checkTokens, String(checkTokens))
   }
 })
 
-test('tiny rotation thresholds keep a usable check floor and soft line', () => {
-  // A 1% share on a 100k window would be 1,000; the absolute floor raises it
-  // to 32,768, above the fixed prefix/checkpoint overhead. A tiny window still
-  // cannot exceed its hard line.
-  assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.01 }).check, 32_768)
-  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01 }).check, 32_768)
-  assert.equal(linesFor({ window: 1_000, reserve: 400, checkRatio: 0.8 }).check, 570)
-  // The smallest valid token cap binds and its mid-turn soft line follows the floor.
-  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 }).check, 32_768)
-  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
-  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.01, checkTokens: 32_768 }), 49_152)
+test('legal ratios follow the ratio-derived check line without an absolute floor (regression)', () => {
+  // Regression: an absolute 32,768 floor once raised every legal check line below
+  // it, breaking the no-Bot-config parity guarantee with earlier versions.
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.02 }).check, 19_920)
+  assert.equal(linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.03 }).check, 29_880)
+  for (const checkRatio of [0.01, 0.02, 0.05, 0.1, 0.25]) {
+    assert.equal(linesFor({ window: 128_000, reserve: 0, checkRatio }).check, Math.floor(128_000 * checkRatio), String(checkRatio))
+  }
+  // A small window keeps its hard-line headroom: check stays below hard.
+  const small = linesFor({ window: 32_768, reserve: 4_000, checkRatio: 0.8 })
+  assert.equal(small.usable, 28_768)
+  assert.equal(small.hard, 27_329)
+  assert.equal(small.check, 23_014)
+  assert.ok(small.check < small.hard)
+  // A non-binding Bot-sized cap leaves the ratio line in force and hard as the soft line.
+  const uncapped = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 900_000 })
+  assert.equal(uncapped.check, 796_800)
+  assert.equal(midTurnSoftFor({ lines: uncapped, checkRatio: 0.8, checkTokens: 900_000 }), uncapped.hard)
+  // A tiny window still cannot exceed its hard line (here 0.8 * 600 = 480 < 570).
+  const tiny = linesFor({ window: 1_000, reserve: 400, checkRatio: 0.8 })
+  assert.equal(tiny.hard, 570)
+  assert.equal(tiny.check, 480)
+})
+
+test('Bot-level token caps bind only when strictly below the ratio line and set soft = 1.5x check', () => {
+  const binding = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 32_768 })
+  assert.equal(binding.check, 32_768)
+  assert.equal(midTurnSoftFor({ lines: binding, checkRatio: 0.8, checkTokens: 32_768 }), 49_152)
+  // A ratio below 0.0328 yields a ratio line below the smallest valid cap: not binding.
+  const ratioBelowCap = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.01, checkTokens: 32_768 })
+  assert.equal(ratioBelowCap.check, 9_960)
+  assert.equal(midTurnSoftFor({ lines: ratioBelowCap, checkRatio: 0.01, checkTokens: 32_768 }), ratioBelowCap.hard)
+  // Legal legacy global caps below the Bot minimum still bind at their own value:
+  // cap 1023 -> soft 1534, aligned with cap 1024 -> 1536.
+  const legacy1023 = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 1_023 })
+  assert.equal(legacy1023.check, 1_023)
+  assert.equal(midTurnSoftFor({ lines: legacy1023, checkRatio: 0.8, checkTokens: 1_023 }), 1_534)
+  const legacy1024 = linesFor({ window: 1_000_000, reserve: 4_000, checkRatio: 0.8, checkTokens: 1_024 })
+  assert.equal(legacy1024.check, 1_024)
+  assert.equal(midTurnSoftFor({ lines: legacy1024, checkRatio: 0.8, checkTokens: 1_024 }), 1_536)
 })
 
 test('the steward\'s answer is read from its JSON, and nothing else counts', () => {
