@@ -266,10 +266,16 @@ export function install(rt) {
     ? (paneIpc === process ? appBrowserEndpoint : (botId, roots) => appBrowserEndpoint(botId, roots, paneIpc))
     : undefined
 
-  function mountToolsWithHost(host, { toolDefs, openSession }) {
+  function mountToolsWithHost(host, { toolDefs, openSession, descriptor }) {
     const resolvedOpenSession = openSession ?? (rt.config.browserWorkerIsolation === false ? openBotBrowser : undefined)
     const mounted = {}
     const controllingOwner = {}
+    // Only tools driving the app's sidebar pane lock that pane; a standalone window or
+    // provider declaring controlsPane:false / external / readonly never locks the sidebar.
+    const controlsSidebarPane = controlsAppPane
+      && descriptor?.controlsPane !== false
+      && descriptor?.windowMode !== 'external'
+      && descriptor?.windowMode !== 'readonly'
     mountBrowserPlugin(rt.ctx, {
       api: mounted,
       toolDefs,
@@ -291,7 +297,7 @@ export function install(rt) {
       } : {}),
       // Only tools driving the app's sidebar pane lock that pane; a standalone browser
       // window (e.g. DSH Desktop without the app pane relay) never locks the sidebar.
-      ...(controlsAppPane ? { setControlling: (botId, active) => setMountControlling(controllingOwner, botId, active) } : {}),
+      ...(controlsSidebarPane ? { setControlling: (botId, active) => setMountControlling(controllingOwner, botId, active) } : {}),
       onPreStep: fn => {
         preStepHooks.add(fn)
         rt.browserPreStep = dispatchBrowserPreStep
@@ -328,7 +334,7 @@ export function install(rt) {
 
   // Provide the browser slot host context so third-party `defineBrowserProvider` plugins
   // can reuse DS Bot's per-Bot profiles, desktop CDP pane, grants, and handoff cards.
-  rt.plugins?.registerSlotContext?.('browser', (_rt, _desc, host) => ({
+  rt.plugins?.registerSlotContext?.('browser', (_rt, desc, host) => ({
     profileRoot,
     profileDir: botId => join(profileRoot, String(botId)),
     downloadRoot,
@@ -349,7 +355,7 @@ export function install(rt) {
     completeFor: rt.config.browserComplete
       ? () => rt.config.browserComplete
       : exec => sessionComplete(rt.ctx, exec, rt),
-    mountBrowserTools: ({ toolDefs, openSession }) => mountToolsWithHost(host, { toolDefs, openSession }),
+    mountBrowserTools: ({ toolDefs, openSession }) => mountToolsWithHost(host, { toolDefs, openSession, descriptor: desc }),
   }))
 
   // Register built-in browser plugins into the unified `browser` slot.
@@ -371,7 +377,7 @@ export function install(rt) {
         const check = checkLocalBrowserAvailable({ executablePath, headless })
         if (!check.ok) throw Object.assign(new Error(check.reason), { code: 'browser/unavailable' })
       }
-      return mountToolsWithHost(host, { toolDefs: botBrowserDefs })
+      return mountToolsWithHost(host, { toolDefs: botBrowserDefs, descriptor: { controlsPane: controlsAppPane } })
     },
   })
 
@@ -410,7 +416,7 @@ export function install(rt) {
       controlsPane: controlsAppPane,
       toolPrefixes: defs.map(t => t.name),
       mount(host) {
-        return mountToolsWithHost(host, { toolDefs: defs })
+        return mountToolsWithHost(host, { toolDefs: defs, descriptor: { controlsPane: controlsAppPane } })
       },
     })
   }

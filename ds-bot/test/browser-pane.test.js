@@ -111,12 +111,27 @@ function createHarness() {
       slots: [],
       effects: [],
       props,
+      inputRefs: [],
       render(next = instance.props) {
         instance.props = next
         instance.index = 0
         current = instance
         const out = Component(next)
         current = undefined
+        const attachInputRefs = (node) => {
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'input' && node.props?.ref && typeof node.props.ref === 'object') {
+            if (!node.props.ref.current) {
+              const inputRef = { focusCount: 0, blurCount: 0, focus() { this.focusCount += 1 }, blur() { this.blurCount += 1 }, select() {} }
+              node.props.ref.current = inputRef
+              instance.inputRefs.push(inputRef)
+            }
+          }
+          for (const child of [].concat(...(Array.isArray(node.props?.children) ? node.props.children.flat(Infinity) : [node.props?.children]))) {
+            attachInputRefs(child)
+          }
+        }
+        attachInputRefs(out)
         for (const run of instance.effects.splice(0)) run()
         return out
       },
@@ -967,6 +982,41 @@ test('BrowserView read-only Bot lock disables controls, cancels picker & import,
   assert.notEqual(findBtn(idle, 'New browser tab').props.disabled, true)
   assert.equal(allNodes(idle, n => n.props?.className === 'bt-browser-takeover').length, 0)
   pickInst.unmount()
+})
+
+test('BrowserView focuses blank landed address bar once and never steals focus back from composer on unlock', () => {
+  const h = createHarness()
+  const { BrowserView } = h.exports
+  const useBrowserPages = sel => sel({ 'tab-1': { url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null } })
+  const actions = {
+    browserShow: async () => {}, browserCommand: () => {}, browserNavigate: async () => false,
+    browserFocus: () => {}, browserNewTab: () => {}, browserCancelPick: () => {}, browserPreview: () => {},
+    browserImport: { sources: async () => [] },
+  }
+  const base = {
+    bot: { id: 'b1', name: 'Bot' }, ownerId: 'b1', tabId: 'tab-1', leaving: false, landed: true,
+    actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+  }
+
+  // Fresh blank tab while idle focuses once; lock -> unlock must not refocus.
+  const idleInst = h.mount(BrowserView, base)
+  idleInst.render(base)
+  const idleInput = idleInst.inputRefs[0]
+  assert.equal(idleInput.focusCount, 1, 'fresh blank landed tab focuses address bar once')
+  idleInst.render({ ...base, controlling: { b1: true } })
+  idleInst.render({ ...base, controlling: {} })
+  assert.equal(idleInput.focusCount, 1, 'unlocking an already-landed tab never steals composer focus')
+  idleInst.unmount()
+
+  // Tab that lands while Bot is already locked never focuses on the later unlock.
+  const lockedInst = h.mount(BrowserView, { ...base, controlling: { b1: true } })
+  lockedInst.render({ ...base, controlling: { b1: true } })
+  const lockedInput = lockedInst.inputRefs[0]
+  assert.equal(lockedInput.focusCount, 0)
+  lockedInst.render({ ...base, controlling: {} })
+  assert.equal(lockedInput.focusCount, 0, 'tab landed during Bot control does not focus address bar on unlock')
+  lockedInst.unmount()
 })
 
 test('PanelStrip read-only lock disables browser tab switch/close/plus-new-tab while keeping Details, Side chat and panel close usable', () => {

@@ -706,9 +706,13 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   }, [tabId, showGuest, leaving, viewport, showPreviewBar, showPickedBar, showErrorsBar])
 
   // A fresh tab starts on its address bar (never while the Bot controls the page).
+  // Once a landed tab has been evaluated, later unlocks never steal composer focus.
+  const autoFocusedTabs = useRef(new Set())
   useEffect(() => {
     setDraft(null)
-    if (landed && !pageUrl && !botLocked) input.current?.focus()
+    if (!landed || autoFocusedTabs.current.has(tabId)) return
+    autoFocusedTabs.current.add(tabId)
+    if (!pageUrl && !botLocked) input.current?.focus()
   }, [tabId, landed, botLocked])
 
   // Clear transient selection/errors and local fallback state when switching tabs;

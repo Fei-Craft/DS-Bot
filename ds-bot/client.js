@@ -40643,22 +40643,18 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     setLocked(botId, locked) {
       if (!disposed) sendLock(botId, Boolean(locked), true);
     },
-    /** Recompute and force-send a Bot's lock from latest controlling and holds. */
+    /** Recompute a Bot's lock from latest controlling and holds (never force-sends false). */
     reconcileLocks(botId) {
       if (disposed) return;
-      if (botId) sendLock(botId, lockFor(botId), true);
+      if (botId) sendLock(botId, lockFor(botId));
       else syncLocks();
     },
-    /** Immediate native unlock on Take over / Stop before the next poll lands. */
+    /** Immediate native unlock on Take over / Stop; keep last-known controlling so Give back can re-lock at once. */
     unlockBot(botId) {
       if (disposed) return;
       sendLock(botId, false, true);
-      const current2 = controlling.getSnapshot();
-      if (current2[botId]) {
-        const next = { ...current2 };
-        delete next[botId];
-        publishControlling(next);
-      }
+      const current2 = holds.getSnapshot();
+      if (current2[botId]?.by !== "user") holds.set({ ...current2, [botId]: { by: "user" } });
     },
     releaseLocks,
     botIdOfTab: (tabId) => owner.get(tabId),
@@ -42204,7 +42200,12 @@ function createBrowserController({
       browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
         await bridge3.views.hold(botId, false);
-        ensureBrowsers()?.reconcileLocks?.(botId);
+        const browsers = ensureBrowsers();
+        if (browsers) {
+          const { [botId]: _released, ...rest } = browsers.holds.getSnapshot();
+          browsers.setHolds(rest);
+          browsers.reconcileLocks?.(botId);
+        }
         return result;
       } : void 0,
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
@@ -128947,9 +128948,12 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
       window.removeEventListener("resize", schedule);
     };
   }, [tabId, showGuest, leaving, viewport2, showPreviewBar, showPickedBar, showErrorsBar]);
+  const autoFocusedTabs = (0, import_react150.useRef)(/* @__PURE__ */ new Set());
   (0, import_react150.useEffect)(() => {
     setDraft(null);
-    if (landed && !pageUrl && !botLocked) input.current?.focus();
+    if (!landed || autoFocusedTabs.current.has(tabId)) return;
+    autoFocusedTabs.current.add(tabId);
+    if (!pageUrl && !botLocked) input.current?.focus();
   }, [tabId, landed, botLocked]);
   (0, import_react150.useEffect)(() => {
     setLocalPreview({});

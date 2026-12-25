@@ -1257,7 +1257,15 @@ export function createBrowserController({
       browserGiveBack: bridge.views ? async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
         await bridge.views.hold(botId, false)
-        ensureBrowsers()?.reconcileLocks?.(botId)
+        const browsers = ensureBrowsers()
+        if (browsers) {
+          // Drop the local hold only after the host released its own: syncLocks then
+          // re-locks immediately from last-known controlling while still busy, and a
+          // stale idle false is deduped by sentLocks instead of forced onto the native lock.
+          const { [botId]: _released, ...rest } = browsers.holds.getSnapshot()
+          browsers.setHolds(rest)
+          browsers.reconcileLocks?.(botId)
+        }
         return result
       } : undefined,
       // Cookie imports, only where the bridge offers them (the desktop app): an installed

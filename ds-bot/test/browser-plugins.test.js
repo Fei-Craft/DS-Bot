@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { apply, createRuntime } from '../index.js'
 import { defaultBrowserHeadless } from '../src/host/browser-plugins.js'
+import { defineBrowserProvider } from '../src/host/plugins/sdk.js'
 import { gateScope } from '../src/host/browser/gate.js'
 import { createSession } from '../src/host/browser/session.js'
 import { appBrowserEndpoint } from '../src/host/browser-plugins.js'
@@ -3964,4 +3965,50 @@ test('controlling lease is published only when the mount controls the app pane, 
   releaseCall()
   await paneRun
   assert.deepEqual(pane.rt.browserChannel.controllingSnapshot(), {}, 'tool completion clears restored lease')
+})
+
+test('third-party mountBrowserTools with controlsPane:false or external windowMode never locks the sidebar pane', async (t) => {
+  let releaseCall
+  const fakeIpc = { send() {}, on() {}, off() {} }
+  const external = start({
+    browser: true,
+    browserPaneEnv: { DS_BOT_APP: '1' },
+    browserPaneIpc: fakeIpc,
+  })
+  t.after(external.stop)
+  await external.rt.load()
+
+  for (const [id, extra] of [
+    ['ext:controls-false', { controlsPane: false }],
+    ['ext:window-external', { controlsPane: false, windowMode: 'external' }],
+  ]) {
+    const unregister = external.rt.plugins.registerNative(defineBrowserProvider({
+      id,
+      name: id,
+      ...extra,
+      toolDefs: [{
+        name: `browser_probe_${id.replace(/[^a-z0-9]/g, '_')}`,
+        description: 'External browser window probe',
+        parameters: {},
+        needsBrowser: false,
+        execute: () => new Promise(resolve => { releaseCall = () => resolve('done') }),
+      }],
+      openSession: async () => ({ async close() {} }),
+    }))
+    try {
+      const activated = await external.call('plugins-slot-set', { slot: 'browser', id })
+      assert.equal(activated.ok, true, JSON.stringify(activated))
+      const tool = external.rt.teamTools.find(entry => entry.name.startsWith('browser_probe_'))
+      assert.ok(tool, `${id} tool mounted`)
+      const running = tool.execute({}, { agent: { id: 'b2' } })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      assert.equal(typeof releaseCall, 'function', `${id} probe started`)
+      assert.deepEqual(external.rt.browserChannel.controllingSnapshot(), {}, `${id} must not lock sidebar`)
+      releaseCall()
+      releaseCall = undefined
+      await running
+    } finally {
+      unregister()
+    }
+  }
 })

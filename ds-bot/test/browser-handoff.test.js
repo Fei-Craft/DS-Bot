@@ -522,6 +522,90 @@ test('mountBrowserPlugin tracks busy leases and clears them on completion, error
   assert.equal(leases.filter(([, active]) => active).length >= 3, true)
 })
 
+test('controlling lease spans model thinking between browser tools of a turn and ends on turn/end or takeover', async (t) => {
+  const tools = new Map()
+  const channelRef = createBrowserChannel()
+  const holdListeners = new Set()
+  const sessionListeners = new Set()
+  const agentDisposedListeners = new Set()
+  let currentHold = null
+  let releaseDeferred = null
+  let deferredMode = false
+  const ctx = {
+    get: name => name === 'agents'
+      ? { turnBoundaryOf: session => ({ openTurnStartSeq: session.openTurn ? 10 : null }) }
+      : undefined,
+    on(name, listener) {
+      if (name === 'session/event') sessionListeners.add(listener)
+      if (name === 'agent/disposed') agentDisposedListeners.add(listener)
+      return () => {}
+    },
+    effect(fn) { fn() },
+    tools: { register(tool) { tools.set(tool.name, tool) } },
+  }
+  mountBrowserPlugin(ctx, {
+    toolDefs: [{
+      name: 'browser_probe',
+      needsBrowser: true,
+      parameters: {},
+      async execute() {
+        if (deferredMode) return new Promise(resolve => { releaseDeferred = resolve })
+        return 'ok'
+      },
+    }],
+    defineTool: value => value,
+    keyOf: async exec => exec.agent?.session?.botId ?? 'b2',
+    profileRoot: '/profiles',
+    headless: true,
+    getHold: () => currentHold,
+    setControlling: (botId, active) => channelRef.setControlling(botId, active),
+    subscribeHolds: listener => { holdListeners.add(listener); return () => holdListeners.delete(listener) },
+    openSession: async () => ({ async close() {} }),
+  })
+  t.after(() => channelRef.dispose())
+
+  const sessionA = { header: { id: 'sess-a' }, openTurn: true }
+  const sessionB = { header: { id: 'sess-b' }, openTurn: true }
+  const fireTurnEnd = session => { for (const fn of sessionListeners) fn(session, { type: 'turn/end' }) }
+
+  await tools.get('browser_probe').execute({}, { agent: { session: sessionA } })
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true }, 'first tool ending keeps turn lease across model thinking')
+
+  // Standalone call with no open turn does not create a lease.
+  const idleSession = { header: { id: 'sess-idle' }, openTurn: false }
+  await tools.get('browser_probe').execute({}, { agent: { session: idleSession } })
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+
+  await tools.get('browser_probe').execute({}, { agent: { session: sessionB } })
+  fireTurnEnd(sessionA)
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true }, 'second session lease on same Bot still holds lock')
+  fireTurnEnd(sessionB)
+  assert.deepEqual(channelRef.controllingSnapshot(), {}, 'turn/end of last leasing session releases lock')
+
+  // A subsequent open turn re-acquires the lease, and user takeover clears it so
+  // finishing the interrupted tool after Give back does not leave a stale lock.
+  sessionA.openTurn = true
+  deferredMode = true
+  const running = tools.get('browser_probe').execute({}, { agent: { session: sessionA } })
+  while (!releaseDeferred) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  currentHold = { by: 'user', reason: 'takeover', note: '' }
+  for (const listener of holdListeners) listener('b2', currentHold)
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+  currentHold = null
+  for (const listener of holdListeners) listener('b2', null)
+  releaseDeferred('done')
+  await running
+  assert.deepEqual(channelRef.controllingSnapshot(), {}, 'takeover dropped the turn lease while tool drained')
+
+  // agent/disposed without turn/end also releases the session lease.
+  deferredMode = false
+  await tools.get('browser_probe').execute({}, { agent: { session: sessionB } })
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  for (const fn of agentDisposedListeners) fn({ agent: { id: 'sess-b' } })
+  assert.deepEqual(channelRef.controllingSnapshot(), {}, 'agent/disposed releases session lease')
+})
+
 test('browser-wait exposes controlling and takeover, stop, and give-back reset it to the contract states', async (t) => {
   const { rt, call, stop } = start()
   t.after(stop)

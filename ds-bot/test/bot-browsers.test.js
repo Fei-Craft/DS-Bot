@@ -954,15 +954,16 @@ test('createBrowserController unlocks immediately on Take over / Stop, blocks UI
   assert.equal(closed.length, 0)
   assert.equal(ctl.actions.browserPick('a', t2), undefined)
 
-  // Take over succeeds -> bridge.setLocked(a, false) at once, local controlling cleared, actions work again.
+  // Take over succeeds -> bridge.setLocked(a, false) at once, local user hold unlocks UI, actions work again.
   await ctl.actions.browserTakeover('a')
   assert.ok(heldBridge.some(([id, held]) => id === 'a' && held === true))
   assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], false)
-  assert.equal(inst.controlling.getSnapshot().a, undefined)
+  assert.equal(inst.holds.getSnapshot().a?.by, 'user')
   ctl.actions.browserActivate('a', t2)
   assert.equal(inst.tabs.getSnapshot().a.active, t2)
 
-  // Re-controlling then browserStop -> also releases native lock immediately.
+  // Authoritative poll (hold released) re-controlling then browserStop -> also releases native lock immediately.
+  inst.setHolds({})
   inst.setControlling({ a: true })
   assert.deepEqual(lockCalls.filter(([id]) => id === 'a').at(-1), ['a', true])
   await ctl.actions.browserStop('a')
@@ -970,6 +971,7 @@ test('createBrowserController unlocks immediately on Take over / Stop, blocks UI
   assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], false)
 
   // Lock again and stop the controller -> stop releases the shield.
+  inst.setHolds({})
   inst.setControlling({ a: true })
   assert.equal(lockCalls.filter(([id]) => id === 'a').at(-1)[1], true)
   stop()
@@ -1025,10 +1027,10 @@ test('sendLock caches only confirmed locks and retries after false, throw or rej
   }
   const bC = createBotBrowsers({ bridge: dC.bridge, createSource, storage: dC.storage, document: dC.doc })
   bC.setControlling({ c: true })
-  bC.reconcileLocks('c')
+  bC.setLocked('c', true)
   assert.equal(cResolvers.length, 2)
   cMode = 'syncTrue'
-  bC.reconcileLocks('c') // 3rd call resolves true immediately and caches true
+  bC.setLocked('c', true) // 3rd forced call resolves true immediately and caches true
   assert.equal(cCalls.length, 3)
   cResolvers[0](false)
   cResolvers[1](false)
@@ -1064,7 +1066,15 @@ test('sendLock caches only confirmed locks and retries after false, throw or rej
   await ctl.actions.browserGiveBack('a')
   assert.equal(reconciled, 1)
   assert.deepEqual(holdFlags.at(-1), ['a', false])
-  assert.ok(b2Calls.length > 0)
+  assert.deepEqual(b2Calls.at(-1), ['a', true], 'Give back re-locks from still-controlling map before browser-wait lands')
+
+  // Take over then Give back while Bot is idle: never force-send a trailing false or spurious true.
+  inst.setControlling({})
+  inst.unlockBot('a')
+  const beforeIdleGiveBack = b2Calls.filter(([id, locked]) => id === 'a' && locked).length
+  await ctl.actions.browserGiveBack('a')
+  assert.equal(b2Calls.filter(([id, locked]) => id === 'a' && locked).length, beforeIdleGiveBack)
+  assert.equal(b2Calls.at(-1)[1], false)
   ctl.browsers.dispose()
 })
 

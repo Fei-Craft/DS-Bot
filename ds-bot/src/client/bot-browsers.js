@@ -757,22 +757,18 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     setHolds(value) { if (disposed) return; holds.set(normalizeRecord(value)) },
     setControlling: publishControlling,
     setLocked(botId, locked) { if (!disposed) sendLock(botId, Boolean(locked), true) },
-    /** Recompute and force-send a Bot's lock from latest controlling and holds. */
+    /** Recompute a Bot's lock from latest controlling and holds (never force-sends false). */
     reconcileLocks(botId) {
       if (disposed) return
-      if (botId) sendLock(botId, lockFor(botId), true)
+      if (botId) sendLock(botId, lockFor(botId))
       else syncLocks()
     },
-    /** Immediate native unlock on Take over / Stop before the next poll lands. */
+    /** Immediate native unlock on Take over / Stop; keep last-known controlling so Give back can re-lock at once. */
     unlockBot(botId) {
       if (disposed) return
       sendLock(botId, false, true)
-      const current = controlling.getSnapshot()
-      if (current[botId]) {
-        const next = { ...current }
-        delete next[botId]
-        publishControlling(next)
-      }
+      const current = holds.getSnapshot()
+      if (current[botId]?.by !== 'user') holds.set({ ...current, [botId]: { by: 'user' } })
     },
     releaseLocks,
     botIdOfTab: tabId => owner.get(tabId),
