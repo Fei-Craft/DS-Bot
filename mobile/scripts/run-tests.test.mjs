@@ -4,7 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
-import { buildNodeArgs, discoverTestFiles, hasPositionalTarget } from './run-tests.mjs'
+import {
+  buildNodeArgs,
+  discoverTestFiles,
+  hasPositionalTarget,
+  resolveExitResult,
+} from './run-tests.mjs'
 
 const MOBILE_ROOT = resolve(import.meta.dirname, '..')
 const RUNNER_PATH = resolve(import.meta.dirname, 'run-tests.mjs')
@@ -191,5 +196,31 @@ describe('mobile/scripts/run-tests.mjs argument parsing', () => {
     })
     assert.equal(ambiguousErrResult.status, 1, 'expected exit 1 for ambiguous unlisted option')
     assert.match(ambiguousErrResult.stderr, /ambiguous option --unknown-flag followed by some-arg/)
+  })
+
+  it('formats spawn errors, termination signals, and exit statuses via resolveExitResult', () => {
+    assert.deepEqual(resolveExitResult({ status: 0, signal: null }), {
+      code: 0,
+      errorMessage: null,
+    })
+    assert.deepEqual(resolveExitResult({ status: 2, signal: null }), {
+      code: 2,
+      errorMessage: null,
+    })
+    assert.deepEqual(resolveExitResult({ status: null, signal: 'SIGTERM' }), {
+      code: 1,
+      errorMessage: 'run-tests: terminated by signal SIGTERM',
+    })
+    assert.deepEqual(
+      resolveExitResult({ status: null, signal: null, error: new Error('spawn ENOENT') }),
+      {
+        code: 1,
+        errorMessage: 'run-tests: spawn ENOENT',
+      },
+    )
+    assert.deepEqual(resolveExitResult({ status: null, signal: null }), {
+      code: 1,
+      errorMessage: null,
+    })
   })
 })

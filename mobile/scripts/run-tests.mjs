@@ -149,6 +149,16 @@ export function buildNodeArgs(extraArgs, rootDir = MOBILE_ROOT) {
   return ['--test', '--test-timeout=60000', '--test-force-exit', ...extraArgs, ...testFiles]
 }
 
+export function resolveExitResult(result) {
+  if (result.error) {
+    return { code: 1, errorMessage: `run-tests: ${result.error.message}` }
+  }
+  if (result.signal) {
+    return { code: 1, errorMessage: `run-tests: terminated by signal ${result.signal}` }
+  }
+  return { code: result.status ?? 1, errorMessage: null }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let nodeArgs
   try {
@@ -161,9 +171,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     cwd: MOBILE_ROOT,
     stdio: 'inherit',
   })
-  if (result.error) {
-    console.error(`run-tests: ${result.error.message}`)
-    process.exit(1)
-  }
-  process.exit(result.status ?? 1)
+  const { code, errorMessage } = resolveExitResult(result)
+  if (errorMessage) console.error(errorMessage)
+  process.exit(code)
 }
