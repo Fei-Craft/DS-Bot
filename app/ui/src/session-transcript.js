@@ -834,11 +834,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   const isClosedCard = (name, callId) => (name === 'ask_user' || name === 'show_view')
     && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
 
-  const firstTurnEventIndex = new Map()
   for (const item of items) {
-    const itemTurn = Number.isInteger(item.data?.turn) ? item.data.turn : currentTurn
-    const itemIndex = indexOfItem(item)
-    if (Number.isInteger(itemTurn) && itemIndex !== undefined && !firstTurnEventIndex.has(itemTurn)) firstTurnEventIndex.set(itemTurn, itemIndex)
     if (item.kind === 'compaction') {
       rows.push({
         kind: 'compaction',
@@ -1398,52 +1394,6 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         running: (Number.isInteger(bareHandoffState.openTurn) && turn === bareHandoffState.openTurn) || records.some(r => !r.settled),
       })
       if (summary.total > 0) carrier.row.toolSummary = summary
-    }
-    // A pure-tool turn whose text was silenced (or interrupted before any visible
-    // block) has no assistant entry above; mount its summary on a lightweight row.
-    const bareToolTurns = new Set()
-    for (const handle of callsById.values()) {
-      if (Number.isInteger(handle?.turn) && !turnAssistantSteps.has(handle.turn)) bareToolTurns.add(handle.turn)
-    }
-    for (const turn of bareToolTurns) {
-      if (!rowVisibleAt(bareHandoffState, roster, sessionId, turn, firstTurnEventIndex.get(turn) ?? Number.MAX_SAFE_INTEGER)) continue
-      const records = turnToolRecords(turn, callsById)
-      const summary = buildToolSummary({
-        tools: records,
-        activities: [],
-        running: Number.isInteger(bareHandoffState.openTurn) && turn === bareHandoffState.openTurn,
-      })
-      if (summary.total === 0) continue
-      let insertAt = -1
-      let anchorRow
-      for (let i = rows.length - 1; i >= 0; i -= 1) {
-        if (rows[i].turn === turn) { insertAt = i + 1; anchorRow = rows[i]; break }
-      }
-      const row = {
-        kind: 'assistant',
-        key: `assistant-summary:${turn}`,
-        seq: anchorRow?.seq ?? null,
-        messageId: undefined,
-        time: anchorRow?.time,
-        turn,
-        step: anchorRow?.step,
-        reasoning: '',
-        stepReasoning: '',
-        reasoningMs: undefined,
-        turnReasoningMs: undefined,
-        turnHasStart: !Number.isInteger(turn) || startsAtZero || turnStarts.has(turn) || (minSeenTurn !== undefined && minSeenTurn < turn),
-        activity: [],
-        stepActivity: [],
-        texts: [],
-        images: [],
-        streaming: false,
-        thinkingLive: false,
-        toolSummary: summary,
-      }
-      if (insertAt === -1) rows.push(row)
-      else rows.splice(insertAt, 0, row)
-      // Register so live writing patches this row's summary instead of adding a second row.
-      turnAssistantSteps.set(turn, [{ row, stepObj: { step: row.step ?? row.key, blocks: [] } }])
     }
   }
 

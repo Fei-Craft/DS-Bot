@@ -613,27 +613,6 @@ test('image-only committed step with later streaming text renders exactly one su
   assert.equal(summaryRows[0].toolSummary.live, true)
 })
 
-test('pure-tool turn with no visible assistant content gets one summary carrier row but hidden turns do not', () => {
-  const events = [
-    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
-    { type: 'user/message', seq: 2, time: 1001, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] } },
-    { type: 'tool/call', seq: 3, time: 1002, data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: {} } },
-    { type: 'tool/result', seq: 4, time: 1003, data: { turn: 1, step: 1, callId: 'c1', message: { source: { callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
-    { type: 'assistant/message', seq: 5, time: 1004, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'bash', arguments: {} }] } } },
-    { type: 'turn/end', seq: 6, time: 1005, data: { turn: 1, reason: { kind: 'completed' } } },
-  ]
-  const log = { kind: 'ds-bot/session-log', version: 1, sessionId: SESSION, segment: 0, closed: true, events, writing: null }
-  const { committed } = buildSessionRowParts(log, { roster, sessionId: SESSION, classic: false })
-  const summaries = committed.filter(row => row.kind === 'assistant' && row.toolSummary)
-  assert.equal(summaries.length, 1)
-  assert.equal(summaries[0].toolSummary.total, 1)
-  assert.equal(summaries[0].toolSummary.live, false)
-  assert.ok(summaries.some(row => row.turn === 1))
-
-  const hiddenParts = buildSessionRowParts(log, { roster: { ...roster, exchangeTurns: { [SESSION]: [1] } }, sessionId: SESSION, classic: false })
-  assert.equal(hiddenParts.committed.some(row => row.toolSummary), false)
-})
-
 test('paginated orphan tool/result is counted and active writing without turn/start keeps summary live', () => {
   const orphanEvents = [
     { type: 'tool/result', seq: 50, time: 2000, data: { turn: 3, step: 2, callId: 'orphan-1', name: 'bash', message: { source: { callId: 'orphan-1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
@@ -651,11 +630,12 @@ test('paginated orphan tool/result is counted and active writing without turn/st
     events: [
       orphanEvents[0],
       { ...orphanEvents[0], seq: 51, data: { ...orphanEvents[0].data, callId: 'orphan-2', name: undefined, message: { source: { callId: 'orphan-2' }, content: [] } } },
+      orphanEvents[1],
     ],
   }, { roster, sessionId: SESSION, classic: false })
   const unnamedSummaries = unnamedWindow.committed.filter(row => row.kind === 'assistant' && row.toolSummary)
   assert.equal(unnamedSummaries.length, 1)
-  assert.equal(unnamedSummaries[0].toolSummary.total, 2, 'unnamed orphan results still count as generic tools')
+  assert.equal(unnamedSummaries[0].toolSummary.total, 2, 'unnamed orphan results on a visible turn still count as generic tools')
 
   let log = { ...base, events: orphanEvents }
   log = applyFrame(log, {
