@@ -106,10 +106,11 @@ export const encodeName = name => (name.startsWith('@') ? `@${encodeURIComponent
 // Never pass malformed proxy URLs (which may contain credentials) to error logs.
 const proxyUrl = raw => {
   if (!raw) return ''
-  // Reject bare numeric/port strings (e.g. `HTTP_PROXY=7890`) before prepending
-  // `http://`, which WHATWG URL would otherwise parse as IPv4 `0.0.30.210`.
-  const bareHost = raw.replace(/^[^/?#@]*@/, '').split(/[/?#:]/, 1)[0]
-  if (!raw.includes('://') && /^(?:\d+|0x[0-9a-f]+)$/i.test(bareHost)) return ''
+  // Reject numeric/port host forms (e.g. `HTTP_PROXY=7890` or `http://7890`)
+  // that WHATWG URL would otherwise parse as IPv4 `0.0.30.210`.
+  const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0]
+  const host = authority.replace(/^.*@/, '').split(':', 1)[0].replace(/\.$/, '')
+  if (/^(?:\d+|0x[0-9a-f]+)$/i.test(host)) return ''
   try {
     const url = new URL(raw.includes('://') ? raw : `http://${raw}`)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''

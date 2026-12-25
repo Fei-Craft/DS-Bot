@@ -85,17 +85,22 @@ test('plugin update checks use the HTTP proxy on each request, bypass loopback, 
   assert.equal(await fetchJson(remoteUrl), 'proxied')
   assert.equal(await fetchJson(localUrl), 'direct', 'blank lowercase no_proxy still keeps loopback direct')
   assert.equal(requests.length, 6)
-  // Bare numeric/port proxy values must be rejected instead of parsed as IPv4 `0.0.30.210`.
-  process.env.HTTP_PROXY = '7890'
-  await assert.rejects(
-    fetchJson(remoteUrl),
-    err => err?.name !== 'TimeoutError' && err?.name !== 'AbortError' && err?.cause?.address !== '0.0.30.210',
-  )
+  // Numeric/port proxy values (bare or with scheme/userinfo) must be rejected instead of parsed as IPv4 `0.0.30.210`.
+  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890', 'http://0x1ed2']) {
+    process.env.HTTP_PROXY = bad
+    await assert.rejects(
+      fetchJson(remoteUrl),
+      err => err?.name !== 'TimeoutError' && err?.name !== 'AbortError' && err?.cause?.address !== '0.0.30.210',
+      `${bad} must not dial 0.0.30.210`,
+    )
+  }
   assert.equal(requests.length, 6)
+  // Blank lowercase http_proxy shadows HTTP_PROXY even for remote (non-loopback) targets.
   process.env.HTTP_PROXY = proxy
   process.env.http_proxy = ''
+  await assert.rejects(fetchJson(remoteUrl))
+  assert.equal(requests.length, 6, 'blank lowercase http_proxy must keep remote HTTP targets off HTTP_PROXY')
   assert.equal(await fetchJson(localUrl), 'direct')
-  assert.equal(requests.length, 6)
 })
 
 test('HTTPS update checks pick the HTTPS proxy or fall back to HTTP, rejecting bare ports (#3548)', async t => {
@@ -107,10 +112,12 @@ test('HTTPS update checks pick the HTTPS proxy or fall back to HTTP, rejecting b
   await assert.rejects(fetchJson(url))
   assert.equal(https.connects[0]?.authority, 'registry.example.test:8443')
   assert.equal(http.connects.length, 0)
-  // An explicit bare-port HTTPS_PROXY is rejected and must not fall back to HTTP_PROXY.
-  process.env.HTTPS_PROXY = '7890'
-  await assert.rejects(fetchJson(url))
-  assert.equal(http.connects.length, 0)
+  // An explicit numeric/port HTTPS_PROXY (bare or with scheme) is rejected and must not fall back to HTTP_PROXY.
+  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890']) {
+    process.env.HTTPS_PROXY = bad
+    await assert.rejects(fetchJson(url))
+    assert.equal(http.connects.length, 0, `${bad} must not fall back to HTTP_PROXY`)
+  }
   delete process.env.HTTPS_PROXY
   await assert.rejects(fetchJson(url))
   assert.equal(http.connects[0]?.authority, 'registry.example.test:8443')
@@ -150,16 +157,34 @@ test('HTTPS update checks read JSON through CONNECT in a fresh process (#3548)',
 })
 
 test('an unsupported HTTPS proxy prevents HTTP fallback even after a redirect (#3548)', async t => {
-  const { origin, run } = await httpsRegistry(t, '127.0.0.1')
   const requests = []
-  const proxy = await localServer(t, (req, res) => {
+  const connects = []
+  const redirectTarget = 'https://registry.example.test:8443/latest'
+  const server = createServer((req, res) => {
     requests.push(req.url)
-    res.writeHead(302, { location: origin })
+    res.writeHead(302, { location: redirectTarget })
     res.end()
   })
+  server.on('connect', (req, socket) => {
+    connects.push(req.url)
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const proxy = `http://127.0.0.1:${server.address().port}`
   const mirror = 'http://mirror.example.test/latest'
-  await run([mirror, origin], { HTTP_PROXY: proxy, HTTPS_PROXY: 'socks5://127.0.0.1:1' })
+  withProxyEnv(t, { HTTP_PROXY: proxy, HTTPS_PROXY: 'socks5://127.0.0.1:1' })
+  await assert.rejects(fetchJson(mirror))
+  await assert.rejects(fetchJson(redirectTarget))
   assert.deepEqual(requests, [mirror])
+  assert.deepEqual(connects, [], 'unsupported HTTPS_PROXY must block HTTP_PROXY fallback on non-loopback HTTPS redirects')
+  // Positive control: removing HTTPS_PROXY lets the exact same redirect fall back to HTTP_PROXY.
+  delete process.env.HTTPS_PROXY
+  await assert.rejects(fetchJson(mirror))
+  assert.deepEqual(connects, ['registry.example.test:8443'])
 })
 
 test('a replacement fetch keeps control over its dispatcher (#3548)', async t => {
