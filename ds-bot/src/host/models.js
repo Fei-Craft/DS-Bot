@@ -4,7 +4,7 @@
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
-import { serviceOf } from './services.js'
+import { onAgentRequestFailure, serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
@@ -705,14 +705,14 @@ export function install(rt) {
       singleToolRetries.set(signal, agent.id)
     }
   }
-  ctx.on?.('agent/request-error', async (payload, next) => {
-    const { agent, turn, step, signal, failure } = payload
+  onAgentRequestFailure(ctx, async (payload, next, { failure, provider, withFailure }) => {
+    const { agent, turn, step, signal } = payload
     const code = failureCode(failure)
     // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
     // healthy same-engine sibling account (or after partial output already streamed);
     // never let a DSH retry policy spin on an exhausted pool.
     if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA') && rt.isBotSession(agent.id)) return undefined
-    const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
+    const policy = payload.retryPolicy ?? retryPolicyOf(ctx, provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0
     if (code === 'TIMEOUT' && !signal?.aborted && rt.isBotSession(agent.id) && silentMs >= streamStallThresholdMs()) {
@@ -747,14 +747,10 @@ export function install(rt) {
       // other server error. Preserve the adapter's original failure on exit.
       if (signal?.aborted || hadOutputBeforeNext || policy?.mode !== 'normal'
         || dshRetries(policy, failure.code) || !dshRetries(policy, code)) return next()
-      payload.failure = { ...failure, code }
-      try {
+      await withFailure({ ...failure, code }, async () => {
         decided = await next()
         if (decided?.kind === 'retry') totalRetries.count += 1
-        return decided
-      } finally {
-        payload.failure = failure
-      }
+      })
     } else {
       decided = await next()
       if (decided?.kind === 'retry' && rt.isBotSession(agent.id)) totalRetries.count += 1
@@ -776,7 +772,7 @@ export function install(rt) {
     // routes, disabled retry policies, and any step that already emitted output or tool
     // calls on any attempt so nothing is duplicated.
     if (decided === undefined && signal !== undefined && !signal.aborted
-      && rt.groupOwners?.has(agent.id) && !rt.isLocalAgentRoute?.(payload.provider)
+      && rt.groupOwners?.has(agent.id) && !rt.isLocalAgentRoute?.(provider)
       && policy?.mode === 'normal' && (policy.maxRetries ?? 1) > 0
       && GROUP_OVERLOAD_CODES.has(code) && totalRetries.count < ALWAYS_RETRY_MAX
       // A user who unchecks the normalized code (pi-ai overload maps to SERVER, so
