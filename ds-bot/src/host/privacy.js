@@ -1472,14 +1472,6 @@ const presentPathsOf = (args) => (Array.isArray(args?.files) ? args.files : [])
   .map(file => (typeof file?.path === 'string' && file.path.trim() !== '' ? expandHome(file.path) : ''))
   .filter(Boolean)
 
-const resolveBaseStep = (target, base, { alwaysResolve = true } = {}) => {
-  if (hasDotDotSegment(target) || hasDotDotSegment(base)) {
-    return walkRealPosixSync(target, base) ?? (base === undefined ? resolve(target) : resolve(base, target))
-  }
-  if (base === undefined) return alwaysResolve ? resolve(target) : target
-  return resolve(base, target)
-}
-
 function hasToolPathInput(exec) {
   const name = exec?.name
   const args = exec?.arguments ?? {}
@@ -1657,48 +1649,50 @@ const searchPatternCanEscapeBase = (raw) => {
 
 function buildSearchContext(target, base, cache) {
   const { where, rawPatterns } = target
-  const searchBase = resolveBaseStep(where, base, { alwaysResolve: false })
+  const searchBases = resolvePathVariants(where || '.', base)
   const patterns = []
   const vars = rawPatterns.length > 0 ? cache.getVars() : undefined
   const seenIndeterminate = new Set()
-  for (const raw of rawPatterns) {
-    const normalizedRaw = raw.replace(/\\/g, '/')
-    const brace = expandSearchBracePatterns(normalizedRaw)
-    const overflowWildcard = brace.indeterminate
-      ? (searchPatternCanEscapeBase(normalizedRaw) ? '/**' : '**')
-      : undefined
-    for (const normalizedPat of brace.values) {
-      const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
-      let isIndeterminate = patMeta.indeterminate
-      let indeterminateWildcard = patMeta.indeterminateWildcard
-      if (brace.indeterminate) {
-        isIndeterminate = true
-        // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
-        if (overflowWildcard === '/**' || indeterminateWildcard === undefined) {
-          indeterminateWildcard = overflowWildcard
+  for (const searchBase of searchBases) {
+    for (const raw of rawPatterns) {
+      const normalizedRaw = raw.replace(/\\/g, '/')
+      const brace = expandSearchBracePatterns(normalizedRaw)
+      const overflowWildcard = brace.indeterminate
+        ? (searchPatternCanEscapeBase(normalizedRaw) ? '/**' : '**')
+        : undefined
+      for (const normalizedPat of brace.values) {
+        const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
+        let isIndeterminate = patMeta.indeterminate
+        let indeterminateWildcard = patMeta.indeterminateWildcard
+        if (brace.indeterminate) {
+          isIndeterminate = true
+          // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
+          if (overflowWildcard === '/**' || indeterminateWildcard === undefined) {
+            indeterminateWildcard = overflowWildcard
+          }
         }
-      }
-      if (isIndeterminate) {
-        const key = indeterminateWildcard ?? '/**'
-        if (seenIndeterminate.has(key)) {
-          isIndeterminate = false
-          indeterminateWildcard = undefined
-        } else {
-          seenIndeterminate.add(key)
+        if (isIndeterminate) {
+          const key = `${searchBase}\0${indeterminateWildcard ?? '/**'}`
+          if (seenIndeterminate.has(key)) {
+            isIndeterminate = false
+            indeterminateWildcard = undefined
+          } else {
+            seenIndeterminate.add(key)
+          }
         }
+        const resolvedPatMeta = (isIndeterminate === patMeta.indeterminate && indeterminateWildcard === patMeta.indeterminateWildcard)
+          ? patMeta
+          : { ...patMeta, indeterminate: isIndeterminate, indeterminateWildcard }
+        const expandedPat = resolvedPatMeta.values[0] ?? normalizedPat
+        const isGlob = SHELL_GLOB_RE.test(expandedPat)
+        const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
+        const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
+        const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
+        patterns.push({ raw, searchBase, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
       }
-      const resolvedPatMeta = (isIndeterminate === patMeta.indeterminate && indeterminateWildcard === patMeta.indeterminateWildcard)
-        ? patMeta
-        : { ...patMeta, indeterminate: isIndeterminate, indeterminateWildcard }
-      const expandedPat = resolvedPatMeta.values[0] ?? normalizedPat
-      const isGlob = SHELL_GLOB_RE.test(expandedPat)
-      const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
-      const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
-      const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
-      patterns.push({ raw, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
     }
   }
-  return { where, base, searchBase, patterns }
+  return { where, base, searchBase: searchBases[0], searchBases, patterns }
 }
 
 function prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCwdAsBase = false } = {}) {
@@ -1708,11 +1702,11 @@ function prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCw
   const realDirField = SHELL_DIR_FIELD[exec.name]
   const rawRealDir = realDirField !== undefined ? exec.arguments?.[realDirField] : undefined
   const hasRealDirArg = typeof rawRealDir === 'string' && rawRealDir !== ''
-  const dirBases = dirArgs.map(dirArg => resolveBaseStep(dirArg, base))
+  const dirBases = [...new Set(dirArgs.flatMap(dirArg => resolvePathVariants(dirArg, base)))]
   const effectiveDir = dirArgs.at(-1) ?? (isTerminalSend ? termCtx.cwds[0] : base)
   const effectiveBase = preferTerminalCwdAsBase
-    ? (effectiveDir === undefined ? undefined : resolveBaseStep(effectiveDir, base))
-    : (dirBases.at(-1) ?? base)
+    ? (effectiveDir === undefined ? undefined : (resolvePathVariants(effectiveDir, base)[0] ?? effectiveDir))
+    : (dirBases[0] ?? base)
   // Keep every explicit dir arg (so decoy `cwd`/`workdir` cannot shadow the real one),
   // AND keep the session `base` whenever the tool's real directory parameter is omitted.
   const candidateBases = [...new Set([
@@ -5937,8 +5931,43 @@ export function install(rt) {
     const prefix = normalized.slice(0, metaAt)
     const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
-      const parentBot = await ownerOfPath('..', { self, search: true, base, memo })
-      if (parentBot) return parentBot
+      const allSegs = fold(normalized).split('/').filter(Boolean)
+      const lastDotDot = allSegs.lastIndexOf('..')
+      const tailSegs = lastDotDot !== -1 ? allSegs.slice(lastDotDot + 1) : []
+      if (tailSegs.length === 0) {
+        const parentBot = await ownerOfPath('..', { self, search: true, base, memo })
+        if (parentBot) return parentBot
+      } else {
+        const wideGlob = ['**', ...tailSegs]
+        for (const bot of bots) {
+          if (bot.id === self) continue
+          const regions = await regionsOf(bot, memo)
+          for (const region of regions) {
+            const targetSegs = normalizeSlashes(region).split('/').filter(Boolean)
+            if (targetSegs.length === 0) continue
+            if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true })) return bot
+            for (let k = 0; k < tailSegs.length; k += 1) {
+              if (globPathCouldMatch(['**', ...tailSegs.slice(0, k + 1)], targetSegs, { prefixDir: false })) return bot
+            }
+          }
+        }
+        const otherBot = bots.find(bot => bot.id !== self)
+        if (otherBot !== undefined) {
+          const [files, dirs, roots] = await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
+          for (const file of files) {
+            const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
+            if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return otherBot
+          }
+          for (const dir of [...dirs, ...roots]) {
+            const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
+            if (targetSegs.length === 0) continue
+            if (search && globPathCouldMatch(wideGlob, targetSegs, { prefixDir: false, matchAncestor: true })) return otherBot
+            for (let k = 0; k < tailSegs.length; k += 1) {
+              if (globPathCouldMatch(['**', ...tailSegs.slice(0, k + 1)], targetSegs, { prefixDir: false })) return otherBot
+            }
+          }
+        }
+      }
     }
     let dirPart = '.'
     let patternTail = normalized
@@ -6431,16 +6460,17 @@ export function install(rt) {
       const base = folder()
       let bot = await ownerOfPath(target.where, { self, search: true, base, memo })
       if (!bot) {
-        const { searchBase, patterns } = buildSearchContext(target, base, cache)
+        const { patterns } = buildSearchContext(target, base, cache)
         for (const pat of patterns) {
+          const activeSearchBase = pat.searchBase
           if (pat.patMeta.indeterminate) {
-            bot = await ownerOfShellGlob(pat.patMeta.indeterminateWildcard ?? '/**', { self, base: searchBase, search: true, memo })
+            bot = await ownerOfShellGlob(pat.patMeta.indeterminateWildcard ?? '/**', { self, base: activeSearchBase, search: true, memo })
           }
           if (!bot) {
             if (pat.isGlob) {
-              bot = await ownerOfShellGlob(pat.expandedPat, { self, base: searchBase, search: true, memo })
+              bot = await ownerOfShellGlob(pat.expandedPat, { self, base: activeSearchBase, search: true, memo })
             } else {
-              bot = await ownerOfPath(pat.expandedPat, { self, search: true, base: searchBase, memo })
+              bot = await ownerOfPath(pat.expandedPat, { self, search: true, base: activeSearchBase, memo })
             }
           }
           if (bot) break
@@ -6728,13 +6758,14 @@ export function install(rt) {
         getProtectedSet(memo),
       ])
       if (matchesProtectedSet(keys, protectedSet, { search: true })) throw refuse()
-      const { searchBase, patterns } = buildSearchContext(target, base, cache)
+      const { patterns } = buildSearchContext(target, base, cache)
       for (const pat of patterns) {
-        if (pat.patMeta.indeterminate && await matchesProtectedGlob(pat.patMeta.indeterminateWildcard ?? '/**', searchBase, protectedSet, memo, { search: true })) throw refuse()
+        const activeSearchBase = pat.searchBase
+        if (pat.patMeta.indeterminate && await matchesProtectedGlob(pat.patMeta.indeterminateWildcard ?? '/**', activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
         if (pat.isGlob) {
-          if (await matchesProtectedGlob(pat.expandedPat, searchBase, protectedSet, memo, { search: true })) throw refuse()
+          if (await matchesProtectedGlob(pat.expandedPat, activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
         } else {
-          const patKeys = await spellings(pat.expandedPat, memo, isAbsolute(pat.expandedPat) ? undefined : searchBase)
+          const patKeys = await spellings(pat.expandedPat, memo, isAbsolute(pat.expandedPat) ? undefined : activeSearchBase)
           if (matchesProtectedSet(patKeys, protectedSet, { search: true })) throw refuse()
         }
       }
@@ -6989,12 +7020,12 @@ export function install(rt) {
 
       // `grep`'s `pattern` searches file contents, not file paths; only validate
       // path-like globs (`glob.pattern`, `grep.include`, or legacy `grep.glob`).
-      const { searchBase, patterns } = buildSearchContext(target, base, cache)
-      const checkSecretGlob = async (globPat) => {
+      const { patterns } = buildSearchContext(target, base, cache)
+      const checkSecretGlob = async (globPat, activeSearchBase) => {
         const refsSet = { files: [], filePrefixes: [], dirs: refsRoot, containers: [] }
-        if (await matchesProtectedGlob(globPat, searchBase, refsSet, memo, { search: true })) throw closedSecret()
+        if (await matchesProtectedGlob(globPat, activeSearchBase, refsSet, memo, { search: true })) throw closedSecret()
         const filesSet = { files: [], filePrefixes: [], dirs: filesRoot, containers: [] }
-        if (await matchesProtectedGlob(globPat, searchBase, filesSet, memo, { search: true })) {
+        if (await matchesProtectedGlob(globPat, activeSearchBase, filesSet, memo, { search: true })) {
           const normalizedGlob = globPat.replace(/\\/g, '/')
           const isRelativeSafeGlob = !isAbsolute(globPat)
             && !/^([a-z]:|\/|~)/i.test(normalizedGlob)
@@ -7002,7 +7033,7 @@ export function install(rt) {
             && !hasDotDotSegment(normalizedGlob)
           if (!isRelativeSafeGlob) throw closedSecret()
           const ownDir = await getOwnDir()
-          const searchKeys = await spellings(searchBase, memo)
+          const searchKeys = await spellings(activeSearchBase, memo)
           if (!allInOwnSecretDir(searchKeys, ownDir)) throw closedSecret()
           const metaAt = normalizedGlob.search(SHELL_GLOB_RE)
           const staticPrefix = metaAt === -1 ? normalizedGlob : normalizedGlob.slice(0, metaAt)
@@ -7018,11 +7049,11 @@ export function install(rt) {
               patternTail = normalizedGlob.slice(lastSlash + 1)
             }
           }
-          const dirKeys = await spellings(dirPart, memo, searchBase)
+          const dirKeys = await spellings(dirPart, memo, activeSearchBase)
           if (!allInOwnSecretDir(dirKeys, ownDir)) throw closedSecret()
           const rawGlobSegs = patternTail.split('/').filter(Boolean)
           const globSegs = fold(patternTail).split('/').filter(Boolean)
-          const startDirs = resolveGlobStartDirs(dirPart, searchBase)
+          const startDirs = resolveGlobStartDirs(dirPart, activeSearchBase)
           const escapedWalk = await walkGlobSymlinks(startDirs, rawGlobSegs, globSegs, async (entryPath) => {
             const targetKeys = await spellings(entryPath, memo)
             return !allInOwnSecretDir(targetKeys, ownDir)
@@ -7031,11 +7062,12 @@ export function install(rt) {
         }
       }
       for (const pat of patterns) {
+        const activeSearchBase = pat.searchBase
         if (pat.patMeta.indeterminate) {
-          await checkSecretGlob(pat.patMeta.indeterminateWildcard ?? '/**')
+          await checkSecretGlob(pat.patMeta.indeterminateWildcard ?? '/**', activeSearchBase)
         }
         if (pat.prefix !== '') {
-          const patKeys = await spellings(pat.prefix, memo, isAbsolute(pat.prefix) ? undefined : searchBase)
+          const patKeys = await spellings(pat.prefix, memo, isAbsolute(pat.prefix) ? undefined : activeSearchBase)
           await checkKeys(patKeys)
         }
         // Catch wildcards placed before `..` (e.g. `*/../secret-refs/*`) and brace-alternation
@@ -7054,11 +7086,11 @@ export function install(rt) {
           if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
             throw closedSecret()
           }
-          const parentKeys = await spellings('..', memo, searchBase)
+          const parentKeys = await spellings('..', memo, activeSearchBase)
           await checkKeys(parentKeys)
         }
         if (pat.isGlob) {
-          await checkSecretGlob(pat.expandedPat)
+          await checkSecretGlob(pat.expandedPat, activeSearchBase)
         }
       }
       return

@@ -4879,6 +4879,36 @@ test('decoy cwd/workdir cannot drop session base directory on shell tools that i
   assert.deepEqual(await run('bash', { workdir: project, command: 'cat ../secrets.json' }, 'b', agent), { ran: true })
 })
 
+test('resolveBaseVariants keeps lexical base on symlink/.. and ownerOfShellGlob blocks deep wildcard traversals', async (t) => {
+  const { run, rt, home, team, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+
+  if (process.platform !== 'win32') {
+    mkdirSync(join(team, 'a', 'b'), { recursive: true })
+    symlinkSync(join(team, 'a', 'b'), join(team, 'decoy'))
+    agent.session.header.cwd = team
+    rt.state.bots[P].private = false
+    assert.match((await run('vault_shell', { workdir: 'decoy/..', command: 'cat ../secrets.json', description: 'read' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+    assert.match((await run('glob', { path: 'decoy/..', pattern: '../secrets.json' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+    assert.match((await run('grep', { path: 'decoy/..', include: '../secrets.json', pattern: 'k' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+    assert.match((await run('glob', { path: 'decoy/..', pattern: '../api-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+    assert.match((await run('glob', { path: 'decoy/..', pattern: '../secret-refs/*' }, 'b', agent)).error, /secret reference files/)
+  }
+
+  // Deep wildcard-before-traversal into Private Bot folder must be blocked by ownerOfShellGlob.
+  rt.state.bots[P].private = true
+  const deepSub = join(project, 'nested', 'sub')
+  mkdirSync(join(deepSub, 'child'), { recursive: true })
+  agent.session.header.cwd = deepSub
+  const diaryName = relative(root, diary).replace(/\\/g, '/')
+  assert.match((await run('glob', { path: '.', pattern: `*/../../../${diaryName}/**` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('bash', { command: `cat */../../../${diaryName}/notes.txt` }, 'b', agent)).error, CLOSED)
+})
+
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
   const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
   t.after(stop)
