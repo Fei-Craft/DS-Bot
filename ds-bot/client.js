@@ -33663,8 +33663,8 @@ function noteLeft(seen, ids, now3) {
 }
 
 // src/client/surface.js
-function groupsFor({ mode, plain: plain3 = false }) {
-  return { shell: mode === "bot", conversation: mode === "bot" && !plain3 };
+function groupsFor({ mode, plain: plain2 = false }) {
+  return { shell: mode === "bot", conversation: mode === "bot" && !plain2 };
 }
 function watchPluginSurface(surface, call2, reportError2) {
   let mode;
@@ -50890,7 +50890,7 @@ function mapUrl(width, height, radius) {
   context.putImageData(new ImageData(map.data, map.width, map.height), 0, 0);
   return canvas.toDataURL("image/png");
 }
-function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain3 = false, className = "", children, ...rest }) {
+function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, className = "", children, ...rest }) {
   const id = `bt-liquid-${(0, import_react18.useId)().replace(/[^\w-]/g, "")}`;
   const pane = (0, import_react18.useRef)(null);
   const inner = (0, import_react18.useRef)(null);
@@ -50898,7 +50898,7 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain3 = f
   const [refract] = (0, import_react18.useState)(canRefract);
   const aim2 = (0, import_react18.useRef)({ width, height, radius, y });
   aim2.current = { width, height, radius, y };
-  const bends = refract && !plain3;
+  const bends = refract && !plain2;
   const bending = (0, import_react18.useRef)(bends);
   bending.current = bends;
   const wide = (0, import_react18.useRef)(0);
@@ -67519,8 +67519,8 @@ function WidgetProgress({ node, lookup, t: t2 }) {
       value: Math.max(0, Number(resolve(segment?.value, lookup, 0)) || 0)
     }));
     const total = parts.reduce((sum, part) => sum + part.value, 0) || 1;
-    const plain3 = toneAttr === void 0 && parts.every((part) => part.tone === void 0);
-    const colorOf2 = (index) => plain3 ? { background: PALETTE[index % PALETTE.length] } : void 0;
+    const plain2 = toneAttr === void 0 && parts.every((part) => part.tone === void 0);
+    const colorOf2 = (index) => plain2 ? { background: PALETTE[index % PALETTE.length] } : void 0;
     const summary = parts.map((part) => `${part.label !== "" ? `${part.label} ` : ""}${Math.round(part.value / total * 100)}%`).join(", ");
     return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-progress dvui-progress-segmented", "data-tone": toneAttr }, node.label !== void 0 || right !== void 0 ? /* @__PURE__ */ import_react40.default.createElement("span", { className: "dvui-progress-label" }, /* @__PURE__ */ import_react40.default.createElement("span", null, node.label), right !== void 0 ? /* @__PURE__ */ import_react40.default.createElement("span", null, right) : null) : null, /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-progress-track dvui-progress-segments", role: "img", "aria-label": `${node.label ?? t2("Progress")}: ${summary}`, "aria-roledescription": t2("Segmented bar") }, parts.map((part, index) => /* @__PURE__ */ import_react40.default.createElement("div", { key: index, className: "dvui-progress-fill", "data-tone": part.tone, style: { flexGrow: part.value, flexBasis: 0, ...colorOf2(index) } }))), parts.some((part) => part.label !== "") ? /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-progress-legend" }, parts.map((part, index) => part.label === "" ? null : /* @__PURE__ */ import_react40.default.createElement("span", { key: index }, /* @__PURE__ */ import_react40.default.createElement("i", { "data-tone": part.tone, style: colorOf2(index) }), part.label, " ", Math.round(part.value / total * 100), "%"))) : null);
   }
@@ -69831,11 +69831,16 @@ var viewT = (key, params) => {
 };
 
 // src/client/deep-view-title.js
-var plain = (text) => text.replace(/^\s*#{1,6}\s+/, "").replace(/[*_`]/g, "").replace(/\s+/g, " ").trim();
+var squash = (text) => text.replace(/\s+/g, " ").trim();
+function plainLine(text) {
+  const line = squash(text.replace(/^\s*#{1,6}\s+/, ""));
+  const words = /^(\*\*|__|\*|_)(.+)\1$/.exec(line)?.[2] ?? line;
+  return /[*`[\]<>\\@$~]|:\/\/|\bwww\./.test(words) ? void 0 : words;
+}
 function viewUnderTitle(title, view) {
-  if (typeof title !== "string" || plain(title) === "" || view?.type !== "stack" || !Array.isArray(view.children) || view.children.length < 2) return view;
+  if (typeof title !== "string" || squash(title) === "" || view?.type !== "stack" || !Array.isArray(view.children) || view.children.length < 2) return view;
   const [first, ...rest] = view.children;
-  return first?.type === "text" && typeof first.text === "string" && plain(first.text) === plain(title) ? { ...view, children: rest } : view;
+  return first?.type === "text" && typeof first.text === "string" && plainLine(first.text) === squash(title) ? { ...view, children: rest } : view;
 }
 
 // src/client/deep-view-blueprint.js
@@ -111796,13 +111801,13 @@ function planRows(items, catalog) {
   }
   return rows2;
 }
-var plain2 = (text) => String(text ?? "").toLowerCase().trim();
+var plain = (text) => String(text ?? "").toLowerCase().trim();
 var LATIN = /^[\x00-\x7f]+$/;
 var ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i;
 var FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/;
 var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "off", "custom", "stable"]);
 var names = (clause, word) => word.length >= 2 && (LATIN.test(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, "\\$&")}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word));
-var byValue = (clause, controls2) => [...controls2.values()].filter((control) => control.kind === "choice" && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain2(label)) || names(clause, plain2(id))))).map((control) => control.id);
+var byValue = (clause, controls2) => [...controls2.values()].filter((control) => control.kind === "choice" && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain(label)) || names(clause, plain(id))))).map((control) => control.id);
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   const rows2 = [];
   const clauses = String(text ?? "").split(CLAUSE).map((part) => part?.trim()).filter(Boolean);
@@ -111817,7 +111822,7 @@ function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
     if (named.length > 0) return named;
     const model = rowsNamed(phrase, hits);
     if (model.length > 0) return model;
-    return [...byValue(plain2(phrase), catalog.controls).map((id) => ({ id })), ...hits];
+    return [...byValue(plain(phrase), catalog.controls).map((id) => ({ id })), ...hits];
   });
   for (let depth = 0; rows2.length < limit && found.some((hits) => depth < hits.length); depth += 1) {
     if (depth > 0 && found.length > 1) break;
@@ -111830,14 +111835,14 @@ function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   }
   return rows2;
 }
-var has = (text, ...names2) => names2.some((name) => plain2(name) === plain2(text));
+var has = (text, ...names2) => names2.some((name) => plain(name) === plain(text));
 function rowsNamed(text, rows2) {
   const named = rows2.filter(({ hit }) => has(text, hit.title, hit.label));
   const page = named.find(({ hit }) => hit.isPage);
   if (page) return [page];
   return named.length > 0 ? named : rows2.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta));
 }
-var namedRows = (text, { homes, places }) => plain2(text) === "" ? [] : rowsNamed(text, [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
+var namedRows = (text, { homes, places }) => plain(text) === "" ? [] : rowsNamed(text, [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
 var holdsSecret = (text) => detectSecrets(String(text ?? "")).length > 0;
 async function saveChanges(changes) {
   const batches2 = /* @__PURE__ */ new Map();
@@ -122093,12 +122098,12 @@ function PluginTail({
   useSession,
   pendingInteraction = null
 }) {
-  const { mode, plain: plain3 } = useSurface?.((value) => value) ?? {};
+  const { mode, plain: plain2 } = useSurface?.((value) => value) ?? {};
   const isRoom = useRoster?.((value) => value.roomsById?.[sessionId] !== void 0) === true;
   const readOnly = useRoster?.((value) => Boolean(value.readOnly)) === true;
   const botId = useRoster?.((value) => value.byId?.[sessionId]?.id);
   const isClassic = mode === "agent";
-  if (isClassic ? botId === void 0 && !isRoom : plain3) return null;
+  if (isClassic ? botId === void 0 && !isRoom : plain2) return null;
   const ctx = makeTailContext({
     sessionId,
     botId,
@@ -131269,8 +131274,8 @@ function QueueDockPresenter({
         listVisible && queue2.map((row) => {
           const attachments = queueAttachments(row.content);
           const text = textOf2(row.content);
-          const plain3 = queueRowText(row.content);
-          const canWithdraw = plain3.trim() !== "" && attachments.length === 0;
+          const plain2 = queueRowText(row.content);
+          const canWithdraw = plain2.trim() !== "" && attachments.length === 0;
           return (0, import_react155.createElement)(
             "li",
             { key: row.id, className: "bt-queue-row", "data-queue-id": row.id },
@@ -131283,7 +131288,7 @@ function QueueDockPresenter({
                 { className: "bt-queue-attachments" },
                 attachments.map((item, index) => item.type === "image" ? (0, import_react155.createElement)(QueueThumb, { key: `${item.attachment.attachmentId ?? index}:${index}`, attachment: item.attachment, loadImage: loadImage2, label: t("Queued image") }) : (0, import_react155.createElement)(QueueFile, { key: `${item.attachment.attachmentId ?? item.attachment.name}:${item.attachment.name}:${index}`, attachment: item.attachment, label: t("Queued file {name}", { name: item.attachment.name }) }))
               ),
-              (0, import_react155.createElement)(Preview, { text: plain3, renderFactorySlot })
+              (0, import_react155.createElement)(Preview, { text: plain2, renderFactorySlot })
             ),
             queueMutable && (0, import_react155.createElement)(
               "div",
@@ -132377,7 +132382,7 @@ function apply(ctx) {
     return items.find((item) => item.sessionIds?.includes(sessionId))?.workspaceId;
   };
   let expected2 = null;
-  const setPlain = (plain3) => surface.set((state) => state.plain === plain3 ? state : { ...state, plain: plain3 });
+  const setPlain = (plain2) => surface.set((state) => state.plain === plain2 ? state : { ...state, plain: plain2 });
   const dropPanels = () => ui.set((state) => state.details || state.renaming || state.voice ? { ...state, details: null, view: "details", renaming: false, tab: null, voice: null } : state);
   ctx.effect(() => store.attachWindowListeners(window), "ds-bot: follow other windows and visits");
   const refreshed = /* @__PURE__ */ new Set();
@@ -133717,9 +133722,9 @@ ${rules.join("\n")}` : rules.join("\n");
     const sync2 = () => {
       const list = ctx.sessions.list.getSnapshot();
       const main = mainViewSessionOf(list)?.id;
-      const plain3 = isAgentSessionId(main);
-      setPlain(plain3);
-      if (plain3) dropPanels();
+      const plain2 = isAgentSessionId(main);
+      setPlain(plain2);
+      if (plain2) dropPanels();
       if (main === previous) return;
       const before = previous;
       previous = main;

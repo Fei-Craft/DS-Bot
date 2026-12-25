@@ -76,6 +76,12 @@ test('a view does not say the card title twice', () => {
   for (const [title, view] of [
     ['Health report', stack('Health report for March')],
     ['', stack('')],
+    ['[Runbook](https://example.com/run)', stack('[Runbook](https://example.com/run)')],
+    ['https://example.com/run', stack('https://example.com/run')],
+    ['Health report', stack('Health report*')],
+    ['Health report*', stack('Health report*')],
+    ['Health report', stack('`Health report`')],
+    ['Health report', stack('Health report[^1]')],
     [undefined, stack('Health report')],
     ['Health report', { type: 'stack', children: [{ type: 'text', text: 'Health report' }] }],
     ['Health report', { type: 'text', text: 'Health report' }],
