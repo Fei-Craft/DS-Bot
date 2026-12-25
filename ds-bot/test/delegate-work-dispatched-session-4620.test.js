@@ -1034,3 +1034,58 @@ test('#4620-R5: unadopted receipt never leaks dispatchedWorkId to user turns, re
   emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w3Id).status === 'done')
 })
+
+test('#4620-R6: yielded/fast-completing children stay tracked, adopted receipts bypass stoppedSubagentParents, and moveSilentNotes migrates dispatchedSessions', async (t) => {
+  const { rt, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // R5-P1-1a: yielded child is NOT treated as ended by detectEndedLocalChildOutcome.
+  // R5-P1-1b: fast-completing child before tool/result stays tracked for grace window so queued receipt matches cleanly.
+  rt.configureDispatchedSessions({ timeoutMs: 60_000, settleGraceMs: 500 })
+  await tool('delegate_work', { to: 'Writer', goal: 'Yielded + fast child', deliver_to: 'me' }, 'a')
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  const yieldedChild = agentOf('child-yielded-fast')
+  yieldedChild.status = 'idle'
+  yieldedChild.session.snapshotEvents = () => [{ type: 'turn/end', time: Date.now() + 5_000, data: { reason: { kind: 'yielded' } } }]
+  const fastChild = agentOf('child-completed-fast')
+  fastChild.status = 'idle'
+  fastChild.session.snapshotEvents = () => [{ type: 'turn/end', time: Date.now() + 5_000, data: { reason: { kind: 'completed' } } }]
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-yf', name: 'create_session', arguments: '{"title":"yf"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-yf', content: [{ type: 'text', text: '{"session_id":"child-yielded-fast"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-cf', name: 'create_session', arguments: '{"title":"cf"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-cf', content: [{ type: 'text', text: '{"session_id":"child-completed-fast"}' }] } })
+  emit('b', 'assistant/message', assistantText('Dispatched yielded and fast children.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  assert.deepEqual(
+    rt.dispatchedSessionsForWork('b', w1Id).sort(),
+    ['child-completed-fast', 'child-yielded-fast'],
+    'both yielded and fast-completing children must remain tracked until receipt or grace expiry',
+  )
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // R5-P1-2: stopSubagents on session 'b' sets stoppedSubagentParents; adopted agent-message receipt for #W1 must NOT be suppressed/cancelled.
+  await rt.stopSubagents('b')
+  const cancelsBefore = agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'fast child receipt' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-completed-fast' },
+  })
+  assert.equal(agentOf('b').calls.filter(([k]) => k === 'cancel').length, cancelsBefore, 'adopted receipt must not be cancelled by stoppedSubagentParents')
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'running')
+  emit('b', 'assistant/message', assistantText('Got fast child, still waiting on yielded child.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // R5-P1-3: moveSilentNotes(b -> b-part2) migrates dispatchedSessionsByParent and persisted parentSessionId.
+  await rt.moveSilentNotes('b', 'b-part2')
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), false, 'old part session must no longer hold moved dispatched session')
+  assert.equal(rt.hasDispatchedSessions('b-part2', w1Id), true, 'new part session must own moved dispatched session')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions?.[0]?.parentSessionId, 'b-part2')
+})

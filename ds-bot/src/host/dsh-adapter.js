@@ -7559,6 +7559,7 @@ export function install(rt) {
         })
       }
     } catch { /* best-effort */ }
+    rt.moveDispatchedSessions?.(fromSessionId, toSessionId)
   }
 
   function retireForegroundNotes(botId, freshId) {

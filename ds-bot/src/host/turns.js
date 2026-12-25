@@ -741,10 +741,20 @@ export function install(rt) {
     if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
     const liveChild = ctx.get?.('agents')?.get?.(childSessionId)
     if (liveChild === undefined || liveChild.status === 'running') return undefined
+    // Mirror `handleDispatchedChildEvent`: a yielded child or one still holding async work
+    // (background jobs, approvals, subagents, or queued inbox prompts) is NOT ended.
+    if ((rt.runningJobs?.(childSessionId)?.length ?? 0) > 0
+      || rt.waitsForApproval?.(childSessionId) === true
+      || hasSubagents(childSessionId)
+      || (liveChild.inbox?.nextStep?.length ?? 0) > 0
+      || (liveChild.inbox?.nextTurn?.length ?? 0) > 0) {
+      return undefined
+    }
     const events = typeof liveChild.session?.snapshotEvents === 'function' ? liveChild.session.snapshotEvents() : undefined
     const lastEnd = Array.isArray(events) ? events.findLast(ev => ev?.type === 'turn/end') : undefined
     if (lastEnd === undefined || (lastEnd.time ?? 0) < since) return undefined
     const reasonKind = lastEnd.data?.reason?.kind
+    if (reasonKind === 'yielded') return undefined
     if (reasonKind === 'error' || lastEnd.data?.error !== undefined) return 'error'
     if (reasonKind === 'aborted' || reasonKind === 'cancelled' || reasonKind === 'user' || reasonKind === 'hook') return 'aborted'
     return 'completed'
@@ -768,8 +778,20 @@ export function install(rt) {
       : undefined
     const childKey = cleanChildId ?? (rawChildId === undefined && typeof callId === 'string' && callId !== '' ? `call:${callId}` : undefined)
     if (childKey === undefined) return undefined
-    // If a local DSH agent already exists and already ended after this call started, do not arm a stale wait.
-    if (detectEndedLocalChildOutcome(cleanChildId, since) !== undefined) return undefined
+    // Check if a local DSH child already finished between `tool/call` and `tool/result`.
+    const earlyOutcome = detectEndedLocalChildOutcome(cleanChildId, since)
+    if (earlyOutcome === 'error' || earlyOutcome === 'aborted') {
+      if (persist) {
+        rt.onDispatchedSessionEnded?.(parentSessionId, {
+          workId: normalizedWorkId,
+          childSessionId: cleanChildId,
+          childKey,
+          outcome: earlyOutcome,
+          label,
+        })
+      }
+      return undefined
+    }
     let map = dispatchedSessionsByParent.get(parentSessionId)
     if (map === undefined) dispatchedSessionsByParent.set(parentSessionId, map = new Map())
     // Upgrade a synthetic `call:${callId}` entry when a structured `tools/result` supplies the real `childSessionId`.
@@ -814,6 +836,20 @@ export function install(rt) {
     armDispatchedTimeout(record, initialDelay)
     record.persistedDeadlineAt = record.deadlineAt
     if (persist && record.workId) persistDispatchedSessionsForWork(parentSessionId, record.workId)
+    // If the local child already completed cleanly before `tool/result` fired, keep it registered
+    // for the settle grace window so an already-queued receipt still matches cleanly.
+    if (earlyOutcome === 'completed') {
+      if (dispatchedSessionSettleGraceMs === 0) {
+        settleDispatchedSession(parentSessionId, childKey, { outcome: 'completed', notify: true })
+      } else {
+        if (record.graceTimer) clearTimeout(record.graceTimer)
+        record.graceTimer = setTimeout(() => {
+          record.graceTimer = null
+          settleDispatchedSession(parentSessionId, childKey, { outcome: 'completed', notify: true })
+        }, dispatchedSessionSettleGraceMs)
+        record.graceTimer.unref?.()
+      }
+    }
     return record
   }
 
@@ -850,9 +886,9 @@ export function install(rt) {
         const surviving = []
         for (const item of list) {
           if (!item || typeof item !== 'object') continue
-          const parentSid = typeof item.parentSessionId === 'string' && item.parentSessionId !== ''
-            ? item.parentSessionId
-            : (work.sessionId ?? (work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined))
+          const parentSid = work.sessionId
+            ?? (work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined)
+            ?? (typeof item.parentSessionId === 'string' && item.parentSessionId !== '' ? item.parentSessionId : undefined)
           const childKey = typeof item.childKey === 'string' && item.childKey !== ''
             ? item.childKey
             : (typeof item.childSessionId === 'string' && item.childSessionId !== '' ? item.childSessionId : undefined)
@@ -1095,6 +1131,26 @@ export function install(rt) {
       }
     }
     return out
+  }
+
+  const moveDispatchedSessions = (fromSessionId, toSessionId) => {
+    if (typeof fromSessionId !== 'string' || fromSessionId === '' || typeof toSessionId !== 'string' || toSessionId === '' || fromSessionId === toSessionId) return 0
+    const fromMap = dispatchedSessionsByParent.get(fromSessionId)
+    if (fromMap === undefined || fromMap.size === 0) return 0
+    dispatchedSessionsByParent.delete(fromSessionId)
+    let toMap = dispatchedSessionsByParent.get(toSessionId)
+    if (toMap === undefined) dispatchedSessionsByParent.set(toSessionId, toMap = new Map())
+    const touchedWorkIds = new Set()
+    let moved = 0
+    for (const [childKey, record] of fromMap) {
+      record.parentSessionId = toSessionId
+      toMap.set(childKey, record)
+      dispatchedSessionParent.set(childKey, toSessionId)
+      if (record.workId) touchedWorkIds.add(record.workId)
+      moved += 1
+    }
+    for (const workId of touchedWorkIds) persistDispatchedSessionsForWork(toSessionId, workId)
+    return moved
   }
 
   async function stopDispatchedSessions(sessionId, { workId, notify = false, outcome = 'aborted', reason } = {}) {
@@ -4072,6 +4128,13 @@ export function install(rt) {
             if (alreadyRunningThisWork || dispatchedReceiptAdopted) {
               if (entry.turn === undefined) entry.pendingDispatchedWorkId = settledRecord.workId
               else entry.dispatchedWorkId = settledRecord.workId
+              if (entry.turn !== undefined) {
+                entry.hadUserMessage = true
+                entry.quietHandoffPending = false
+              }
+              // Verified dispatched receipt is already owned and claimed by `#W`; break
+              // immediately so it never falls through into `stoppedSubagentParents` suppression.
+              break
             }
             if (!dispatchedReceiptAdopted && !alreadyRunningThisWork) {
               // Receipt arrived during a concurrent user/other-work turn, or adoption was
@@ -5284,5 +5347,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }
