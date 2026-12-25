@@ -1742,7 +1742,7 @@ test('pending legacy code cards receive the new reply instructions once with the
     const path = join(s.home, 'im', `${one.id}.json`)
     const data = JSON.parse(readFileSync(path, 'utf8'))
     const delivery = data.cards[`v:${id}`][0]
-    assert.equal(delivery.replyVersion, 2)
+    assert.equal(delivery.replyVersion, 3)
     assert.equal(delivery.delivered, true)
     if (mode === 'interrupted') {
       assert.ok(delivery.messageId)
@@ -1766,7 +1766,7 @@ test('pending legacy code cards receive the new reply instructions once with the
     assert.equal(s.rt.state.views[sessionId].id, id)
     await s.close()
     const migrated = JSON.parse(readFileSync(path, 'utf8'))
-    assert.equal(migrated.cards[`v:${id}`][0].replyVersion, 2)
+    assert.equal(migrated.cards[`v:${id}`][0].replyVersion, 3)
     assert.equal(migrated.cards[`v:${id}`][0].delivered, true)
     assert.equal(migrated.viewCodeSeq, data.viewCodeSeq)
     s = await start({ home: s.home })
