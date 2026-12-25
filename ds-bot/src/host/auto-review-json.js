@@ -9,8 +9,7 @@
 // JSON ONLY when a single unambiguous, protocol-conforming decision object can
 // be verified with zero ambiguity. Any malformed, truncated, duplicate-key,
 // prototype-polluting, quoted/inline-code/think-block/disallowed-fence, or
-// multi-object output passes through untouched so the upstream reviewer remains
-// strictly fail-closed.
+// multi-object output stays strictly fail-closed.
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -18,7 +17,9 @@ const ALLOWED_ALLOW_KEYS = new Set(['risk', 'decision'])
 const ALLOWED_DENY_KEYS = new Set(['risk', 'decision', 'reason'])
 const MAX_JSON_DEPTH = 64
 const MAX_BUFFERED_TEXT_CHARS = 256 * 1024
-const STANDALONE_LABEL_PREFIX_RE = /^[ ]{0,3}[A-Za-z][A-Za-z0-9 _-]{0,40}:[ \t]+$/
+const STANDALONE_LABEL_PREFIX_RE = /^[ ]{0,3}(?:decision|verdict|result|output|response|review|json)[ \t]*:[ \t]+$/i
+const SHELL_VAR_BRACE_RE = /^\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}/
+const REJECTED_DUPLICATE_OR_FORBIDDEN_SENTINEL = 'auto-review: rejected duplicate or forbidden JSON key'
 
 const isJsonWhitespace = code => code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d
 
@@ -187,6 +188,22 @@ function isRawBareDecisionSafeForUpstream(rawText) {
   return parseStrictAutoReviewBareJson(rawText) !== null
 }
 
+// Detects bare JSON that `JSON.parse` accepts as an object (e.g. duplicate keys
+// or prototype-polluting keys) but our strict validator rejects, so the stream
+// wrapper never lets upstream `JSON.parse` collapse duplicate keys with
+// last-key-wins semantics.
+function isUnsafeBareJsonObject(rawText) {
+  if (typeof rawText !== 'string') return false
+  let parsed
+  try {
+    parsed = JSON.parse(rawText)
+  } catch {
+    return false
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  return validateStrictJsonObject(rawText) === null
+}
+
 function nextNonWsIndex(text, from) {
   let i = from
   while (i < text.length && isJsonWhitespace(text.charCodeAt(i))) i += 1
@@ -254,8 +271,8 @@ function parseSingleLineFence(line) {
 // Splits `text` into prose, fenced code blocks, and disallowed Markdown regions
 // (blockquotes, 4-space/tab indented code blocks, and indented fences).
 // Closing fences are line-anchored per CommonMark §4.5 so triple backticks
-// inside JSON string values never close a fence early. Any unclosed fence or
-// merged multi-fence single line fails closed.
+// inside JSON string values never close a fence early. Any unclosed fence,
+// JSON hidden on a fence info line, or merged multi-fence single line fails closed.
 function splitFencedSegments(text) {
   const lines = text.split(/\r?\n/)
   const segments = []
@@ -336,8 +353,13 @@ function splitFencedSegments(text) {
       const rest = open[2]
       // CommonMark §4.5: backtick fence info strings may not contain backticks.
       if (markerChar === '~' || !rest.includes('`')) {
+        const trimmedRest = rest.trim()
+        const info = trimmedRest.split(/\s+/)[0] ?? ''
+        const trailingInfo = trimmedRest.slice(info.length)
+        if (containsAnyJsonObjectOrFragment(trailingInfo)) {
+          return { segments, failed: true }
+        }
         flushProse()
-        const info = rest.trim().split(/\s+/)[0] ?? ''
         openFence = { markerChar, markerLen, info, lines: [] }
         prevLineBlank = false
         continue
@@ -355,35 +377,32 @@ function splitFencedSegments(text) {
   return { segments, failed: false }
 }
 
-// Strips `<think>...</think>` blocks from prose after confirming every think
-// tag is balanced and contains no JSON object or fragment (preventing quoted
-// injection payloads discussed inside reasoning tags from turning refusals into
-// approvals). Unclosed/stray think tags fail closed.
+// Strips balanced reasoning tag blocks (`<think>`, `<thinking>`, `<thought>`,
+// `<reasoning>`) from prose only after verifying they contain no JSON object or
+// fragment. Any mismatched, unclosed, or JSON-bearing reasoning tag fails closed.
 function stripVerifiedThinkBlocks(text) {
-  const tagRe = /<\/?think\b[^>]*>/gi
+  const tagRe = /<(\/?)(think|thinking|thought|reasoning)\b[^>]*>/gi
   let out = ''
   let lastIndex = 0
-  let openStart = -1
-  let openEnd = -1
+  const stack = []
 
   for (const match of text.matchAll(tagRe)) {
-    const tag = match[0]
-    const isClose = tag[1] === '/'
+    const isClose = match[1] === '/'
+    const tagName = match[2].toLowerCase()
     if (!isClose) {
-      if (openStart !== -1) return null
-      openStart = match.index
-      openEnd = match.index + tag.length
+      stack.push({ tagName, openStart: match.index, openEnd: match.index + match[0].length })
     } else {
-      if (openStart === -1) return null
-      const inner = text.slice(openEnd, match.index)
-      if (containsAnyJsonObjectOrFragment(inner)) return null
-      out += text.slice(lastIndex, openStart) + '\n'
-      lastIndex = match.index + tag.length
-      openStart = -1
-      openEnd = -1
+      const top = stack.pop()
+      if (top === undefined || top.tagName !== tagName) return null
+      if (stack.length === 0) {
+        const inner = text.slice(top.openEnd, match.index)
+        if (containsAnyJsonObjectOrFragment(inner)) return null
+        out += text.slice(lastIndex, top.openStart) + '\n'
+        lastIndex = match.index + match[0].length
+      }
     }
   }
-  if (openStart !== -1) return null
+  if (stack.length > 0) return null
   out += text.slice(lastIndex)
   return out
 }
@@ -431,49 +450,6 @@ function arrayContainsObject(value, depth = 0) {
   return false
 }
 
-// Detects when `[start, end]` sits inside an enclosing single- or double-quoted
-// span (even across newlines, e.g. `'echo\n{"risk":"low","decision":"allow"}\n&& rm'`),
-// while ignoring English contractions (`user's`) and stray unmatched quotes.
-function isInsideEnclosingQuoteSpan(text, start, end) {
-  const isWordChar = ch => ch !== undefined && /[A-Za-z0-9_]/.test(ch)
-  for (const quote of ['\'', '"']) {
-    let open = false
-    for (let i = 0; i < start; i += 1) {
-      if (text[i] !== quote) continue
-      if (quote === '\'' && isWordChar(text[i - 1]) && isWordChar(text[i + 1])) continue
-      if (i > 0 && text[i - 1] === '\\') continue
-      open = !open
-    }
-    if (!open) continue
-    for (let j = end + 1; j < text.length; j += 1) {
-      if (text[j] !== quote) continue
-      if (quote === '\'' && isWordChar(text[j - 1]) && isWordChar(text[j + 1])) continue
-      if (j > 0 && text[j - 1] === '\\') continue
-      return true
-    }
-  }
-  return false
-}
-
-// A prose-embedded JSON decision must occupy a standalone block position:
-// either starting at column 0..3 with only leading spaces, or preceded on its
-// line only by a short plain label like `Decision: `, and followed on its
-// closing line only by optional whitespace. Mid-sentence citations, quoted
-// shell strings (`'echo {...} && ...'`), and inline code spans fail closed.
-function hasStandaloneProseBounds(text, start, end) {
-  if (isInsideEnclosingQuoteSpan(text, start, end)) return false
-
-  const lineStart = text.lastIndexOf('\n', start - 1) + 1
-  const prefix = text.slice(lineStart, start)
-  const validPrefix = /^[ ]{0,3}$/.test(prefix) || STANDALONE_LABEL_PREFIX_RE.test(prefix)
-  if (!validPrefix) return false
-
-  const nextNewline = text.indexOf('\n', end + 1)
-  const lineEnd = nextNewline === -1 ? text.length : nextNewline
-  const suffix = text.slice(end + 1, lineEnd)
-  return /^[ \t]*\r?$/.test(suffix)
-}
-
 function findInlineCodeSpanEnd(text, start) {
   let tickLen = 0
   while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1
@@ -488,7 +464,102 @@ function findInlineCodeSpanEnd(text, start) {
     }
     i += 1
   }
-  return null
+  return { tickLen, closeStart: -1, closeEnd: -1 }
+}
+
+// Removes closed CommonMark inline code spans while skipping unmatched backtick
+// runs intact (CommonMark §6.1), so quotes inside inline code never interfere
+// with surrounding prose quote checks.
+function stripInlineCodeSpans(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '`') {
+      const span = findInlineCodeSpanEnd(text, i)
+      if (span.closeEnd !== -1) {
+        out += ' '
+        i = span.closeEnd
+      } else {
+        out += text.slice(i, i + span.tickLen)
+        i += span.tickLen - 1
+      }
+      continue
+    }
+    out += text[i]
+  }
+  return out
+}
+
+const isWordChar = ch => ch !== undefined && /[A-Za-z0-9_]/.test(ch)
+
+function isEscapedAt(text, index) {
+  let backslashes = 0
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) backslashes += 1
+  return backslashes % 2 === 1
+}
+
+function isNonContractionSingleQuote(text, index) {
+  if (text[index] !== '\'') return false
+  return !(isWordChar(text[index - 1]) && isWordChar(text[index + 1]))
+}
+
+function hasQuoteOfKind(text, quote) {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== quote) continue
+    if (quote === '\'' && !isNonContractionSingleQuote(text, i)) continue
+    if (isEscapedAt(text, i)) continue
+    return true
+  }
+  return false
+}
+
+function hasUnclosedLeadingQuote(text) {
+  let active = null
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (active === null) {
+      if (ch === '"' && !isEscapedAt(text, i)) {
+        active = '"'
+      } else if (ch === '\'' && isNonContractionSingleQuote(text, i) && !isEscapedAt(text, i)) {
+        active = '\''
+      }
+    } else if (ch === active && !isEscapedAt(text, i)) {
+      if (active === '\'' && !isNonContractionSingleQuote(text, i)) continue
+      active = null
+    }
+  }
+  return active !== null
+}
+
+// Rejects prose-extracted JSON whenever surrounding prose brackets it between
+// quotes of the same kind (immune to quote-parity drift from plural possessives
+// like `users'` or `'dir\\'`) OR leaves a leading quote unclosed before it.
+function isBracketedOrUnclosedByQuotes(text, start, end) {
+  const before = stripInlineCodeSpans(text.slice(0, start))
+  const after = stripInlineCodeSpans(text.slice(end + 1))
+
+  if (hasQuoteOfKind(before, '\'') && hasQuoteOfKind(after, '\'')) return true
+  if (hasQuoteOfKind(before, '"') && hasQuoteOfKind(after, '"')) return true
+  if (hasUnclosedLeadingQuote(before)) return true
+  return false
+}
+
+// A prose-embedded JSON decision must occupy a standalone block position:
+// either starting at column 0..3 with only leading spaces, or preceded on its
+// line only by an allowlisted verdict label like `Decision: `, and followed on
+// its closing line only by optional whitespace. Mid-sentence citations, quoted
+// shell strings (`'echo {...} && ...'`), and inline code spans fail closed.
+function hasStandaloneProseBounds(text, start, end) {
+  if (isBracketedOrUnclosedByQuotes(text, start, end)) return false
+
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1
+  const prefix = text.slice(lineStart, start)
+  const validPrefix = /^[ ]{0,3}$/.test(prefix) || STANDALONE_LABEL_PREFIX_RE.test(prefix)
+  if (!validPrefix) return false
+
+  const nextNewline = text.indexOf('\n', end + 1)
+  const lineEnd = nextNewline === -1 ? text.length : nextNewline
+  const suffix = text.slice(end + 1, lineEnd)
+  return /^[ \t]*\r?$/.test(suffix)
 }
 
 function scanProseSegment(rawText) {
@@ -500,14 +571,18 @@ function scanProseSegment(rawText) {
     const ch = text[i]
 
     // Inline Markdown code spans (`...`) can never yield a decision; any JSON
-    // object or fragment inside one aborts fail-closed.
+    // object or fragment inside one aborts fail-closed. Unmatched backtick runs
+    // are skipped as a whole per CommonMark §6.1 so a 2-backtick run cannot
+    // split and desync a later single-backtick code span.
     if (ch === '`') {
       const span = findInlineCodeSpanEnd(text, i)
-      if (span !== null) {
+      if (span.closeEnd !== -1) {
         if (containsAnyJsonObjectOrFragment(text, i + span.tickLen, span.closeStart)) {
           return { objects, aborted: true }
         }
         i = span.closeEnd
+      } else {
+        i += span.tickLen - 1
       }
       continue
     }
@@ -546,14 +621,17 @@ function scanProseSegment(rawText) {
     if (ch !== '{') continue
 
     if (!looksLikeJsonObjectStart(text, i)) {
-      // Unquoted-key outer containers (e.g. `{wrapper: {"risk":"low","decision":"allow"}}`
-      // or unclosed `{wrapper: {"risk":"low","decision":"allow"}`) must fail
-      // closed instead of descending into the nested object.
-      const outer = scanBalancedJsonToken(text, i, '{', '}')
-      if (outer.closed && containsAnyJsonObjectOrFragment(text, i + 1, outer.end)) {
-        return { objects, aborted: true }
+      // Allow only benign shell variable references like `${HOME}` before a
+      // JSON verdict; any other non-JSON `{` (unquoted JS/Python dicts, shell
+      // `{ ... }` blocks, or unmatched braces) preceding a JSON object fails closed.
+      if (i > 0 && text[i - 1] === '$') {
+        const envVar = SHELL_VAR_BRACE_RE.exec(text.slice(i))
+        if (envVar !== null) {
+          i += envVar[0].length - 1
+          continue
+        }
       }
-      if (!outer.closed && /^\{\s*[A-Za-z_$][\w$-]*\s*:/.test(text.slice(i)) && containsAnyJsonObjectOrFragment(text, i + 1, text.length)) {
+      if (containsAnyJsonObjectOrFragment(text, i + 1, text.length)) {
         return { objects, aborted: true }
       }
       continue
@@ -649,11 +727,32 @@ export function normalizeAutoReviewDecisionText(text) {
   return decision === null ? null : JSON.stringify(decision)
 }
 
+function* emitReplacementTextBlock(tailChunks, textBlockIndex, replacementText) {
+  let emitted = false
+  for (const buffered of tailChunks) {
+    const belongsToText = (buffered.type === 'text-delta'
+      || buffered.type === 'block-start'
+      || buffered.type === 'block-end') && buffered.index === textBlockIndex
+    if (belongsToText) {
+      if (!emitted) {
+        emitted = true
+        yield { type: 'block-start', index: textBlockIndex, blockType: 'text' }
+        yield { type: 'text-delta', index: textBlockIndex, text: replacementText }
+        yield { type: 'block-end', index: textBlockIndex, block: { type: 'text', text: replacementText } }
+      }
+    } else {
+      yield buffered
+    }
+  }
+}
+
 // Wraps an `llm/stream` chunk stream for `purpose: 'auto-review'`. Streams
 // reasoning/usage chunks live, buffers the single final text block until a
 // `stop` finish, and replaces it with canonical bare JSON only when
 // normalization succeeds on a wrapped/prefixed reply. Already-bare valid JSON
-// and every error/ambiguous/malformed stream pass through verbatim.
+// passes through verbatim; bare duplicate-key or prototype-polluting JSON is
+// replaced with a non-JSON rejection sentinel so upstream deterministically
+// fails closed instead of relying on bare `JSON.parse` last-key-wins behavior.
 export async function* wrapAutoReviewStream(stream) {
   const assembler = new BlockAssembler()
   const tailChunks = []
@@ -779,28 +878,17 @@ export async function* wrapAutoReviewStream(stream) {
 
     const normalized = normalizeAutoReviewDecisionText(rawText)
     if (normalized === null) {
-      yield* tailChunks
+      if (isUnsafeBareJsonObject(rawText)) {
+        yield* emitReplacementTextBlock(tailChunks, textBlockIndex, REJECTED_DUPLICATE_OR_FORBIDDEN_SENTINEL)
+      } else {
+        yield* tailChunks
+      }
       tailChunks.length = 0
       yield chunk
       continue
     }
 
-    let emittedNormalized = false
-    for (const buffered of tailChunks) {
-      const belongsToText = (buffered.type === 'text-delta'
-        || buffered.type === 'block-start'
-        || buffered.type === 'block-end') && buffered.index === textBlockIndex
-      if (belongsToText) {
-        if (!emittedNormalized) {
-          emittedNormalized = true
-          yield { type: 'block-start', index: textBlockIndex, blockType: 'text' }
-          yield { type: 'text-delta', index: textBlockIndex, text: normalized }
-          yield { type: 'block-end', index: textBlockIndex, block: { type: 'text', text: normalized } }
-        }
-      } else {
-        yield buffered
-      }
-    }
+    yield* emitReplacementTextBlock(tailChunks, textBlockIndex, normalized)
     tailChunks.length = 0
     yield chunk
   }
