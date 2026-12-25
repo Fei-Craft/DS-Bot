@@ -52,6 +52,8 @@ export const HOST_ERRORS_ES = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, 'No se pudo conectar con el servidor de correo en $1. Comprueba la dirección del servidor.'],
   [/^Model (.+) is not available\. Available: (.*)$/, 'El modelo $1 no está disponible. Disponibles: $2'],
   [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, 'La clave API de $1 está configurada fuera de DS Bot y no se puede cambiar aquí'],
+  [/^The API key for (.+) cannot be removed while settings are read-only$/, 'No se puede eliminar la clave API de $1 mientras la configuración es de solo lectura'],
+  [/^The API key for (.+) cannot be set while settings are read-only$/, 'No se puede establecer la clave API de $1 mientras la configuración es de solo lectura'],
   [/^(.+) takes no API key here$/, '$1 no admite clave API aquí'],
   [/^(.+) is already set up$/, '$1 ya está configurado'],
   [/^DSH offers no provider (.+)$/, 'DSH no ofrece el proveedor $1'],

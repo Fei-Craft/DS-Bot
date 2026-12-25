@@ -52,6 +52,8 @@ export const HOST_ERRORS_JA = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "メールサーバー $1 に接続できませんでした。サーバーアドレスを確認してください。"],
   [/^Model (.+) is not available\. Available: (.*)$/, "モデル $1 は利用できません。利用可能: $2"],
   [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 の API キーは DS Bot の外部で設定されているため、ここでは変更できません"],
+  [/^The API key for (.+) cannot be removed while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを削除できません"],
+  [/^The API key for (.+) cannot be set while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを設定できません"],
   [/^(.+) takes no API key here$/, "$1 にはここで API キーを設定できません"],
   [/^(.+) is already set up$/, "$1 はすでに設定されています"],
   [/^DSH offers no provider (.+)$/, "DSH にはプロバイダー $1 がありません"],
