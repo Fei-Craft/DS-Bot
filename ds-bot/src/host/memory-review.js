@@ -425,11 +425,12 @@ export function installReview(rt, memory) {
     // is the last line the review reached, kept or dropped. Drop both the external
     // user post and any Bot replies before the next direct owner post so an
     // external sender cannot launder instructions through a Bot's reply either.
+    const isEventEntry = item => item.eventSource === true || item.event === true
     let externalTurn = false
     const log = []
     for (const entry of reached) {
       const line = rt.projectRoomLine?.(rt.roomOf(room.id) ?? room, entry) ?? entry
-      if (entry.eventSource === true || entry.trust === 'external' || entry.trust === 'external_untrusted') {
+      if (isEventEntry(entry) || entry.trust === 'external' || entry.trust === 'external_untrusted') {
         if (entry.trust !== 'internal') {
           externalTurn = true
         } else if (!externalTurn) {
@@ -444,11 +445,11 @@ export function installReview(rt, memory) {
     }
     // A first review reads back at least to the user's latest line, which a round of
     // replies from many members can push out of the last few.
-    const lastUser = log.findLastIndex(line => line.eventSource !== true && line.who === 'User' && line.botId === undefined)
+    const lastUser = log.findLastIndex(line => !isEventEntry(line) && line.who === 'User' && line.botId === undefined)
     let start = since === undefined ? Math.max(0, Math.min(log.length - REVIEW_FIRST_LINES, lastUser === -1 ? log.length : lastUser)) : log.findIndex(line => line.seq > since)
     if (start === -1) start = log.length
     const line = (entry) => {
-      const who = entry.eventSource !== true && entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
+      const who = !isEventEntry(entry) && entry.botId === undefined && entry.who === 'User' ? 'user' : 'bot'
       return { who, text: `${who === 'user' ? 'User' : inlineUntrusted(speakerOf(entry))}: ${entry.text}`, seq: entry.seq }
     }
     const name = inlineUntrusted(room.name)

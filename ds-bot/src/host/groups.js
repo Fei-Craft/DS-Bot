@@ -336,7 +336,23 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         lines.push({ who: 'User', schedule: true, text, ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
       } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true) {
         const text = [textOf(content), ...files.map(fileLine)].filter(Boolean).join('\n')
-        lines.push({ who: source.sourceName ?? 'Event', event: true, text, ...(files.length > 0 ? { files } : {}), ...time, ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}), ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}) })
+        lines.push({
+          who: source.sourceName ?? 'Event',
+          eventSource: true,
+          ...(source.eventId ? { eventId: source.eventId } : {}),
+          ...(source.watchId ? { watchId: source.watchId } : {}),
+          ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+          ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+          ...(source.trust ? { trust: source.trust } : {}),
+          ...(source.eventType ? { eventType: source.eventType } : {}),
+          ...(source.title ? { title: source.title } : {}),
+          ...(source.summary ? { summary: source.summary } : {}),
+          text,
+          ...(files.length > 0 ? { files } : {}),
+          ...time,
+          ...(Number.isInteger(event.seq) ? { eventSeq: event.seq } : {}),
+          ...(typeof event.data?.id === 'string' ? { messageId: event.data.id } : {}),
+        })
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         if (source.logged !== undefined || source.failed !== undefined || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) continue
         const raw = textOf(content).replace(POST_HEADER, '')
@@ -344,7 +360,7 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const presented = presentedFiles(source.presented)
         const botId = source.senderSessionId
         const who = source.senderName ?? botNameOf(botId) ?? 'Bot'
-        lines.push({ who, ...(botId ? { botId } : {}), text, ...(files.length > 0 ? { files } : {}), ...(source.externalPost === true && Number.isInteger(source.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(source.duration === undefined ? {} : { duration: source.duration }), ...time })
+        lines.push({ who, ...(botId ? { botId } : {}), ...(source.trust ? { trust: source.trust } : {}), text, ...(files.length > 0 ? { files } : {}), ...(source.externalPost === true && Number.isInteger(source.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(source.duration === undefined ? {} : { duration: source.duration }), ...time })
       }
       continue
     }
@@ -396,8 +412,8 @@ function sameSessionLine(a, b) {
     if (a.kind === 'notice' && a.reason !== b.reason) return false
     return a.botId === undefined || b.botId === undefined || a.botId === b.botId
   }
-  const userA = a.botId === undefined && a.who === 'User'
-  const userB = b.botId === undefined && b.who === 'User'
+  const userA = a.botId === undefined && a.eventSource !== true && a.event !== true && a.who === 'User'
+  const userB = b.botId === undefined && b.eventSource !== true && b.event !== true && b.who === 'User'
   if (userA !== userB) return false
   if (!userA && a.botId !== undefined && b.botId !== undefined && a.botId !== b.botId) return false
   if (!userA && (a.botId === undefined || b.botId === undefined) && a.who !== b.who) return false
@@ -616,7 +632,7 @@ export function install(rt) {
     const textOfLine = memberText(room)
     const sessionId = rt.sessionOfRoom(room)
     return lines.map(line => {
-      const user = line.botId === undefined && line.kind === undefined
+      const user = line.botId === undefined && line.kind === undefined && line.eventSource !== true && line.event !== true
       const body = lineText(projectRoomLine(room, line), textOfLine(line)).replace(
         /(\r\n?|[\n\u0085\u2028\u2029])([^\S\r\n\u0085\u2028\u2029]*)(\[IM metadata\b|User:)/g,
         (match, newline, space, prefix) => user || prefix !== 'User:' ? `${newline}  ${space}${prefix}` : match,
@@ -810,7 +826,7 @@ export function install(rt) {
   // while group chat UI rendering (`rowOf`) ignores `trust` on Bot lines (zero UI regression).
   const TAINTED_TURNS_PER_SESSION_MAX = 16
   const TAINTED_SESSIONS_MAX = 512
-  const SNAPSHOT_TAINT_SCAN_MAX = 200
+  const SNAPSHOT_TAINT_SCAN_MAX = 4_096
   const sessionOpenTurn = new Map()
   const taintedSessionTurns = new Map()
   const sessionUntrustedContext = new Map()
@@ -857,6 +873,7 @@ export function install(rt) {
         && line.kind === undefined
         && line.botId === undefined
         && line.eventSource !== true
+        && line.event !== true
         && line.who === 'User'
         && line.via === undefined
         && line.trust !== 'external'
@@ -888,7 +905,15 @@ export function install(rt) {
     let seenUntrustedInUnclosedTail = false
     let seenTrustedInUnclosedTail = false
     let scanned = 0
-    for (let i = len - 1; i >= 0 && scanned < SNAPSHOT_TAINT_SCAN_MAX; i -= 1) {
+    let truncated = false
+    for (let i = len - 1; i >= 0; i -= 1) {
+      if (scanned >= SNAPSHOT_TAINT_SCAN_MAX) {
+        // Fail closed if the scan cap is exhausted before reaching a trusted owner
+        // boundary or the beginning of the session history: an untrusted silent Watch
+        // injection could sit earlier in the same long turn.
+        truncated = true
+        break
+      }
       const ev = getAt(i)
       if (!ev) continue
       scanned += 1
@@ -957,7 +982,7 @@ export function install(rt) {
         }
       }
     }
-    return false
+    return truncated
   }
   const isSessionTurnTainted = (sessionId, turn, room) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
@@ -1011,7 +1036,7 @@ export function install(rt) {
         hintUnwokenMentions(room, sender, line.text, { route: line.route, externalPost: options?.externalPost }, { called: options?.called })
       }
     }
-    if (line.kind === undefined && typeof line.text === 'string') {
+    if (line.kind === undefined && line.eventSource !== true && line.event !== true && typeof line.text === 'string') {
       const stored = rt.sessionMentionRefs?.(line.eventSession ?? rt.sessionOfRoom(room), line.eventSeq)
       const bots = line.botId === undefined ? room.members.map(rt.botOf).filter(Boolean) : Object.values(rt.state.bots)
       const text = line.botId === undefined ? line.text : stripToolCallTags(line.text)
@@ -1112,7 +1137,7 @@ export function install(rt) {
     const time = record.time
     if (record.kind === undefined) {
       const mentions = record.mentionRefs === undefined ? {} : { mentionRefs: record.mentionRefs }
-      if (record.eventSource === true) {
+      if (record.eventSource === true || record.event === true) {
         return {
           kind: 'event',
           role: 'event',
@@ -5661,7 +5686,7 @@ export function install(rt) {
       if ((post.dedupDuplicateIds ?? []).includes(botId)) return false
       const members = membersOf(room)
       let opened
-      if (post.botId === undefined) {
+      if (post.botId === undefined && post.eventSource !== true) {
         const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions: mentionsIn(String(post.text ?? ''), members) })
         opened = { speakers: addressedMembers(invite, members), kind: 'invite' }
       } else {
@@ -8331,10 +8356,10 @@ export function install(rt) {
 
   const postHasReferences = post => (post?.references?.length ?? 0) > 0
   const postHasImages = post => (post?.images?.length ?? 0) > 0 || (post?.record?.images?.length ?? 0) > 0
-  const postRequiresIsolatedRound = post => postHasReferences(post) || postHasImages(post)
+  const postRequiresIsolatedRound = post => postHasReferences(post) || postHasImages(post) || post?.eventSource === true
   const roundHasReferences = round => (round?.references?.length ?? 0) > 0 || round?.hasReferences === true
   const roundHasImages = round => round?.hasImages === true
-  const canRoundAdmitNewUserLine = round => !round?.kickoff && !roundHasReferences(round) && !roundHasImages(round)
+  const canRoundAdmitNewUserLine = round => !round?.kickoff && !round?.eventSource && !roundHasReferences(round) && !roundHasImages(round)
   const splitRoundBatch = (queued) => {
     const list = Array.isArray(queued) ? queued : []
     if (list.length <= 1 || !list.some(postRequiresIsolatedRound)) return { batch: list, rest: [] }
@@ -9338,7 +9363,14 @@ export function install(rt) {
         }
         continue
       }
-      const own = !canRoundAdmitNewUserLine(round) || post.kickoff || post.goal !== undefined || post.images !== undefined || postHasReferences(post) || hasBlockingPendingLedgerHead(room, [post])
+      const own = !canRoundAdmitNewUserLine(round)
+        || post.kickoff
+        || post.goal !== undefined
+        || post.eventSource === true
+        || (post.botId === undefined && (post.trust === 'external' || post.trust === 'external_untrusted'))
+        || post.images !== undefined
+        || postHasReferences(post)
+        || hasBlockingPendingLedgerHead(room, [post])
       if (own) {
         // Back into a scanned queue: leave the in-flight lane before the transfer, so the
         // post is never double-counted (or invisible) while it moves.
@@ -9355,7 +9387,7 @@ export function install(rt) {
           loggedSeq = say(room, { who: sender.name, botId: sender.id, kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })?.seq
         } else {
           const presented = presentedFiles(post.presented)
-          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true })?.seq
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.trust ? { trust: post.trust } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true })?.seq
         }
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
@@ -9565,6 +9597,7 @@ export function install(rt) {
       startedAt: Date.now(),
       hasReferences: batch.some(postHasReferences),
       hasImages: batch.some(postHasImages),
+      eventSource: batch.some(post => post?.eventSource === true),
       abort: controller,
       userIdentities: new Set(
         batch
@@ -9878,6 +9911,7 @@ export function install(rt) {
       goalRevision: room.goal?.revision,
       ...(hasUserPost ? { userMessage: true } : {}),
       ...(kickoff ? { kickoff: true } : {}),
+      ...(posts.some(post => post.eventSource === true) ? { eventSource: true } : {}),
       ...(goalNudge ? { goalNudge: true } : {}),
       ...(goalResume ? { goalResume: true } : {}),
       ...(stoppedOnly ? { stoppedOnly: true } : {}),
