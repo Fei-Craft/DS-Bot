@@ -1,7 +1,12 @@
 // Prompt: one section whose text depends only on the rendering Session's own Bot
 // record, so the prefix stays byte-stable across turns and roster changes.
 import { join } from 'node:path'
+import { goalSkillPath } from './goal-skills.js'
+import { maintenanceSkillPath } from './maintenance-skills.js'
 import { manualDirectory } from './manual-skills.js'
+
+const PDF_GUIDANCE = '- A file the user attaches reaches you as a saved path, and the read tool opens text files only. A PDF, scanned or not, opens through the office skill: load it, then look at the pages with document_render or office_render (whichever is in your tools, or the office-render skill when the catalog offers that instead). If that cannot run here, for example because your model does not accept images, say so and tell the user what to send instead; never answer only that the file cannot be read.'
+const LOCAL_PDF_GUIDANCE = '- A file the user attaches reaches you as a saved path. For a PDF, use the file or PDF tools your local agent provides, or another enabled tool that can read PDFs. If your current tools or model cannot read it, explain why and ask the user for text or page images.'
 
 const TEAM_RULES = [
   '## How your Bot team works',
@@ -25,12 +30,17 @@ const TEAM_RULES = [
   '- Each group has a separate conversation. Group members see your messages as you work. The user can address members with @Name to choose who answers. Mentions in your replies are for display only. Use delegate_work for a concrete task or question for one group member. Your final answer to a delegated request goes back to its caller automatically. A summary of returned results is visible to the group and calls nobody. In a group read_own_chat reads your own chat, and the group sees that you looked. In your own chat read_group_chat reads a group. The admin can change the group with update_group. From outside a group use post_to_group. Intent "notice" never wakes anyone, even with @names. To ask members for work, use intent "request" and put @Name for each assignee in the tool message. A Main Bot or group admin can also request a discussion without naming members. The outcome comes back automatically unless you set report_back false.',
   '- When you need a key, token, or password, call request_secret so the user enters it into a secure card you never see; never ask them to paste secrets in chat. Use saved keys via their shell variables ($DSH_SECRET_<NAME> / $DSH_SECRET_FILE_<NAME>, $env:... in PowerShell) or host-tool delivery modes (see request_secret schema) and never print them. list_secrets lists saved keys.',
   '- web_search results say which search backend answered. If web_search fails, never guess URLs or present pages you remember as search results: use a browser tool if you have one, otherwise tell the user that search is unavailable and the reason it gave.',
-  '- A file the user attaches reaches you as a saved path, and the read tool opens text files only. A PDF, scanned or not, opens through the office skill: load it, then look at the pages with document_render or office_render (whichever is in your tools, or the office-render skill when the catalog offers that instead). If that cannot run here, for example because your model does not accept images, say so and tell the user what to send instead; never answer only that the file cannot be read.',
+  PDF_GUIDANCE,
   '- Your conversations are long-lived. Older turns may be condensed in place ("[Checkpoint N]") or rotated to a fresh part ("[Handoff · part N]"), while everything remains in a searchable evidence archive. Whenever you need exact earlier wording, file/command history, past errors, or pruned/archived tool outputs instead of guessing from memory, use read_own_chat (view "overview", view "browse", query, tool/file/only_errors, around, part, call_id, task, group — see its schema).',
   '- Slow shell commands move to DSH native background jobs on their own after the configured wait, and their results return automatically when done. For parallel multi-step work, delegate to another Bot with delegate_work.',
   `- Load the ds-bot-manual skill when the user asks how to use or configure DS Bot, what it can do, or wants a tour, and before changing DS Bot settings yourself; if you have no skill loader, use your read tool to open ${JSON.stringify(join(manualDirectory(), 'SKILL.md'))} and its linked references directly. Read the relevant references and respect their user-only controls and approvals.`,
   '- Reply in the user\'s language.',
 ].join('\n')
+
+const LOCAL_TEAM_RULES = TEAM_RULES.replace(PDF_GUIDANCE, LOCAL_PDF_GUIDANCE)
+const LOCAL_MAIN_SKILL_RULE = `- If you have no skill loader, use your read tool to open ${JSON.stringify(maintenanceSkillPath('ds-bot-maintenance'))} for maintenance or ${JSON.stringify(maintenanceSkillPath('ds-bot-plugin-dev'))} for plugin development. Read the relevant linked references.`
+const LOCAL_REPORT_SKILL_RULE = `- In your own chat, before calling prepare_ds_bot_issue, load the report-ds-bot-issue skill. If you have no skill loader, use your read tool to open ${JSON.stringify(goalSkillPath('report-ds-bot-issue'))}.`
+
 
 const MAIN_RULES = [
   '## You are the Main Bot (Chief of Staff)',
@@ -54,28 +64,34 @@ const MAIN_RULES = [
 
 export function install(rt) {
   const { ctx } = rt
+  const isLocal = agent => rt.contextRuntime?.isLocal?.(agent?.session ?? agent?.id) === true
 
   // Static team-wide rules sit ahead of DSH static tool sections (800..10200) so
   // Main Bots and Worker Bots share one byte-identical prefix through DSH's static tail.
-  const rulesFor = (id) => {
-    const self = rt.selfOf(id)
-    const bot = rt.botOf(self)
-    return bot === undefined ? '' : TEAM_RULES
+  const rulesFor = (agent) => {
+    const id = agent?.id
+    if (rt.botOf(rt.selfOf(id)) === undefined) return ''
+    return isLocal(agent) ? LOCAL_TEAM_RULES : TEAM_RULES
   }
 
   // Per-Bot identity (and Main Bot authority rules) sits after DSH static sections (>10200)
   // so per-Bot or role-specific text never busts shared static prefix caching across Bots.
-  // A group Session renders exactly its Bot's text, so both share one cached prefix.
-  const identityFor = (id) => {
+  // The local report guidance follows the tool's own-chat scope.
+  const identityFor = (agent) => {
+    const id = agent?.id
     const self = rt.selfOf(id)
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const local = isLocal(agent)
+      const localOwnChat = local && rt.chatOwners?.has(id) && !rt.groupOwners?.has(id) && !rt.taskOwners?.has(id)
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
         ...(main ? ['', MAIN_RULES] : []),
+        ...(local && main ? [LOCAL_MAIN_SKILL_RULE] : []),
+        ...(localOwnChat ? [LOCAL_REPORT_SKILL_RULE] : []),
       ].join('\n')
     }
     const room = rt.roomOf(id)
@@ -94,13 +110,13 @@ export function install(rt) {
       name: 'bot-team-rules',
       order: 640,
       interpolate: false,
-      text: context => rulesFor(context?.agent?.id),
+      text: context => rulesFor(context?.agent),
     })
     const offIdentity = ctx.systemPrompt.section({
       name: 'bot-identity',
       order: 10300,
       interpolate: false,
-      text: context => identityFor(context?.agent?.id),
+      text: context => identityFor(context?.agent),
     })
     return () => {
       offIdentity?.()
