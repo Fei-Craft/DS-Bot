@@ -660,6 +660,8 @@ export const DE = {
   Modified: 'Geändert',
   'Show all {count} lines': 'Alle {count} Zeilen anzeigen',
   'Skill update': 'Skill-Update',
+  'Retire skill': 'Skill entfernen',
+  'Removed': 'Entfernt',
   'AGENTS.md update': 'AGENTS.md-Update',
   Approve: 'Freigeben',
   Decline: 'Ablehnen',
