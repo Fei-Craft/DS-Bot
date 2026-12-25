@@ -1054,6 +1054,7 @@ export function install(rt, {
         && typeof payload.sessionId === 'string'
         && typeof payload.attemptId === 'string') {
         const key = `${payload.sessionId}\0${payload.attemptId}`
+        if (streamBuffers.get(key)?.fenceBlock !== payload.fenceBlock) flushStreamKey(running, key)
         const existing = streamBuffers.get(key)
         if (existing !== undefined) {
           existing.text += payload.text
