@@ -205,9 +205,13 @@ export function install(rt) {
   // Why such a turn sets no return and no watch: the user has stopped it or switched it off
   // meanwhile, or has not said yet what it is. What it left behind would wake a Bot that is to
   // stay quiet.
-  const dutyOver = id => (startedItself(id) && (!ownTurn(id) || ownChatOf(id).pace?.look?.held === true)
-    ? 'You do nothing by yourself right now: the user stopped it, switched it off, or has not said what it is. Nothing may wake you here. Finish this turn.'
-    : undefined)
+  const OVER = 'You do nothing by yourself right now: the user stopped it, switched it off, or has not said what it is. Nothing may wake you here. Finish this turn.'
+  const dutyOver = id => (startedItself(id) && (!ownTurn(id) || ownChatOf(id).pace?.look?.held === true) ? OVER : undefined)
+  // The same for a watch that was being checked meanwhile, when the turn may be over as well.
+  const dutyEnded = (botId) => {
+    const bot = rt.botOf(botId)
+    return takesCare(bot) && bot.pace?.look?.held !== true ? undefined : OVER
+  }
 
   // Whether the Bot has worked in its chat since then. What changed meanwhile in a folder it
   // looks after is taken for its own doing.
@@ -542,8 +546,8 @@ export function install(rt) {
       const own = ownTurn(id)
       const before = own ? (pace.look?.for === undefined ? undefined : pace.look) : returnOf(bot)
       const turn = rt.live?.get(id)?.info
-      // What another Bot asks for does not undo what was set for someone else.
-      if (!own && before !== undefined && turn?.role === 'request' && rt.userInTurn?.(id) !== true && before.by !== turn.exchangeId) {
+      // What another Bot asks for, or a page or a mail says, does not undo what was set for someone else.
+      if (!own && before !== undefined && (turn?.role === 'request' || turn?.role === 'event') && rt.userInTurn?.(id) !== true && before.by !== turn.exchangeId) {
         refuse(`You already come back at ${clock(before.at)} for something else (${before.for}), and that stands. Do this then as well, or answer with how far it is.`)
       }
       const drop = () => {
@@ -609,5 +613,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { startedItself, dutyOver, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { startedItself, dutyOver, dutyEnded, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
 }

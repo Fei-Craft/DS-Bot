@@ -587,7 +587,7 @@ export function install(rt) {
     },
   })
 
-  async function saveWatch(input, { isUser = true, callerBotId } = {}) {
+  async function saveWatch(input, { isUser = true, callerBotId, beforeSave } = {}) {
     const token = leaseFence.capture()
     if (!input || typeof input !== 'object') throw invalid('Watch payload must be an object')
     const existing = input.id ? router.getWatch(input.id) : null
@@ -630,6 +630,7 @@ export function install(rt) {
       validatedInterval = v.intervalSec
     }
 
+    beforeSave?.()
     const saved = router.saveWatch({
       ...input,
       kind,

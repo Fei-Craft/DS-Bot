@@ -73,6 +73,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
         const target = args.target !== undefined ? args.target : defaultTarget
+        const duty = rt.watchesForDuty?.(sessionId) === true
         const watch = await saveWatch({
           kind: args.kind,
           name: args.name,
@@ -82,8 +83,16 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
           intervalSec: args.intervalSec,
           config,
           target,
-          duty: rt.watchesForDuty?.(sessionId) === true,
-        }, { isUser: false, callerBotId: botId })
+          duty,
+        }, {
+          isUser: false,
+          callerBotId: botId,
+          // Checking the config can take a while, and the user can end the duty meanwhile.
+          beforeSave: () => {
+            const ended = duty ? rt.dutyEnded?.(botId) : undefined
+            if (ended !== undefined) throw invalid(ended)
+          },
+        })
         return { watch }
       },
     }),

@@ -555,6 +555,8 @@ export interface HostRuntime {
   /** @owner src/host/initiative.js */
   dutyChanged: any
   /** @owner src/host/initiative.js */
+  dutyEnded: any
+  /** @owner src/host/initiative.js */
   dutyOver: any
   /** @owner src/host/events/index.js */
   dutyWatches: any
