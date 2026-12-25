@@ -1068,8 +1068,7 @@ export function install(rt) {
         payload: {
           to: target.id,
           goal: rawGoal.replace(/\r\n?/g, '\n').trim(),
-          deliver_to: deliverTo,
-          when,
+          ...(room === undefined ? { deliver_to: deliverTo, when } : {}),
           ...(followUp ? { followUp } : {}),
         },
       })

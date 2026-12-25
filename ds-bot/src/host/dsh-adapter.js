@@ -3476,6 +3476,7 @@ export function install(rt) {
       exactSeq: null,
       consumesInbox: false,
       logicalAddress: claim.work?.logicalAddress,
+      pendingDispatchedTurnBind: !Number.isInteger(turn),
     }
     activeClaims.set(sessionId, claimRecord)
     activeWorkClaims.set(workId, sessionId)
@@ -3495,7 +3496,7 @@ export function install(rt) {
     return claimRecord
   }
 
-  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label, onlyWhenWaiting = false, receiptText } = {}) => {
+  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label, onlyWhenWaiting = false, receiptText, reason } = {}) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || coordDb.readonly) return
@@ -3503,17 +3504,17 @@ export function install(rt) {
       void kickScheduler()
       return
     }
-    if (rt.hasDispatchedSessions?.(sessionId, workId) === true) return
+    const siblingsActive = rt.hasDispatchedSessions?.(sessionId, workId) === true
     const work = coordDb.getWork(workId)
     if (!work || work.kind === 'foreground') {
-      void kickScheduler({ workId })
+      if (!siblingsActive) void kickScheduler({ workId })
       return
     }
     const eligibleStatus = onlyWhenWaiting
       ? work.status === 'waiting'
       : (work.status === 'waiting' || work.status === 'running')
     if (!eligibleStatus) {
-      void kickScheduler({ workId })
+      if (!siblingsActive) void kickScheduler({ workId })
       return
     }
     const idLabel = childSessionId ?? childKey ?? 'dispatched session'
@@ -3530,12 +3531,17 @@ export function install(rt) {
         : outcome === 'error'
           ? `Dispatched session ${tag} ended with an error without returning a receipt.`
           : outcome === 'aborted'
-            ? `Dispatched session ${tag} was aborted without returning a receipt.`
+            ? (reason === 'user-stop'
+                ? `Dispatched session ${tag} was stopped by the user before returning a receipt.`
+                : `Dispatched session ${tag} was aborted without returning a receipt.`)
             : `Dispatched session ${tag} finished without sending a receipt.`
     const renderedText = outcome === 'receipt'
       ? `[${outcomeText}]\nContinue and finish this work.`
       : `[${outcomeText} Check its result if needed, or finish and report on this work.]`
     try {
+      // Even while sibling dispatched sessions remain active, persist this child's terminal
+      // outcome or concurrent receipt into SQLite inbox (`wake: false`) so it is never
+      // silently swallowed and blocks premature `done` settlement once the final sibling ends.
       coordDb.receiveMessage({
         workId,
         kind: 'revise',
@@ -3545,14 +3551,14 @@ export function install(rt) {
           role: 'continue',
           text: renderedText,
           renderedText,
-          source: { dispatchedSessionId: childSessionId ?? childKey, outcome },
+          source: { dispatchedSessionId: childSessionId ?? childKey, outcome, ...(reason ? { reason } : {}) },
         },
-        wake: true,
+        wake: !siblingsActive,
       })
     } catch (error) {
       warnPersistenceError(rt, `waking work ${workId} after dispatched session ${idLabel} ended`, error, { disposed })
     }
-    void kickScheduler({ workId })
+    if (!siblingsActive) void kickScheduler({ workId })
   }
 
   const clearPendingContinuationRetryTimer = () => {
@@ -6086,6 +6092,15 @@ export function install(rt) {
       // Record active_turn only — NEVER mark inbox rows read before `user/message` commits!
       const active = activeClaims.get(sessionId)
       if (active && Number.isInteger(event.turn)) {
+        if (active.pendingDispatchedTurnBind === true) {
+          active.pendingDispatchedTurnBind = false
+          recordTurnDeliveryEvidence(sessionId, event.turn, {
+            idempotencyKey: active.deliveryKey,
+            coordWorkId: active.workId,
+            coordClaimToken: active.claimToken,
+            coordDeliveryKey: active.deliveryKey,
+          })
+        }
         try {
           coordDb.recordActiveTurn(active.workId, event.turn, { claimToken: active.claimToken })
         } catch (error) {

@@ -156,14 +156,18 @@ test('#4620: Bot-chat delegate_work refuses omitted or invalid deliver_to withou
   assert.equal(rt.coordDb.listWorks({ botId: 'b' }).filter(w => w.kind !== 'foreground').length, 1)
 })
 
-test('#4620: group-chat delegate_work still omits deliver_to cleanly', async (t) => {
+test('#4620: group-chat delegate_work still omits deliver_to cleanly and excludes ignored params from request_id', async (t) => {
   const { agents, tool, stop } = await start(team({ group: true }))
   t.after(stop)
 
-  const out = await tool('delegate_work', { to: 'Writer', goal: 'Check the group checklist' }, 'ga')
+  const out = await tool('delegate_work', { to: 'Writer', goal: 'Check the group checklist', request_id: 'grp-1' }, 'ga')
   assert.match(out, /Writer/)
   const dispatched = (agents.get('gb')?.calls.length ?? 0) + (agents.get('r1')?.calls.length ?? 0)
   assert.ok(dispatched >= 1, 'group delegate_work should dispatch without requiring deliver_to')
+
+  // P2-4: retrying with ignored group params (`deliver_to`, `when`) must replay cleanly, not conflict.
+  const replay = await tool('delegate_work', { to: 'Writer', goal: 'Check the group checklist', request_id: 'grp-1', deliver_to: 'user', when: 'queue' }, 'ga')
+  assert.equal(replay, out)
 })
 
 test('#4620: create_session holds tracked work in waiting until receipt arrives, then settles with the final answer', async (t) => {
@@ -248,9 +252,11 @@ test('#4620: multi-session fan-out and chained create_session rounds stay waitin
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(rt.coordDb.getWork(workId).status, 'waiting')
 
-  // First receipt arrives; rev-2 is still open so #W1 stays waiting.
+  // First receipt arrives; rev-2 is still open so #W1 adopts the turn (hidden) and yields back to waiting at turn/end.
   emit('b', 'turn/start', { turn: 2 })
   emit('b', 'user/message', { content: [{ type: 'text', text: 'rev-1 done' }], source: { kind: 'agent-message', senderSessionId: 'rev-1' } })
+  assert.equal(rt.coordDb.getWork(workId).status, 'running', 'early fan-out receipt must adopt #W1 during the turn')
+  assert.ok((rt.state.exchangeTurns?.b ?? []).includes(2), 'early fan-out receipt turn must be marked hidden via exchangeTurns')
   emit('b', 'assistant/message', assistantText('Got rev-1, still waiting on rev-2.'))
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   assert.equal(rt.hasDispatchedSessions('b', workId), true)
@@ -330,14 +336,14 @@ test('#4620: failed, terminal, opt-out, or explicitly cancelled create_session d
   await settled(() => rt.coordDb.getWork(w3Id).status === 'done')
   assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting', 'W2 must remain waiting on rev-w2')
 
-  // Foreground (non-tracked) create_session must never trap an unrelated tracked work.
+  // Foreground (non-tracked) create_session must never register a workId-less wait or block part rollover.
   emit('b', 'turn/start', { turn: 4 })
   emit('b', 'user/message', { content: [{ type: 'text', text: 'start a user helper' }], source: { kind: 'user', rpcId: 'u-fg' } })
   emit('b', 'tool/call', { callId: 'c-fg', name: 'create_session', arguments: '{"title":"user-bg"}' })
   emit('b', 'tool/result', { message: { toolCallId: 'c-fg', content: [{ type: 'text', text: '{"session_id":"fg-helper"}' }] } })
   emit('b', 'assistant/message', assistantText('Started user helper.'))
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
-  assert.equal(rt.hasDispatchedSessions('b'), true)
+  assert.deepEqual(rt.dispatchedSessionsForWork('b'), ['rev-w2'], 'foreground create_session must not be registered')
   assert.equal(rt.hasDispatchedSessions('b', w3Id), false)
 
   await tool('delegate_work', { to: 'Writer', goal: 'Task 4 while foreground helper runs', deliver_to: 'me' }, 'a')
@@ -658,6 +664,9 @@ test('#4620-R2: early child error before parent turn ends prevents false done se
   assert.equal(stopped, true, 'stopChat must return true when stopping idle dispatched sessions')
   assert.equal(rt.hasDispatchedSessions('b', w2Id), false)
   assert.ok(agentOf('child-idle-stop').calls.some(([kind]) => kind === 'cancel'), 'running dispatched child must be cancelled')
+  // P2-2: waiting work receives explicit user-stop explanation instead of silently unblocking.
+  await settled(() => agents.get('b').calls.length >= 4)
+  assert.match(textOf(agents.get('b').calls[3][1].content), /child-idle-stop.*stopped by the user/i)
 })
 
 test('#4620-R2: dispatched session wait persists across host restart and recovers both live and expired waits', async (t) => {
@@ -728,4 +737,105 @@ test('#4620-R2: dispatched session wait persists across host restart and recover
   const timeoutWake = host3.agents.get('b').calls[0][1]
   assert.match(textOf(timeoutWake.content), /rev-expired.*timed out/i)
   assert.equal(host3.rt.coordDb.getWork(w2Id).meta?.dispatchedSessions, undefined)
+})
+
+test('#4620-R3: reconcileDeliveryStatus preserves dispatchedSessions, parallel sibling errors are never swallowed, and hydration reports ended local child', async (t) => {
+  const { rt, agents, agentOf, emit, tool, stop } = await start(team())
+  t.after(stop)
+
+  // P1-1: Crash/restart right after create_session + turn completed (before yieldWork) must yield to waiting, not settle done.
+  await tool('delegate_work', { to: 'Writer', goal: 'Crash right after dispatch', deliver_to: 'me' }, 'a')
+  const w1Msg = agents.get('b').calls[0][1]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-crash', name: 'create_session', arguments: '{"title":"crash-window"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-crash', content: [{ type: 'text', text: '{"session_id":"rev-crash"}' }] } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'running')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions?.length, 1)
+
+  const rec = rt.coordDb.reconcileDeliveryStatus({
+    workId: w1Id,
+    deliveryStatus: { status: 'completed', consumed: true, assistantText: 'Interim text before crash' },
+    autoSettle: true,
+  })
+  assert.equal(rec.action, 'yielded', 'reconcileDeliveryStatus must yield instead of settling done')
+  assert.equal(rec.work.status, 'waiting')
+  assert.equal(rt.coordDb.getWork(w1Id).meta?.dispatchedSessions?.length, 1)
+  // Finish turn cleanly on fake runtime and cancel w1 before next sub-case.
+  await tool('cancel_work', { target: 'W1', reason: 'cleanup' }, 'a')
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
+
+  // P1-3: Parallel fan-out where rev-err crashes while rev-ok is still active must NOT swallow rev-err's error.
+  const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+  await tool('delegate_work', { to: 'Writer', goal: 'Parallel error retention', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 2)
+  const w2Msg = followupsOf('b')[1]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-pe1', name: 'create_session', arguments: '{"title":"rev-err"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-pe1', content: [{ type: 'text', text: '{"session_id":"rev-err"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-pe2', name: 'create_session', arguments: '{"title":"rev-ok"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-pe2', content: [{ type: 'text', text: '{"session_id":"rev-ok"}' }] } })
+  emit('b', 'assistant/message', assistantText('Dispatched rev-err and rev-ok.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  // rev-err crashes while rev-ok is still active -> #W2 stays waiting, but error is durably stored in inbox.
+  emit('rev-err', 'turn/start', { turn: 1 })
+  emit('rev-err', 'turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'rev-err blew up' } } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting', '#W2 must stay waiting while rev-ok runs')
+  assert.equal(followupsOf('b').length, 2, 'must not wake early while rev-ok runs')
+
+  // rev-ok returns receipt -> Writer answers rev-ok -> settleWork MUST refuse done and requeue with rev-err's error!
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'rev-ok looks good' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'rev-ok' },
+  })
+  emit('b', 'assistant/message', assistantText('rev-ok passed, trying to wrap up.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+  await settled(() => followupsOf('b').length >= 3)
+  assert.notEqual(rt.coordDb.getWork(w2Id).status, 'done', 'rev-err failure must block premature done settlement')
+  const errWake = followupsOf('b')[2]
+  assert.match(textOf(errWake.content), /rev-err.*error/i)
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: errWake.content, source: errWake.source })
+  emit('b', 'assistant/message', assistantText('Saw rev-err crash, verified manually, all done.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
+  await settled(() => followupsOf('a').length >= 1)
+  assert.match(textOf(followupsOf('a').at(-1).content), /Saw rev-err crash, verified manually, all done/)
+
+  // P2-3: hydrateDispatchedSessions detects a local child that ended with error before restart and wakes parent with error notice.
+  await tool('delegate_work', { to: 'Writer', goal: 'Ended child on hydration', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 4)
+  const w3Msg = followupsOf('b')[3]
+  const w3Id = w3Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  emit('b', 'assistant/message', assistantText('Will hydrate ended child.'))
+  rt.coordDb.updateWorkMeta(w3Id, meta => ({
+    ...meta,
+    dispatchedSessions: [{
+      childKey: 'child-ended-restart',
+      childSessionId: 'child-ended-restart',
+      parentSessionId: 'b',
+      label: 'ended-review',
+      since: 1_000,
+      deadlineAt: Date.now() + 60_000,
+    }],
+  }))
+  rt.coordDb.parkWaiting(w3Id)
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  const endedChild = agentOf('child-ended-restart')
+  endedChild.status = 'idle'
+  endedChild.session.snapshotEvents = () => [{ type: 'turn/end', time: 2_000, data: { reason: { kind: 'error', error: { message: 'died' } } } }]
+
+  rt.hydrateDispatchedSessions()
+  await settled(() => followupsOf('b').length >= 5)
+  assert.match(textOf(followupsOf('b')[4].content), /child-ended-restart.*error/i)
+  assert.equal(rt.coordDb.getWork(w3Id).meta?.dispatchedSessions, undefined)
 })

@@ -3209,6 +3209,8 @@ export function openCoordinationDb({
           WHERE work_id = ?
         `).run(ackBound, ts, workId)
         const openReqWaits = stmt.countOpenRequiredWaits.get(workId).n
+        const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+          && fromJson(work.meta_json).dispatchedSessions.length > 0
         const blockingReqWaits = blockingRequiredWaitsFor(work)
         const revisionChanged = work.claimed_revision !== null && work.claimed_revision !== undefined && work.revision !== work.claimed_revision
         const unreadAfter = blockingReqWaits > 0
@@ -3217,7 +3219,7 @@ export function openCoordinationDb({
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
           : stmt.hasUnreadWakingAfter.get(workId, ackBound)
 
-        if (deliveryStatus.yielded === true || work.kind === 'foreground' || openReqWaits > 0) {
+        if (deliveryStatus.yielded === true || work.kind === 'foreground' || openReqWaits > 0 || hasDispatched) {
           if (revisionChanged || unreadAfter) {
             db.prepare(`
               UPDATE works
@@ -3232,7 +3234,7 @@ export function openCoordinationDb({
             enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : 'interactive', 'reconcile_unread', ts)
             return { action: 'requeue', work: mapWork(stmt.getWork.get(workId)) }
           }
-          const nextStatus = openReqWaits > 0 ? 'waiting' : 'idle'
+          const nextStatus = (openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle'
           db.prepare(`
             UPDATE works
             SET status = ?,
@@ -3309,13 +3311,15 @@ export function openCoordinationDb({
         }
         // Release claim and return foreground (or non-autoSettled work) to a schedulable state so it never sticks in `running`.
         const openReqWaits = stmt.countOpenRequiredWaits.get(workId).n
+        const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+          && fromJson(work.meta_json).dispatchedSessions.length > 0
         const blockingReqWaits = blockingRequiredWaitsFor(work)
         const unreadAfter = blockingReqWaits > 0
           ? (work.kind === 'foreground'
               ? stmt.hasUnreadForegroundInterruptingAfter.get(workId, ackBound)
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
           : stmt.hasUnreadWakingAfter.get(workId, ackBound)
-        const nextStatus = unreadAfter ? 'queued' : (openReqWaits > 0 ? 'waiting' : 'idle')
+        const nextStatus = unreadAfter ? 'queued' : ((openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle')
         db.prepare(`
           UPDATE works
           SET status = ?,

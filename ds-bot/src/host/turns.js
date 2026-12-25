@@ -721,9 +721,26 @@ export function install(rt) {
     record.timer.unref?.()
   }
 
+  const detectEndedLocalChildOutcome = (childSessionId, since) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
+    const liveChild = ctx.get?.('agents')?.get?.(childSessionId)
+    if (liveChild === undefined || liveChild.status === 'running') return undefined
+    const events = typeof liveChild.session?.snapshotEvents === 'function' ? liveChild.session.snapshotEvents() : undefined
+    const lastEnd = Array.isArray(events) ? events.findLast(ev => ev?.type === 'turn/end') : undefined
+    if (lastEnd === undefined || (lastEnd.time ?? 0) < since) return undefined
+    const reasonKind = lastEnd.data?.reason?.kind
+    if (reasonKind === 'error' || lastEnd.data?.error !== undefined) return 'error'
+    if (reasonKind === 'aborted' || reasonKind === 'cancelled' || reasonKind === 'user' || reasonKind === 'hook') return 'aborted'
+    return 'completed'
+  }
+
   const noteDispatchedSessionStart = (parentSessionId, { childSessionId, callId, workId, parentTurn, label, since = Date.now(), deadlineAt, persist = true } = {}) => {
     if (typeof parentSessionId !== 'string' || parentSessionId === '') return undefined
     if (!rt.isBotSession(parentSessionId) && !rt.roomOf(parentSessionId)) return undefined
+    // Only track dispatched sessions owned by a non-foreground tracked `#W...` work so ordinary
+    // foreground chat `create_session` calls never block session part rollover for 15 minutes.
+    const normalizedWorkId = typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:') ? workId : undefined
+    if (normalizedWorkId === undefined) return undefined
     const rawChildId = typeof childSessionId === 'string' && childSessionId.trim() !== '' && childSessionId.trim() !== parentSessionId
       ? childSessionId.trim()
       : undefined
@@ -734,14 +751,7 @@ export function install(rt) {
     const childKey = cleanChildId ?? (rawChildId === undefined && typeof callId === 'string' && callId !== '' ? `call:${callId}` : undefined)
     if (childKey === undefined) return undefined
     // If a local DSH agent already exists and already ended after this call started, do not arm a stale wait.
-    if (cleanChildId !== undefined) {
-      const liveChild = ctx.get?.('agents')?.get?.(cleanChildId)
-      if (liveChild !== undefined && liveChild.status !== 'running') {
-        const events = typeof liveChild.session?.snapshotEvents === 'function' ? liveChild.session.snapshotEvents() : undefined
-        const lastEnd = Array.isArray(events) ? events.findLast(ev => ev?.type === 'turn/end') : undefined
-        if (lastEnd !== undefined && (lastEnd.time ?? 0) >= since) return undefined
-      }
-    }
+    if (detectEndedLocalChildOutcome(cleanChildId, since) !== undefined) return undefined
     let map = dispatchedSessionsByParent.get(parentSessionId)
     if (map === undefined) dispatchedSessionsByParent.set(parentSessionId, map = new Map())
     // Upgrade a synthetic `call:${callId}` entry when a structured `tools/result` supplies the real `childSessionId`.
@@ -761,7 +771,6 @@ export function install(rt) {
     }
     const existing = map.get(childKey)
     const redact = rt.groupVaultMask?.(parentSessionId) ?? (value => value)
-    const normalizedWorkId = typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:') ? workId : undefined
     const nowMs = Date.now()
     const initialDelay = Number.isFinite(deadlineAt) ? Math.max(10, deadlineAt - nowMs) : Math.max(10, dispatchedSessionTimeoutMs)
     const record = existing ?? {
@@ -814,7 +823,7 @@ export function install(rt) {
     if (!db || db.isClosed?.()) return 0
     let hydrated = 0
     const nowMs = Date.now()
-    const expired = []
+    const ended = []
     try {
       for (const work of db.listWorks?.({ statuses: ['running', 'waiting'], limit: null }) ?? []) {
         const list = work?.meta?.dispatchedSessions
@@ -829,15 +838,29 @@ export function install(rt) {
             ? item.childKey
             : (typeof item.childSessionId === 'string' && item.childSessionId !== '' ? item.childSessionId : undefined)
           if (!parentSid || !childKey) continue
+          const itemSince = Number.isFinite(item.since) ? item.since : nowMs
           const deadlineAt = Number.isFinite(item.deadlineAt)
             ? item.deadlineAt
-            : ((Number.isFinite(item.since) ? item.since : nowMs) + dispatchedSessionTimeoutMs)
-          if (deadlineAt <= nowMs) {
-            expired.push({
+            : (itemSince + dispatchedSessionTimeoutMs)
+          const endedOutcome = detectEndedLocalChildOutcome(item.childSessionId, itemSince)
+          if (endedOutcome !== undefined) {
+            ended.push({
               parentSessionId: parentSid,
               workId: work.workId,
               childSessionId: item.childSessionId,
               childKey,
+              outcome: endedOutcome,
+              label: item.label,
+            })
+            continue
+          }
+          if (deadlineAt <= nowMs) {
+            ended.push({
+              parentSessionId: parentSid,
+              workId: work.workId,
+              childSessionId: item.childSessionId,
+              childKey,
+              outcome: 'timeout',
               label: item.label,
             })
             continue
@@ -847,7 +870,7 @@ export function install(rt) {
             callId: childKey.startsWith('call:') ? childKey.slice(5) : undefined,
             workId: work.workId,
             label: item.label,
-            since: Number.isFinite(item.since) ? item.since : nowMs,
+            since: itemSince,
             deadlineAt,
             persist: false,
           })
@@ -866,12 +889,12 @@ export function install(rt) {
         }
       }
     } catch { /* best-effort startup hydration */ }
-    for (const item of expired) {
+    for (const item of ended) {
       rt.onDispatchedSessionEnded?.(item.parentSessionId, {
         workId: item.workId,
         childSessionId: item.childSessionId,
         childKey: item.childKey,
-        outcome: 'timeout',
+        outcome: item.outcome,
         label: item.label,
       })
     }
@@ -1060,13 +1083,17 @@ export function install(rt) {
     return out
   }
 
-  async function stopDispatchedSessions(sessionId, { workId } = {}) {
+  async function stopDispatchedSessions(sessionId, { workId, notify = false, outcome = 'aborted', reason } = {}) {
     const map = dispatchedSessionsByParent.get(sessionId)
     if (map === undefined || map.size === 0) return []
     const targets = [...map.values()].filter(record => workId === undefined || record.workId === workId)
-    const stopped = []
+    const removed = []
     for (const record of targets) {
-      removeDispatchedRecord(sessionId, record.childKey)
+      const item = removeDispatchedRecord(sessionId, record.childKey)
+      if (item !== undefined) removed.push(item)
+    }
+    const stopped = []
+    for (const record of removed) {
       stopped.push(record.childSessionId ?? record.childKey)
       if (record.childSessionId !== undefined) {
         const childAgent = ctx.get?.('agents')?.get?.(record.childSessionId)
@@ -1075,6 +1102,20 @@ export function install(rt) {
             childAgent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
           } catch {}
         }
+      }
+    }
+    if (notify) {
+      for (const record of removed) {
+        if (!record.workId) continue
+        rt.onDispatchedSessionEnded?.(sessionId, {
+          workId: record.workId,
+          childSessionId: record.childSessionId,
+          childKey: record.childKey,
+          outcome,
+          label: record.label,
+          onlyWhenWaiting: true,
+          ...(reason !== undefined ? { reason } : {}),
+        })
       }
     }
     return stopped
@@ -2231,7 +2272,7 @@ export function install(rt) {
       errors.push(error)
     }
     try {
-      await stopDispatchedSessions(sessionId)
+      await stopDispatchedSessions(sessionId, { notify: true, outcome: 'aborted', reason: 'user-stop' })
     } catch (error) {
       errors.push(error)
     }
@@ -3975,52 +4016,52 @@ export function install(rt) {
             else entry.dispatchedWorkId = settledRecord.workId
             const alreadyRunningThisWork = entry.turn !== undefined
               && (entry.info?.coordWorkId === settledRecord.workId || rt.workOf?.(entry.info) === settledRecord.workId)
-            if (!hasDispatchedSessions(id, settledRecord.workId)) {
-              if (!alreadyRunningThisWork
-                && entry.opened !== true
-                && entry.userInput !== true
-                && entry.info === undefined
-                && entry.pending === undefined
-                && entry.pendingUserInput !== true) {
-                const adopted = rt.adoptDispatchedSessionContinuation?.(id, {
-                  workId: settledRecord.workId,
-                  childSessionId: settledRecord.childSessionId ?? settledRecord.childKey,
-                  turn: entry.turn,
-                })
-                if (adopted !== undefined) {
-                  const adoptedInfo = {
-                    kind: SOURCE_KIND,
-                    role: 'continue',
-                    coordWorkId: adopted.workId,
-                    coordClaimToken: adopted.claimToken,
-                    coordDeliveryKey: adopted.deliveryKey,
-                    idempotencyKey: adopted.deliveryKey,
-                    work: adopted.workId,
-                  }
-                  if (entry.turn === undefined) {
-                    entry.pending = adoptedInfo
-                  } else {
-                    entry.opened = true
-                    entry.answers = true
-                    entry.hadUserMessage = true
-                    claimTrigger(id, entry, adoptedInfo)
-                    if (activity[id] === undefined) setActivity(id, 'thinking')
-                  }
-                  dispatchedReceiptAdopted = true
+            // Adopt `#W` whenever a verified dispatched-session receipt opens an idle/unclaimed
+            // turn — even when sibling dispatched sessions remain open — so hidden Bot-to-Bot
+            // work stays hidden (`claimTrigger`/`markExchangeTurn`) and owns the coordDb claim;
+            // `dsh-adapter.js` yields `#W` back to `waiting` at `turn/end` while siblings remain.
+            const canAdoptTurn = entry.turn === undefined
+              ? (entry.pending === undefined && entry.pendingUserInput !== true)
+              : (!alreadyRunningThisWork && entry.opened !== true && entry.userInput !== true && entry.info === undefined)
+            if (canAdoptTurn) {
+              const adopted = rt.adoptDispatchedSessionContinuation?.(id, {
+                workId: settledRecord.workId,
+                childSessionId: settledRecord.childSessionId ?? settledRecord.childKey,
+                turn: entry.turn,
+              })
+              if (adopted !== undefined) {
+                const adoptedInfo = {
+                  kind: SOURCE_KIND,
+                  role: 'continue',
+                  coordWorkId: adopted.workId,
+                  coordClaimToken: adopted.claimToken,
+                  coordDeliveryKey: adopted.deliveryKey,
+                  idempotencyKey: adopted.deliveryKey,
+                  work: adopted.workId,
                 }
+                if (entry.turn === undefined) {
+                  entry.pending = adoptedInfo
+                } else {
+                  entry.opened = true
+                  entry.answers = true
+                  entry.hadUserMessage = true
+                  claimTrigger(id, entry, adoptedInfo)
+                  if (activity[id] === undefined) setActivity(id, 'thinking')
+                }
+                dispatchedReceiptAdopted = true
               }
-              if (!dispatchedReceiptAdopted && !alreadyRunningThisWork) {
-                // Receipt arrived during a concurrent user or other-work turn: persist a waking
-                // continuation message into SQLite inbox so the waiting work resumes once free.
-                rt.onDispatchedSessionEnded?.(id, {
-                  workId: settledRecord.workId,
-                  childSessionId: settledRecord.childSessionId,
-                  childKey: settledRecord.childKey,
-                  outcome: 'receipt',
-                  label: settledRecord.label,
-                  receiptText: receiptBody,
-                })
-              }
+            }
+            if (!dispatchedReceiptAdopted && !alreadyRunningThisWork) {
+              // Receipt arrived during a concurrent user or other-work turn: persist into SQLite
+              // inbox (`wake: true` when last sibling, `wake: false` while siblings remain).
+              rt.onDispatchedSessionEnded?.(id, {
+                workId: settledRecord.workId,
+                childSessionId: settledRecord.childSessionId,
+                childKey: settledRecord.childKey,
+                outcome: 'receipt',
+                label: settledRecord.label,
+                receiptText: receiptBody,
+              })
             }
           }
         }
