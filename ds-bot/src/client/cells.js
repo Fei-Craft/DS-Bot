@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
@@ -23,7 +23,7 @@ import { matchCallApprovals } from './approval-match.js'
 import { localeKey, mdLabels, t } from './i18n.js'
 import { call } from './api.js'
 import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
-import { presentedFiles } from '../shared/group-replies.js'
+import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
@@ -104,6 +104,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.fold === b.fold
   && a.whole === b.whole
   && a.time === b.time
+  && a.tooltipTime === b.tooltipTime
   && a.mentionTime === b.mentionTime
   && sameStringList(a.mentionTimesByText, b.mentionTimesByText)
   && a.mentionRefsByText === b.mentionRefsByText
@@ -115,9 +116,10 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
 // `fold`: past what a bubble folds (fold.js); `whole`: the last text is only the start
-// of its message (see useFold). `time` marks the bubbles' message below them; a caller
-// whose own head already shows one (the flat speaker line, the group name row) leaves it unset.
-export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+// of its message (see useFold). `time` is the reply's exact time: its tooltip rides the
+// visible bubble and the empty strip under the stack keeps the hover corridor; a caller
+// whose own head already carries the time (the flat speaker line, the group name row) leaves it unset.
+export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event)
     if (target === null) return
@@ -142,9 +144,13 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0
       const last = index === cleaned.length - 1
+      const textTime = mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex]
+      const perTextTime = mentionTimesByText?.[sourceIndex]
+      const bubbleTime = perTextTime !== undefined && Number.isFinite(perTextTime) ? perTextTime : tooltipTime
       return h(Bubble, {
         key: index, text, index, first, last, roster, selfId, actions, sessionId, imageSessionId: anchorSessionId ?? sessionId, msgKey, legacyMsgKeys, mentions, fold, textInteractionSource, lang,
-        mentionTime: mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex],
+        time: Number.isFinite(bubbleTime) ? bubbleTime : undefined,
+        mentionTime: textTime,
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? undefined,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
@@ -152,7 +158,7 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
         whole: last ? whole : undefined,
       })
     }),
-    Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockLabel(time) }, messageClock(time)) : null)
+    Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockLabel(time) }) : null)
 }, sameBubbles, 'Bubbles')
 
 // A folded message's last code block shows only its start; DS Bot draws its own
@@ -199,6 +205,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.msgKey === b.msgKey
   && sameLegacyList(a.legacyMsgKeys, b.legacyMsgKeys)
   && a.mentions === b.mentions
+  && a.time === b.time
   && a.mentionTime === b.mentionTime
   && a.mentionRefs === b.mentionRefs
   && a.fold === b.fold
@@ -213,7 +220,7 @@ const sameBubble = (a, b) => a.text === b.text
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
-const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, mentionTime, mentionRefs, textInteractionSource }) {
+const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, time, mentionTime, mentionRefs, textInteractionSource }) {
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole, live, mentionRefs })
   const key = msgKey ? `${msgKey}:${index}` : undefined
   // `mdLabels()` is already content-addressed per language; reading it directly avoids
@@ -272,7 +279,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   },
     h('div', { className: 'bt-msg-line' },
       lead,
-      h('div', { ref: bubble, className: 'bt-bubble', 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
+      h('div', { ref: bubble, className: 'bt-bubble', title: Number.isFinite(time) ? clockLabel(time) : undefined, 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
         control ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),
@@ -652,6 +659,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
         mentions,
         fold: FOLD_HUGE,
         time: speaker === undefined ? data.time : undefined,
+        tooltipTime: data.time,
         mentionTime: data.time,
         mentionRefsByText: mentionRefs,
         textInteractionSource,
@@ -661,6 +669,8 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
 
 // `code` in an activity line is the command or path the agent works on.
 const activityParts = line => line.split('`').map((part, index) => (index % 2 === 1 ? h('code', { key: index }, part) : part))
+
+const eventText = text => h('div', { className: 'bt-event' }, text)
 
 function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
   if (whole && bots.length === 1) {
@@ -675,14 +685,13 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
     parts.push(h('button', { key: bot.id ?? index, type: 'button', onClick: () => onOpen?.(bot) },
       h(BotMark, { bot, size: 16 }), bot.name))
   })
-  return h('div', { className: 'bt-event' }, parts)
+  return eventText(parts)
 }
 
 // The flat layout's head over a Bot's reply in its own chat: avatar, name, time.
 function SpeakerHead({ bot, time }) {
-  return h('div', { className: 'bt-group-name' },
-    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+  return h('div', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
 const CHAIN_BREAK_SEL = '.bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card'
@@ -769,14 +778,13 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0
   const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions }) : null
   return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },
-    h('span', { className: 'bt-group-name', style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
+    h('span', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined, style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
       room?.admin === safeBot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,
-      Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null,
       took ? h('span', { className: 'bt-group-took', title: t('Ran for {duration}', { duration: took }) }, took) : null),
     filesOnly
       ? (flat ? fileCards : h('div', { className: 'bt-pfiles-row' }, lead, fileCards))
       : h(Fragment, null,
-        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
+        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, tooltipTime: Number.isFinite(time) ? time : undefined, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
         fileCards),
     changes === undefined ? null : h(ChangesCard, { changes, actions }),
     claimLines(claims).map(line => h('div', { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: 'status', title: line.detail ?? undefined }, line.text)))
@@ -843,7 +851,7 @@ function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, on
   return h('div', { className: 'bt-umasked', style: { whiteSpace: 'pre-wrap' } }, nodes)
 }
 
-function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText, showTime = false }) {
+function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText }) {
   const fullText = row.text ?? ''
   const customRender = typeof renderUserText === 'function'
     ? renderUserText
@@ -901,17 +909,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
     : ''
   const showBubble = Boolean(body || code !== undefined || (!hasRich && (row.images || fileNames)))
-  const hasMeta = row.via !== undefined || (showTime && Number.isFinite(row.time))
-  return h('div', { className: 'bt-urow', ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
+  return h('div', { className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
     attachments,
     showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
       control ? h('div', { className: 'bt-fold-body' }, area) : area,
       control,
       !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
       fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
-    hasMeta ? h('div', { className: 'bt-utime', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined },
-      row.via !== undefined ? h(ViaTag, { via: row.via }) : null,
-      Number.isFinite(row.time) ? messageClock(row.time) : null) : null)
+    row.via !== undefined ? h('div', { className: 'bt-utime' }, h(ViaTag, { via: row.via })) : null)
 }
 
 // Pure helpers for EarlierParts: merging skipped/multi-page earlier responses,
@@ -1430,6 +1435,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         : null
       // Keep `sessionId` pointed at the active chat so Reply quotes into the live composer,
       // while `msgKey` & `anchorSessionId` stay scoped to `partSessionId` across rollovers.
+      const flatLayout = layoutOf(roster?.prefs) === 'flat'
       const bubbles = h(MemoBubbles, {
         key,
         texts: Array.isArray(row.texts) ? row.texts : [],
@@ -1444,12 +1450,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : undefined,
         fold: FOLD_HUGE,
+        time: flatLayout ? undefined : row.time,
+        tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
         locale,
       })
-      const speaker = showSpeaker && layoutOf(roster?.prefs) === 'flat' ? roster?.byId?.[selfId] : undefined
+      const speaker = showSpeaker && flatLayout ? roster?.byId?.[selfId] : undefined
       const reply = speaker ? h(Fragment, { key }, h(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles
       return wrapBotReply ? wrapBotReply(reply, partSessionId, key) : reply
     }
@@ -1481,7 +1489,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
       const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
-      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId },
+      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? 'center' : 'start' },
         items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
@@ -1660,7 +1668,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
 export function ProfileUpdateCell({ node }) {
   const source = node?.data?.source
   return source?.kind === 'bot' && source.role === 'update'
-    ? h('div', { className: 'bt-event' }, t('Profile updated'))
+    ? eventText(t('Profile updated'))
     : h(CellEmpty)
 }
 
@@ -1759,10 +1767,10 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
         return h(GroupEvent, { prefix: t('Replies from'), room: roster.roomsById[source.roomId], name: t('a group chat'), roster, actions })
       }
       // A request carried on keeps its role, but its message line was shown already.
-      if (source.role === 'resume' || source.resumed === true) return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
-      if (source.role === 'retry' || source.retried === true) return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
+      if (source.role === 'resume' || source.resumed === true) return eventText(t('Picked up its work after a restart'))
+      if (source.role === 'retry' || source.retried === true) return eventText(t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
-      if (source.role === 'continue') return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
+      if (source.role === 'continue') return eventText(t('Went on after the failed turn'))
       const run = relayed ? commRunOf(
         order.split(',').filter(Boolean).map(Number),
         Object.fromEntries(peers.split(',').filter(Boolean).map(pair => [Number(pair.slice(0, pair.indexOf(':'))), pair.slice(pair.indexOf(':') + 1)])),
@@ -1794,10 +1802,10 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       // first-line test can never swallow one (see text.js isScheduleChangeText).
       if (isScheduleChangeText(contentText(data.content))) return null
       const prompts = reminderPrompts(contentText(data.content))
-      return h('div', { className: 'bt-event' }, prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
+      return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
     if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
-    return h('div', { className: 'bt-event' }, contentText(data.content).slice(0, 80) || t('Update'))
+    return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }
 
@@ -1980,6 +1988,7 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
+    case 'tool_search':
     case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
     case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
@@ -2007,7 +2016,7 @@ function toolActivity(name, arg, findBot, self) {
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
     case 'update_bot': {
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
     }
     case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
@@ -2115,54 +2124,52 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
   const { text: arg, value: argValue } = toolArgs(call)
   const self = roster.byId[sessionId]
   switch (tool) {
+    case 'tool_search':
     case 'wait_for_script': {
       const action = arg('action')
-      if (action === 'kill') {
-        const label = done ? (call.isError ? t("Couldn't stop script") : t('Stopped script')) : t('Stopping script…')
-        return h('div', { className: 'bt-event' }, label)
-      }
-      if (action === 'status') {
-        const label = done ? (call.isError ? t("Couldn't check script") : t('Checked script status')) : t('Checking script status…')
-        return h('div', { className: 'bt-event' }, label)
-      }
-      const label = done ? (call.isError ? t('Script failed') : t('Script finished')) : t('Waiting for script…')
-      return h('div', { className: 'bt-event' }, label)
+      const query = arg('query')
+      const [running, finished, failed] = tool === 'tool_search'
+        ? [t('Preparing tools'), query ? t('Searched tools: {query}', { query }) : t('Searched tools'), t("Couldn't search tools")]
+        : action === 'kill' ? [t('Stopping script…'), t('Stopped script'), t("Couldn't stop script")]
+          : action === 'status' ? [t('Checking script status…'), t('Checked script status'), t("Couldn't check script")]
+            : [t('Waiting for script…'), t('Script finished'), t('Script failed')]
+      return eventText(!done ? running : call.isError ? failed : finished)
     }
     case 'message_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't message {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't message {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Messaged'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'delegate_work': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't delegate to {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }))
       const result = done ? contentText(call.content) : ''
       const paused = /^Paused work\b/.test(result)
       return h(EventLine, { prefix: paused ? t('Paused delegation to') : t('Delegated to'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'note_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't leave a note for {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Left a note for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'cancel_work': {
       const rawTarget = arg('target')
       const target = findBot(rawTarget)
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't cancel work"))
+      if (done && call.isError) return eventText(t("Couldn't cancel work"))
       if (target) return h(EventLine, { prefix: t('Cancelled work for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
-      return h('div', { className: 'bt-event' }, rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
+      return eventText(rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
     }
     case 'ask_back': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't ask back"))
-      return h('div', { className: 'bt-event' }, t('Asked caller for input'))
+      if (done && call.isError) return eventText(t("Couldn't ask back"))
+      return eventText(t('Asked caller for input'))
     }
     case 'answer_work': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't answer work"))
-      return h('div', { className: 'bt-event' }, t('Answered teammate'))
+      if (done && call.isError) return eventText(t("Couldn't answer work"))
+      return eventText(t('Answered teammate'))
     }
     case 'stop_bot': {
       const target = findBot(arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't stop {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'create_bot': {
@@ -2176,7 +2183,7 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       if (call.isError || !result.startsWith('Updated ')) {
         return h('div', { className: 'bt-event', title: result }, t("Couldn't update the Bot"))
       }
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':
