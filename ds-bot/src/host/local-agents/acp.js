@@ -1018,7 +1018,11 @@ export class AcpEngine {
         // subagent's context is not the session's.
         if (update._meta?.['cognition.ai/subagent_context'] !== undefined) break
         if (typeof update.used === 'number') {
-          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}) })
+          const event = { type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}) }
+          Object.defineProperty(event, 'modelSnapshot', {
+            value: { generation: session.modelChangeGeneration, selected: currentModelOf(session.configOptions) },
+          })
+          session.push(event)
           // Count internal LLM steps during an active prompt turn (ignoring session/load
           // replays, zero-token placeholders, and back-to-back duplicate snapshots).
           const turn = session.promptTurn

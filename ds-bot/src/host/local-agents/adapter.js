@@ -274,19 +274,24 @@ const clearLateCompactionWindow = (live) => {
 // Some ACP agents only report usage after condensing. Compare live readings
 // from the same model, never a saved record or a replay during session/load.
 // Returns the pre-drop sample when a steep drop is inferred, or undefined.
-function trackAcpUsage(live, used, size) {
+function trackAcpUsage(live, used, size, event) {
   const session = live.engineSession
   if (session === undefined || live.compacting !== undefined) return undefined
   const prev = live.lastContextSample
   const model = live.model
   // Partial model changes advance the generation. Full config snapshots can
   // replace the selected model without advancing it.
-  const generation = session.modelChangeGeneration
-  const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
+  // Prefer values snapshotted when the notification was enqueued so a later
+  // config_option_update in the same stdout chunk cannot relabel an older sample.
+  const snapshot = event?.modelSnapshot
+  const generation = snapshot !== undefined ? snapshot.generation : session.modelChangeGeneration
+  const selected = snapshot !== undefined
+    ? snapshot.selected
+    : session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
   const promptSeq = session.promptSeq ?? 0
   const comparable = prev !== undefined && live.context?.stale !== true
     && prev.model === model && prev.generation === generation && prev.selected === selected
-    && (prev.size === undefined || prev.size === size)
+    && prev.size !== undefined && size !== undefined && prev.size === size
   if (used === undefined) {
     if (!comparable) live.lastContextSample = undefined
     return undefined
@@ -1366,7 +1371,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
-      const inferredFrom = live.spec.kind === 'acp' ? trackAcpUsage(live, used, size) : undefined
+      const prevContext = live.context
+      const prevContextDirty = live.contextDirty === true
+      const inferredFrom = live.spec.kind === 'acp' ? trackAcpUsage(live, used, reported, event) : undefined
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1385,11 +1392,17 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.turnConfirmed !== true) {
           // Defer recording until a turn-confirming event arrives so an unread rollback
           // never leaves compactions, epoch, or memory out of sync with promptHash.
+          const existing = live.deferredInferredCompaction
           live.deferredInferredCompaction = {
-            prevSample: live.deferredInferredCompaction?.prevSample ?? inferredFrom,
+            prevSample: existing?.prevSample ?? inferredFrom,
+            hasPrevContext: existing?.hasPrevContext ?? true,
+            prevContext: existing?.hasPrevContext ? existing.prevContext : prevContext,
+            prevContextDirty: existing?.hasPrevContext ? existing.prevContextDirty : prevContextDirty,
+            patchedContext: true,
             trough: used,
             peak: inferredFrom.used,
             promptSeq,
+            ...(existing?.staleContext === true ? { staleContext: true } : {}),
           }
         } else {
           if (live.lastContextSample !== undefined) {
@@ -1410,7 +1423,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       && withinLateCompactionWindow(sample)
     if (event.status === 'started') {
       live.lastContextSample = undefined
-      live.deferredInferredCompaction = undefined
+      if (live.spec.kind !== 'acp' || live.turnConfirmed === true) {
+        live.deferredInferredCompaction = undefined
+      }
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
       return
@@ -1422,12 +1437,22 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    if (during === undefined && live.turnConfirmed !== true) {
-      // A bare explicit completion during an unconfirmed turn must also defer:
-      // merge with any pending inferred entry so confirmation commits once and
+    if (live.spec.kind === 'acp' && live.turnConfirmed !== true) {
+      if (during === undefined && hasLateDedup) {
+        clearLateCompactionWindow(live)
+        return
+      }
+      // Any explicit completion during an unconfirmed ACP turn (with or without
+      // `started`) defers into the same slot so confirmation commits once and
       // rollbackUnread discards both together.
       if (live.deferredInferredCompaction === undefined) {
-        live.deferredInferredCompaction = { prevSample: live.lastContextSample }
+        live.deferredInferredCompaction = {
+          prevSample: live.lastContextSample,
+          hasPrevContext: true,
+          prevContext: during !== undefined ? during.before : live.context,
+          prevContextDirty: live.contextDirty === true,
+          patchedContext: false,
+        }
       }
       live.deferredInferredCompaction.staleContext = true
       return
@@ -1441,6 +1466,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.lastContextSample = undefined
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
+  }
+
+  discardDeferredCompaction(live, { persist = true } = {}) {
+    const deferred = live?.deferredInferredCompaction
+    if (deferred === undefined) return
+    live.deferredInferredCompaction = undefined
+    live.lastContextSample = deferred.prevSample
+    if (deferred.hasPrevContext === true) {
+      live.context = deferred.prevContext
+      live.contextDirty = deferred.prevContextDirty === true
+      if (persist && deferred.patchedContext === true) {
+        this.deps.patchRecord?.(live.sessionId, { context: live.context })
+      }
+    }
   }
 
   recordCompletedCompaction(live) {
@@ -1493,6 +1532,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const run = (async () => {
       // Synchronous teardown runs before the first await so concurrent stream(),
       // liveFor(), or ensureMcp() calls never observe or reuse this live.
+      this.discardDeferredCompaction(live)
       this.flushContext(live)
       live.dead = true
       const clearClockTimeout = this.deps.clearTimeout ?? clearTimeout
@@ -1706,6 +1746,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.pendingAttempt = undefined
     }
     live.queue.length = 0
+    this.discardDeferredCompaction(live)
     // Refuse late loopback calls the cancelled turn fires before it notices the
     // stop: the tool result and the cancel travel on different channels, so
     // anything the CLI posts in between belongs to the dead turn, never the
@@ -2045,11 +2086,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.flushedContext = undefined
       }
     }
-    const discardDeferredCompaction = () => {
-      if (live.deferredInferredCompaction === undefined) return
-      live.lastContextSample = live.deferredInferredCompaction.prevSample
-      live.deferredInferredCompaction = undefined
-    }
+    const discardDeferredCompaction = (opts) => this.discardDeferredCompaction(live, opts)
     if (live.spec.kind === 'claude') {
       const session = live.engineSession
       if (session?.dead === true && session.cliSessionId === undefined && session.rolledBack !== true) {
@@ -2105,7 +2142,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.handed = live.handedBefore
       if (Object.hasOwn(live, 'promptHashBefore')) live.promptHash = live.promptHashBefore
       restoreContext()
-      discardDeferredCompaction()
+      discardDeferredCompaction({ persist: false })
       live.contextDirty = false
       this.deps.saveRecord(sessionId, this.recordOf(live))
     } else if (live.turnConfirmed === false && Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
@@ -2676,6 +2713,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.handedBefore
         delete live.promptHashBefore
       }
+      live.lastInstructions = live.spec.kind === 'acp' ? instructions : undefined
+      live.lastInstructionsSent = live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)
       if (settledText !== '' && !canSteer) {
         // The turn this answer belongs to is over: it needs a turn of its own, in the same
         // prompt as whatever else this call brought — runtime context, a further user
@@ -3151,11 +3190,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.discardTurnOutput(live)
       live.stopped = false
     }
+    this.discardDeferredCompaction(live)
+    clearLateCompactionWindow(live)
+    const instructionsAlreadySent = live.lastInstructionsSent === true
+    live.lastInstructionsSent = false
+    const outgoingBlocks = [...blocks]
+    let injectedUpdatedInstructions = false
     live.state = 'running'
     live.turnConfirmed = false
     live.dispatched = false
     live.startPromptSeq = live.engineSession?.promptSeq ?? 0
-    clearLateCompactionWindow(live)
     if (!preserveReadOnlyRetry) {
       live.autoRefused = []
       live.textAfterAutoRefusal = false
@@ -3196,6 +3240,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (commit) {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
         if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
+        if (
+          live.spec.kind === 'acp'
+          && live.deferredInferredCompaction !== undefined
+          && !injectedUpdatedInstructions
+          && !instructionsAlreadySent
+          && typeof live.lastInstructions === 'string'
+        ) {
+          outgoingBlocks.unshift({ type: 'text', text: `Updated team instructions (replace earlier ones):\n\n${live.lastInstructions}` })
+          injectedUpdatedInstructions = true
+        }
       }
     }
     try {
@@ -3225,7 +3279,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         beforeDispatch,
       }
       let startRejected = false
-      const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
+      const started = Promise.resolve(live.engine.prompt(live.engineSession, outgoingBlocks, promptOpts))
         .then((turnId) => {
           if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
           if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
@@ -3975,11 +4029,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           { secretsStaleRetry: true },
         )
       }
+      this.discardDeferredCompaction(live)
+      clearLateCompactionWindow(live)
       live.state = 'running'
       live.dispatched = false
       live.turnConfirmed = false
       live.startPromptSeq = live.engineSession?.promptSeq ?? 0
-      clearLateCompactionWindow(live)
       // Devin says "Context compacted" after the compaction ends, when no prompt runs.
       live.mute = true
       const preDispatch = new AbortController()
@@ -4313,6 +4368,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         } finally {
           if (live.state !== 'idle') await this.stopTurn(live, 'the request was stopped')
+          this.discardDeferredCompaction(live)
+          clearLateCompactionWindow(live)
           live.events.length = 0
           live.mute = true
           if (opened || retry || live.secretsStale) {
