@@ -1038,7 +1038,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       // Break follow and settle near the top so scrollTopSynced=true and activeMetrics.scrollTop is small.
       await page.mouse.move(500, 400)
       await page.mouse.wheel(0, -120)
-      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
       await page.evaluate(() => {
         const s = document.querySelector('.dsb-scroll')
         s.scrollTop = 600
@@ -1120,7 +1120,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       })
       await page.mouse.move(500, 400)
       await page.mouse.wheel(0, -120)
-      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
       await page.evaluate(() => {
         const s = document.querySelector('.dsb-scroll')
         s.scrollTop = 400
@@ -1186,7 +1186,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       })
       await page.mouse.move(500, 400)
       await page.mouse.wheel(0, -120)
-      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.waitForFunction(() => window.inspect()?.following === 'false', null, { timeout: 5000 })
       await page.evaluate(() => {
         const s = document.querySelector('.dsb-scroll')
         s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight - 120)
@@ -1207,7 +1207,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       await page.waitForFunction(() => {
         const s = window.inspect()
         return Boolean(s && s.virtual && s.following === 'false')
-      }, { timeout: 10_000 })
+      }, null, { timeout: 10_000 })
       await waitStableLayout()
 
       // Simulate sending a new user message / starting a turn while still unfollowed near bottom.

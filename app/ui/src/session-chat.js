@@ -2478,10 +2478,10 @@ export function SessionTranscript({
     if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
     const onVisibilityChange = () => {
       if (typeof document === 'undefined' || document.hidden) return
-      if (rafId !== 0) {
-        cancelAnimationFrame(rafId)
-        rafId = 0
-      }
+      // Hold the slot while `sync` measures: with `rafId` at 0 a deferred image shrink would
+      // queue a frame whose handle `sync` then overwrites, leaving it running after cleanup.
+      if (rafId !== 0) cancelAnimationFrame(rafId)
+      rafId = -1
       sync()
     }
     if (!preparing) sync()
