@@ -80,6 +80,7 @@ let promptCount = 0
 let busyLoads = process.argv.includes('--load-busy-always') ? Infinity : Number(process.argv.includes('--load-busy-once'))
 const keepLoadedMcp = process.argv.includes('--keep-loaded-mcp')
 const noSessionClose = process.argv.includes('--no-session-close')
+const stallPriorOnSecondSession = process.argv.includes('--stall-prior-on-second-session')
 const failSessionClose = process.argv.includes('--fail-session-close')
 const delaySessionCloseMs = Number(process.argv.find(arg => arg.startsWith('--delay-session-close='))?.split('=')[1] ?? 0)
 const delayLoadMs = Number(process.argv.find(arg => arg.startsWith('--delay-load='))?.split('=')[1] ?? 0)
@@ -266,6 +267,13 @@ async function runPrompt(session, prompt, requestId) {
   }
   const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
   const sessionId = session.id
+  if (session.stalledByMultiSession) {
+    // Reproduces CodeBuddy ACP (#4447): once a shared process creates a second
+    // session, later prompts on earlier sessions emit status and never reply.
+    session.pendingPrompt = requestId
+    update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'model_requesting -> idle (stalled)' } })
+    return
+  }
   if (text.includes('Read-only mode blocked these actions:') && session.readOnlyRetry !== undefined) {
     const retry = session.readOnlyRetry
     delete session.readOnlyRetry
@@ -757,6 +765,9 @@ process.stdin.on('data', (chunk) => {
           session.mcp = server.command !== undefined
             ? { command: server.command, args: server.args ?? [], env: server.env }
             : { url: server.url, token: (server.headers ?? []).find(header => header.name === 'Authorization')?.value?.replace('Bearer ', '') }
+        }
+        if (stallPriorOnSecondSession && sessions.size > 0) {
+          for (const existing of sessions.values()) existing.stalledByMultiSession = true
         }
         sessions.set(session.id, session)
         loadedInProcess.add(session.id)
