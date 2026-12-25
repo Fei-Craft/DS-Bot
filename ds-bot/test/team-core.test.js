@@ -1279,3 +1279,110 @@ test('followWork clears retired Bot/Room part running and tool indicators withou
     stopWork()
   }
 })
+
+test('followWork preserves running status when a live foreground session moves into bot.tasks and clears it when the task finishes', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const liveTools = new Map()
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  const trayState = botId => selectTrayBots({
+    roster: store.roster.getSnapshot(),
+    statuses: sessionStore.status.getSnapshot(),
+  }).find(row => row.id === botId)?.state
+
+  try {
+    // 1. Foreground turns run on b1-p1, b2-p1, and b3-p1 so followWork records all three in liveRunning.
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p1', parts: ['b1', 'b1-p1'] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p1', parts: ['b2'] },
+        { id: 'b3', name: 'Bot 3', sessionId: 'b3-p1', parts: ['b3'] },
+      ],
+      rooms: [],
+    }))
+    store.work.set({
+      bots: {
+        b1: { since: 1000, tool: 'bash' },
+        b2: { since: 1001, tool: 'read' },
+        b3: { since: 1002 },
+      },
+      rooms: {},
+      activeRooms: [],
+      approvals: [],
+      turns: {},
+      agents: {},
+    })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p1'))
+    assert.ok(liveTools.has('b2-p1'))
+
+    // 2. All three busy foreground sessions move into bot.tasks while each Bot switches to a fresh idle part.
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'], tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'running' }] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p2', parts: ['b2'], tasks: [{ id: 't2', sessionId: 'b2-p1' }] },
+        { id: 'b3', name: 'Bot 3', sessionId: 'b3-p2', parts: ['b3'], tasks: [{ id: 't3', sessionId: 'b3-p1' }] },
+      ],
+      rooms: [],
+    }))
+    store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p2')?.running, false)
+    // Stale foreground tool indicators clear once work.bots stops driving those sessions.
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'working')
+    assert.equal(trayState('b2'), 'working')
+    assert.equal(trayState('b3'), 'working')
+
+    // 3. Running and finishing a subsequent foreground turn on b1-p2 does not disturb background task b1-p1.
+    store.work.set({ bots: { b1: { since: 2000, tool: 'grep' } }, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p2'))
+    store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'working')
+
+    // 4. Tasks finish via three paths:
+    //    - b1's task transitions to terminal status while staying listed in bot.tasks
+    //    - b2's task disappears from bot.tasks (without being in bot.parts)
+    //    - b3's task clears via explicit status update while staying listed without a status field
+    sessionStore.setStatus('b3-p1', { running: false })
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'], tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'completed' }] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p2', parts: ['b2'], tasks: [] },
+        { id: 'b3', name: 'Bot 3', sessionId: 'b3-p2', parts: ['b3'], tasks: [{ id: 't3', sessionId: 'b3-p1' }] },
+      ],
+      rooms: [],
+    }))
+
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p1')?.running, false)
+    assert.equal(trayState('b1'), 'idle')
+    assert.equal(trayState('b2'), 'idle')
+    assert.equal(trayState('b3'), 'idle')
+  } finally {
+    stopRoster()
+    stopWork()
+  }
+})

@@ -8,6 +8,25 @@ import { createSource } from './roster.js'
 export const EMPTY_PENDING = Object.freeze([])
 const EMPTY_TURN_FACTS = Object.freeze({ turns: undefined, openTurn: undefined })
 const MAX_CONFIRMED_USERS = 512
+const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
+
+const collectTaskSessionIds = (task, out) => {
+  if (!task || typeof task !== 'object') return out
+  let target = out
+  const add = (sid) => {
+    if (typeof sid !== 'string' || sid === '') return
+    if (target === null) target = new Set()
+    target.add(sid)
+  }
+  add(task.sessionId)
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part)
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === 'string' ? seg : seg?.sessionId)
+  }
+  return target
+}
 
 export function createBus() {
   const listeners = new Set()
@@ -515,6 +534,7 @@ export function createSessionStore({
     const statusSnap = status.getSnapshot()
     const nextRunning = new Set()
     const nextToolParts = new Set()
+    let allTaskSids = null
     let retiredRunning = null
     const noteRetired = (sid, current, skip = null) => {
       if (sid && sid !== current && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
@@ -523,18 +543,29 @@ export function createSessionStore({
       }
     }
 
-    for (const bot of r.bots) {
+    for (const bot of r.bots ?? []) {
       const part = currentPart(bot)
-      const taskSids = Array.isArray(bot.tasks) && bot.tasks.length > 0
-        ? new Set(bot.tasks.flatMap(task => [
-          task?.sessionId,
-          ...(Array.isArray(task?.parts) ? task.parts : []),
-          ...(Array.isArray(task?.segments) ? task.segments.map(seg => (typeof seg === 'string' ? seg : seg?.sessionId)) : []),
-        ]).filter(Boolean))
-        : null
+      let taskSids = null
+      let settledTaskSids = null
+      if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
+        for (const task of bot.tasks) {
+          if (TERMINAL_TASK_STATUSES.has(task?.status)) {
+            settledTaskSids = collectTaskSessionIds(task, settledTaskSids)
+          } else {
+            taskSids = collectTaskSessionIds(task, taskSids)
+          }
+        }
+        if (taskSids !== null) {
+          if (allTaskSids === null) allTaskSids = new Set()
+          for (const sid of taskSids) allTaskSids.add(sid)
+        }
+      }
       noteRetired(bot.id, part, taskSids)
       if (Array.isArray(bot.parts)) {
         for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids)
+      }
+      if (settledTaskSids !== null) {
+        for (const oldTaskSid of settledTaskSids) noteRetired(oldTaskSid, part, taskSids)
       }
       const doing = bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined
       const running = doing !== undefined
@@ -574,17 +605,27 @@ export function createSessionStore({
 
     if (retiredRunning !== null) {
       for (const sid of retiredRunning) {
-        if (!nextRunning.has(sid)) {
+        if (!nextRunning.has(sid) && !allTaskSids?.has(sid)) {
           liveRunning.delete(sid)
           setStatus(sid, { running: false })
         }
       }
     }
+    // Keep foreground sessions handed off to active background tasks tracked in
+    // `liveRunning` until the task settles or clears, so they are neither wiped
+    // early nor left stuck `running: true` after completion.
+    const keptTaskRunning = []
     for (const sid of liveRunning) {
-      if (!nextRunning.has(sid)) setStatus(sid, { running: false })
+      if (nextRunning.has(sid)) continue
+      if (allTaskSids?.has(sid)) {
+        if (statusSnap.get(sid)?.running === true) keptTaskRunning.push(sid)
+        continue
+      }
+      setStatus(sid, { running: false })
     }
     liveRunning.clear()
     for (const sid of nextRunning) liveRunning.add(sid)
+    for (const sid of keptTaskRunning) liveRunning.add(sid)
 
     for (const sid of liveToolParts) {
       if (!nextToolParts.has(sid)) onNoteLive?.(sid, 'tool', null)

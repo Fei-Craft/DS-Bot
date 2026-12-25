@@ -38003,6 +38003,24 @@ init_text();
 var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
+var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set(["done", "completed", "cancelled", "failed", "interrupted", "stopped"]);
+var collectTaskSessionIds = (task, out) => {
+  if (!task || typeof task !== "object") return out;
+  let target = out;
+  const add = (sid) => {
+    if (typeof sid !== "string" || sid === "") return;
+    if (target === null) target = /* @__PURE__ */ new Set();
+    target.add(sid);
+  };
+  add(task.sessionId);
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part);
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+  }
+  return target;
+};
 function createBus() {
   const listeners6 = /* @__PURE__ */ new Set();
   return {
@@ -38489,6 +38507,7 @@ ${text}`, seq });
     const statusSnap = status.getSnapshot();
     const nextRunning = /* @__PURE__ */ new Set();
     const nextToolParts = /* @__PURE__ */ new Set();
+    let allTaskSids = null;
     let retiredRunning = null;
     const noteRetired = (sid, current2, skip = null) => {
       if (sid && sid !== current2 && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
@@ -38496,16 +38515,29 @@ ${text}`, seq });
         retiredRunning.add(sid);
       }
     };
-    for (const bot of r.bots) {
+    for (const bot of r.bots ?? []) {
       const part = currentPart(bot);
-      const taskSids = Array.isArray(bot.tasks) && bot.tasks.length > 0 ? new Set(bot.tasks.flatMap((task) => [
-        task?.sessionId,
-        ...Array.isArray(task?.parts) ? task.parts : [],
-        ...Array.isArray(task?.segments) ? task.segments.map((seg) => typeof seg === "string" ? seg : seg?.sessionId) : []
-      ]).filter(Boolean)) : null;
+      let taskSids = null;
+      let settledTaskSids = null;
+      if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
+        for (const task of bot.tasks) {
+          if (TERMINAL_TASK_STATUSES.has(task?.status)) {
+            settledTaskSids = collectTaskSessionIds(task, settledTaskSids);
+          } else {
+            taskSids = collectTaskSessionIds(task, taskSids);
+          }
+        }
+        if (taskSids !== null) {
+          if (allTaskSids === null) allTaskSids = /* @__PURE__ */ new Set();
+          for (const sid of taskSids) allTaskSids.add(sid);
+        }
+      }
       noteRetired(bot.id, part, taskSids);
       if (Array.isArray(bot.parts)) {
         for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
+      }
+      if (settledTaskSids !== null) {
+        for (const oldTaskSid of settledTaskSids) noteRetired(oldTaskSid, part, taskSids);
       }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
       const running = doing !== void 0;
@@ -38544,17 +38576,24 @@ ${text}`, seq });
     }
     if (retiredRunning !== null) {
       for (const sid of retiredRunning) {
-        if (!nextRunning.has(sid)) {
+        if (!nextRunning.has(sid) && !allTaskSids?.has(sid)) {
           liveRunning.delete(sid);
           setStatus(sid, { running: false });
         }
       }
     }
+    const keptTaskRunning = [];
     for (const sid of liveRunning) {
-      if (!nextRunning.has(sid)) setStatus(sid, { running: false });
+      if (nextRunning.has(sid)) continue;
+      if (allTaskSids?.has(sid)) {
+        if (statusSnap.get(sid)?.running === true) keptTaskRunning.push(sid);
+        continue;
+      }
+      setStatus(sid, { running: false });
     }
     liveRunning.clear();
     for (const sid of nextRunning) liveRunning.add(sid);
+    for (const sid of keptTaskRunning) liveRunning.add(sid);
     for (const sid of liveToolParts) {
       if (!nextToolParts.has(sid)) onNoteLive?.(sid, "tool", null);
     }
