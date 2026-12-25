@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { afterRound } from './relay-rows.js'
 import { fakeContext } from './fake-ctx.js'
-import { isAckLikeText, isSilentTurnText, isWorkTool, SOURCE_KIND } from '../src/host/constants.js'
+import { isAckLikeText, isPassSentinelText, isSilentTurnText, isWorkTool, shouldHideSilentText, SOURCE_KIND } from '../src/host/constants.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND } from '../src/host/context-messages.js'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { isRelayContext, stripHeader } from '../src/client/text.js'
@@ -145,6 +145,18 @@ test('isWorkTool excludes meta/memory tools and isSilentTurnText matches silent 
   assert.equal(isSilentTurnText('(silent)'), true)
   assert.equal(isSilentTurnText('我已经改完边栏代码了。'), false)
   assert.equal(isSilentTurnText('收工前请确认这个文件。'), false)
+
+  // Bracket sentinel is context-free; bare `pass` is not.
+  assert.equal(isPassSentinelText('[PASS]'), true)
+  assert.equal(isPassSentinelText('【pass】'), true)
+  assert.equal(isPassSentinelText(' [ Pass ] '), true)
+  assert.equal(isPassSentinelText('pass'), false)
+  assert.equal(isPassSentinelText('[PASS] 已完成'), false)
+  assert.equal(shouldHideSilentText('[PASS]', false), true)
+  assert.equal(shouldHideSilentText('pass', false), false)
+  assert.equal(shouldHideSilentText('pass', true), true)
+  assert.equal(shouldHideSilentText('（静默。）', false), false)
+  assert.equal(shouldHideSilentText('（静默。）', true), true)
 })
 
 test('note_bot leaves silent zero-wake context via dispatchNote (SQLite note / D1 appendNote) without waking the target', async (t) => {
@@ -186,7 +198,7 @@ test('delegating to an idle Bot sharing the team folder runs immediately while a
   rt.coordDb.receiveMessage({ workId: holder.workId, kind: 'request', bodyPreview: 'long job' })
   assert.equal(rt.coordDb.claimReady().work.workId, holder.workId, 'Reviewer is actively working in the team folder')
 
-  const out = await tool('delegate_work', { to: 'Writer', goal: '整理发布说明' }, 'a')
+  const out = await tool('delegate_work', { to: 'Writer', goal: '整理发布说明', deliver_to: 'me' }, 'a')
   assert.match(out, /^Delegated work #W1 to Writer\./)
   assert.doesNotMatch(out, /write lock|is busy/)
   assert.equal(agents.get('b').calls.length, 1, 'Writer receives the delegation immediately in parallel')
@@ -198,7 +210,7 @@ test('a closed result cannot create another root delegation without its work ref
   t.after(stop)
 
   // Work #W1: Chief delegates, Writer replies with 0 real work tools (only bot_remember!).
-  const r1 = await tool('delegate_work', { to: 'Writer', goal: '全部收工了，不用再回' }, 'a')
+  const r1 = await tool('delegate_work', { to: 'Writer', goal: '全部收工了，不用再回', deliver_to: 'me' }, 'a')
   assert.match(r1, /#W1/)
   const req1 = agents.get('b').calls[0][1]
   emit('b', 'turn/start', { turn: 1 })
@@ -215,12 +227,12 @@ test('a closed result cannot create another root delegation without its work ref
   // Chief wakes on W1 completion, runs 0 work tools, and tries to bounce "好。" back to Writer.
   emit('a', 'turn/start', { turn: 2 })
   emit('a', 'user/message', { content: reply1.content, source: reply1.source })
-  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: '好。' }, 'a'), /Not sent: this is a result/)
-  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'check again', follow_up_to: 'W99' }, 'a'), /must identify the completed work/)
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: '好。', deliver_to: 'me' }, 'a'), /Not sent: this is a result/)
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'check again', follow_up_to: 'W99', deliver_to: 'me' }, 'a'), /must identify the completed work/)
   assert.equal(agents.get('b').calls.length, 1)
   assert.deepEqual((await call('state', {})).value.work.paused, [])
   assert.equal(rt.pausedWorksView().length, 0)
-  const next = await tool('delegate_work', { to: 'Writer', goal: 'Which backup can be restored?', follow_up_to: '#W1' }, 'a')
+  const next = await tool('delegate_work', { to: 'Writer', goal: 'Which backup can be restored?', follow_up_to: '#W1', deliver_to: 'me' }, 'a')
   assert.match(next, /^Delegated work #W2/)
   assert.equal(agents.get('b').calls.at(-1)[1].source.follows, 'W1')
 })
@@ -231,7 +243,7 @@ test('different goals with real results do not hit a fixed rework limit', async 
 
   // Distinct steps of a project keep going without an arbitrary fixed turn cutoff.
   for (let i = 1; i <= 4; i += 1) {
-    const out = await tool('delegate_work', { to: 'Writer', goal: `fix step ${i}` }, 'a')
+    const out = await tool('delegate_work', { to: 'Writer', goal: `fix step ${i}`, deliver_to: 'me' }, 'a')
     assert.match(out, new RegExp(`#W${i}`))
     const req = agents.get('b').calls.at(-1)[1]
     emit('b', 'turn/start', { turn: i })
@@ -249,7 +261,7 @@ test('different goals with real results do not hit a fixed rework limit', async 
     emit('a', 'turn/end', { turn: i, reason: { kind: 'completed' } })
   }
 
-  const r5 = await tool('delegate_work', { to: 'Writer', goal: 'fix step 5' }, 'a')
+  const r5 = await tool('delegate_work', { to: 'Writer', goal: 'fix step 5', deliver_to: 'me' }, 'a')
   assert.match(r5, /^Delegated work #W5 to Writer/)
   const paused = (await call('state', {})).value.work.paused
   assert.equal(paused.length, 0)
@@ -259,7 +271,7 @@ test('different goals with real results do not hit a fixed rework limit', async 
   emit('a', 'user/message', { content: textBlock('continue with Writer'), source: { kind: 'user' } })
   emit('a', 'turn/end', { turn: 99, reason: { kind: 'completed' } })
 
-  const r6 = await tool('delegate_work', { to: 'Writer', goal: 'fresh task after user message' }, 'a')
+  const r6 = await tool('delegate_work', { to: 'Writer', goal: 'fresh task after user message', deliver_to: 'me' }, 'a')
   assert.match(r6, /^Delegated work #W6 to Writer/)
 })
 
@@ -267,7 +279,7 @@ test('ask_back suspends work without closing, answer_work resumes it, and closed
   const { rt, agents, emit, tool, stop } = await start()
   t.after(stop)
 
-  await tool('delegate_work', { to: 'Writer', goal: 'clean old backups' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'clean old backups', deliver_to: 'me' }, 'a')
   const req = agents.get('b').calls[0][1]
 
   // Writer works on W1 and calls ask_back instead of finishing.
@@ -319,7 +331,7 @@ test('a Bot that asked back shows as waiting since it asked, not since the work 
   const { rt, agents, emit, tool, stop } = await start()
   t.after(stop)
 
-  await tool('delegate_work', { to: 'Writer', goal: 'clean old backups' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'clean old backups', deliver_to: 'me' }, 'a')
   const req = agents.get('b').calls[0][1]
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: req.content, source: req.source })
@@ -342,7 +354,7 @@ test('cancel_work and stop_bot cancel silently via dispatchNote without waking t
   const { rt, agents, emit, tool, stop } = await start()
   t.after(stop)
 
-  await tool('delegate_work', { to: 'Writer', goal: 'update sidebar' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'update sidebar', deliver_to: 'me' }, 'a')
   const req = agents.get('b').calls[0][1]
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: req.content, source: req.source })
@@ -409,13 +421,13 @@ test('nested ask_back tree keeps parent waiting, pauses on 2nd zero-work ask_bac
   t.after(stop)
 
   // Chief delegates #W1 to Writer.
-  await tool('delegate_work', { to: 'Writer', goal: 'audit host backups' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'audit host backups', deliver_to: 'me' }, 'a')
   const req1 = agents.get('b').calls[0][1]
 
   // Writer delegates child #W2 to Reviewer and ends turn waiting.
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: req1.content, source: req1.source })
-  await tool('delegate_work', { to: 'Reviewer', goal: 'check /var/backups on host' }, 'b')
+  await tool('delegate_work', { to: 'Reviewer', goal: 'check /var/backups on host', deliver_to: 'me' }, 'b')
   emit('b', 'assistant/message', assistantText('asked Reviewer to check'))
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(agents.get('a')?.calls.length ?? 0, 0, 'Chief must wait while child #W2 is open')
@@ -672,17 +684,21 @@ test('P0 #1: note_bot on a running Bot stores silently in SQLite inbox without w
   assert.equal(decision.messages[0].source.role, 'note')
   assert.equal(decision.messages[0].source.silent, true)
   assert.match(textOf(decision.messages[0].content), /宿主机备份已清空/)
-  // Still unread until user/message commits.
+  // Still unread until user/message commits and flushes.
   assert.equal(rt.coordDb.listInbox('fg:b', { unreadOnly: true }).filter(m => m.kind === 'note').length, 1)
   emit('b', 'user/message', { content: decision.messages[0].content, source: decision.messages[0].source })
-  assert.equal(rt.coordDb.listInbox('fg:b', { unreadOnly: true }).filter(m => m.kind === 'note').length, 0)
+  await settled(
+    () => rt.coordDb.listInbox('fg:b', { unreadOnly: true }).filter(m => m.kind === 'note').length === 0,
+    2000,
+    'SQLite note must be acknowledged after user/message flush checkpoint',
+  )
 })
 
 test('P0 #2: delegated work stays need_input on ask_back and receives answer_work cleanly without spawning a background task', async (t) => {
   const { rt, agentOf, emit, tool, stop } = await start()
   t.after(stop)
 
-  const delegated = await tool('delegate_work', { to: 'Writer', goal: '整理部署清单' }, 'a')
+  const delegated = await tool('delegate_work', { to: 'Writer', goal: '整理部署清单', deliver_to: 'me' }, 'a')
   assert.match(delegated, /Delegated work #W1 to Writer/)
   assert.equal(rt.state.bots.b.tasks?.length ?? 0, 0, 'no hidden bot-handoff background task spawned')
   const work = rt.resolveWork('W1')?.work
@@ -737,11 +753,11 @@ test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot w
   emit('a', 'turn/end', { turn: 99, reason: { kind: 'completed' } })
 
   // 2) Cancel child work #W3 via cancel_work wakes waiting parent #W2 on Writer.
-  await tool('delegate_work', { to: 'Writer', goal: 'parent task' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'parent task', deliver_to: 'me' }, 'a')
   const parentReq = agentOf('b').calls.at(-1)[1]
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: parentReq.content, source: parentReq.source })
-  await tool('delegate_work', { to: 'Reviewer', goal: 'child task' }, 'b')
+  await tool('delegate_work', { to: 'Reviewer', goal: 'child task', deliver_to: 'me' }, 'b')
   const childId = agentOf('c').calls.at(-1)[1].source.exchangeId
   const childRef = rt.workRefOf(childId)
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -765,7 +781,7 @@ test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot w
   emit('a', 'turn/end', { turn: 100, reason: { kind: 'completed' } })
 
   // 3) Top-level ask_back queues via followup with askWork + workRef preserved.
-  await tool('delegate_work', { to: 'Reviewer', goal: 'check config' }, 'a')
+  await tool('delegate_work', { to: 'Reviewer', goal: 'check config', deliver_to: 'me' }, 'a')
   const topReq = agentOf('c').calls.at(-1)[1]
   const topWorkId = topReq.source.exchangeId
   const topWorkRef = topReq.source.workRef
@@ -784,7 +800,7 @@ test('P0 #4: concurrent resumePausedWork dispatches once, cancel_work/stop_bot w
   emit('c', 'turn/end', { turn: 10, reason: { kind: 'completed' } })
   emit('c', 'turn/start', { turn: 11 })
   emit('c', 'user/message', { content: textBlock('doing user work'), source: { kind: 'user' } })
-  await tool('delegate_work', { to: 'Reviewer', goal: 'will be cancelled mid-turn' }, 'a')
+  await tool('delegate_work', { to: 'Reviewer', goal: 'will be cancelled mid-turn', deliver_to: 'me' }, 'a')
   const joinedReq = agentOf('c').calls.at(-1)[1]
   emit('c', 'user/message', { content: joinedReq.content, source: joinedReq.source })
   await tool('cancel_work', { target: joinedReq.source.workRef, reason: 'no longer needed' }, 'a')
@@ -1077,7 +1093,7 @@ test('re-review fixes: linear-time isAckLikeText, no duplicate deferred ask_back
   assert.ok(performance.now() - started < 50, 'isAckLikeText must finish in linear time without backtracking')
 
   // 2a) Mid-turn ask_back answered during the same turn must NOT re-deliver a duplicate deferred ask_back at turn/end.
-  await tool('delegate_work', { to: 'Writer', goal: 'prepare release notes' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'prepare release notes', deliver_to: 'me' }, 'a')
   const req1 = agentOf('b').calls.at(-1)[1]
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: req1.content, source: req1.source })
@@ -1260,7 +1276,7 @@ test('text-only translations continue beyond four sections while hard-signal sta
 
   // 4 consecutive same-direction pure-LLM delegations (0 work tools) succeed without false pause.
   for (let i = 1; i <= 4; i += 1) {
-    const out = await tool('delegate_work', { to: 'Writer', goal: `Translate section ${i} of the architecture document and preserve technical terms.` }, 'a')
+    const out = await tool('delegate_work', { to: 'Writer', goal: `Translate section ${i} of the architecture document and preserve technical terms.`, deliver_to: 'me' }, 'a')
     assert.match(out, new RegExp(`^Delegated work #W${i} to Writer`), `section ${i} must not falsely pause`)
     const req = agents.get('b').calls.at(-1)[1]
     emit('b', 'turn/start', { turn: i })
@@ -1276,14 +1292,14 @@ test('text-only translations continue beyond four sections while hard-signal sta
   }
 
   // Distinct section 5 continues cleanly without a fixed 4-turn cutoff.
-  const r5 = await tool('delegate_work', { to: 'Writer', goal: 'Translate section 5 of the architecture document.' }, 'a')
+  const r5 = await tool('delegate_work', { to: 'Writer', goal: 'Translate section 5 of the architecture document.', deliver_to: 'me' }, 'a')
   assert.match(r5, /^Delegated work #W5 to Writer/)
   let paused = (await call('state', {})).value.work.paused
   assert.equal(paused.length, 0)
   assert.equal((await call('cancel-work', { id: 'W5' })).ok, true)
 
   // Hard-signal stagnation (repeated unchanged digest on the same unresolved step) pauses this chain cleanly.
-  const r6 = await tool('delegate_work', { to: 'Writer', goal: 'Fix stalled build error.' }, 'a')
+  const r6 = await tool('delegate_work', { to: 'Writer', goal: 'Fix stalled build error.', deliver_to: 'me' }, 'a')
   assert.match(r6, /^Delegated work #W6 to Writer/)
   const w6 = rt.resolveWork('W6').id
   rt.recordWorkProgress({ workId: w6, unresolvedKey: 'build-err', outputDigest: 'same-err', errorSignature: 'E_STALL', threshold: 3 })
@@ -1301,7 +1317,7 @@ test('STEER_CUT during a private reply turn preserves userInput, ordinary user t
   t.after(stop)
 
   // Work #W1 finishes and wakes Chief with a role: 'reply' turn.
-  await tool('delegate_work', { to: 'Writer', goal: 'Check logs' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Check logs', deliver_to: 'me' }, 'a')
   const req1 = agents.get('b').calls[0][1]
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: req1.content, source: req1.source })
@@ -1317,21 +1333,21 @@ test('STEER_CUT during a private reply turn preserves userInput, ordinary user t
   emit('a', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'steer' } } })
   emit('a', 'turn/start', { turn: 3 })
   // Even before any new user/message event is logged, carry preserves userInput so Chief can delegate freely.
-  const afterSteer = await tool('delegate_work', { to: 'Writer', goal: 'New task requested by human steer' }, 'a')
+  const afterSteer = await tool('delegate_work', { to: 'Writer', goal: 'New task requested by human steer', deliver_to: 'me' }, 'a')
   assert.match(afterSteer, /^Delegated work #W2/)
   emit('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
 
   // (b) Ordinary human turn mentioning a historical work ref in follow_up_to is NOT rejected.
   emit('a', 'turn/start', { turn: 4 })
   emit('a', 'user/message', { content: textBlock('Follow up on W1 please'), source: { kind: 'user' } })
-  const withHistoricalRef = await tool('delegate_work', { to: 'Writer', goal: 'Run second pass', follow_up_to: 'W1' }, 'a')
+  const withHistoricalRef = await tool('delegate_work', { to: 'Writer', goal: 'Run second pass', follow_up_to: 'W1', deliver_to: 'me' }, 'a')
   assert.match(withHistoricalRef, /^Delegated work #W3/)
   emit('a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
 
   // (c) A legacy/ref-less role: 'reply' turn (no workRef, no replyTo) must NOT deadlock delegate_work.
   emit('a', 'turn/start', { turn: 5 })
   emit('a', 'user/message', { content: textBlock('[Late subagent output]\ndone'), source: { kind: 'bot', role: 'reply', exchangeId: 'late-no-ref' } })
-  const fromReflessLate = await tool('delegate_work', { to: 'Writer', goal: 'Act on late subagent output' }, 'a')
+  const fromReflessLate = await tool('delegate_work', { to: 'Writer', goal: 'Act on late subagent output', deliver_to: 'me' }, 'a')
   assert.match(fromReflessLate, /^Delegated work #W4/)
   emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
 })
@@ -1346,7 +1362,7 @@ test('user message releases held foreground work safely without replaying unveri
   assert.equal(rt.existingCoordDb?.(), null, 'resetBotLoops must keep coordination DB lazy')
 
   // (2) Delegate child #W1 so fg:a exists with an open required wait.
-  await tool('delegate_work', { to: 'Writer', goal: 'Interrupted child task' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Interrupted child task', deliver_to: 'me' }, 'a')
   const child = rt.coordDb.listWorks({ botId: 'b', limit: 10 }).find(w => w.workRef === 'W1')
   assert.ok(child, 'child work W1 should exist')
   const fg = rt.coordDb.getForegroundWork('a')
@@ -1457,4 +1473,141 @@ test('user message releases held foreground work safely without replaying unveri
     rt.notifyTurnLifecycle = origNotify
   }
   emit('a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+})
+
+test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; bare pass on human turns stays visible', async (t) => {
+  const { rt, emit, stop } = await start()
+  t.after(stop)
+
+  // Mixed turn: a human message steers the same turn the Bot was woken on. The
+  // whole-turn silent close-out only strips `[PASS]` blocks; the real step text
+  // after it still reaches displayItems, and no `[PASS]` bubble is produced.
+  emit('a', 'turn/start', { turn: 11 })
+  emit('a', 'user/message', { content: textBlock('[Work #W9 completed by Writer · closed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'm11' } })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'user/message', { content: textBlock('顺便看下日志'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('日志看完了，没有异常。'))
+  emit('a', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  const mixed = rt.displayItems('a', [
+    { type: 'assistant/message', seq: 9101, time: 9101, data: { turn: 11, step: 1, message: { content: textBlock('[PASS]') } } },
+    { type: 'assistant/message', seq: 9102, time: 9102, data: { turn: 11, step: 2, message: { content: textBlock('日志看完了，没有异常。') } } },
+  ])
+  assert.deepEqual(mixed.filter(item => item.kind === 'bot').map(item => item.text), ['日志看完了，没有异常。'])
+
+  // Human turn answered with bare `pass` stays visible everywhere.
+  emit('a', 'turn/start', { turn: 12 })
+  emit('a', 'user/message', { content: textBlock('测试过了吗？'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('pass'))
+  emit('a', 'turn/end', { turn: 12, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(12), false)
+  const humanPass = rt.displayItems('a', [
+    { type: 'assistant/message', seq: 9201, time: 9201, data: { turn: 12, step: 1, message: { content: textBlock('pass') } } },
+  ])
+  assert.deepEqual(humanPass.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
+
+  // Human turn answered with the bracket sentinel must NOT be marked into
+  // `exchangeTurns` (which would erase tool calls, reasoning, file changes, and
+  // deliverables on that human turn); only the `[PASS]` text block itself is
+  // stripped by displayItems and the desktop renderer.
+  emit('a', 'turn/start', { turn: 13 })
+  emit('a', 'user/message', { content: textBlock('收到请回复'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 13, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(13), false, 'human turn must never be marked hidden in exchangeTurns')
+  const sentinel = rt.displayItems('a', [
+    { type: 'assistant/message', seq: 9301, time: 9301, data: { turn: 13, step: 1, message: { content: textBlock('[PASS]') } } },
+  ])
+  assert.deepEqual(sentinel.filter(item => item.kind === 'bot'), [])
+
+  // Mixed Bot-triggered + human-steered turn ending with `[PASS]` must also
+  // never enter `exchangeTurns`, and a bare `pass` after human steer stays visible.
+  emit('a', 'turn/start', { turn: 16 })
+  emit('a', 'user/message', { content: textBlock('[Work #W16 completed by Writer · closed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'm16' } })
+  emit('a', 'user/message', { content: textBlock('顺手查下测试过了没'), source: { kind: 'user' } })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 16, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(16), false, 'human-steered Bot turn must never enter exchangeTurns')
+
+  // Internal `request` pre-marked into `exchangeTurns` by `claimTrigger` must be
+  // unmarked once a human steers the same turn, so their reply is never hidden.
+  emit('a', 'turn/start', { turn: 18 })
+  emit('a', 'user/message', { content: textBlock('[Internal request]'), source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'b', exchangeId: 'm18' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), true, 'internal request starts hidden')
+  emit('a', 'user/message', { content: textBlock('测试过了吗？'), source: { kind: 'user' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'human steer clears pre-existing exchangeTurns mark')
+  emit('a', 'assistant/message', assistantText('pass'))
+  emit('a', 'turn/end', { turn: 18, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'human-steered internal request stays visible after turn/end')
+
+  // Multi-block assistant message starting with `[PASS]` keeps `mentionRefs`
+  // aligned to the surviving text block's original index.
+  const origMentionRefs = rt.assistantMentionRefs
+  rt.assistantMentionRefs = (partId, seq) => (partId === 'a' && seq === 9302 ? [[], [{ botId: 'b', name: 'Bob' }]] : undefined)
+  try {
+    const aligned = rt.displayItems('a', [
+      {
+        type: 'assistant/message',
+        seq: 9302,
+        time: 9302,
+        data: { turn: 13, step: 2, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: '@Bob 看看' }] } },
+      },
+    ])
+    assert.deepEqual(aligned.map(i => ({ text: i.text, mentionRefs: i.mentionRefs })), [
+      { text: '@Bob 看看', mentionRefs: [{ botId: 'b', name: 'Bob' }] },
+    ])
+  } finally {
+    rt.assistantMentionRefs = origMentionRefs
+  }
+
+  // `answer` / `request` pure Bot-triggered turns (no human input) with bare
+  // silent words close out hidden; user-triggered `continue` (`resumeBot`) is
+  // a user resumption, NOT a Bot relay, so it never enters `exchangeTurns` and
+  // keeps bare `pass` visible while still stripping `[PASS]`.
+  for (const [turn, role] of [[14, 'answer'], [15, 'request']]) {
+    emit('a', 'turn/start', { turn })
+    emit('a', 'user/message', { content: textBlock('[Work answered]'), source: { kind: SOURCE_KIND, role, senderSessionId: 'b', exchangeId: `x${turn}` } })
+    emit('a', 'assistant/message', assistantText('（收工。）'))
+    emit('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+    assert.equal((rt.state.exchangeTurns.a ?? []).includes(turn), true, `${role} silent turn ${turn} hidden`)
+  }
+
+  emit('a', 'turn/start', { turn: 17 })
+  emit('a', 'user/message', { content: textBlock('Your last turn failed and the user has fixed it.'), source: { kind: SOURCE_KIND, role: 'continue' } })
+  emit('a', 'assistant/message', assistantText('pass'))
+  emit('a', 'turn/end', { turn: 17, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(17), false, 'continue turn must never be hidden in exchangeTurns')
+  const contItems = rt.displayItems('a', [
+    { type: 'turn/start', seq: 9400, time: 9400, data: { turn: 17 } },
+    { type: 'user/message', seq: 9401, time: 9401, data: { turn: 17, content: textBlock('continue'), source: { kind: SOURCE_KIND, role: 'continue' } } },
+    { type: 'user/message', seq: 9402, time: 9402, data: { turn: 17, content: textBlock('[Work done]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b' } } },
+    { type: 'assistant/message', seq: 9403, time: 9403, data: { turn: 17, step: 1, message: { content: textBlock('pass') } } },
+    { type: 'assistant/message', seq: 9404, time: 9404, data: { turn: 17, step: 2, message: { content: textBlock('[PASS]') } } },
+  ])
+  assert.deepEqual(contItems.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
+
+  emit('a', 'turn/start', { turn: 18 })
+  emit('a', 'user/message', { content: textBlock('[Work completed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'x18' } })
+  emit('a', 'tool/call', { name: 'present', callId: 'present-18', arguments: '{"files":[{"path":"/work/report.pdf"}]}' })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 18, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'a Bot-triggered presentation turn stays visible')
+
+  // A files-only `[PASS]` turn still surfaces delivered files in mobile chat history (`displayItems`).
+  const filesOnly = rt.displayItems('a', [
+    { type: 'turn/start', seq: 9450, time: 9450, data: { turn: 18 } },
+    { type: 'user/message', seq: 9451, time: 9451, data: { turn: 18, content: textBlock('把报告给我'), source: { kind: 'user' } } },
+    { type: 'deliverables/presented', seq: 9452, time: 9452, data: { turn: 18, files: [{ path: '/work/report.pdf' }] } },
+    { type: 'assistant/message', seq: 9453, time: 9453, data: { turn: 18, step: 1, message: { content: textBlock('[PASS]') } } },
+  ])
+  const fileRows = filesOnly.filter(item => item.kind === 'bot')
+  assert.equal(fileRows.length, 1, 'files-only [PASS] turn retains a file carrier row')
+  assert.equal(fileRows[0].text, '', 'sentinel text stays stripped on file carrier row')
+  assert.deepEqual(fileRows[0].files?.map(f => ({ name: f.name, seq: f.seq, index: f.index })), [{ name: 'report.pdf', seq: 9452, index: 0 }])
+
+  // Classic DSH Agent sessions (`state.agents` / `options.classic`) keep `[PASS]` verbatim.
+  rt.state.agents = [{ id: 'classic-agent', sessions: ['classic-s1'] }]
+  const classicItems = rt.displayItems('classic-s1', [
+    { type: 'assistant/message', seq: 9501, time: 9501, data: { turn: 1, step: 1, message: { content: textBlock('[PASS]') } } },
+  ])
+  assert.deepEqual(classicItems.filter(item => item.kind === 'bot').map(item => item.text), ['[PASS]'])
 })

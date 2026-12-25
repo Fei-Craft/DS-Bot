@@ -227,7 +227,7 @@ test('#2551: the exact same goal delegated twice to a busy Bot starts ONE execut
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  const first = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  const first = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   assert.match(first, /Delegated work #W1 to Helper/)
   assert.equal(env.createdSessions.length, 0, 'busy Bot delegation queues cleanly without spawning hidden background sessions')
   const firstWork = activeNonFgWorks(env.rt).find(w => w.botId === 'b')
@@ -237,7 +237,7 @@ test('#2551: the exact same goal delegated twice to a busy Bot starts ONE execut
 
   // The same batch dispatched again (a second entry point) must NOT spawn a second executor.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.match(error.message, /already executing this exact task/)
@@ -265,9 +265,9 @@ test('#2551: whitespace and case drift in the repeated goal is caught by normali
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: '  clean   up the stale   branches ' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: '  clean   up the stale   branches ', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1)
@@ -279,21 +279,21 @@ test('#2551: settled work releases the key, and different goals or different bot
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
 
   // A different task for the same Bot is a different assignment: admitted cleanly.
-  const other = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes' }, execOf(dmA))
+  const other = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes', deliver_to: 'me' }, execOf(dmA))
   assert.match(other, /Delegated/)
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 2)
 
   // The same task for a DIFFERENT Bot is unaffected (goal dedup is per callee).
-  const tester = await env.tool('delegate_work').execute({ to: 'Tester', goal: 'Clean up the stale branches' }, execOf(dmA))
+  const tester = await env.tool('delegate_work').execute({ to: 'Tester', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   assert.match(tester, /Delegated/)
 
   // Once the first work settles, re-assignment of the same goal is admitted again.
   env.rt.coordDb.settleWork({ workId, outcome: 'done', force: true, summary: 'done' })
-  const again = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  const again = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   assert.match(again, /Delegated/)
 })
 
@@ -303,13 +303,13 @@ test('#2551: a differently-phrased repeat naming the same issue collides through
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Apply the cleanup batch for #2551: reset, reinstall, restart' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Apply the cleanup batch for #2551: reset, reinstall, restart', deliver_to: 'me' }, execOf(dmA))
   const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
 
   // The follow-up is phrased completely differently but names the same reference:
   // it must never become a second executor, and its content merges into the queued/running one.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'The user approved the plan in #2551, you may proceed' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'The user approved the plan in #2551, you may proceed', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.via, 'claim')
@@ -329,18 +329,18 @@ test('#2551: disjoint sibling sub-batches parallelize while overlapping scopes c
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Handle the epic #100' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Handle the epic #100', deliver_to: 'me' }, execOf(dmA))
 
   // A narrower scope fully inside the epic collides (subset overlap).
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Do the #100 cleanup now' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Do the #100 cleanup now', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal' && error.details?.via === 'claim',
   )
 
   // Sibling sub-batches of the same epic are disjoint scopes: both are admitted.
-  const s1 = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Sub-batch one: #101' }, execOf(dmA))
+  const s1 = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Sub-batch one: #101', deliver_to: 'me' }, execOf(dmA))
   assert.match(s1, /Delegated/)
-  const s2 = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Sub-batch two: #102' }, execOf(dmA))
+  const s2 = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Sub-batch two: #102', deliver_to: 'me' }, execOf(dmA))
   assert.match(s2, /Delegated/)
 })
 
@@ -353,14 +353,14 @@ test('#2551: claim keys never match across Bots — the same issue number can le
   // Tester runs the cleanup of #2551. "Fix #2551" for Coder and "Review #2551" for Tester
   // are different jobs: cross-Bot claim matching only produces false positives, so dedup
   // is strictly per callee Bot.
-  await env.tool('delegate_work').execute({ to: 'Tester', goal: 'Run the cleanup batch of #2551' }, execOf(dmA))
-  const other = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Review the fix for #2551' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Tester', goal: 'Run the cleanup batch of #2551', deliver_to: 'me' }, execOf(dmA))
+  const other = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Review the fix for #2551', deliver_to: 'me' }, execOf(dmA))
   assert.match(other, /Delegated/, 'a different Bot working the same reference is a different job, admitted in parallel')
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1)
 
   // But the SAME Bot may never run overlapping scope twice.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Tester', goal: 'Clean up everything in #2551' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Tester', goal: 'Clean up everything in #2551', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal' && error.details?.via === 'claim',
   )
 })
@@ -372,7 +372,7 @@ test('#2359: a duplicate notice to a busy Bot is merged as input, never executed
   await makeHelperBusy(env)
 
   // Entry 1: the coordinator delegates the side-effecting batch while Helper is busy -> queued cleanly on Helper.
-  const first = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout, reinstall dependencies and restart the service for #2359' }, execOf(dmA))
+  const first = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout, reinstall dependencies and restart the service for #2359', deliver_to: 'me' }, execOf(dmA))
   assert.match(first, /Delegated work #W1 to Helper/)
   const work = activeNonFgWorks(env.rt).find(w => w.botId === 'b')
   assert.ok(work !== undefined)
@@ -380,7 +380,7 @@ test('#2359: a duplicate notice to a busy Bot is merged as input, never executed
 
   // Entry 2: the approval notice repeats the same command sequence -> merged as revision into the single queued work.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'User approved. Reset the checkout, reinstall dependencies and restart the service for #2359' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'User approved. Reset the checkout, reinstall dependencies and restart the service for #2359', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal' && error.details?.merged === true,
   )
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'exactly one executor exists')
@@ -402,7 +402,7 @@ test('#2551: a group mention repeating a privately delegated goal opens no secon
   await makeHelperBusy(env)
 
   // Private entry point: the cleanup batch goes to Helper as a tracked work.
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   const privateWorkId = activeNonFgWorks(env.rt).find(w => w.botId === 'b')?.workId
   assert.ok(privateWorkId !== undefined)
 
@@ -456,7 +456,7 @@ test('#2551: reverse cross-entry order — a group-admitted goal dedups the late
   // the group runtime reads only the room log), so nothing merges: the refusal reports the
   // duplicate honestly instead of pretending the input joined the execution.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.merged, false)
@@ -532,7 +532,7 @@ test('#2359: a delegation matching a prompt the callee is executing in its own c
   // Before the fix, the foreground work was skipped during admission dedup, so this repeat
   // spawned a parallel background bot-handoff executor which re-ran the side effects.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'User approved. Reset the checkout and restart the service for #2359' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'User approved. Reset the checkout and restart the service for #2359', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.merged, true)
@@ -554,12 +554,12 @@ test('a paused work still blocks re-execution but honestly reports its state and
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
   env.rt.pauseWork(workId, { reason: 'user_pause' })
 
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.merged, false, 'a revision is never injected into a paused work as if it were running')
@@ -616,13 +616,13 @@ test('a duplicate refusal whose input merged settles as delivered: a same-reques
   const dmA = env.agentMap.get('dm-a')
   await makeHelperBusy(env)
 
-  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmA))
   const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
 
   // First use of a request_id colliding with the existing work: refused as a duplicate,
   // but the input WAS delivered — merged as a revision into the running execution.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-1' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-1', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal' && error.details?.merged === true,
   )
   const rows = () => env.rt.coordDb.listInbox('reqlog:a', { limit: 500 })
@@ -634,13 +634,13 @@ test('a duplicate refusal whose input merged settles as delivered: a same-reques
   // must replay the receipt of what was delivered — never launch the task a second time
   // (which is exactly what the old post-hoc `unsent` correction allowed).
   env.rt.coordDb.settleWork({ workId, outcome: 'done', force: true, summary: 'done' })
-  const retried = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-1' }, execOf(dmA))
+  const retried = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-1', deliver_to: 'me' }, execOf(dmA))
   assert.match(retried, /already executing this exact task/, 'the replayed receipt says what actually happened')
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b' && w.status !== 'done').length, 0, 'no new active work exists')
 
   // A different request content under the same request_id is a conflict, as always.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Tester', goal: 'Write the release notes', request_id: 'cleanup-1' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Tester', goal: 'Write the release notes', request_id: 'cleanup-1', deliver_to: 'me' }, execOf(dmA)),
     (error) => /already used for a different request/.test(error.message),
   )
 })
@@ -664,7 +664,7 @@ test('an undelivered duplicate refusal settles as unsent regardless of ledger si
   assert.equal(opened.children.length, 1)
 
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-big' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-big', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.merged, false)
@@ -699,7 +699,7 @@ test('an undelivered duplicate refusal settles as unsent regardless of ledger si
   if (opened.parentWork !== undefined) {
     env.rt.coordDb.settleWork({ workId: opened.parentWork.workId, outcome: 'done', force: true, summary: 'done' })
   }
-  const retry = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-big' }, execOf(dmA))
+  const retry = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-big', deliver_to: 'me' }, execOf(dmA))
   assert.match(retry, /Delegated/, 'the unsent key is reusable after the duplicate cleared')
 })
 
@@ -729,7 +729,7 @@ test('#2359: a direct user foreground prompt the callee is executing is deduped 
   })
 
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.merged, true)
@@ -787,7 +787,7 @@ test('#2359: the in-flight inbox row still matches beyond ten older rows — no 
   assert.ok(running.lastDeliveredSeq >= upto)
 
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `expected duplicate_goal, got: ${error.message}`)
       assert.equal(error.details?.existingWorkId, fg.workId)
@@ -822,7 +822,7 @@ test('a non-member caller is protected but never told anything about the invisib
   // second execution would duplicate the side effects), but the refusal must not disclose
   // the invisible group's work id, ref, `room_log` handling or anything else about it.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmD)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', deliver_to: 'me' }, execOf(dmD)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.existingWorkId, undefined, 'the invisible group work id never leaks')
@@ -855,7 +855,7 @@ test('stripLeadingMentions strips multi-word Bot names through the same parser t
 
   // The SAME task keys identically across the private entry point and a group `@Writer Bot`
   // envelope: the naive regex stripped only "@Writer", leaving "Bot" inside the goal key.
-  await env.tool('delegate_work').execute({ to: 'Writer Bot', goal: 'clean up the branches' }, execOf(dmA))
+  await env.tool('delegate_work').execute({ to: 'Writer Bot', goal: 'clean up the branches', deliver_to: 'me' }, execOf(dmA))
   const goalKeyOf = work => work.meta?.goalKey
   const privateWork = activeNonFgWorks(env.rt).find(work => work.botId === 'b')
   assert.equal(goalKeyOf(privateWork), 'clean up the branches')
@@ -863,7 +863,7 @@ test('stripLeadingMentions strips multi-word Bot names through the same parser t
   assert.equal(keyFromGroup, goalKeyOf(privateWork), 'private and group entry points key the same task identically')
 
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Writer Bot', goal: '@Writer Bot clean up the branches' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Writer Bot', goal: '@Writer Bot clean up the branches', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
 })
@@ -873,14 +873,14 @@ test('normal delegations to an idle Bot still work unchanged', async (t) => {
   t.after(env.stop)
   const dmA = env.agentMap.get('dm-a')
 
-  const res = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Check the API contract' }, execOf(dmA))
+  const res = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Check the API contract', deliver_to: 'me' }, execOf(dmA))
   assert.match(res, /Delegated work #W\d+ to Helper/)
   const works = activeNonFgWorks(env.rt)
   assert.equal(works.length, 1)
   assert.equal(works[0].meta?.goalKey, 'check the api contract')
 
   // A different goal right after is admitted in parallel, as before.
-  const second = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes' }, execOf(dmA))
+  const second = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes', deliver_to: 'me' }, execOf(dmA))
   assert.match(second, /Delegated work #W\d+ to Helper/)
   assert.equal(activeNonFgWorks(env.rt).length, 2)
 })
@@ -906,7 +906,7 @@ test('#2359: a brand-new Bot with NO foreground Work row in SQLite is still dedu
   // Before the fix the scan only ran while iterating an existing foreground Work row, so
   // this admission missed the live execution entirely and launched a duplicate delegation.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal')
       assert.equal(error.details?.merged, true)
@@ -930,7 +930,7 @@ test('#2359: a brand-new Bot with NO foreground Work row in SQLite is still dedu
     source: { kind: 'user' },
   })
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes for the sprint' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes for the sprint', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
   assert.equal((env.rt.botOf('b').tasks ?? []).length, 0)
@@ -968,7 +968,7 @@ test('#2359: every row of a 101-message in-flight batch is scanned — no fixed 
   assert.equal((env.rt.coordDb.listInbox(fg.workId, { unreadOnly: true }) ?? []).length, 0, 'the whole batch is consumed: only the in-flight scan can still see row #1')
 
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA)),
     (error) => {
       assert.equal(error.code, 'coordination/duplicate_goal', `row #1 of the batch must still match: ${error.message}`)
       assert.equal(error.details?.existingWorkId, fg.workId)
@@ -1023,13 +1023,13 @@ test('#2359: rows a completed previous turn already consumed never match as curr
   env.rt.coordDb.ackInbox(fg.workId, 2, { claimToken: second.claimToken })
   assert.equal(env.rt.coordDb.getWork(fg.workId).status, 'running')
 
-  const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA))
+  const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA))
   assert.match(admitted, /Delegated/, 'the completed turn\'s consumed row must not falsely refuse the new request')
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'the fresh delegation is admitted')
 
   // But the CURRENT batch's own row still dedups while it is in flight.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
 })
@@ -1074,13 +1074,13 @@ test('#2359: a queued foreground work after a completed batch carries NO in-flig
   })
   assert.equal(env.rt.coordDb.getWork(fg.workId).status, 'queued')
 
-  const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA))
+  const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA))
   assert.match(admitted, /Delegated/, 'a queued work must not duplicate-reject on rows a finished batch consumed')
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'the fresh delegation is admitted')
 
   // The genuinely pending unread row of the queued work DOES still dedup.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
 })
@@ -1130,14 +1130,135 @@ test('#2359: consumed prior rows never match a running work regardless of timing
   assert.equal(running.status, 'running')
   assert.equal(running.claimedFromSeq, 1, 'the frozen watermark partitions the finished batch out of the current one')
 
-  const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA))
+  const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service', deliver_to: 'me' }, execOf(dmA))
   assert.match(admitted, /Delegated/, 'the prior batch row must never misclassify as in-flight, even same-millisecond')
 
   // The CURRENT batch rows still dedup — including the row delivered at exactly the watermark.
   await assert.rejects(
-    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary' }, execOf(dmA)),
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary', deliver_to: 'me' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
+})
+
+test('unread scoped note pinning lastConsumedSeq does not make completed foreground requests block fresh delegations', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const dmA = env.agentMap.get('dm-a')
+  const fg = env.rt.ensureForegroundWorkForBot('b')
+
+  // seq=1: unread session-scoped cancellation note parked on fg:b (pins lastConsumedSeq at 0).
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'note',
+    dedupKey: 'scoped-cancel-seq-1',
+    bodyPreview: 'Cancelled background task',
+    payload: { renderedText: 'Cancelled background task', targetSessionId: 'sess-other-task-b' },
+    wake: false,
+  })
+  // seq=2: foreground request that completes and is acked/yielded while seq=1 remains unread.
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-seq-2',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Audit the billing webhook retries',
+    payload: { role: 'request', text: 'Audit the billing webhook retries', source: { senderName: 'Chief' } },
+    wake: true,
+  })
+  const first = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(first?.work !== undefined)
+  assert.equal(first.work.claimedFromSeq, 1, 'first waking claim starts right before seq=2')
+  env.rt.coordDb.markDelivered(fg.workId, 2)
+  env.rt.coordDb.ackInbox(fg.workId, 2, { claimToken: first.claimToken })
+  env.rt.coordDb.yieldWork({ workId: fg.workId, claimToken: first.claimToken, nextStatus: 'idle' })
+  assert.equal(env.rt.coordDb.getWork(fg.workId).lastConsumedSeq, 0, 'lastConsumedSeq stays pinned below unread scoped note seq=1')
+
+  // Wait-only claim with no unread waking rows must also exclude completed seq=2 from the active batch.
+  env.rt.coordDb.addWait({ workId: fg.workId, kind: 'call', targetId: 'child-w-1', required: true })
+  env.rt.coordDb.resolveWait({ workId: fg.workId, kind: 'call', targetId: 'child-w-1', resolution: { ok: true }, wake: true })
+  const waitOnly = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(waitOnly?.work !== undefined)
+  assert.equal(waitOnly.work.claimedFromSeq, 2, 'wait-only claim with no unread waking rows excludes finished seq=2')
+  env.rt.coordDb.yieldWork({ workId: fg.workId, claimToken: waitOnly.claimToken, nextStatus: 'idle' })
+
+  // seq=3: new unrelated foreground request starts running while seq=1 is still unread.
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-seq-3',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Draft the quarterly roadmap memo',
+    payload: { role: 'request', text: 'Draft the quarterly roadmap memo', source: { senderName: 'Chief' } },
+    wake: true,
+  })
+  const second = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(second?.work !== undefined)
+  env.rt.coordDb.markDelivered(fg.workId, 3)
+  env.rt.coordDb.ackInbox(fg.workId, 3, { claimToken: second.claimToken })
+  const running = env.rt.coordDb.getWork(fg.workId)
+  assert.equal(running.status, 'running')
+  assert.equal(running.lastConsumedSeq, 0, 'all-inbox consumed watermark still stays below unread scoped note seq=1')
+  assert.equal(running.claimedFromSeq, 2, 'waking claim boundary excludes completed seq=2')
+
+  // Duplicate of currently running seq=3 is still rejected.
+  await assert.rejects(
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Draft the quarterly roadmap memo', deliver_to: 'me' }, execOf(dmA)),
+    (error) => error.code === 'coordination/duplicate_goal',
+  )
+  // Fresh delegation matching already-completed seq=2 is admitted!
+  const admitted = await env.tool('delegate_work').execute(
+    { to: 'Helper', goal: 'Audit the billing webhook retries', deliver_to: 'me' },
+    execOf(dmA),
+  )
+  assert.match(admitted, /Delegated/, 'completed seq=2 must not block a fresh delegation while seq=1 scoped note is unread')
+
+  // Also verify an out-of-order already-read request (seq=5 dropped while seq=4 result stays unread)
+  // inside a claimed range is not misclassified as in-flight when seq=6 is claimed.
+  env.rt.coordDb.yieldWork({ workId: fg.workId, claimToken: second.claimToken, nextStatus: 'idle' })
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'result',
+    dedupKey: 'fg-res-seq-4',
+    bodyPreview: 'Background result ready',
+    payload: { text: 'Background result ready' },
+    wake: false,
+  })
+  const dropped = env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-dropped-seq-5',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Rotate the staging TLS certificates',
+    payload: { role: 'request', text: 'Rotate the staging TLS certificates', source: { senderName: 'Chief' } },
+    wake: false,
+  }).message
+  assert.equal(env.rt.coordDb.dropUnreadInboxSeq(fg.workId, dropped.seq), true)
+  const seq6 = env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-seq-6',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Prepare the database index plan',
+    payload: { role: 'request', text: 'Prepare the database index plan', source: { senderName: 'Chief' } },
+    wake: true,
+  }).message
+  const third = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(third?.work !== undefined)
+  env.rt.coordDb.markDelivered(fg.workId, seq6.seq)
+  env.rt.coordDb.ackInbox(fg.workId, seq6.seq, { claimToken: third.claimToken })
+  await assert.rejects(
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Prepare the database index plan', deliver_to: 'me' }, execOf(dmA)),
+    (error) => error.code === 'coordination/duplicate_goal',
+  )
+  const admittedDropped = await env.tool('delegate_work').execute(
+    { to: 'Helper', goal: 'Rotate the staging TLS certificates', deliver_to: 'me' },
+    execOf(dmA),
+  )
+  assert.match(admittedDropped, /Delegated/, 'pre-read/dropped request inside a claimed span must not block a fresh delegation')
 })
 
 test('claimed_from_seq freezes the consumed watermark exactly — a controlled-clock ack and claim in the same millisecond', async (t) => {
@@ -1224,7 +1345,7 @@ test('deliver_to: "user" colliding with a private task returns unsent destinatio
 
   // 1. Chief delegates privately to Helper (reply goes back to Chief, NOT user chat).
   const first = await env.tool('delegate_work').execute(
-    { to: 'Helper', goal: 'Summarize the release notes for the team' },
+    { to: 'Helper', goal: 'Summarize the release notes for the team', deliver_to: 'me' },
     execOf(dmA),
   )
   assert.match(first, /Delegated/)

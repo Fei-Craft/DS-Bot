@@ -6,7 +6,7 @@ export { usePendingLearning }
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/learning-card.js'),
-  /\/learning-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'learning-card',
 )
 
 export const LearningIslandPod = createLazyGate(loadMod, 'LearningIslandPod', props => (props.proposals?.length ?? 0) > 0)

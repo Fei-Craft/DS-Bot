@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { BotAvatar, BotMark, colorOf } from './mark.js'
-import { inkText } from './inks.js'
+import { inkText } from '../shared/inks.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
 import { DynamicIsland, useIslandExit } from './ui/island.js'

@@ -5,7 +5,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CloseIcon, SearchIcon } from '../icons.js'
 import { t } from '../i18n.js'
-import { Segmented } from '../motion.js'
+import { SPRING_SLIDE, Segmented, spring } from '../motion.js'
 import { SelectMenu } from '../select-menu.js'
 
 export { Segmented, SelectMenu }
@@ -107,10 +107,11 @@ export function Switch({ on, label, disabled = false, className = '', onChange }
   }, h('span', { className: 'bt-switch-knob', 'aria-hidden': true }))
 }
 
-export function SwitchRow({ label, hint = null, on, disabled = false, onChange, className = '', tour = null }) {
+export function SwitchRow({ label, hint = null, on, disabled = false, onChange, className = '', tour = null, settingId = null }) {
   return h('div', {
     className: className ? `bt-set-row bt-bs-row ${className}` : 'bt-set-row bt-bs-row',
     'data-tour': tour || undefined,
+    'data-setting': settingId || undefined,
   },
   h('span', { className: 'bt-set-copy' },
     h('span', { className: 'bt-bs-label' }, label),
@@ -175,10 +176,11 @@ export function InlineText({ label, value, placeholder, required = false, maxLen
   })
 }
 
-export function SettingSection({ title = null, action = null, className = '', tour = null, children }) {
+export function SettingSection({ title = null, action = null, className = '', tour = null, settingId = null, children }) {
   return h('section', {
     className: className ? `bt-set-section ${className}` : 'bt-set-section',
     'data-tour': tour || undefined,
+    'data-setting': settingId || undefined,
   },
   action ? h('div', { className: 'bt-la-sec-head' }, title ? h('h3', null, title) : null, action) : title ? h('h3', null, title) : null,
   h('div', { className: 'bt-set-card' }, children))
@@ -188,11 +190,12 @@ export function SettingCard({ title = null, children }) {
   return h(SettingSection, { title }, children)
 }
 
-export function SettingRow({ label, hint = null, stack = false, asLabel = false, className = '', tour = null, children = null }) {
+export function SettingRow({ label, hint = null, stack = false, asLabel = false, className = '', tour = null, settingId = null, children = null }) {
   if (asLabel) {
     return h('label', {
       className: [stack ? 'bt-set-row bt-bs-row bt-bs-stack' : 'bt-set-row bt-bs-row', className].filter(Boolean).join(' '),
       'data-tour': tour || undefined,
+      'data-setting': settingId || undefined,
     },
     h('span', { className: 'bt-set-copy' },
       h('span', { className: 'bt-bs-label' }, label),
@@ -202,6 +205,7 @@ export function SettingRow({ label, hint = null, stack = false, asLabel = false,
   return h('div', {
     className: [stack ? 'bt-set-row bt-bs-stack' : 'bt-set-row', className].filter(Boolean).join(' '),
     'data-tour': tour || undefined,
+    'data-setting': settingId || undefined,
   },
   h('div', { className: 'bt-set-copy' },
     h('span', null, label),
@@ -253,6 +257,7 @@ export function SearchInput({ value, onChange, placeholder = '', label = '', cla
 }
 
 export const CONTROLS_CSS = `
+:root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
 :where(.bt-ui-search:focus-within){border-color:var(--bt-accent)}
 :where(.bt-ui-search-ico){flex:none;display:inline-flex;color:var(--bt-ink-3)}
@@ -263,4 +268,11 @@ export const CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
+.bt-collapse{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax(0,1fr);transition:${spring(SPRING_SLIDE, 'grid-template-rows')},opacity .15s ease}
+.bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
+.bt-collapse:not([data-open]){pointer-events:none}
+.bt-collapse-in{min-width:0;min-height:0;overflow:hidden}
+.bt-collapse[data-settled]>.bt-collapse-in{min-width:0;overflow:visible}
+body[data-bt-effects=off] .bt-collapse{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
 `

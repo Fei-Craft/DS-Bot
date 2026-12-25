@@ -1439,14 +1439,32 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('plugin update channel supports alpha dist-tag and guards against same-core rollback', async () => {
+test('plugin update channel supports alpha dist-tag and allows same-core stable promotion', async () => {
   assert.equal(defaultUpdateChannel('0.4.10'), 'stable')
   assert.equal(defaultUpdateChannel('0.4.10-alpha.1'), 'alpha')
+  // Stable channel never installs prereleases.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'alpha'), true)
-  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), false)
-  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), false)
+  // Standard SemVer: 0.4.10-alpha.5 < 0.4.10, so same-core stable promotion is an upgrade.
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'stable'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), true)
   assert.equal(isEligiblePluginUpdate('0.4.8', '0.4.7-alpha.3', 'stable'), true)
+  // Alpha channel advances monotonically; both channels reject downgrades.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.4', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'alpha'), false)
 
   const { rt, fetched } = start({
     source: `${PKG.name}@^${PKG.version}`,
@@ -1492,4 +1510,91 @@ test('plugin update channel supports alpha dist-tag and guards against same-core
   assert.equal(ghAlphaView.available, true)
   assert.equal(ghAlphaView.latest, '9.2.0-alpha.1')
   assert.deepEqual(ghAlphaFetched, ['https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100'])
+
+  // Alpha channel falls back to /releases/latest when 100 page-1 entries have no eligible release.
+  const { rt: ghAlphaFallbackRt, fetched: ghAlphaFallbackFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': Array.from({ length: 100 }, (_, i) => ({
+        tag_name: `v0.0.1-alpha.${i + 1}`,
+        draft: false,
+        prerelease: true,
+      })),
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghAlphaFallbackView = await ghAlphaFallbackRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaFallbackView.available, true)
+  assert.equal(ghAlphaFallbackView.latest, '9.3.0')
+  assert.deepEqual(ghAlphaFallbackFetched, [
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+  ])
+
+  // Alpha channel with 100 eligible prereleases on page 1 (up to 9.3.0-alpha.100) must still
+  // consult /releases/latest when no valid current-or-newer stable appeared on page 1, so off-page 9.3.0 wins.
+  const { rt: ghAlphaBeatsPrereleaseRt, fetched: ghAlphaBeatsPrereleaseFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': Array.from({ length: 100 }, (_, i) => ({
+        tag_name: `v9.3.0-alpha.${100 - i}`,
+        draft: false,
+        prerelease: true,
+      })),
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghAlphaBeatsPrereleaseView = await ghAlphaBeatsPrereleaseRt.updateCheck({ fresh: true })
+  assert.equal(ghAlphaBeatsPrereleaseView.available, true)
+  assert.equal(ghAlphaBeatsPrereleaseView.latest, '9.3.0')
+  assert.deepEqual(ghAlphaBeatsPrereleaseFetched, [
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+  ])
+
+  // Alpha channel: a page-1 stable entry at current version with non-HTTPS html_url must NOT block /releases/latest fallback.
+  const { rt: ghInsecureHtmlRt, fetched: ghInsecureHtmlFetched } = start({
+    source: 'github:Fei-Craft/DS-Bot#v0.4.0&path:/ds-bot',
+    config: { updateChannel: 'alpha' },
+    answers: {
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100': [
+        {
+          tag_name: `v${PKG.version}`,
+          draft: false,
+          prerelease: false,
+          html_url: `http://github.com/Fei-Craft/DS-Bot/releases/tag/v${PKG.version}`,
+        },
+        ...Array.from({ length: 99 }, (_, i) => ({
+          tag_name: `v9.3.0-alpha.${99 - i}`,
+          draft: false,
+          prerelease: true,
+        })),
+      ],
+      'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest': {
+        tag_name: 'v9.3.0',
+        draft: false,
+        prerelease: false,
+        html_url: 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v9.3.0',
+      },
+    },
+  })
+  const ghInsecureHtmlView = await ghInsecureHtmlRt.updateCheck({ fresh: true })
+  assert.equal(ghInsecureHtmlView.available, true)
+  assert.equal(ghInsecureHtmlView.latest, '9.3.0')
+  assert.deepEqual(ghInsecureHtmlFetched, [
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases?per_page=100',
+    'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest',
+  ])
 })

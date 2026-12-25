@@ -3,7 +3,7 @@ import { createChunkLoader, createLazyGate, createLazyPass } from '../retryable-
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/computer.js'),
-  /\/computer(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'computer',
 )
 
 export function computerLeasesOf(live) {

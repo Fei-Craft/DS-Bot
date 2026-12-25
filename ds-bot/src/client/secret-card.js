@@ -479,7 +479,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
       : reason === 'wrong-passphrase'
         ? t('The passphrase in the environment or the passphrase file did not unlock the secrets.')
         : t('No passphrase was found at startup. Enter it here, or set DS_BOT_SECRETS_PASSPHRASE_FILE for unattended starts.')
-    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
       h('div', { className: 'bt-set-row bt-bs-stack' },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, t('Secrets are locked')),
@@ -489,7 +489,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
   }
   if (mode === 'encrypted') {
     const desc = t('Keys are stored encrypted. They stay decrypted in memory while DS Bot runs.')
-    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
       form === 'decrypt' && !readOnly
         ? [
             h('div', { key: 'hint', className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, desc)),
@@ -506,7 +506,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
             h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) { setForm('decrypt'); setPassphrase('') } } }, t('Turn off encryption')))))
   }
   const desc = t('Keys are stored in a file only this user can read, but the values are not encrypted.')
-  return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+  return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
     form === 'encrypt' && !readOnly
       ? [
           h('div', { key: 'hint', className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, desc)),
@@ -546,7 +546,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
     setRefreshed(false)
     void run(actions.secretRefreshExternal()).then(ok => { if (ok) setRefreshed(true) })
   }
-  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers' },
+  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers', settingId: 'secret-providers' },
     h('div', { className: 'bt-set-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Shell exposure'))),
       h('span', { className: 'bt-set-control' },
@@ -615,7 +615,7 @@ export const SECRET_CSS = `
 .bt-secret-field-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
 .bt-secret-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-secret-field{align-items:center;min-height:36px}
-.bt-secret-field-multi{padding:7px 11px}
+.bt-secret-field-multi{padding:7px 11px;align-items:stretch}
 .bt-secret .bt-secret-field,.bt-secret .bt-secret-ref-input{min-height:38px;padding:8px 12px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .12s ease,box-shadow .12s ease,background-color .12s ease}
 .bt-secret .bt-secret-field:focus-within,.bt-secret .bt-secret-ref-input:focus{border-color:var(--bt-accent);background:var(--bt-card);box-shadow:0 0 0 2px var(--bt-accent-soft);outline:none}
 .bt-secret-body>.bt-secret-field,.bt-secret-input-group>.bt-secret-field,.bt-secret-add>.bt-secret-field{flex:none}
