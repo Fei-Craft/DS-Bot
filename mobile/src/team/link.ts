@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { RpcClient } from '../../../link/src/index.ts'
+import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
 import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
@@ -18,6 +19,7 @@ import type { PhoneIdentity, SavedComputer } from '../store.ts'
 const POLL_MS = 15_000
 const RETRY_MS = 2_000
 export const AUTH_RETRY_MS = 30_000
+export const RATE_LIMIT_RETRY_MS = 15_000
 // Grace window before closing the foreground socket when backgrounded in non-keepalive mode,
 // long enough to survive photo/file pickers and quick app switches (e.g. replying to a message
 // or copying a code) while still releasing the relay session when left idle in background.
@@ -78,8 +80,13 @@ export function nonRetryableConfigError(error: unknown): boolean {
   return (error as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
 }
 
-export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false): number {
+export function isCapacityError(error: unknown): boolean {
+  return isRelayCapacityError(error)
+}
+
+export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false, capacityError = false): number {
   if (authError) return AUTH_RETRY_MS
+  if (capacityError) return RATE_LIMIT_RETRY_MS
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
 }
 
@@ -418,8 +425,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         requireFull()
       }
     }
-    const scheduleReconnect = (authFailed = false) => {
-      const delay = reconnectDelayMs(hadLink, failStreak, authFailed)
+    const scheduleReconnect = (authFailed = false, capacityFailed = false) => {
+      const delay = reconnectDelayMs(hadLink, failStreak, authFailed, capacityFailed)
       failStreak += 1
       later(() => void connect(), delay)
     }
@@ -568,15 +575,23 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
         client.onClose(() => {
           if (stopped || clientRef.current !== client) return
+          const reason = client!.closeReason
+          const reasonAuth = isAccountAuthError(reason)
+          const reasonCapacity = isCapacityError(reason)
           activeClient = undefined
           detach(client!)
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
+          if (reasonAuth || reasonCapacity) {
+            setError(errorText(reason))
+            const code = (reason as { code?: unknown } | undefined)?.code
+            if (reasonAuth && typeof code === 'string') setAuthError(code)
+          }
           hooksRef.current?.onDisconnected?.()
           clearTimeout(timer)
           if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-            scheduleReconnect()
+            scheduleReconnect(reasonAuth, reasonCapacity)
           }
         })
 
@@ -720,10 +735,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           void client.close()
         }
         const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
-        const authFailed = isAccountAuthError(failure)
-        if (!intentionalBgClose) {
-          const code = (failure as { code?: unknown })?.code
-          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(failure))
+        const failureCode = (failure as { code?: unknown })?.code
+        const handledByOnClose = closedAlready && failureCode === 'TRANSPORT_CLOSED'
+        const effectiveFailure = handledByOnClose && client?.closeReason !== undefined
+          ? client.closeReason
+          : failure
+        const authFailed = isAccountAuthError(effectiveFailure)
+        const capacityFailed = isCapacityError(effectiveFailure)
+        if (!intentionalBgClose && !(handledByOnClose && client?.closeReason === undefined)) {
+          const code = (effectiveFailure as { code?: unknown })?.code
+          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure))
           setAuthError(authFailed && typeof code === 'string' ? code : null)
         }
         if (rejected(failure)) {
@@ -749,7 +770,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
           // so a dial that stalled on waking costs the wait of the bound and not of the whole timeout.
-          if (reconnectAfterConnect || (budget !== undefined && !authFailed)) {
+          if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
             reconnectAfterConnect = false
             failStreak = 0
             // Never re-enter connect() from inside this dial: the outer finally would reset
@@ -757,7 +778,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             // start a parallel dial, leaving one client unreachable and never closed.
             later(() => void connect(), 0)
           } else {
-            scheduleReconnect(authFailed)
+            scheduleReconnect(authFailed, capacityFailed)
           }
         }
       } finally {
@@ -935,6 +956,8 @@ export function errorText(error: unknown): string {
   if (code === 'ACCOUNT_AUTH_REQUIRED') return t('Sign in with your DS Bot account to use this Relay Server.')
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')
   if (code === 'ACCOUNT_AUTH_INVALID') return t('Your DS Bot session is no longer valid. Sign in again.')
+  const capacityCode = relayCapacityCode(error)
+  if (capacityCode !== undefined) return t(RELAY_ERROR_MESSAGES[capacityCode])
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
   if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
