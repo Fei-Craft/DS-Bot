@@ -362,3 +362,77 @@ test('MarkdownImage lazy wrapper recovers from missing-export pick failure via R
     console.error = origError
   }
 })
+
+test('MarkdownImage lazy wrapper omits compact alert and Retry button when inLink is true while still recovering with sibling Retry', async () => {
+  const { MarkdownImage, createElement: h, act, createRoot } = await loadLazyWrapper()
+  let calls = 0
+  globalThis.__mdImgLazyLoad = async () => {
+    calls += 1
+    if (calls === 1) throw new Error('chunk load failed')
+    return {
+      MarkdownImage: ({ src, alt, inLink }) => h('img', {
+        className: 'linked-recovered-img',
+        src,
+        alt,
+        'data-in-link': inLink ? 'true' : 'false',
+      }),
+    }
+  }
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const origError = console.error
+  console.error = () => {}
+
+  try {
+    let linkClicks = 0
+    await act(async () => {
+      root.render(h('div', null,
+        h('a', {
+          href: 'https://example.com/builds',
+          onClick: () => { linkClicks += 1 },
+        }, h(MarkdownImage, { src: 'badge.svg', alt: 'Build', inLink: true })),
+        h(MarkdownImage, { src: 'chart.png', alt: 'Chart', inLink: false }),
+      ))
+    })
+
+    const link = host.querySelector('a')
+    assert.ok(link, 'outer link renders')
+    const linkedFallback = link.querySelector('.dsb-md-img-fallback')
+    assert.ok(linkedFallback, 'linked image renders error fallback placeholder inside <a>')
+    assert.ok(linkedFallback.className.split(' ').includes('is-error'), 'linked fallback has is-error class')
+    assert.equal(linkedFallback.hasAttribute('data-bt-img-pending'), false, 'linked fallback drops data-bt-img-pending')
+    assert.equal(linkedFallback.querySelector('[role="img"]')?.getAttribute('aria-label'), 'Build')
+    assert.equal(link.querySelector('[role="alert"]'), null, 'linked image does not nest compact alert bar inside <a>')
+    assert.equal(link.querySelector('button'), null, 'linked image does not nest a Retry button inside <a>')
+
+    // Clicking the linked fallback activates the link normally without retrying.
+    await act(async () => {
+      linkedFallback.dispatchEvent({ type: 'click', bubbles: true })
+    })
+    assert.equal(linkClicks, 1, 'clicking linked error fallback bubbles to outer <a>')
+    assert.equal(calls, 1, 'clicking linked error fallback does not trigger chunk retry')
+
+    // Non-linked sibling still offers the compact Retry bar, and retrying recovers both images.
+    const alerts = host.querySelectorAll('[role="alert"]')
+    assert.equal(alerts.length, 1, 'only the non-linked sibling renders a compact alert bar')
+    const retryBtn = alerts[0].querySelector('button')
+    assert.ok(retryBtn, 'non-linked sibling offers Retry button')
+    await act(async () => {
+      retryBtn.dispatchEvent({ type: 'click', bubbles: true })
+    })
+
+    assert.equal(calls, 2, 'sibling Retry re-invokes chunk loader once')
+    assert.equal(linkClicks, 1, 'sibling Retry does not activate the outer link')
+    assert.equal(host.querySelectorAll('[role="alert"]').length, 0, 'all alerts clear after Retry')
+    assert.equal(host.querySelectorAll('.dsb-md-img-fallback').length, 0, 'all fallbacks clear after Retry')
+    const imgs = host.querySelectorAll('.linked-recovered-img')
+    assert.equal(imgs.length, 2, 'both linked and non-linked images recover together')
+    assert.equal(link.querySelector('.linked-recovered-img')?.getAttribute('data-in-link'), 'true')
+  } finally {
+    console.error = origError
+    await act(async () => { root.unmount() })
+    host.remove()
+  }
+})

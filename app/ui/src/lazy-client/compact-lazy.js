@@ -13,6 +13,7 @@ export function createCompactLazy({
   getFallback = null,
   getErrorFallback = null,
   getResetKey = null,
+  isFallbackOnly = null,
 }) {
   let loadFailed = false
   let hadFailure = false
@@ -75,10 +76,18 @@ export function createCompactLazy({
     attemptedRef.current = true
     const fallback = getFallback ? getFallback(props) : null
     const errorFallback = getErrorFallback ? getErrorFallback(props) : fallback
+    const fallbackOnly = Boolean(isFallbackOnly?.(props))
     const resetKey = propResetKey === undefined ? epoch : `${epoch}:${String(propResetKey)}`
     return h(
       ChatErrorBoundary,
-      { name, variant: 'compact', resetKey, onRetry: reset, ...(errorFallback ? { fallback: errorFallback } : {}) },
+      {
+        name,
+        variant: 'compact',
+        resetKey,
+        onRetry: reset,
+        ...(errorFallback ? { fallback: errorFallback } : {}),
+        ...(fallbackOnly ? { fallbackOnly: true } : {}),
+      },
       h(Suspense, { fallback }, h(LazyComponent, props)),
     )
   }

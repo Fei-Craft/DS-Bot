@@ -47,4 +47,5 @@ export const MarkdownImage = createCompactLazy({
   getFallback: props => renderMarkdownImageFallback(props, true),
   getErrorFallback: props => renderMarkdownImageFallback(props, false),
   getResetKey: props => props?.src ?? '',
+  isFallbackOnly: props => Boolean(props?.inLink),
 })
