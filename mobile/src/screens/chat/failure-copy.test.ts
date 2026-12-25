@@ -171,19 +171,29 @@ test('a chat page left on an older part hides the failure card: turns count per 
 test('a paused-turn card offers Continue where the phone can resume, and never promises it elsewhere', () => {
   assert.deepEqual(failureCardActions('TURN_PAUSED_LOOP', 'ios'), { modelFix: false, resume: true })
   assert.deepEqual(failureCardActions('TURN_PAUSED_SWITCH_LIMIT', 'android'), { modelFix: false, resume: true })
+  assert.deepEqual(failureCardActions('TURN_PAUSED_UNRECOVERABLE', 'ios'), { modelFix: false, resume: true })
   // A browser cannot call `resume`: no button, and the title asks for guidance only.
   assert.deepEqual(failureCardActions('TURN_PAUSED_LOOP', 'web'), { modelFix: false, resume: false })
+  assert.deepEqual(failureCardActions('TURN_PAUSED_UNRECOVERABLE', 'web'), { modelFix: false, resume: false })
   assert.deepEqual(failureCardActions('LOCAL_AGENT_MODEL', 'ios'), { modelFix: true, resume: false })
   assert.deepEqual(failureCardActions('SERVER', 'ios'), { modelFix: false, resume: false })
   setLang('en')
   assert.equal(failureText('TURN_PAUSED_LOOP', 'Beacon', '', undefined, { canContinue: false }), 'Beacon paused because tool calls kept failing or repeating. Reply with guidance.')
   assert.equal(failureText('TURN_PAUSED_SWITCH_LIMIT', 'Beacon', '', undefined, { canContinue: false }), 'Beacon paused after switching conversation parts several times without stopping. Reply with guidance.')
+  assert.equal(
+    failureText('TURN_PAUSED_UNRECOVERABLE', 'Beacon', '', undefined, { canContinue: false }),
+    'Beacon paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.',
+  )
   assert.match(failureText('TURN_PAUSED_LOOP', 'Beacon', ''), /click Continue/)
+  assert.doesNotMatch(failureText('TURN_PAUSED_UNRECOVERABLE', 'Beacon', ''), /This turn failed\./)
   setLang('zh')
   const guidanceOnly = failureText('TURN_PAUSED_LOOP', 'Beacon', '', undefined, { canContinue: false })
   assert.doesNotMatch(guidanceOnly, /继续」|Continue/)
   assert.match(guidanceOnly, /^Beacon 的工具调用连续失败或重复循环，已自动暂停。/)
   assert.doesNotMatch(failureText('TURN_PAUSED_SWITCH_LIMIT', 'Beacon', '', undefined, { canContinue: false }), /继续」|Continue/)
+  const unrecoverableZh = failureText('TURN_PAUSED_UNRECOVERABLE', 'Beacon', '')
+  assert.match(unrecoverableZh, /^Beacon 因为模型服务反复拒绝这段对话且未说明原因/)
+  assert.doesNotMatch(unrecoverableZh, /本轮执行失败/)
   setLang('system')
 })
 
@@ -222,6 +232,12 @@ test('blockedActions enables key, topUp, and newPart appropriately', () => {
     keyLabel: 'Enter the key again',
   })
   assert.deepEqual(blockedActions({ code: 'CONTEXT_WINDOW_EXCEEDED', provider: 'deepseek-official' }, 'deepseek-official'), {
+    key: false,
+    topUp: false,
+    newPart: true,
+    keyLabel: 'Enter the key again',
+  })
+  assert.deepEqual(blockedActions({ code: 'TURN_PAUSED_UNRECOVERABLE', provider: 'deepseek-official' }, 'deepseek-official'), {
     key: false,
     topUp: false,
     newPart: true,

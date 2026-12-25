@@ -209,6 +209,9 @@ export const CONSECUTIVE_TOOL_ERROR_PAUSE = 8
 export const REPEAT_TOOL_CALL_PAUSE = 12
 export const REPEAT_TOOL_CYCLE_PAUSE = 6
 export const AUTO_SWITCH_RESUME_LIMIT = 3
+// A gateway 400 that names nothing may be refusing the history, so one fresh part is worth
+// trying; a second one is not, or a gateway that refuses every part becomes a switch storm.
+export const PREFIX_SHAPE_SWITCH_LIMIT = 1
 export const LOCAL_AGENT_SESSION_LOST_LIMIT = 2
 export const GOAL_STAGE_REWORK_LIMIT = 4
 export const ALWAYS_RETRY_MAX = 10

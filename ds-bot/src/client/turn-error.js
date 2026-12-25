@@ -28,7 +28,7 @@ const KEY_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH'])
 // Until the credentials change the host keeps these on the Bot, and a retry would fail
 // the same way, so Retry waits for the fix.
 const CREDENTIAL_CODES = new Set([...KEY_CODES, ...SIGNED_OUT])
-const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'TURN_PAUSED_UNRECOVERABLE'])
 const INPUT_CONTENT_BLOCKED = 'INPUT_CONTENT_BLOCKED'
 const REQUEST_TOO_LARGE = 'REQUEST_TOO_LARGE'
 const TOOL_HISTORY_INVALID = 'TOOL_HISTORY_INVALID'
@@ -97,6 +97,7 @@ export function failureText(code, { name, provider, status }) {
     case 'MODEL_SWITCH_COMPACTION_FAILED': return t("The conversation could not be compacted for this model. Try again or choose another model.")
     case 'TURN_PAUSED_LOOP': return t('{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.', { name })
     case 'TURN_PAUSED_SWITCH_LIMIT': return t('{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.', { name })
+    case 'TURN_PAUSED_UNRECOVERABLE': return t('{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.', { name })
     default: return knownFailure(code) ?? t('This turn failed.')
   }
 }
@@ -125,6 +126,7 @@ export function fixesFor(code, { canSignIn, official, topUp, onAccount = false }
     case 'LOCAL_AGENT_MODEL': return ['model']
     case INPUT_CONTENT_BLOCKED:
     case TOOL_HISTORY_INVALID:
+    case 'TURN_PAUSED_UNRECOVERABLE':
     case 'INVALID_REPLAY_STATE': return ['new-part']
     case 'CONTEXT_WINDOW_EXCEEDED':
     case 'IMAGE_REQUEST_TOO_LARGE':
