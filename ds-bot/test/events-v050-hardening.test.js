@@ -552,10 +552,13 @@ test('P1-13: activeSessionCausal and activeBotCausal clear on turn/end, non-runn
     }
   }
 
-  // 1) turn/end clears activeSessionCausal & activeBotCausal
+  // 1) turn/end keeps causal chain readable synchronously for sibling session/event listeners,
+  //    then clears activeSessionCausal & activeBotCausal on the next microtask
   await seedChain('b2', 'w_turn_end')
   emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
-  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'turn/end must clear causal chain')
+  assert.ok(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), 'turn/end must keep causal chain readable for synchronous sibling listeners')
+  await Promise.resolve()
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'turn/end must clear causal chain after microtask')
 
   // 2) non-running agent/status (idle, error, aborted, stopped) clears causal chain
   for (const status of ['idle', 'error', 'aborted', 'stopped']) {
@@ -2064,4 +2067,282 @@ test('PR4697-R4: claimOneShotWatch does not prune competing pending deliveries i
   assert.equal(okRes.outcome, 'delivered')
   assert.equal(h.rt.events.router.getWatch(oneShot.id).status, 'completed')
   assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey2), false, 'competing pending entry must be pruned once claim succeeds')
+})
+
+// =============================================================================
+// PR #4697 R2-1 (P1): Synchronous signal dispatch + identity-guarded microtask
+// clearSessionCausal on turn/end preserves causal chain loop/hop enforcement
+// =============================================================================
+test('PR4697-R2-1: eventsOnSessionSignal and eventsOnRoomSignal observe causal chain across turn/end in both listener orders without wiping a newer turn', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const emitSessionEvent = (session, event) => {
+    for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+      fn(session, event)
+    }
+  }
+
+  // Watch B observes b2 turn_done -> targets b1
+  const wLoop = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Session turn_done b2->b1',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'b2', events: ['turn_done'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // --- Subcase A: turn/end fires BEFORE eventsOnSessionSignal in the same tick ---
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] woke b2 from b1' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_upstream_a',
+      causalChain: { hopCount: 1, watchIds: ['w_upstream_a'], botIds: ['b1', 'b2'], roomIds: [] },
+    },
+  }])
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
+  const pA = h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Finished A' })
+  await pA
+  assert.equal(h.rt.events.router.getWatch(wLoop.id).status, 'paused', 'turn/end before eventsOnSessionSignal must still enforce detectCausalLoop')
+  assert.equal(h.rt.events.router.getWatch(wLoop.id).pauseReason, 'causal_loop')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0)
+  await Promise.resolve()
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'causal chain must clear once turn/end microtask runs')
+
+  // --- Subcase B: eventsOnSessionSignal fires BEFORE turn/end + enforces MAX_CAUSAL_HOPS ---
+  await h.call('events-watch-resume', { id: wLoop.id })
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] deep hop chain' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_hop_6',
+      causalChain: { hopCount: 6, watchIds: ['w_h1', 'w_h2', 'w_h3', 'w_h4', 'w_h5', 'w_hop_6'], botIds: ['other_bot'], roomIds: [] },
+    },
+  }])
+  // Synchronous signal call followed immediately by turn/end in the same synchronous tick
+  const pB = h.rt.eventsOnSessionSignal({ type: 'turn_done', botId: 'b2', sessionId: 'b2', reply: 'Finished B' })
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
+  await pB
+  assert.equal(h.rt.events.router.getWatch(wLoop.id).status, 'paused', 'eventsOnSessionSignal before turn/end must enforce MAX_CAUSAL_HOPS synchronously')
+  assert.equal(h.rt.events.router.getWatch(wLoop.id).pauseReason, 'causal_loop')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0)
+  const bEvents = h.rt.events.ledger.listEvents({ watchId: wLoop.id, limit: 5 })
+  assert.ok(
+    bEvents.some(e => e.decisions?.some(d => d.outcome === 'blocked_causal_loop' && String(d.reason ?? '').includes('6 hops'))),
+    'ledger decision must record MAX_CAUSAL_HOPS enforcement',
+  )
+  await Promise.resolve()
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null)
+
+  // --- Subcase C: eventsOnRoomSignal observes active causal chain synchronously alongside turn/end ---
+  const wRoom = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Room message r1->b1',
+      kind: 'room',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { roomId: 'r1', events: ['message'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  await h.runPreStep('g_b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] group wake' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_room_src',
+      causalChain: { hopCount: 1, watchIds: ['w_room_src'], botIds: ['b1', 'b2'], roomIds: ['r1'] },
+    },
+  }])
+  const pC = h.rt.eventsOnRoomSignal({
+    type: 'message',
+    roomId: 'r1',
+    record: { seq: 42, from: 'b2', fromName: 'Builder', text: 'Group echo' },
+  })
+  emitSessionEvent({ id: 'g_b2' }, { type: 'turn/end' })
+  await pC
+  assert.equal(h.rt.events.router.getWatch(wRoom.id).status, 'paused', 'eventsOnRoomSignal alongside turn/end must preserve causal loop detection')
+  assert.equal(h.rt.events.router.getWatch(wRoom.id).pauseReason, 'causal_loop')
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 0)
+  await Promise.resolve()
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'g_b2', botId: 'b2' }), null)
+
+  // --- Subcase D: Turn 1 deferred microtask clear MUST NOT wipe Turn 2 causal chain set before M_clear runs ---
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] turn 1' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_turn_1',
+      causalChain: { hopCount: 1, watchIds: ['w_turn_1'], botIds: ['b1'], roomIds: [] },
+    },
+  }])
+  let resolveNext2 = null
+  const turn2PreStep = h.rt.eventsPreStep(
+    { agent: { id: 'b2' } },
+    () => new Promise((resolve) => { resolveNext2 = resolve }),
+  )
+  while (!resolveNext2) await Promise.resolve()
+  // Queue Turn 2's continuation microtask BEFORE Turn 1's turn/end clear microtask,
+  // while activeSessionCausal still holds Turn 1's entry at turn/end capture time.
+  resolveNext2({
+    kind: 'accept',
+    messages: [{
+      role: 'user',
+      content: [{ type: 'text', text: '[Internal Event] turn 2' }],
+      source: {
+        kind: 'bot',
+        role: 'event',
+        watchId: 'w_turn_2',
+        causalChain: { hopCount: 2, watchIds: ['w_turn_2'], botIds: ['b1'], roomIds: [] },
+      },
+    }],
+  })
+  emitSessionEvent({ id: 'b2' }, { type: 'turn/end' })
+  await turn2PreStep
+  await Promise.resolve()
+  await Promise.resolve()
+  const surviving = h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' })
+  assert.ok(surviving, 'Turn 1 deferred clear microtask must NOT wipe Turn 2 causal chain')
+  assert.ok(surviving.watchIds.includes('w_turn_2'), `expected Turn 2 watchId w_turn_2 to survive, got ${JSON.stringify(surviving)}`)
+  assert.equal(surviving.watchIds.includes('w_turn_1'), false, 'Turn 1 watchId must not linger into Turn 2')
+})
+
+// =============================================================================
+// PR #4697 R2-2 (P2): Rapid lease takeover N -> N+1 while gen N recovery is
+// mid-flight immediately chains gen N+1 recovery and waitForRecovery awaits N+1
+// =============================================================================
+test('PR4697-R2-2: rapid lease takeover N->N+1 while gen N recovery is mid-flight chains gen N+1 immediately and waitForRecovery awaits N+1', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-pr4697-r2-takeover-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-pr4697-r2-takeover-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Seed watch + immediate pending wake delivery on disk
+  const h1 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h1.rt.load()
+  const w = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Takeover chained recovery watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r2-takeover' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const ev = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r2-takeover', name: 'R2Takeover' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    summary: 'Recover across rapid lease takeover',
+    dedupeKey: 'pr4697-r2-takeover-1',
+  })
+  const dKey = h1.rt.events.router.deliveryKeyOf(ev.id, w.id, 'bot:b1')
+  writeFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: dKey,
+    kind: 'immediate',
+    eventId: ev.id,
+    event: ev,
+    watchId: w.id,
+    watchVersion: w.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  await h1.dispose()
+
+  // Boot fresh cold host with a gate that holds gen N recovery mid-flight
+  const ctx = fakeContext()
+  const delivered = []
+  let statusCallCount = 0
+  let releaseGenN = null
+  let genNEntered = null
+  const genNStarted = new Promise((resolve) => { genNEntered = resolve })
+  const warnings = []
+  const rt = {
+    ctx,
+    home: sharedHome,
+    statePath: join(sharedHome, 'state.json'),
+    config: { home: sharedHome },
+    teamTools: [],
+    warn: (...args) => warnings.push(args.map(String).join(' ')),
+    autoRoomName: () => 'Group',
+    retitleRoom: async () => {},
+    deliver: async (opts) => { delivered.push(opts); return { ok: true } },
+    queryDeliveryStatus: async (_sid, query) => {
+      if (query?.idempotencyKey === dKey) {
+        statusCallCount += 1
+        if (statusCallCount === 1) {
+          genNEntered()
+          return await new Promise((resolve) => { releaseGenN = resolve })
+        }
+      }
+      return { status: 'not_found', consumed: false }
+    },
+  }
+  storeMod.install(rt)
+  ledgerMod.install(rt)
+  eventsMod.install(rt)
+  t.after(async () => {
+    await rt.ledger?.flush?.()
+    await ctx.dispose()
+  })
+
+  await rt.load()
+  await genNStarted
+  const genN = rt.events.leaseGeneration()
+  const waitBeforeTakeover = rt.events.waitForRecovery()
+
+  // Rapidly take over gen N -> N+1 -> N+2 WHILE gen N recovery is blocked mid-flight!
+  const takeoverStartedAt = Date.now()
+  rt.events.syncLease({ forceReload: true })
+  assert.equal(rt.events.leaseGeneration(), genN + 1, 'first takeover must advance generation to N+1')
+  rt.events.syncLease({ forceReload: true })
+  assert.equal(rt.events.leaseGeneration(), genN + 2, 'second rapid takeover must advance generation to N+2')
+
+  let afterTakeoverSettled = false
+  const waitAfterTakeover = rt.events.waitForRecovery().then((res) => {
+    afterTakeoverSettled = true
+    return res
+  })
+  await delay(30)
+  assert.equal(afterTakeoverSettled, false, 'waitForRecovery must not resolve before gen N unwinds and latest gen completes')
+
+  // Unblock gen N -> gen N unwinds (stale token), superseded N+1 skips cleanly, and N+2 immediately chains & delivers!
+  releaseGenN({ status: 'not_found', consumed: false })
+  const [resBefore, resAfter] = await Promise.all([waitBeforeTakeover, waitAfterTakeover])
+  const elapsedMs = Date.now() - takeoverStartedAt
+
+  assert.ok(elapsedMs < 2_000, `chained takeover recovery must run immediately without 5s LOCK_SYNC_MS wait (took ${elapsedMs}ms)`)
+  assert.equal(statusCallCount, 2, 'gen N+2 must execute immediately after gen N unwinds while superseded gen N+1 skips')
+  assert.equal(delivered.length, 1, 'pending event must be delivered exactly once under gen N+2')
+  assert.equal(rt.events.router.listPendingDeliveries().length, 0, 'pending delivery must be cleared after gen N+2 recovery')
+  assert.equal(resAfter?.recovered, 1, 'waitForRecovery after takeover must resolve with gen N+2 recovery result')
+  assert.equal(resBefore?.recovered, 1, 'waitForRecovery captured before takeover must also await chained gen N+2 result')
+  assert.equal(warnings.length, 0, `expected zero stale-generation recovery warnings, got: ${warnings.join('; ')}`)
+
+  // Verify gen N+2 is now pinned: subsequent syncLease() must not re-run recovery.
+  let extraRecoveries = 0
+  const origRec = rt.events.router.recoverPendingDeliveries
+  rt.events.router.recoverPendingDeliveries = async (...args) => {
+    extraRecoveries += 1
+    return await origRec(...args)
+  }
+  rt.events.syncLease()
+  await rt.events.waitForRecovery()
+  assert.equal(extraRecoveries, 0, 'gen N+2 must be pinned as recovered once chained recovery completes')
 })

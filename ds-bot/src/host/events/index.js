@@ -108,6 +108,7 @@ export function install(rt) {
   const activeSessionCausal = new Map() // sessionId -> { chain, botId, roomId }
   const activeBotCausal = new Map() // botId -> { sessionId, roomId, chain }
   let recoveryInFlight = null
+  let recoveryInFlightGen = null
   let recoveredGeneration = null
   let recoveryRetryTimer = null
   let recoveryRetryAttempt = 0
@@ -133,6 +134,26 @@ export function install(rt) {
         if (entry?.sessionId === sessionId) activeBotCausal.delete(bid)
       }
     }
+  }
+
+  function scheduleClearSessionCausal(sessionId) {
+    if (!sessionId) return
+    const expectedSessionEntry = activeSessionCausal.get(sessionId)
+    const expectedBotEntries = []
+    for (const [bid, entry] of activeBotCausal.entries()) {
+      if (entry?.sessionId === sessionId) expectedBotEntries.push([bid, entry])
+    }
+    if (expectedSessionEntry === undefined && expectedBotEntries.length === 0) return
+    queueMicrotask(() => {
+      if (expectedSessionEntry !== undefined && activeSessionCausal.get(sessionId) === expectedSessionEntry) {
+        activeSessionCausal.delete(sessionId)
+      }
+      for (const [bid, entry] of expectedBotEntries) {
+        if (activeBotCausal.get(bid) === entry) {
+          activeBotCausal.delete(bid)
+        }
+      }
+    })
   }
 
   function clearBotCausal(botId) {
@@ -234,11 +255,17 @@ export function install(rt) {
   function schedulePendingRecovery(token, { force = false } = {}) {
     if (effectDisposed || !token || !leaseFence.isCurrent(token)) return null
     if (rt.hasLoaded?.() === false) return null
-    if (recoveredGeneration === token.generation) return recoveryInFlight
-    if (recoveryInFlight) return recoveryInFlight
+    if (recoveredGeneration === token.generation) {
+      return recoveryInFlightGen === token.generation ? recoveryInFlight : null
+    }
+    if (recoveryInFlight && recoveryInFlightGen === token.generation) {
+      return recoveryInFlight
+    }
     if (!force && nextRecoveryRetryAt > Date.now()) return null
     clearRecoveryRetryTimer()
-    const run = Promise.resolve().then(async () => {
+    const prevRun = recoveryInFlight
+    const gen = token.generation
+    const run = (prevRun ? prevRun.catch(() => null) : Promise.resolve()).then(async () => {
       if (effectDisposed || !leaseFence.isCurrent(token)) {
         return { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
       }
@@ -250,21 +277,27 @@ export function install(rt) {
       if (unresolved > 0) {
         scheduleRecoveryRetry(token)
       } else {
-        recoveredGeneration = token.generation
+        recoveredGeneration = gen
         recoveryRetryAttempt = 0
         nextRecoveryRetryAt = 0
       }
       return res
     }).catch((err) => {
-      rt.warn?.('ds-bot: pending event recovery failed: %s', err)
+      if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only' && leaseFence.isCurrent(token)) {
+        rt.warn?.('ds-bot: pending event recovery failed: %s', err)
+      }
       if (!effectDisposed && leaseFence.isCurrent(token)) {
         scheduleRecoveryRetry(token)
       }
       return { recovered: 0, pruned: 0, deferred: 1, remaining: 0 }
     }).finally(() => {
-      if (recoveryInFlight === run) recoveryInFlight = null
+      if (recoveryInFlight === run) {
+        recoveryInFlight = null
+        recoveryInFlightGen = null
+      }
     })
     recoveryInFlight = run
+    recoveryInFlightGen = gen
     return run
   }
 
@@ -1089,7 +1122,7 @@ export function install(rt) {
     }
     internal.onSessionEvent({ session, event })
     if (isTurnEnd && session?.id) {
-      clearSessionCausal(session.id)
+      scheduleClearSessionCausal(session.id)
     }
   })
   ctx.on('agent/status', ({ agent, status } = {}) => {
@@ -1412,24 +1445,26 @@ export function install(rt) {
     }
   }, 'ds-bot: events')
 
+  const runSignalHandler = (fn, signal, label) => {
+    try {
+      return Promise.resolve(fn(signal)).catch((err) => {
+        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+          rt.warn?.(`ds-bot: ${label} watch dispatch failed: %s`, err)
+        }
+        return 0
+      })
+    } catch (err) {
+      if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+        rt.warn?.(`ds-bot: ${label} watch dispatch failed: %s`, err)
+      }
+      return Promise.resolve(0)
+    }
+  }
+
   Object.assign(rt, {
     eventsIngest,
-    eventsOnSessionSignal: signal => Promise.resolve()
-      .then(() => internal.onSessionSignal(signal))
-      .catch((err) => {
-        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
-          rt.warn?.('ds-bot: session watch dispatch failed: %s', err)
-        }
-        return 0
-      }),
-    eventsOnRoomSignal: signal => Promise.resolve()
-      .then(() => internal.onRoomSignal(signal))
-      .catch((err) => {
-        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
-          rt.warn?.('ds-bot: room watch dispatch failed: %s', err)
-        }
-        return 0
-      }),
+    eventsOnSessionSignal: signal => runSignalHandler(internal.onSessionSignal, signal, 'session'),
+    eventsOnRoomSignal: signal => runSignalHandler(internal.onRoomSignal, signal, 'room'),
     events: {
       ledger: eventLedger,
       router,
@@ -1449,9 +1484,17 @@ export function install(rt) {
         return token
       },
       leaseGeneration: () => leaseFence.generation(),
-      waitForRecovery: () => recoveryInFlight ?? Promise.resolve(null),
+      waitForRecovery: async () => {
+        let last = null
+        while (recoveryInFlight) {
+          const current = recoveryInFlight
+          last = await current
+          if (recoveryInFlight === current) break
+        }
+        return last
+      },
       recoverPending: async (opts) => {
-        if (recoveryInFlight) await recoveryInFlight
+        while (recoveryInFlight) await recoveryInFlight
         return await router.recoverPendingDeliveries(opts)
       },
       getActiveCausalChain,
