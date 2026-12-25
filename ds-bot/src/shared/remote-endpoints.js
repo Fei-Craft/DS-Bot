@@ -69,6 +69,11 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // impersonate the computer that serves browser reads.
   'browser-wait',
   'browser-result',
+  // External secret provider sessions are local desktop state: status, unlock and lock
+  // stay in the computer's own window and never accept a paired phone or web caller.
+  'secret-provider-status',
+  'secret-provider-unlock',
+  'secret-provider-lock',
   // Reads other apps' connector configurations and secrets from this computer's home folder.
   'connector-import-scan',
   'connector-import',

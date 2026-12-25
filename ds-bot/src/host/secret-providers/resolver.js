@@ -5,6 +5,11 @@
 // - Per-caller AbortSignal isolation so aborting one caller never cancels shared batches
 //   while another caller is still waiting; aborts underlying driver only when all callers abort.
 // - Manual `invalidate(providerId?)` and targeted `invalidateRef(providerId, config, ref)`.
+// - A driver call is raced against a host timeout and the batch abort signal, so a driver
+//   that hangs or ignores AbortSignal never pins its waiters or the group lock.
+
+import { MAX_VALUE, MIN_VALUE } from '../secret-value.js'
+import { SECRET_PROVIDER_DRIVER_TIMEOUT_MS, secretResolutionAbortError as abortError, withDriverTimeout } from './driver-timeout.js'
 
 function configKeyOf(config) {
   if (!config || typeof config !== 'object') return ''
@@ -12,11 +17,42 @@ function configKeyOf(config) {
   return JSON.stringify(keys.map(key => [key, config[key]]))
 }
 
-function abortError() {
-  return Object.assign(new Error('Secret resolution was aborted.'), { code: 'ABORT_ERR', name: 'AbortError' })
+export function secretResolutionKey(providerId, reference) {
+  return `${providerId}\0${reference}`
 }
 
-export function createSecretResolver({ registry }) {
+class SecretResolutionMap extends Map {
+  #byReference = new Map()
+
+  setResult(providerId, reference, outcome) {
+    const key = secretResolutionKey(providerId, reference)
+    super.set(key, outcome)
+    let keys = this.#byReference.get(reference)
+    if (keys === undefined) {
+      keys = new Set()
+      this.#byReference.set(reference, keys)
+    }
+    keys.add(key)
+    return this
+  }
+
+  get(key) {
+    if (super.has(key)) return super.get(key)
+    const keys = this.#byReference.get(key)
+    if (keys !== undefined && keys.size === 1) {
+      return super.get(keys.values().next().value)
+    }
+    return undefined
+  }
+
+  has(key) {
+    if (super.has(key)) return true
+    const keys = this.#byReference.get(key)
+    return keys !== undefined && keys.size === 1
+  }
+}
+
+export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS }) {
   /** @type {Map<string, { ok: true, value: string } | { ok: false, error: Error }>} */
   const cache = new Map()
   /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean } }>} */
@@ -39,8 +75,24 @@ export function createSecretResolver({ registry }) {
   const clearInflight = (item) => {
     if (inflight.get(item.key) === item.entry) inflight.delete(item.key)
   }
+  const isTransient = (providerId, reference, item) => {
+    if (item?.transient === true) return true
+    try {
+      return registry.get(providerId)?.isTransientReference?.(reference) === true
+    } catch {
+      return false
+    }
+  }
+  const abortBatches = (entries) => {
+    const batches = new Set()
+    for (const entry of entries) {
+      if (entry?.batch && entry.batch.settled !== true) batches.add(entry.batch)
+    }
+    for (const batch of batches) batch.controller.abort()
+  }
 
   function getCached(providerId, config, reference) {
+    if (isTransient(providerId, reference)) return undefined
     return cache.get(entryKey(providerId, configKeyOf(config), reference))
   }
 
@@ -49,6 +101,7 @@ export function createSecretResolver({ registry }) {
       globalGeneration += 1
       providerGenerations.clear()
       cache.clear()
+      abortBatches([...inflight.values()])
       inflight.clear()
       groupLocks.clear()
       keyGenerations.clear()
@@ -59,9 +112,14 @@ export function createSecretResolver({ registry }) {
     for (const key of cache.keys()) {
       if (key.startsWith(prefix)) cache.delete(key)
     }
-    for (const key of inflight.keys()) {
-      if (key.startsWith(prefix)) inflight.delete(key)
+    const invalidated = []
+    for (const [key, entry] of inflight.entries()) {
+      if (key.startsWith(prefix)) {
+        invalidated.push(entry)
+        inflight.delete(key)
+      }
     }
+    abortBatches(invalidated)
     for (const key of groupLocks.keys()) {
       if (key.startsWith(prefix)) groupLocks.delete(key)
     }
@@ -94,7 +152,7 @@ export function createSecretResolver({ registry }) {
   async function resolve(items, { signal } = {}) {
     if (signal?.aborted) throw abortError()
     const list = Array.isArray(items) ? items : []
-    const results = new Map()
+    const results = new SecretResolutionMap()
     if (list.length === 0) return results
 
     // Lock-free fast path: when every requested item is cached, return immediately.
@@ -102,11 +160,12 @@ export function createSecretResolver({ registry }) {
     for (const item of list) {
       const configKey = configKeyOf(item.config)
       const key = entryKey(item.providerId, configKey, item.reference)
-      const hit = cache.get(key)
+      const volatile = isTransient(item.providerId, item.reference, item)
+      const hit = volatile ? undefined : cache.get(key)
       if (hit !== undefined) {
-        results.set(item.reference, hit)
+        results.setResult(item.providerId, item.reference, hit)
       } else {
-        missed.push({ ...item, configKey, key })
+        missed.push({ ...item, configKey, key, volatile })
       }
     }
     if (missed.length === 0) return results
@@ -129,7 +188,7 @@ export function createSecretResolver({ registry }) {
       const existing = inflight.get(item.key)
       if (existing !== undefined) {
         attachBatch(existing.batch)
-        waits.push(existing.promise.then(res => results.set(item.reference, res)))
+        waits.push(existing.promise.then(res => results.setResult(item.providerId, item.reference, res)))
         continue
       }
       const groupKey = `${item.providerId}\0${item.configKey}`
@@ -157,10 +216,11 @@ export function createSecretResolver({ registry }) {
         reference: item.reference,
         key: item.key,
         keyGen: keyGenerations.get(item.key) ?? 0,
+        volatile: item.volatile === true,
         entry,
         resolve: done,
       })
-      waits.push(promise.then(res => results.set(item.reference, res)))
+      waits.push(promise.then(res => results.setResult(item.providerId, item.reference, res)))
     }
 
     for (const [groupKey, group] of freshGroups.entries()) {
@@ -169,7 +229,7 @@ export function createSecretResolver({ registry }) {
       const job = prev.then(async () => {
         const pending = []
         for (const item of group.items.values()) {
-          const hit = cache.get(item.key)
+          const hit = item.volatile ? undefined : cache.get(item.key)
           if (hit !== undefined) {
             clearInflight(item)
             item.resolve(hit)
@@ -198,7 +258,7 @@ export function createSecretResolver({ registry }) {
           const error = Object.assign(new Error(`Unknown secret provider "${group.providerId}".`), { code: 'SECRET_PROVIDER_UNKNOWN' })
           for (const item of pending) {
             const outcome = { ok: false, error }
-            if (isFreshForCache(group, item)) {
+            if (!item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)
@@ -208,15 +268,23 @@ export function createSecretResolver({ registry }) {
         }
 
         try {
-          const resolvedMap = await driver.readBatch(group.config, pending.map(item => item.reference), batch.controller.signal)
+          const resolvedMap = await withDriverTimeout(
+            driverSignal => driver.readBatch(group.config, pending.map(item => item.reference), driverSignal),
+            { providerId: group.providerId, signal: batch.controller.signal, timeoutMs: driverTimeoutMs },
+          )
+          const resolvedAt = Date.now()
           batch.settled = true
           for (const item of pending) {
             const raw = resolvedMap.get(item.reference)
+            const value = typeof raw === 'string' ? raw : raw?.ok === true ? raw.value : undefined
             let outcome
-            if (typeof raw === 'string') {
-              outcome = { ok: true, value: raw }
-            } else if (raw && typeof raw === 'object' && raw.ok === true && typeof raw.value === 'string') {
-              outcome = { ok: true, value: raw.value }
+            if (typeof value === 'string') {
+              outcome = value.length <= MAX_VALUE && value.trim().length >= MIN_VALUE && !value.includes('\0')
+                ? { ok: true, value }
+                : {
+                    ok: false,
+                    error: Object.assign(new Error('External secret value does not meet vault requirements.'), { code: 'SECRET_PROVIDER_INVALID_VALUE' }),
+                  }
             } else if (raw && typeof raw === 'object' && raw.ok === false && raw.error) {
               const err = raw.error instanceof Error ? raw.error : new Error(String(raw.error))
               outcome = { ok: false, error: err }
@@ -226,8 +294,9 @@ export function createSecretResolver({ registry }) {
                 error: Object.assign(new Error(`Secret provider "${group.providerId}" did not return a value for ${item.reference}.`), { code: 'SECRET_PROVIDER_MISSING' }),
               }
             }
+            if (item.volatile && outcome.ok) outcome.resolvedAt = resolvedAt
             const skipCache = !outcome.ok && outcome.error?.code === 'ABORT_ERR' && batch.controller.signal.aborted
-            if (!skipCache && isFreshForCache(group, item)) {
+            if (!skipCache && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)
@@ -236,12 +305,18 @@ export function createSecretResolver({ registry }) {
         } catch (error) {
           batch.settled = true
           const err = error instanceof Error ? error : new Error(String(error))
+          // A host timeout is not the provider's answer: abort the batch controller too so
+          // any driver listeners cancel, and never cache a timeout so retries can run.
+          const timedOut = err.code === 'SECRET_PROVIDER_TIMEOUT'
+          if (timedOut && !batch.controller.signal.aborted) {
+            try { batch.controller.abort(err) } catch { /* ignore */ }
+          }
           const batchAborted = err.code === 'ABORT_ERR' && batch.controller.signal.aborted
           for (const item of pending) {
             const outcome = { ok: false, error: err }
             // Cache provider errors so subsequent tool calls don't repeatedly pop OS prompts;
             // skip caching only when all callers explicitly aborted before completion.
-            if (!batchAborted && isFreshForCache(group, item)) {
+            if (!batchAborted && !timedOut && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)

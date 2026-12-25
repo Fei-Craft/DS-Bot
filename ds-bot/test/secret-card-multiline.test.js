@@ -21,8 +21,8 @@ const getBundle = () => (bundlePromise ??= build({
 
 function loadSecretCard({ cssSupports = true } = {}) {
   return getBundle().then((code) => {
-    const slots = []
-    let index = 0
+    const stores = new Map()
+    let active = null
     const react = {
       Fragment: 'fragment',
       createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
@@ -31,14 +31,16 @@ function loadSecretCard({ cssSupports = true } = {}) {
       useCallback: fn => fn,
       createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false && c !== true) } }),
       useState: (initial) => {
-        const i = index++
-        if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
-        return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
+        const store = active
+        const i = store.index++
+        if (!(i in store.slots)) store.slots[i] = typeof initial === 'function' ? initial() : initial
+        return [store.slots[i], next => { store.slots[i] = typeof next === 'function' ? next(store.slots[i]) : next }]
       },
       useRef: (initial) => {
-        const i = index++
-        if (!(i in slots)) slots[i] = { current: initial }
-        return slots[i]
+        const store = active
+        const i = store.index++
+        if (!(i in store.slots)) store.slots[i] = { current: initial }
+        return store.slots[i]
       },
       useId: () => 'secret-id',
       useEffect() {},
@@ -52,17 +54,29 @@ function loadSecretCard({ cssSupports = true } = {}) {
       CSS: { supports: () => cssSupports },
       require: name => (name === 'react' ? react : {}),
     })
-    const expand = (node) => {
+    const expand = (node, path) => {
       if (node === null || node === undefined || node === false || node === true) return node
-      if (Array.isArray(node)) return node.map(expand)
       if (typeof node !== 'object') return node
-      if (typeof node.type === 'function') return expand(node.type(node.props))
-      return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children) } }
+      if (Array.isArray(node)) {
+        return node.map((child, i) => {
+          const key = child && typeof child === 'object' && child.props?.key !== undefined ? `k:${String(child.props.key)}` : String(i)
+          return expand(child, `${path}/${key}`)
+        })
+      }
+      if (typeof node.type === 'function') {
+        const key = `${path}::${node.type.name || 'Component'}`
+        let store = stores.get(key)
+        if (store === undefined) { store = { slots: [], index: 0 }; stores.set(key, store) }
+        store.index = 0
+        const previous = active
+        active = store
+        let result
+        try { result = node.type(node.props) } finally { active = previous }
+        return expand(result, path)
+      }
+      return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children, path) } }
     }
-    const render = (Component, props) => {
-      index = 0
-      return expand(react.createElement(Component, props))
-    }
+    const render = (Component, props) => expand(react.createElement(Component, props), 'root')
     const findAll = (node, pred, out = []) => {
       if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
       if (!node || typeof node !== 'object') return out
@@ -275,5 +289,5 @@ test('SecretCard defaults Replace value to 1Password for external secrets and en
   assert.equal(submitBtn().props.disabled, false)
   submitBtn().props.onClick()
   await tick()
-  assert.deepEqual(plain(saved), [{ requestId: 'req-ext', reference: exactMax, scope: 'all' }])
+  assert.deepEqual(plain(saved), [{ requestId: 'req-ext', reference: exactMax, providerId: 'onepassword', scope: 'all' }])
 })

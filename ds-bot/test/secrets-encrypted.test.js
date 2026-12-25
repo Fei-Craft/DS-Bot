@@ -24,6 +24,7 @@ const TEAM = {
 
 const PASS = 'correct horse battery staple'
 const fresh = () => `t-${randomBytes(12).toString('hex')}`
+const storeStatus = ({ providers: _providers, ...status }) => status
 
 function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-enc-')) } = {}) {
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
@@ -116,7 +117,7 @@ test('plaintext is still the default, and encrypting rewrites the same file as a
   assert.match(short.error.message, /at least 8/)
   const turned = await first.call('secret-encrypt', { passphrase: PASS })
   assert.equal(turned.ok, true, JSON.stringify(turned.error))
-  assert.deepEqual(turned.value, { mode: 'encrypted', locked: false, source: 'user' })
+  assert.deepEqual(storeStatus(turned.value), { mode: 'encrypted', locked: false, source: 'user' })
   // The same file is now an envelope: no key name, no value, no purpose in the clear.
   const envelope = rawSecrets(home)
   assert.equal(envelope.version, 2)
@@ -142,7 +143,7 @@ test('a restart with no passphrase stays locked with a clear state, and the unlo
   const locked = await withEnv({ [PASSPHRASE_ENV]: undefined, [PASSPHRASE_FILE_ENV]: undefined }, async () => {
     const host = start({ home })
     const view = await host.view()
-    assert.deepEqual(view.secretStore, { mode: 'encrypted', locked: true, source: null, reason: 'missing-passphrase' })
+    assert.deepEqual(storeStatus(view.secretStore), { mode: 'encrypted', locked: true, source: null, reason: 'missing-passphrase' })
     assert.deepEqual(view.secrets, [])
     assert.equal(host.rt.secretValue('DEMO_TOKEN'), undefined)
     const refused = await host.call('secret-set', { name: 'DEMO_TOKEN', value: fresh() })
@@ -157,7 +158,7 @@ test('a restart with no passphrase stays locked with a clear state, and the unlo
   // The same process can unlock with the typed passphrase; the file is unchanged.
   const unlocked = await locked.call('secret-unlock', { passphrase: PASS })
   assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
-  assert.deepEqual(unlocked.value, { mode: 'encrypted', locked: false, source: 'user' })
+  assert.deepEqual(storeStatus(unlocked.value), { mode: 'encrypted', locked: false, source: 'user' })
   assert.equal(locked.rt.secretValue('DEMO_TOKEN'), secret)
   assert.deepEqual((await locked.view()).secrets.map(entry => entry.name), ['DEMO_TOKEN'])
   await locked.stop({ keep: true })
@@ -166,7 +167,7 @@ test('a restart with no passphrase stays locked with a clear state, and the unlo
   const envHost = await withEnv({ [PASSPHRASE_ENV]: PASS }, async () => {
     const host = start({ home })
     const view = await host.view()
-    assert.deepEqual(view.secretStore, { mode: 'encrypted', locked: false, source: 'env' })
+    assert.deepEqual(storeStatus(view.secretStore), { mode: 'encrypted', locked: false, source: 'env' })
     assert.equal(host.rt.secretValue('DEMO_TOKEN'), secret)
     return host
   })
@@ -196,7 +197,7 @@ test('a restart with no passphrase stays locked with a clear state, and the unlo
   // An unreadable passphrase file keeps the store locked and names the source.
   const brokenSource = await withEnv({ [PASSPHRASE_ENV]: undefined, [PASSPHRASE_FILE_ENV]: join(home, 'missing.txt') }, async () => {
     const host = start({ home })
-    assert.deepEqual((await host.view()).secretStore, { mode: 'encrypted', locked: true, source: null, reason: 'passphrase-source' })
+    assert.deepEqual(storeStatus((await host.view()).secretStore), { mode: 'encrypted', locked: true, source: null, reason: 'passphrase-source' })
     return host
   })
   await brokenSource.stop({ keep: true })
@@ -216,7 +217,7 @@ test('turning encryption off writes the plaintext file back, without losing a ke
 
   const off = await first.call('secret-decrypt', { passphrase: PASS })
   assert.equal(off.ok, true, JSON.stringify(off.error))
-  assert.deepEqual(off.value, { mode: 'plaintext', locked: false, source: null })
+  assert.deepEqual(storeStatus(off.value), { mode: 'plaintext', locked: false, source: null })
   const plain = rawSecrets(home)
   assert.equal(plain.version, 1)
   assert.equal(plain.secrets[0].value, secret)

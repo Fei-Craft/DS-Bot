@@ -7,7 +7,7 @@ import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
-import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
+import { httpSecretProviderMeta, secretProviderConnectionListener, secretProviderRoutes } from './secret-provider-routes.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
@@ -819,11 +819,13 @@ export function install(rt) {
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('secret-provider', secretProviderRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   const liveVoiceLifetime = new AbortController()
   registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
+  let prefsWrite = Promise.resolve()
 
   // A change is all or nothing: one field the host refuses leaves every other field of it
   // unsaved too, so a refused change never shows up later with the next save.
@@ -851,6 +853,14 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
+    const write = prefsWrite.then(() => savePrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests))
+    prefsWrite = write.catch(() => {})
+    await write
+    if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+    if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+  }
+
+  async function savePrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests) {
     const before = structuredClone(state.prefs)
     let secretChanges
     try {
@@ -860,18 +870,40 @@ export function install(rt) {
       Object.assign(state.prefs, before)
       throw error
     }
+    // Reset affected provider sessions and caches synchronously before yielding to
+    // await rt.save(), so concurrent resolutions cannot observe the new config while
+    // the driver still holds an in-memory session for the previous config.
+    if (secretChanges.secretProvidersChanged) {
+      rt.onSecretPrefsChanged?.({
+        shellModeChanged: false,
+        providersChanged: true,
+        changedProviderKinds: secretChanges.changedProviderKinds,
+      })
+    }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
-    await rt.save()
-    if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
+    try {
+      await rt.save()
+    } catch (error) {
+      if (secretChanges.secretProvidersChanged) {
+        for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+        Object.assign(state.prefs, before)
+        rt.onSecretPrefsChanged?.({
+          shellModeChanged: false,
+          providersChanged: true,
+          changedProviderKinds: secretChanges.changedProviderKinds,
+        })
+      }
+      throw error
+    }
+    if (secretChanges.secretShellModeChanged) {
       rt.onSecretPrefsChanged?.({
-        shellModeChanged: secretChanges.secretShellModeChanged,
-        providersChanged: secretChanges.secretProvidersChanged,
+        shellModeChanged: true,
+        providersChanged: false,
+        changedProviderKinds: [],
       })
     }
-    if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
-    if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1025,6 +1057,7 @@ export function install(rt) {
     }
     let secretShellModeChanged = false
     let secretProvidersChanged = false
+    let changedProviderKinds = []
     if (body.secretShellMode !== undefined) {
       const prevMode = state.prefs.secretShellMode ?? 'env'
       if (body.secretShellMode === null || body.secretShellMode === 'env') delete state.prefs.secretShellMode
@@ -1033,31 +1066,28 @@ export function install(rt) {
       secretShellModeChanged = (state.prefs.secretShellMode ?? 'env') !== prevMode
     }
     if (body.secretProviders !== undefined) {
-      const prevJson = JSON.stringify(state.prefs.secretProviders ?? {})
+      const prev = state.prefs.secretProviders ?? {}
+      const prevJson = JSON.stringify(prev)
       if (body.secretProviders === null) {
         delete state.prefs.secretProviders
       } else if (typeof body.secretProviders === 'object' && !Array.isArray(body.secretProviders)) {
-        const next = { ...state.prefs.secretProviders }
-        if (body.secretProviders.onepassword !== undefined) {
-          if (body.secretProviders.onepassword === null) {
-            delete next.onepassword
-          } else {
-            let cleaned
-            try {
-              cleaned = validateOnePasswordConfig(body.secretProviders.onepassword)
-            } catch (error) {
-              throw invalid(error?.message ?? 'Invalid 1Password configuration.')
-            }
-            if (cleaned.account === '') delete next.onepassword
-            else next.onepassword = cleaned
-          }
+        let next
+        try {
+          next = rt.secrets.applySecretProvidersPrefs(prev, body.secretProviders)
+        } catch (error) {
+          throw invalid(error?.message ?? 'Invalid secret provider configuration.')
         }
-        if (Object.keys(next).length === 0) delete state.prefs.secretProviders
+        if (next === undefined) delete state.prefs.secretProviders
         else state.prefs.secretProviders = next
       } else {
         throw invalid('Secret providers settings must be an object')
       }
-      secretProvidersChanged = JSON.stringify(state.prefs.secretProviders ?? {}) !== prevJson
+      const after = state.prefs.secretProviders ?? {}
+      secretProvidersChanged = JSON.stringify(after) !== prevJson
+      if (secretProvidersChanged) {
+        const keys = new Set([...Object.keys(prev), ...Object.keys(after)])
+        changedProviderKinds = [...keys].filter(kind => JSON.stringify(prev[kind]) !== JSON.stringify(after[kind]))
+      }
     }
     if (body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)) {
       rt.cancelApprovalReviews?.({})
@@ -1065,7 +1095,7 @@ export function install(rt) {
       else delete state.prefs.approvalModel
     }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged }
+    return { secretShellModeChanged, secretProvidersChanged, changedProviderKinds }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
@@ -3594,6 +3624,7 @@ export function install(rt) {
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
+    const offPeerContext = ctx.on('connection/request', secretProviderConnectionListener, { global: true })
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
     timer.unref?.()
     const stopUploadRoute = ctx.connection.fetch.register({
@@ -3617,11 +3648,9 @@ export function install(rt) {
       fetch: async (request) => {
         let body
         try { body = await request.json() } catch { body = {} }
-        const requestHost = request.headers?.get?.('host') ?? undefined
-        let requestOrigin
-        try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
+        const meta = httpSecretProviderMeta(request)
         const endpoint = String(body?.endpoint ?? '')
-        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost })
+        const result = await handle(endpoint, body?.payload, request.signal, meta)
         const headers = { 'content-type': 'application/json' }
         if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
@@ -3629,6 +3658,7 @@ export function install(rt) {
     })
     return () => {
       clearInterval(timer)
+      offPeerContext?.()
       void stagedUploads.dispose()
       staged.clear()
       stagedFiles.clear()
