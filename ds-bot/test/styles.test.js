@@ -694,3 +694,34 @@ test('lively alert question badge stays inside sidebar tile, row, and rail highl
     assert.ok(peakClearance >= 0.5, `compact ${id}: bounced badge stays inside highlight top edge by ${peakClearance.toFixed(1)}px`)
   }
 })
+
+test('pinned Main Bot tile never shrinks and short viewports keep .bt-list usable via .bt-side scroll (#4585)', () => {
+  const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  assert.match(css, /\.bt-tile-wrap\{[^}]*flex:none/)
+  assert.match(css, /\.bt-rail-top\{[^}]*flex:none/)
+  assert.match(css, /\.bt-side\{[^}]*overflow-x:hidden;overflow-y:auto;scrollbar-width:none/)
+  assert.match(css, /\.bt-side::-webkit-scrollbar\{display:none\}/)
+  assert.match(css, /\.bt-list\{[^}]*min-height:96px;flex:1 1 0%/)
+})
+
+test('DSH_SHELL_CSS bridges env(titlebar-area-height) and --bt-host-chrome-top without double-offset or fullscreen bleed (#4585)', async () => {
+  const sharedCss = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  const { DSH_SHELL_CSS } = await import('../src/client/styles-dsh.js')
+  assert.match(
+    DSH_SHELL_CSS,
+    /:root\{[^}]*--bt-chrome-top:max\(var\(--dsh-frame-chrome-top,0px\),env\(titlebar-area-height,0px\),var\(--bt-host-chrome-top,0px\)\)/,
+  )
+  assert.match(
+    DSH_SHELL_CSS,
+    /:root\{[^}]*--bt-top-clearance:max\(var\(--dsh-frame-top-clearance,var\(--dsh-windows-titlebar-height,0px\)\),env\(titlebar-area-height,0px\),var\(--bt-host-chrome-top,0px\)\)/,
+  )
+  assert.match(
+    DSH_SHELL_CSS,
+    /:root\{[^}]*--bt-titlebar-h:max\(var\(--dsh-windows-titlebar-height,0px\),env\(titlebar-area-height,0px\),var\(--bt-host-chrome-top,0px\)\)/,
+  )
+  assert.match(DSH_SHELL_CSS, /html\[data-fullscreen\]\{--bt-chrome-top:0px;--bt-titlebar-h:0px\}/)
+  assert.match(
+    sharedCss,
+    /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) :is\(\.bt-pane,\.bt-panel\)\{--bt-caption-band:max\(0px,calc\(var\(--bt-titlebar-h,0px\) - var\(--bt-chrome-top,0px\)\)\);padding-top:var\(--bt-caption-band\)\}/,
+  )
+})

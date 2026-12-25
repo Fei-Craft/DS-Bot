@@ -6,6 +6,81 @@ import { chatRoom, registerHostCollapsed } from './chat-room.js'
 export { chatRoom }
 
 const DESKTOP_SIDEBAR_SURFACE = '.dshDesktopSidebarSurface'
+const HOST_CENTER_SELECTOR = '[class*="_centerCol"],.dshDesktopConversationSurface'
+const HOST_TITLEBAR_SELECTOR = '[data-windows-menu],[data-window-controls],[data-desktop-titlebar],[class*="titlebar" i],[class*="windowControls" i]'
+const HOST_CHROME_MIN = 24
+const HOST_CHROME_MAX = 96
+
+function parseCssPx(value) {
+  const n = Number.parseFloat(String(value ?? '').trim())
+  return Number.isFinite(n) ? n : 0
+}
+
+function validHostChrome(px) {
+  return Number.isFinite(px) && px >= HOST_CHROME_MIN && px <= HOST_CHROME_MAX ? Math.round(px) : 0
+}
+
+// Measures the host top titlebar / window-controls height in DSH plugin mode when
+// DSH omits or moves its `:root` titlebar CSS tokens (e.g. Windows DSH Desktop 0.3.0
+// using Electron titleBarOverlay or custom desktop chrome above `.centerCol`).
+export function hostChromeTop(doc = typeof document === 'undefined' ? null : document) {
+  if (!doc?.documentElement) return 0
+  const root = doc.documentElement
+  if (root.hasAttribute('data-fullscreen') || root.getAttribute('data-dsh-app-layout') === 'drawer') return 0
+  const desktopPlatform = doc.querySelector?.('[data-desktop-platform]')?.getAttribute?.('data-desktop-platform') ?? ''
+  if (root.dataset?.platform === 'darwin' || desktopPlatform === 'darwin') return 0
+  const nav = doc.defaultView?.navigator ?? (typeof navigator !== 'undefined' ? navigator : undefined)
+  const wco = nav?.windowControlsOverlay
+  if (wco?.visible && typeof wco.getTitlebarAreaRect === 'function') {
+    const height = validHostChrome(wco.getTitlebarAreaRect()?.height)
+    if (height > 0) return height
+  }
+  const center = doc.querySelector?.(HOST_CENTER_SELECTOR)
+  if (center && typeof center.getBoundingClientRect === 'function') {
+    const rect = center.getBoundingClientRect()
+    if (rect && rect.height > 0) {
+      const top = validHostChrome(rect.top)
+      if (top > 0) return top
+    }
+  }
+  const getStyle = doc.defaultView?.getComputedStyle ?? (typeof getComputedStyle === 'function' ? getComputedStyle : null)
+  if (getStyle) {
+    const rootStyle = getStyle(root)
+    const rootHasTitlebar = validHostChrome(parseCssPx(rootStyle?.getPropertyValue?.('--dsh-windows-titlebar-height'))) > 0
+      || validHostChrome(parseCssPx(rootStyle?.getPropertyValue?.('--dsh-frame-chrome-top'))) > 0
+    if (!rootHasTitlebar) {
+      const probe = center ?? doc.querySelector?.('.dshDesktopFrame,[class*="_frame"]') ?? doc.body
+      if (probe && probe !== root) {
+        const probeStyle = getStyle(probe)
+        const fromVar = Math.max(
+          validHostChrome(parseCssPx(probeStyle?.getPropertyValue?.('--dsh-frame-chrome-top'))),
+          validHostChrome(parseCssPx(probeStyle?.getPropertyValue?.('--dsh-windows-titlebar-height'))),
+        )
+        if (fromVar > 0) return fromVar
+      }
+    }
+  }
+  const isWin = root.hasAttribute('data-windows-titlebar')
+    || doc.body?.dataset?.btOs === 'windows'
+    || desktopPlatform === 'win32'
+    || nav?.userAgentData?.platform === 'Windows'
+    || String(nav?.platform ?? '').startsWith('Win')
+  if (isWin && typeof doc.querySelectorAll === 'function') {
+    let best = 0
+    for (const el of doc.querySelectorAll(HOST_TITLEBAR_SELECTOR)) {
+      if (el.closest?.('.bt-leftcol,.bt-panel,.bt-pane,.bt-ui-dialog-mask')) continue
+      if (typeof el.getBoundingClientRect !== 'function') continue
+      const rect = el.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue
+      if (rect.top <= 4) {
+        const h = validHostChrome(rect.bottom)
+        if (h > best) best = h
+      }
+    }
+    if (best > 0) return best
+  }
+  return 0
+}
 
 export const isDshDrawerLayout = (column = typeof document === 'undefined' ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (typeof document === 'undefined') return false
@@ -50,18 +125,29 @@ export const collapsedTrackWidth = () =>
 // shell sidebar's collapsed track width, and its collapsed flag. A resize or a
 // sidebar slide does not always come with a window event, so the track width
 // comes off a ResizeObserver and the flag off a MutationObserver.
-const COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE}`
+const COLUMNS = `[class*="_sidebarCol"],${HOST_CENTER_SELECTOR},${DESKTOP_SIDEBAR_SURFACE}`
 
 export function installFrameWatch(frame) {
   const offCollapsed = registerHostCollapsed(() => dshCollapsed())
   let collapsedWidth = collapsedTrackWidth()
+  let lastHostChrome = -1
   let raf = 0
   const watched = new Set()
   let sidebarColumn = null
   let scanned = false
   let added = false
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
+  const syncHostChrome = () => {
+    const next = hostChromeTop(document)
+    if (next === lastHostChrome) return
+    lastHostChrome = next
+    const style = document.documentElement?.style
+    if (!style) return
+    if (next > 0) style.setProperty('--bt-host-chrome-top', `${next}px`)
+    else style.removeProperty('--bt-host-chrome-top')
+  }
   const read = () => {
+    syncHostChrome()
     // While the shell slides its sidebar (data-animating on the frame) the
     // track reports in-between widths: keep the last settled ones. The viewport
     // and the collapsed flag still update; the observer refires when the flag
@@ -134,13 +220,17 @@ export function installFrameWatch(frame) {
   }
   measure()
   const mutations = new MutationObserver((records) => { if (relevant(records)) schedule() })
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating', 'data-sidebar-drawer', 'data-dsh-app-layout'] })
+  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating', 'data-sidebar-drawer', 'data-dsh-app-layout', 'data-fullscreen', 'data-windows-titlebar', 'data-desktop-platform', 'data-bt-os'] })
   window.addEventListener('resize', schedule)
+  const wco = window.navigator?.windowControlsOverlay
+  wco?.addEventListener?.('geometrychange', schedule)
   return () => {
     offCollapsed()
     cancelAnimationFrame(raf)
     mutations.disconnect()
     observer?.disconnect()
     window.removeEventListener('resize', schedule)
+    wco?.removeEventListener?.('geometrychange', schedule)
+    document.documentElement?.style?.removeProperty('--bt-host-chrome-top')
   }
 }

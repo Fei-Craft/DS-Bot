@@ -6,7 +6,7 @@ import { inkFill } from '../shared/inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
-import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
+import { orderedTeamEntries, primaryMainBotId, teamActivityStampsJson } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -123,8 +123,9 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const unread = pendingInteraction || completionUnread || (marked && !active)
   const finished = completionUnread && !active
   useMarkedUnread(id, active, marked, actions)
-  const main = isMainOf(roster, id)
-  const tile = roster.mainBotId === id
+  const mainId = primaryMainBotId(roster)
+  const main = isMainOf(roster, id) || mainId === id
+  const tile = mainId === id
   // What stops this chat (an approval, a card, a hand-off) overrides what it is doing;
   // a background task's approval, a proposal or a fix shows only while it is idle.
   const asks = waitsOf(roster, { botId: id })
@@ -869,7 +870,8 @@ export function TeamSidebar(props) {
     }
     return map
   }, [order, sectionSet])
-  const main = roster.byId[roster.mainBotId]
+  const mainId = primaryMainBotId(roster)
+  const main = mainId ? (roster.byId?.[mainId] ?? (roster.bots ?? []).find(bot => bot.id === mainId)) : undefined
   // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
   // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
   const glideKey = useMemo(
@@ -1651,6 +1653,7 @@ export function TeamSidebar(props) {
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
+    wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onScroll: onListScroll,
@@ -1664,7 +1667,6 @@ export function TeamSidebar(props) {
       },
     },
       props.renderPluginRows?.(wideContent),
-      wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
       sections.length > 0 && wideContent
         ? h('div', {
             className: 'bt-sec-ungrouped',

@@ -44913,7 +44913,8 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-stack>*+*{margin-left:calc(var(--bt-stack-size) * -.3)}
 .bt-stack-more{font-size:11px;line-height:16px;color:var(--bt-ink-3);margin-left:3px!important}
 
-.bt-side{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;gap:2px;padding:0 12px 8px 0;color:var(--bt-ink);font-family:var(--bt-font);user-select:none;-webkit-user-select:none}
+.bt-side{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;gap:2px;padding:0 12px 8px 0;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;color:var(--bt-ink);font-family:var(--bt-font);user-select:none;-webkit-user-select:none}
+.bt-side::-webkit-scrollbar{display:none}
 .bt-side :is(input,textarea){user-select:text;-webkit-user-select:text}
 .bt-side-top{display:flex;flex-wrap:nowrap;justify-content:flex-start;align-items:center;gap:2px;height:52px;box-sizing:border-box;flex:none;margin-right:-12px;padding:0 2px 0 4px}
 .bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap}
@@ -44925,7 +44926,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side-top .bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-side-top .bt-round svg{width:16px;height:16px}
 @property --bt-sb-alpha{syntax:'<number>';inherits:true;initial-value:0}
-.bt-list{position:relative;display:flex;flex-direction:column;gap:3px;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:8px;min-height:0;flex:1 1 auto}
+.bt-list{position:relative;display:flex;flex-direction:column;gap:3px;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:8px;min-height:96px;flex:1 1 0%}
 /* Chromium ignores ::-webkit-scrollbar when scrollbar-width or scrollbar-color (inherited) is non-auto. */
 .bt-side:not(.bt-rail)>.bt-list{margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;--bt-sb-alpha:0;transition:--bt-sb-alpha .32s ease}
 .bt-side:not(.bt-rail)>.bt-list[data-scrolling]{--bt-sb-alpha:.22;transition-duration:.08s}
@@ -44934,7 +44935,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb{border:4px solid transparent;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) calc(var(--bt-sb-alpha) * 100%),transparent) padding-box}
 .bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb:hover,.bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,var(--bt-ink) 32%,transparent) padding-box}
 @media (prefers-reduced-motion:reduce){.bt-side:not(.bt-rail)>.bt-list{transition:none}}
-.bt-tile-wrap{display:flex;justify-content:center;padding:8px 0 14px}
+.bt-tile-wrap{flex:none;display:flex;justify-content:center;padding:8px 0 14px}
 .bt-tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:95px;max-width:100%;box-sizing:border-box;padding:10px 10px 4px;border-radius:16px;border:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:inherit;transition:background-color .12s ease}
 .bt-tile:hover{background:var(--bt-hover)}
 .bt-tile:active{background:var(--bt-active)}
@@ -44981,7 +44982,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px;--bt-q-top:1px}
-.bt-rail-top{display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
+.bt-rail-top{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
 @media (max-width:600px) and (min-height:501px){
 .bt-rail-top .bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account),.bt-leftcol-foot-rail .bt-you{width:56px;height:56px;flex:none}
 .bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account) svg{width:22px;height:22px}
@@ -45148,7 +45149,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    chrome top to 0 so that dialog masks also cover the caption band; the panel then reaches
    the top edge, its own surface under the buttons, and the band over it still drags the
    window. Where the chrome top already clears the title bar the band is 0. */
-html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
+html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:max(0px,calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px)));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
 html[data-windows-titlebar]:not([data-fullscreen]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-pane::before{left:calc(40px + var(--bt-caption-start,0px))}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel:is(:not([data-view=details]),:has(>.bt-ptabs))::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
@@ -51330,7 +51331,8 @@ var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
 var FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
 var FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])';
 var DSH_SHELL_CSS = `
-:root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
+:root{--bt-left-inset:0px;--bt-host-chrome-top:0px;--bt-chrome-top:max(var(--dsh-frame-chrome-top,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-top-clearance:max(var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px)),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:max(var(--dsh-windows-titlebar-height,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
+html[data-fullscreen]{--bt-chrome-top:0px;--bt-titlebar-h:0px}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
 [class*="_body"],[class*="_embeddedBody"]{--bt-chat-w:var(--dsh-chat-content-width,748px);--bt-composer-max-w:var(--dsh-composer-card-max-width,748px);--bt-composer-side:var(--dsh-composer-side-clearance,0px);--bt-composer-dock-inset:var(--dsh-composer-dock-inset,8px)}
 [class*="_composerStack"]{--bt-composer-gap:var(--dsh-composer-stack-gap,8px)}
@@ -51380,7 +51382,7 @@ html[data-platform=darwin] .bt-side-top button{-webkit-app-region:no-drag}
    shell.leading seat (narrow drawers <768px and collapsed macOS frames, which also carries
    DSH's New Session button on desktop). Left visible, the leading opener bleeds through
    translucent Bot sidebars and stays underneath our top buttons. */
-[class*="_logoRow"]>[class*="_toggle"],[class*="_topStrip"]>[class*="_toggle"],[data-shell-leading],[data-sidebar-opener]{display:none!important}
+[class*="_logoRow"] [class*="_toggle"],[class*="_topStrip"] [class*="_toggle"],[data-sidebar-toggle],[data-shell-leading],[data-sidebar-opener]{display:none!important}
 [class*="_footArea"]{grid-template-columns:auto minmax(0,1fr);grid-auto-flow:row dense;align-items:center;gap:4px 9px;padding:8px 6px 6px!important}
 html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"])>[class*="_footArea"]{display:grid!important}
 [class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div,[class*="_footArea"]>[class*="_footerActions"]>div>[data-slot-item]{display:contents!important}
@@ -52016,12 +52018,14 @@ var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primit
 
 // src/client/sidebar-order.js
 init_text();
+var primaryMainBotId = (roster) => roster?.mainBotId ?? roster?.mainBotIds?.[0] ?? null;
 function teamActivityStampsJson(roster, list) {
   const byId = list?.byId;
   if (!byId || typeof byId !== "object") return "{}";
+  const mainId = primaryMainBotId(roster);
   const stamps = {};
   for (const bot of roster.bots ?? []) {
-    if (bot.id === roster.mainBotId) continue;
+    if (bot.id === mainId) continue;
     const id = currentPart(bot);
     const at3 = activityTime(byId[id]?.updatedAt);
     if (at3 > 0) stamps[id] = at3;
@@ -52042,8 +52046,9 @@ function teamActivityStampsJson(roster, list) {
   return JSON.stringify(stamps);
 }
 function orderedTeamEntries(roster, updatedAtOf) {
+  const mainId = primaryMainBotId(roster);
   const entries3 = [
-    ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
+    ...(roster.bots ?? []).filter((bot) => bot.id !== mainId).map((item) => ({ kind: "bot", item })),
     ...(roster.rooms ?? []).map((item) => ({ kind: "room", item })),
     ...(roster.agents ?? []).map((item) => ({ kind: "agent", item }))
   ];
@@ -85877,8 +85882,9 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   const unread = pendingInteraction || completionUnread || marked2 && !active;
   const finished = completionUnread && !active;
   useMarkedUnread(id, active, marked2, actions);
-  const main = isMainOf(roster, id);
-  const tile = roster.mainBotId === id;
+  const mainId = primaryMainBotId(roster);
+  const main = isMainOf(roster, id) || mainId === id;
+  const tile = mainId === id;
   const asks = waitsOf(roster, { botId: id });
   const alert = asks.any;
   const doing = useActivity((map) => map[id]);
@@ -86676,7 +86682,8 @@ function TeamSidebar(props) {
     }
     return map;
   }, [order, sectionSet]);
-  const main = roster.byId[roster.mainBotId];
+  const mainId = primaryMainBotId(roster);
+  const main = mainId ? roster.byId?.[mainId] ?? (roster.bots ?? []).find((bot) => bot.id === mainId) : void 0;
   const glideKey = (0, import_react75.useMemo)(
     () => `${sections.map((s) => wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
     [sections, order, wideContent]
@@ -87406,6 +87413,7 @@ function TeamSidebar(props) {
     { className: wideContent ? "bt-side" : "bt-side bt-rail", onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? (0, import_react75.createElement)("div", { className: "bt-hint bt-read-only", role: "status" }, hostText(roster.readOnly)) : null,
+    wideContent ? main ? (0, import_react75.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react75.createElement)(BootFailed, { actions }) : (0, import_react75.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
     (0, import_react75.createElement)(
       "div",
       {
@@ -87426,7 +87434,6 @@ function TeamSidebar(props) {
         }
       },
       props.renderPluginRows?.(wideContent),
-      wideContent ? main ? (0, import_react75.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react75.createElement)(BootFailed, { actions }) : (0, import_react75.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
       sections.length > 0 && wideContent ? (0, import_react75.createElement)("div", {
         className: "bt-sec-ungrouped",
         "data-dragging": dragItem?.kind === "entry" ? "true" : void 0,
@@ -114987,6 +114994,70 @@ var SETTINGS_SHELL_CSS = `
 
 // src/client/frame-watch.js
 var DESKTOP_SIDEBAR_SURFACE = ".dshDesktopSidebarSurface";
+var HOST_CENTER_SELECTOR = '[class*="_centerCol"],.dshDesktopConversationSurface';
+var HOST_TITLEBAR_SELECTOR = '[data-windows-menu],[data-window-controls],[data-desktop-titlebar],[class*="titlebar" i],[class*="windowControls" i]';
+var HOST_CHROME_MIN = 24;
+var HOST_CHROME_MAX = 96;
+function parseCssPx(value) {
+  const n = Number.parseFloat(String(value ?? "").trim());
+  return Number.isFinite(n) ? n : 0;
+}
+function validHostChrome(px) {
+  return Number.isFinite(px) && px >= HOST_CHROME_MIN && px <= HOST_CHROME_MAX ? Math.round(px) : 0;
+}
+function hostChromeTop(doc = typeof document === "undefined" ? null : document) {
+  if (!doc?.documentElement) return 0;
+  const root = doc.documentElement;
+  if (root.hasAttribute("data-fullscreen") || root.getAttribute("data-dsh-app-layout") === "drawer") return 0;
+  const desktopPlatform = doc.querySelector?.("[data-desktop-platform]")?.getAttribute?.("data-desktop-platform") ?? "";
+  if (root.dataset?.platform === "darwin" || desktopPlatform === "darwin") return 0;
+  const nav = doc.defaultView?.navigator ?? (typeof navigator !== "undefined" ? navigator : void 0);
+  const wco = nav?.windowControlsOverlay;
+  if (wco?.visible && typeof wco.getTitlebarAreaRect === "function") {
+    const height = validHostChrome(wco.getTitlebarAreaRect()?.height);
+    if (height > 0) return height;
+  }
+  const center = doc.querySelector?.(HOST_CENTER_SELECTOR);
+  if (center && typeof center.getBoundingClientRect === "function") {
+    const rect = center.getBoundingClientRect();
+    if (rect && rect.height > 0) {
+      const top = validHostChrome(rect.top);
+      if (top > 0) return top;
+    }
+  }
+  const getStyle = doc.defaultView?.getComputedStyle ?? (typeof getComputedStyle === "function" ? getComputedStyle : null);
+  if (getStyle) {
+    const rootStyle = getStyle(root);
+    const rootHasTitlebar = validHostChrome(parseCssPx(rootStyle?.getPropertyValue?.("--dsh-windows-titlebar-height"))) > 0 || validHostChrome(parseCssPx(rootStyle?.getPropertyValue?.("--dsh-frame-chrome-top"))) > 0;
+    if (!rootHasTitlebar) {
+      const probe = center ?? doc.querySelector?.('.dshDesktopFrame,[class*="_frame"]') ?? doc.body;
+      if (probe && probe !== root) {
+        const probeStyle = getStyle(probe);
+        const fromVar = Math.max(
+          validHostChrome(parseCssPx(probeStyle?.getPropertyValue?.("--dsh-frame-chrome-top"))),
+          validHostChrome(parseCssPx(probeStyle?.getPropertyValue?.("--dsh-windows-titlebar-height")))
+        );
+        if (fromVar > 0) return fromVar;
+      }
+    }
+  }
+  const isWin = root.hasAttribute("data-windows-titlebar") || doc.body?.dataset?.btOs === "windows" || desktopPlatform === "win32" || nav?.userAgentData?.platform === "Windows" || String(nav?.platform ?? "").startsWith("Win");
+  if (isWin && typeof doc.querySelectorAll === "function") {
+    let best = 0;
+    for (const el of doc.querySelectorAll(HOST_TITLEBAR_SELECTOR)) {
+      if (el.closest?.(".bt-leftcol,.bt-panel,.bt-pane,.bt-ui-dialog-mask")) continue;
+      if (typeof el.getBoundingClientRect !== "function") continue;
+      const rect = el.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (rect.top <= 4) {
+        const h133 = validHostChrome(rect.bottom);
+        if (h133 > best) best = h133;
+      }
+    }
+    if (best > 0) return best;
+  }
+  return 0;
+}
 var isDshDrawerLayout = (column = typeof document === "undefined" ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (typeof document === "undefined") return false;
   if (document.documentElement?.getAttribute?.("data-dsh-app-layout") === "drawer") return true;
@@ -115011,17 +115082,28 @@ var dshCollapsed2 = (column = typeof document === "undefined" ? null : document.
   return Boolean(column.closest?.("[data-sidebar-collapsed]"));
 };
 var collapsedTrackWidth = () => document.documentElement.hasAttribute("data-windows-titlebar") || document.documentElement.dataset.platform === "darwin" ? 0 : 56;
-var COLUMNS = `[class*="_sidebarCol"],[class*="_centerCol"],${DESKTOP_SIDEBAR_SURFACE}`;
+var COLUMNS = `[class*="_sidebarCol"],${HOST_CENTER_SELECTOR},${DESKTOP_SIDEBAR_SURFACE}`;
 function installFrameWatch(frame3) {
   const offCollapsed = registerHostCollapsed(() => dshCollapsed2());
   let collapsedWidth = collapsedTrackWidth();
+  let lastHostChrome = -1;
   let raf = 0;
   const watched = /* @__PURE__ */ new Set();
   let sidebarColumn = null;
   let scanned = false;
   let added = false;
   const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
+  const syncHostChrome = () => {
+    const next = hostChromeTop(document);
+    if (next === lastHostChrome) return;
+    lastHostChrome = next;
+    const style = document.documentElement?.style;
+    if (!style) return;
+    if (next > 0) style.setProperty("--bt-host-chrome-top", `${next}px`);
+    else style.removeProperty("--bt-host-chrome-top");
+  };
   const read = () => {
+    syncHostChrome();
     const column = sidebarColumn?.isConnected ? sidebarColumn : sidebarColumn = document.querySelector('[class*="_sidebarCol"]');
     const drawerLayout = isDshDrawerLayout(column);
     const hasDesktopSidebar = column !== null && !drawerLayout;
@@ -115092,14 +115174,18 @@ function installFrameWatch(frame3) {
   const mutations = new MutationObserver((records) => {
     if (relevant(records)) schedule();
   });
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", "data-sidebar-drawer", "data-dsh-app-layout"] });
+  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-sidebar-collapsed", "data-animating", "data-sidebar-drawer", "data-dsh-app-layout", "data-fullscreen", "data-windows-titlebar", "data-desktop-platform", "data-bt-os"] });
   window.addEventListener("resize", schedule);
+  const wco = window.navigator?.windowControlsOverlay;
+  wco?.addEventListener?.("geometrychange", schedule);
   return () => {
     offCollapsed();
     cancelAnimationFrame(raf);
     mutations.disconnect();
     observer2?.disconnect();
     window.removeEventListener("resize", schedule);
+    wco?.removeEventListener?.("geometrychange", schedule);
+    document.documentElement?.style?.removeProperty("--bt-host-chrome-top");
   };
 }
 
