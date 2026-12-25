@@ -1907,6 +1907,7 @@ export function install(rt) {
     ].filter(sid => typeof sid === 'string' && sid !== ''))
     for (const sid of pendingDeleteRoomSessions.get(room.id) ?? []) if (typeof sid === 'string' && sid !== '') sessionIds.add(sid)
     let works = []
+    let descendants = []
     let inviteIds = []
     try {
       const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
@@ -1916,12 +1917,21 @@ export function install(rt) {
         for (const call of db.listCalls({ status: 'open', limit: 1000 })) {
           if (call.roomId === room.id) ids.add(call.childWorkId)
         }
-        works = [...ids].filter(id => typeof id === 'string' && id !== '').sort()
+        const roots = [...ids].filter(id => typeof id === 'string' && id !== '')
+        descendants = db.openDescendants?.(roots) ?? []
+        works = [...new Set([...roots, ...descendants.map(work => work.workId)])].sort()
         for (const invite of db.listExternalGroupInvites?.(room.id, { active: true, limit: 1000 }) ?? []) {
           inviteIds.push(invite.workId ?? `invite:${room.id}:${invite.postSeq}:${invite.botId}`)
         }
       }
     } catch { /* an unreadable coordination db means the preview cannot list it */ }
+    const workSessionIds = new Set()
+    const workTurns = new Set()
+    for (const work of descendants) {
+      if (typeof work.sessionId !== 'string' || work.sessionId === '') continue
+      workSessionIds.add(work.sessionId)
+      if (Number.isInteger(work.activeTurn)) workTurns.add(`${work.sessionId}:${work.activeTurn}`)
+    }
     for (const id of rt.roomInviteExchangeIds?.(room.id) ?? []) inviteIds.push(id)
     const secretRequestIds = []
     for (const requests of Object.values(state.secretRequests ?? {})) {
@@ -1940,6 +1950,8 @@ export function install(rt) {
       members: [...new Set(room.members ?? [])].sort(),
       sessionIds: [...sessionIds].sort(),
       works,
+      workSessionIds: [...workSessionIds].sort(),
+      workTurns: [...workTurns].sort(),
       queuedPostKeys: rt.roomQueuedPostKeys?.(room.id) ?? [],
       inviteIds: [...new Set(inviteIds)].sort(),
       secretRequestIds: [...new Set(secretRequestIds)].sort(),

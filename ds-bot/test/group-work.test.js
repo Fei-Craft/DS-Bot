@@ -11408,3 +11408,68 @@ test('nested field key order does not change targetOf', () => {
   assert.notEqual(targetOf('stop_bot', { bot: 'Writer' }), targetOf('stop_bot', { bot: 'Chief' }), 'the target itself still distinguishes')
   assert.equal(targetOf('group_goal', { confirm: 'receipt-1', group: 'Ops' }), targetOf('group_goal', { group: 'Ops' }), 'confirm is never part of the target')
 })
+
+// A stop or cancel cascades into the open children of every matched work. The preview
+// must list those descendants and bind them, or a child created after the receipt is
+// stopped without ever having been shown.
+test('stop_bot lists cascaded descendant works before stopping', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const w1 = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0].work
+  const w2 = rt.openRoomCall(room, 'b', [rt.botOf('c')], { parentWorkId: w1.workId }).children[0].work
+  const seen = await host.tool('stop_bot', { bot: 'Writer', reason: 'tidy' }, 'ga')
+  assert.match(String(seen), /descendant work/, 'the cascaded descendants are named')
+  assert.match(String(seen), new RegExp(w2.workId), 'the descendant id is listed')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  const done = await host.tool('stop_bot', { bot: 'Writer', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.match(String(done), /Stopped Writer/)
+})
+
+test('a later descendant work voids a stop_bot receipt', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const w1 = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0].work
+  const seen = await host.tool('stop_bot', { bot: 'Writer', reason: 'tidy' }, 'ga')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  const w2 = rt.openRoomCall(room, 'b', [rt.botOf('c')], { parentWorkId: w1.workId }).children[0].work
+  assert.notEqual(w2, undefined)
+  const refused = await host.tool('stop_bot', { bot: 'Writer', reason: 'tidy', confirm: receipt }, 'ga')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new descendant voids the receipt')
+  assert.equal(rt.coordDb.getWork(w2.workId)?.status !== 'stopped', true, 'the descendant was not stopped by the stale call')
+})
+
+test('cancel_work lists and binds cascaded children', async (t) => {
+  const host = await start(t, {}, {}, {}, { d: { id: 'd', name: 'Reviewer', role: 'Review', sessionId: 'd', createdAt: 4 } })
+  const room = rt.roomOf('r1')
+  const w1 = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0].work
+  const w2 = rt.openRoomCall(room, 'b', [rt.botOf('c')], { parentWorkId: w1.workId }).children[0].work
+  const seen = await host.tool('cancel_work', { target: w1.workId, reason: 'tidy' }, 'ga')
+  assert.match(String(seen), /cascaded work/, 'the cascaded work is named')
+  assert.match(String(seen), new RegExp(w2.workId), 'the descendant id is listed')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  const w3 = rt.openRoomCall(room, 'b', [rt.botOf('d')], { parentWorkId: w1.workId }).children[0].work
+  const refused = await host.tool('cancel_work', { target: w1.workId, reason: 'tidy', confirm: receipt }, 'ga')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new descendant voids the receipt')
+  assert.notEqual(rt.coordDb.getWork(w2.workId)?.status, 'stopped', 'nothing was cancelled')
+  assert.notEqual(rt.coordDb.getWork(w3.workId)?.status, 'stopped')
+})
+
+test('delete_group binds descendant works of a room work', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const w1 = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0].work
+  await host.tool('group_goal', {
+    action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
+    stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
+  }, 'a')
+  const seen = await host.tool('delete_group', { group: 'Ops' }, 'a')
+  const receipt = String(seen).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt is issued')
+  const w2 = rt.openRoomCall(room, 'b', [rt.botOf('c')], { parentWorkId: w1.workId }).children[0].work
+  const refused = await host.tool('delete_group', { group: 'Ops', confirm: receipt }, 'a')
+  assert.match(String(refused), /The group changed since you read the list/, 'a new descendant under a room work voids the delete receipt')
+  assert.notEqual(rt.coordDb.getWork(w2.workId)?.status, 'stopped')
+})

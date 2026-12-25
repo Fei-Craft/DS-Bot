@@ -116,6 +116,15 @@ const impactOf = (rt, tool, args, exec) => {
   const lines = []
   const facts = []
   const addFact = value => { if (value !== undefined && value !== null && value !== '') facts.push(value) }
+  // Identity of a work reached by a cascade: its id, and the session/turn it runs when
+  // the row names them, so a descendant started or moved after the receipt voids it.
+  const addDescendantFacts = (work) => {
+    addFact(`work:${work.workId}`)
+    if (typeof work.sessionId === 'string' && work.sessionId !== '') {
+      addFact(`session:${work.sessionId}`)
+      if (Number.isInteger(work.activeTurn)) addFact(`turn:${work.sessionId}:${work.activeTurn}`)
+    }
+  }
   if (tool === 'group_goal') {
     // The room is resolved the way `group_goal` itself resolves it: the caller's own
     // group first, then whatever `args.group` names. A name that resolves to nothing
@@ -242,6 +251,11 @@ const impactOf = (rt, tool, args, exec) => {
       for (const sessionId of pre.running ?? []) addFact(`session:${sessionId}`)
       for (const task of pre.activeTasks ?? []) addFact(`task:${task.id}`)
       for (const work of pre.openWorks ?? []) addFact(`work:${work.workId}`)
+      const descendants = pre.openDescendants ?? []
+      for (const work of descendants) addDescendantFacts(work)
+      if (descendants.length > 0) {
+        lines.push(`also stops ${descendants.length} descendant work${descendants.length === 1 ? '' : 's'} (${descendants.map(work => work.workId).join(', ')})`)
+      }
     } else {
       lines.push(`stops ${args?.bot ?? 'the Bot'} and drops work in flight`)
     }
@@ -267,6 +281,8 @@ const impactOf = (rt, tool, args, exec) => {
         for (const sid of del.sessionIds) addFact(`session:${sid}`)
         if (del.sessionIds.length > 0) lines.push(`archives ${del.sessionIds.length} session${del.sessionIds.length === 1 ? '' : 's'}`)
         for (const id of del.works) addFact(`work:${id}`)
+        for (const sid of del.workSessionIds ?? []) addFact(`session:${sid}`)
+        for (const turn of del.workTurns ?? []) addFact(`turn:${turn}`)
         if (del.works.length > 0) lines.push(`ends ${del.works.length} active coordination work${del.works.length === 1 ? '' : 's'}`)
         for (const key of del.queuedPostKeys) addFact(`post:${key}`)
         if (del.queuedPostKeys.length > 0) lines.push(`drops ${del.queuedPostKeys.length} queued group post${del.queuedPostKeys.length === 1 ? '' : 's'}`)
@@ -286,6 +302,11 @@ const impactOf = (rt, tool, args, exec) => {
       const refs = matches.map(item => item.work?.ref ? `#${item.work.ref}` : String(item.id)).sort()
       lines.push(`cancels work ${refs.join(', ')} and everything waiting on it`)
       for (const item of matches) addFact(`work:${item.id ?? item.work?.workId}`)
+      const descendants = pre?.descendants ?? []
+      for (const work of descendants) addDescendantFacts(work)
+      if (descendants.length > 0) {
+        lines.push(`also stops ${descendants.length} cascaded work${descendants.length === 1 ? '' : 's'} (${descendants.map(work => work.workId).join(', ')})`)
+      }
     } else {
       lines.push('cancels the work and everything waiting on it')
     }

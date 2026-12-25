@@ -4401,6 +4401,29 @@ export function openCoordinationDb({
     })
   }
 
+  // Read-only: every non-terminal work reachable from `workIds` through open call
+  // edges, following the same rule `stopWork({ cascadeChildren: true })` walks (an
+  // open call's child that is not terminal, then its own open calls). The roots are
+  // never included; each descendant is returned as the same mapped work row callers see.
+  function openDescendants(workIds) {
+    const roots = Array.isArray(workIds) ? workIds : [workIds]
+    const seen = new Set(roots.filter(id => typeof id === 'string' && id !== ''))
+    const out = []
+    const visit = (workId) => {
+      for (const call of stmt.openCallsForParent.all(workId)) {
+        const childId = call.child_work_id
+        if (seen.has(childId)) continue
+        const row = stmt.getWork.get(childId)
+        if (!row || TERMINAL_WORK_STATUSES.has(row.status)) continue
+        seen.add(childId)
+        out.push(mapWork(row))
+        visit(childId)
+      }
+    }
+    for (const root of seen) visit(root)
+    return out
+  }
+
   function pauseWork(workId, { reason = 'paused', detail, status = 'paused', pauseChain = false } = {}) {
     nonEmptyString(workId, 'workId')
     oneOf(status, ['paused', 'needs_verification'], 'status')
@@ -6141,6 +6164,7 @@ export function openCoordinationDb({
     yieldWork,
     settleWork,
     stopWork,
+    openDescendants,
     pauseWork,
     resumeWork,
     recordProgressCheck,

@@ -481,7 +481,13 @@ export function install(rt) {
       }
       if (matches.length === 0) return { refusal: `No open delegated work for ${bot.name}; nothing to cancel (do not send a wrap-up request).` }
     }
-    return { sender, matches }
+    // The works a cancel cascades into: open descendants of every matched work, read
+    // through the same rule `stopWork({ cascadeChildren: true })` follows.
+    const descendants = hasCoordDb()
+      ? [...new Map(matches.flatMap(item => rt.coordDb.openDescendants?.(item.work?.workId ?? item.id) ?? [])
+          .map(work => [work.workId, work])).values()].sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+      : []
+    return { sender, matches, descendants }
   }
 
   const stopBotPrecheck = (args, exec) => {
@@ -499,7 +505,13 @@ export function install(rt) {
     if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
       return { refusal: { throw: `${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.` } }
     }
-    return { sender, target, running, activeTasks, openWorks }
+    // Open descendants of the stopped works: stop_bot cascades through them, so the
+    // gate lists and binds them without adding them to the execution's own list.
+    const openDescendants = hasCoordDb()
+      ? [...new Map(openWorks.flatMap(work => rt.coordDb.openDescendants?.(work.workId) ?? [])
+          .map(work => [work.workId, work])).values()].sort((a, b) => String(a.workId).localeCompare(String(b.workId)))
+      : []
+    return { sender, target, running, activeTasks, openWorks, openDescendants }
   }
 
   const deleteGroupPrecheck = (args, exec) => {
