@@ -1318,3 +1318,28 @@ test('entryLine suppresses persisted auth-like turn provider text while keeping 
   const policy403 = entryLine({ ...base, code: 'CONTENT_POLICY', status: 403, text: 'content_policy_violation: blocked' })
   assert.match(policy403, /content_policy_violation/)
 })
+
+test('cleanText redacts auth_token variants, nested Authorization/URL forms, and unencoded @ in URL passwords', () => {
+  const input = [
+    'wss://user:fake-p@ssword@relay.example.test/v1/link?auth_token=fake-live-secret&authtoken=fake-flat&auth-token=fake-hyphen&api_token=fake-apitok&bearer_token=fake-btok&private_key=fake-pkey',
+    'auth_token=fake-kv-secret auth-token=fake-kv-hyphen authtoken=fake-kv-flat "private_key": "fake-json-pkey"',
+    'Authorization: Bearer https://user:fake-p@ssword@relay.example.test/?auth_token=fake-nested',
+    'https://proxy.example.test/err?next=wss%3A%2F%2Frelay.example.test%2Fv1%2Flink%3Fauth_token%3Dfake-enc-secret%26ok%3D1',
+    '{"url": "wss://relay.example.test", "email": "alice@example.com"} wss://relay.example.test/users/bob@example.com?email=carol@example.com#dave@example.com [custom-relay]',
+  ].join('\n')
+  const out = cleanText(input, { home: '', replacements: [['relay', '[private Bot]', 'name']] })
+  for (const leaked of [
+    'fake-p@ssword', 'ssword', 'fake-live-secret', 'fake-flat', 'fake-hyphen',
+    'fake-apitok', 'fake-btok', 'fake-pkey', 'fake-kv-secret', 'fake-kv-hyphen',
+    'fake-kv-flat', 'fake-json-pkey', 'fake-nested', 'fake-enc-secret',
+  ]) {
+    assert.equal(out.includes(leaked), false, `cleanText leaked ${leaked}: ${out}`)
+  }
+  assert.match(out, /wss:\/\/\[hidden\]@/)
+  assert.match(out, /auth_token=\[hidden\]&authtoken=\[hidden\]&auth-token=\[hidden\]/)
+  assert.match(out, /Authorization: Bearer \[hidden\]/)
+  assert.match(out, /%3Fauth_token%3D\[hidden\]%26ok%3D1/)
+  assert.match(out, /"email": "alice@example\.com"/)
+  assert.match(out, /\/users\/bob@example\.com\?email=carol@example\.com#dave@example\.com/)
+  assert.match(out, /\[custom-relay\]/, 'atomic [custom-relay] placeholder must not be corrupted by private name replacement')
+})

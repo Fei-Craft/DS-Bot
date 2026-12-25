@@ -12101,7 +12101,7 @@ var DEFAULT_MAX_DIAGNOSTIC_LENGTH = 320;
 var MAX_CAUSE_DEPTH = 6;
 var MAX_AGGREGATE_ERRORS = 3;
 var PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
-var URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/@?#]+@/gi;
+var URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi;
 var CREDENTIAL_PATTERNS = [
   [/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "[hidden]"],
   [/\bsk-[A-Za-z0-9_*.-]{6,}/g, "[hidden]"],
@@ -12119,48 +12119,59 @@ var CREDENTIAL_PATTERNS = [
   [/\bwhsec_[A-Za-z0-9]{16,}/g, "[hidden]"],
   [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"]
 ];
-var SENSITIVE_QUERY_KEYS = /* @__PURE__ */ new Set([
+var SHARED_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
   "token",
-  "access_token",
+  "authtoken",
   "accesstoken",
-  "refresh_token",
   "refreshtoken",
-  "id_token",
   "idtoken",
-  "session_token",
   "sessiontoken",
-  "account_token",
   "accounttoken",
-  "api_key",
+  "apitoken",
+  "bearertoken",
+  "xauthtoken",
   "apikey",
-  "api-key",
-  "key",
+  "xapikey",
   "secret",
-  "client_secret",
   "clientsecret",
-  "auth",
+  "privatekey",
   "authorization",
+  "proxyauthorization",
   "password",
   "passwd",
   "pwd",
-  "x-api-key",
+  "cookie",
+  "setcookie",
+  "pairingcode",
+  "jwt",
+  "credential",
+  "xamzsignature",
+  "xamzsecuritytoken",
+  "xamzcredential"
+]);
+var QUERY_ONLY_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
+  "key",
+  "auth",
   "sig",
   "signature",
-  "x-amz-signature",
-  "x-amz-security-token",
-  "x-amz-credential",
-  "jwt",
   "code",
-  "pairing_code",
-  "pairingcode",
-  "cookie",
-  "credential",
   "session",
   "sid"
 ]);
+function normalizeSensitiveKey(raw) {
+  return raw.toLowerCase().replace(/[_-]/g, "");
+}
+function isSensitiveCredentialKey(rawKey, mode) {
+  const normalized = normalizeSensitiveKey(rawKey);
+  if (SHARED_SENSITIVE_KEYS.has(normalized)) return true;
+  return mode === "query" && QUERY_ONLY_SENSITIVE_KEYS.has(normalized);
+}
 var QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/;
 var QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/;
-var KEY_VALUE_CREDENTIAL_RE = /(?<![A-Za-z0-9_?&#[-])(["']?(?:api[_-]?key|apikey|authorization|x-api-key|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|account[_-]?token|session[_-]?token|id[_-]?token|cookie|set-cookie|pairing[_-]?code)["']?\s*[:=]\s*["']?)(?!\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])(?:(?:Bearer|Basic)[ \t]+[^\s"',;})]+|[^\s"',;})]+)/gi;
+var ENCODED_QUERY_CREDENTIAL_RE = /((?:%3[Ff]|%26|%23)((?:%(?!3[DdFf]|26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9_.-]){1,64})%3[Dd])((?:(?:Bearer|Basic)(?:%20|\+))?(?:%(?!26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[^\s&#"'`<>{}%])+)/gi;
+var KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*["']?/g;
+var KEY_VALUE_BREAK = /[\s"',;})]/;
+var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i;
 function stripControlChars(raw) {
   let out = "";
   for (let i = 0; i < raw.length; i += 1) {
@@ -12193,6 +12204,17 @@ function scanQueryValueEnd(text, valueStart) {
   }
   return valueEnd;
 }
+function redactEncodedQueryCredentials(text) {
+  if (!text.includes("%")) return text;
+  return text.replace(ENCODED_QUERY_CREDENTIAL_RE, (match, prefix, rawKey) => {
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+    }
+    return isSensitiveCredentialKey(key, "query") ? `${prefix}[hidden]` : match;
+  });
+}
 function redactQueryCredentials(text) {
   let out = "";
   let copied = 0;
@@ -12218,7 +12240,7 @@ function redactQueryCredentials(text) {
       key = decodeURIComponent(rawKey);
     } catch {
     }
-    if (!SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+    if (!isSensitiveCredentialKey(key, "query")) {
       i = keyEnd + 1;
       continue;
     }
@@ -12245,6 +12267,43 @@ function insideAnySpan(spans, offset) {
   }
   return false;
 }
+function redactKeyValueCredentials(text, keySpans) {
+  KEY_VALUE_CANDIDATE_RE.lastIndex = 0;
+  let out = "";
+  let copied = 0;
+  let match;
+  while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
+    const keyStart = match.index + match[1].length;
+    const rawKey = match[2];
+    if (!isSensitiveCredentialKey(rawKey, "keyValue")) continue;
+    if (keySpans.length > 0 && insideAnySpan(keySpans, keyStart)) continue;
+    const valueStart = match.index + match[0].length;
+    let valueEnd = valueStart;
+    while (valueEnd < text.length && !KEY_VALUE_BREAK.test(text[valueEnd])) valueEnd += 1;
+    if (valueEnd === valueStart) continue;
+    let authSchemePrefix = "";
+    const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
+    if ((firstWord === "bearer" || firstWord === "basic") && (text[valueEnd] === " " || text[valueEnd] === "	")) {
+      let afterSpace = valueEnd;
+      while (text[afterSpace] === " " || text[afterSpace] === "	") afterSpace += 1;
+      let nextEnd = afterSpace;
+      while (nextEnd < text.length && !KEY_VALUE_BREAK.test(text[nextEnd])) nextEnd += 1;
+      if (nextEnd > afterSpace) {
+        authSchemePrefix = text.slice(valueStart, afterSpace);
+        valueEnd = nextEnd;
+      }
+    }
+    const rawValue = text.slice(valueStart, valueEnd);
+    if (ALREADY_REDACTED_VALUE_RE.test(rawValue)) {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd;
+      continue;
+    }
+    out += text.slice(copied, valueStart) + authSchemePrefix + "[hidden]";
+    copied = valueEnd;
+    KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
 function sanitizeSocketDiagnosticText(input, maxLength = DEFAULT_MAX_DIAGNOSTIC_LENGTH) {
   if (typeof input !== "string") return "";
   let out = stripControlChars(input);
@@ -12254,13 +12313,9 @@ function sanitizeSocketDiagnosticText(input, maxLength = DEFAULT_MAX_DIAGNOSTIC_
   for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
+  out = redactEncodedQueryCredentials(out);
   const queryCleaned = redactQueryCredentials(out);
-  out = queryCleaned.text;
-  if (queryCleaned.keySpans.length === 0) {
-    out = out.replace(KEY_VALUE_CREDENTIAL_RE, "$1[hidden]");
-  } else {
-    out = out.replace(KEY_VALUE_CREDENTIAL_RE, (match, prefix, offset) => insideAnySpan(queryCleaned.keySpans, offset) ? match : `${prefix}[hidden]`);
-  }
+  out = redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans);
   if (Number.isFinite(maxLength) && out.length > maxLength) {
     return `${out.slice(0, Math.max(1, maxLength - 1))}…`;
   }
@@ -12655,8 +12710,41 @@ var HostLink = class {
       let probeAt = 0;
       let suspendGraceUsed = false;
       const sanitizedUrl = sanitizeRelayUrl(this.options.url);
-      const socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
-      socket.binaryType = "arraybuffer";
+      let socket;
+      try {
+        socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
+        socket.binaryType = "arraybuffer";
+      } catch (error) {
+        if (socket !== void 0 && socket !== null && typeof socket === "object") {
+          try {
+            closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+          } catch {
+          }
+        }
+        if (this.running && !this.immediateReconnect) {
+          const info = extractSocketErrorDetails(error);
+          const rawFallback = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+          const fallbackDetail = sanitizeSocketDiagnosticText(rawFallback);
+          const detail = info.detail ?? (fallbackDetail !== "" ? fallbackDetail : void 0);
+          const message = formatSocketErrorMessage({
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...detail !== void 0 ? { detail } : {}
+          });
+          this.clearAuthError();
+          this.lastErrorCode = void 0;
+          this.lastError = message;
+          this.reportDiagnostic({
+            kind: "error",
+            message,
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...detail !== void 0 ? { detail } : {},
+            accepted: false,
+            url: sanitizedUrl
+          });
+        }
+        resolve({ reachedServer: false, upgradeFailed: false });
+        return;
+      }
       this.socket = socket;
       this.limits = {};
       this.serverBinaryRelay = false;

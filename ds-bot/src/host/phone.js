@@ -1544,26 +1544,111 @@ export function install(rt, {
   const resetRelayDiagDedup = () => {
     relayDiagRecent.clear()
   }
+  const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const redactCustomRelayHost = (text, rawUrl) => {
     if (typeof text !== 'string' || text === '' || isOfficialRelayUrl(rawUrl)) return text
     try {
       const parsed = new URL(rawUrl)
       const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
       if (hostBare === '' || hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') return text
-      const candidates = new Set([parsed.host, parsed.hostname])
-      if (hostBare !== parsed.hostname.toLowerCase()) {
-        if (parsed.port) candidates.add(`${hostBare}:${parsed.port}`)
-        candidates.add(hostBare)
+      const isIpv6 = hostBare.includes(':')
+      const isMultiLabel = isIpv6 || hostBare.includes('.')
+
+      const hostForms = new Set([parsed.hostname])
+      if (hostBare !== parsed.hostname.toLowerCase()) hostForms.add(hostBare)
+      const orderedHosts = [...hostForms].filter(Boolean).sort((a, b) => b.length - a.length)
+      const hostAlt = orderedHosts.map(escapeRegExp).join('|')
+
+      const rawPath = parsed.pathname.replace(/\/+$/, '')
+      const defaultLinkPath = LINK_PATH.replace(/\/+$/, '')
+      const customPaths = new Set()
+      const addCustomPath = (candidate) => {
+        const clean = typeof candidate === 'string' ? candidate.replace(/\/+$/, '') : ''
+        if (clean === '' || clean === '/' || clean === defaultLinkPath || clean === '/v1' || clean === '/api') return
+        customPaths.add(clean)
+        try {
+          const decoded = decodeURIComponent(clean)
+          if (decoded !== clean && decoded !== '' && decoded !== '/' && decoded !== defaultLinkPath && decoded !== '/v1' && decoded !== '/api') {
+            customPaths.add(decoded)
+          }
+        } catch {}
       }
-      const ordered = [...candidates].filter(Boolean).sort((a, b) => b.length - a.length)
+      if (rawPath !== '' && rawPath !== defaultLinkPath) {
+        addCustomPath(rawPath)
+        if (rawPath.endsWith(defaultLinkPath)) {
+          addCustomPath(rawPath.slice(0, -defaultLinkPath.length))
+        }
+      }
+      const orderedPaths = [...customPaths].sort((a, b) => b.length - a.length)
+      const urlPathPart = '(?:\\/(?:[^\\s?#"\'`<>()[\\]{}.,;!?]|[.,;!?](?=[^\\s?#"\'`<>()[\\]{}]))*)'
+      const urlEndBoundary = '(?=$|[\\s?#"\'`<>()[\\]{},;!?]|\\.(?=$|[\\s"\'`<>()[\\]{}]))'
+      const pathEndBoundary = '(?=$|[/\\s?#"\'`<>),;:}]|\\.(?=$|[\\s"\'`<>),;:}]))'
+
       let out = text
-      for (const candidate of ordered) {
-        const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        out = out.replace(new RegExp(escaped, 'gi'), '[custom-relay]')
+
+      // 1. Full custom relay URLs (`scheme://[userinfo@]host[:port][/path...]`).
+      const urlRe = new RegExp(
+        `\\b(?:wss?|https?):\\/\\/(?:[^\\s/?#"\`<>']+@)?(?:${hostAlt})(?::\\d{1,5})?(?:${urlPathPart}|${urlEndBoundary})`,
+        'gi',
+      )
+      out = out.replace(urlRe, '[custom-relay]')
+
+      // 2. Explicit `host:port` (including unbracketed IPv6 `fd00::5:8443`) and `host/path` forms.
+      const hostLeft = isIpv6 ? '(?<![0-9A-Fa-f:])' : '(?<![A-Za-z0-9_.-])'
+      const hostPortTargets = new Set()
+      if (parsed.port) {
+        hostPortTargets.add(parsed.host)
+        if (hostBare !== parsed.hostname.toLowerCase()) hostPortTargets.add(`${hostBare}:${parsed.port}`)
       }
+      for (const target of [...hostPortTargets].sort((a, b) => b.length - a.length)) {
+        const left = target.startsWith('[') ? '(?<![A-Za-z0-9_.:-])' : hostLeft
+        const targetRe = new RegExp(`${left}${escapeRegExp(target)}${urlPathPart}?(?![0-9A-Za-z_])`, 'gi')
+        out = out.replace(targetRe, '[custom-relay]')
+      }
+      const anyPortRe = new RegExp(`${hostLeft}(?:${hostAlt}):\\d{1,5}${urlPathPart}?(?![0-9A-Za-z_])`, 'gi')
+      out = out.replace(anyPortRe, '[custom-relay]')
+
+      const hostPathCandidates = orderedPaths.length > 0 ? [...orderedPaths, defaultLinkPath] : [defaultLinkPath]
+      for (const pathCandidate of hostPathCandidates) {
+        const hostPathRe = new RegExp(`${hostLeft}(?:${hostAlt})${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+        out = out.replace(hostPathRe, '[custom-relay]')
+      }
+
+      // 3. Standalone non-default custom path and prefix (e.g. `/private-org/v1/link`, `/private-org`).
+      for (const pathCandidate of orderedPaths) {
+        const pathRe = new RegExp(`(?<=^|[\\s"'\`([{:;,=\\]])${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+        out = out.replace(pathRe, '[custom-relay]')
+      }
+
+      // 4. Bare hostname: boundary-aware anywhere for multi-label FQDNs/IPs;
+      // for single-label hostnames (e.g. `server`), require an explicit DNS/network/host
+      // marker so ordinary English prose like "The Server did not answer" stays intact.
+      if (isMultiLabel) {
+        const bareRight = isIpv6 ? '(?![0-9A-Fa-f:])' : '(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])'
+        for (const hostForm of orderedHosts) {
+          const left = hostForm.startsWith('[') ? '(?<![A-Za-z0-9_.:-])' : hostLeft
+          const right = hostForm.endsWith(']') ? '(?![0-9A-Za-z_:])' : bareRight
+          out = out.replace(new RegExp(`${left}${escapeRegExp(hostForm)}${right}`, 'gi'), '[custom-relay]')
+        }
+      } else {
+        const contextualRe = new RegExp(
+          `(?<=\\b(?:ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_NODATA|EAI_FAIL|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|host|hostname|servername|address)(?:[:=][ \\t]*|[ \\t]+))${escapeRegExp(hostBare)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])`,
+          'gi',
+        )
+        out = out.replace(contextualRe, '[custom-relay]')
+      }
+
       return out
     } catch {
-      return text
+      const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+      if (trimmed === '') return text
+      const sanitizedRaw = trimmed.replace(/\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi, '$1[hidden]@')
+      let out = text
+      for (const candidate of new Set([trimmed, sanitizedRaw])) {
+        if (candidate.length < 4) continue
+        out = out.replace(new RegExp(escapeRegExp(candidate), 'gi'), '[custom-relay]')
+      }
+      return out
     }
   }
   const relayTargetLabel = (rawUrl, fallbackUrl) => {
@@ -1615,8 +1700,9 @@ export function install(rt, {
     if (diagnostic.wasClean !== undefined) meta.push(`clean=${diagnostic.wasClean}`)
     const action = diagnostic.kind === 'close' ? 'closed' : 'failed'
     const text = `relay ${stage} ${action} (${meta.join(', ')}): ${message}${repeatSuffix}`
-    const code = diagnostic.code
+    const rawCode = diagnostic.code
       ?? (diagnostic.closeCode !== undefined ? `WS_CLOSE_${diagnostic.closeCode}` : 'RELAY_CONNECT_FAILED')
+    const code = redactCustomRelayHost(rawCode, targetServer)
     const closeReason = diagnostic.closeReason !== undefined
       ? redactCustomRelayHost(diagnostic.closeReason, targetServer)
       : undefined

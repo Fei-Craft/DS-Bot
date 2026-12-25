@@ -36,17 +36,63 @@ const CREDENTIALS = [
   [/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
   [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
+// Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
+// percent-encoded query, and standalone key=value / header / JSON redaction (kept aligned
+// with `link/src/socket-diagnostics.ts`).
+const SHARED_SENSITIVE_KEYS = new Set([
+  'token',
+  'authtoken',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'sessiontoken',
+  'accounttoken',
+  'apitoken',
+  'bearertoken',
+  'xauthtoken',
+  'apikey',
+  'xapikey',
+  'secret',
+  'clientsecret',
+  'privatekey',
+  'authorization',
+  'proxyauthorization',
+  'password',
+  'passwd',
+  'pwd',
+  'cookie',
+  'setcookie',
+  'pairingcode',
+  'jwt',
+  'credential',
+  'xamzsignature',
+  'xamzsecuritytoken',
+  'xamzcredential',
+])
+const QUERY_ONLY_SENSITIVE_KEYS = new Set([
+  'key',
+  'auth',
+  'sig',
+  'signature',
+  'code',
+  'session',
+  'sid',
+])
+const normalizeSensitiveKey = raw => raw.toLowerCase().replace(/[_-]/g, '')
+const isSensitiveCredentialKey = (rawKey, mode) => {
+  const normalized = normalizeSensitiveKey(rawKey)
+  if (SHARED_SENSITIVE_KEYS.has(normalized)) return true
+  return mode === 'query' && QUERY_ONLY_SENSITIVE_KEYS.has(normalized)
+}
+
 // Runs after `redactQueryCredentials`, skipping matches whose key starts inside a
 // parsed URL query key span while standalone key/password fields still consume `&`
 // and `#` inside the credential value instead of leaking suffixes.
-const KEY_VALUE_CREDENTIAL_RE = /(?<![A-Za-z0-9_?&#[-])(["']?(?:api[_-]?key|authorization|x-api-key|password|secret)["']?\s*[:=]\s*["']?)(?!\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])(?:(?:Bearer|Basic)[ \t]+[^\s"',}]+|[^\s"',}]{6,})/gi
+const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*["']?/g
+const KEY_VALUE_BREAK = /[\s"',;})]/
+const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i
+const ENCODED_QUERY_CREDENTIAL_RE = /((?:%3[Ff]|%26|%23)((?:%(?!3[DdFf]|26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9_.-]){1,64})%3[Dd])((?:(?:Bearer|Basic)(?:%20|\+))?(?:%(?!26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[^\s&#"'`<>{}%])+)/gi
 
-const QUERY_CREDENTIAL_KEYS = new Set([
-  'token', 'access_token', 'refresh_token', 'id_token', 'session_token',
-  'api_key', 'apikey', 'api-key', 'key', 'secret', 'client_secret', 'auth',
-  'authorization', 'password', 'x-api-key', 'sig', 'signature', 'x-amz-signature',
-  'x-amz-security-token', 'x-amz-credential', 'jwt',
-])
 const QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/
 // Brackets and balanced parentheses stay inside query values: RFC 3986 allows
 // `(` and `)` in query values (`?token=demo(tail)&v=1`), while an unmatched outer
@@ -72,6 +118,16 @@ const scanQueryValueEnd = (text, valueStart) => {
   }
   return valueEnd
 }
+const redactEncodedQueryCredentials = (text) => {
+  if (!text.includes('%')) return text
+  return text.replace(ENCODED_QUERY_CREDENTIAL_RE, (match, prefix, rawKey) => {
+    let key = rawKey
+    try {
+      key = decodeURIComponent(rawKey)
+    } catch {}
+    return isSensitiveCredentialKey(key, 'query') ? `${prefix}[hidden]` : match
+  })
+}
 const redactQueryCredentials = (text) => {
   let out = ''
   let copied = 0
@@ -96,7 +152,7 @@ const redactQueryCredentials = (text) => {
     try {
       key = decodeURIComponent(rawKey)
     } catch {}
-    if (!QUERY_CREDENTIAL_KEYS.has(key.toLowerCase())) {
+    if (!isSensitiveCredentialKey(key, 'query')) {
       i = keyEnd + 1
       continue
     }
@@ -117,6 +173,47 @@ const redactQueryCredentials = (text) => {
   }
   return { text: copied === 0 ? text : out + text.slice(copied), keySpans }
 }
+const redactKeyValueCredentials = (text, keySpans) => {
+  KEY_VALUE_CANDIDATE_RE.lastIndex = 0
+  let out = ''
+  let copied = 0
+  let match
+  while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
+    const keyStart = match.index + match[1].length
+    const rawKey = match[2]
+    if (!isSensitiveCredentialKey(rawKey, 'keyValue')) continue
+    if (keySpans.length > 0 && containingSpan(keySpans, keyStart) !== undefined) continue
+    const valueStart = match.index + match[0].length
+    let valueEnd = valueStart
+    while (valueEnd < text.length && !KEY_VALUE_BREAK.test(text[valueEnd])) valueEnd += 1
+    if (valueEnd === valueStart) continue
+    let authSchemePrefix = ''
+    const firstWord = text.slice(valueStart, valueEnd).toLowerCase()
+    if ((firstWord === 'bearer' || firstWord === 'basic') && (text[valueEnd] === ' ' || text[valueEnd] === '\t')) {
+      let afterSpace = valueEnd
+      while (text[afterSpace] === ' ' || text[afterSpace] === '\t') afterSpace += 1
+      let nextEnd = afterSpace
+      while (nextEnd < text.length && !KEY_VALUE_BREAK.test(text[nextEnd])) nextEnd += 1
+      if (nextEnd > afterSpace) {
+        authSchemePrefix = text.slice(valueStart, afterSpace)
+        valueEnd = nextEnd
+      }
+    }
+    const rawValue = text.slice(valueStart, valueEnd)
+    if (ALREADY_REDACTED_VALUE_RE.test(rawValue)) {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+      continue
+    }
+    if (authSchemePrefix === '' && rawValue.length < 6) {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+      continue
+    }
+    out += text.slice(copied, valueStart) + authSchemePrefix + '[hidden]'
+    copied = valueEnd
+    KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+  }
+  return copied === 0 ? text : out + text.slice(copied)
+}
 
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const ASCII_WORD = /^[A-Za-z0-9_]+$/
@@ -124,7 +221,7 @@ const ASCII_WORD = /^[A-Za-z0-9_]+$/
 // inside a quoted or unquoted path must not cut the scan short and exempt the
 // remainder of the path from redaction.
 const PATH_BREAK = (char) => char === undefined || /[\s"'`()<>{}]/.test(char)
-const PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|secret:[^\]\r\n]+|redacted:[^\]\r\n]+)\]/g
+const PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\]\r\n]+|redacted:[^\]\r\n]+)\]/g
 const HTTP_ROUTE_RE = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+\/[^\s"'`()<>\]{}[]+/g
 const API_ROUTE_SPAN_RE = /(?<![A-Za-z0-9_])\/(?:api|v\d+)(?=\/|$|[\s"'`()<>\]{}[])(?:\/[^\s"'`()<>\]{}[]+)?/g
 const REDACTED_QUERY_RE = /[?&#][^\s=&?#"'`()<>\]{}[]+=\[hidden\]/g
@@ -347,7 +444,7 @@ const replaceNamed = (text, named, { strictNames = false } = {}) => {
   return changed ? out + text.slice(copied) : text
 }
 
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/@?#]+@/gi
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi
 const POSIX_PATH_ROOT = /^\/(?:Users|home|var|tmp|opt|etc|Volumes|mnt|media|srv|private|root|data|workspace|Applications)(?:\/|$)/
 const API_ROUTE = /^\/(?:api(?:\/|$)|v\d+(?:\/|$))/
 const trimPathToken = (token) => {
@@ -591,15 +688,9 @@ export function cleanText(text, { redact = value => value, home = homedir(), max
   let out = redactSecretsForLog(redact(String(text ?? '')))
   out = out.replace(URL_USERINFO, '$1[hidden]@')
   for (const [pattern, replacement] of CREDENTIALS) out = out.replace(pattern, replacement)
+  out = redactEncodedQueryCredentials(out)
   const queryCleaned = redactQueryCredentials(out)
-  out = queryCleaned.text
-  if (queryCleaned.keySpans.length === 0) {
-    out = out.replace(KEY_VALUE_CREDENTIAL_RE, '$1[hidden]')
-  } else {
-    out = out.replace(KEY_VALUE_CREDENTIAL_RE, (match, prefix, offset) => (
-      containingSpan(queryCleaned.keySpans, offset) !== undefined ? match : `${prefix}[hidden]`
-    ))
-  }
+  out = redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans)
   const named = [...replacements]
     .map(item => Array.isArray(item) ? item : [item?.value, item?.label, item?.kind])
     .filter(([value, label]) => typeof value === 'string' && value !== '' && typeof label === 'string' && label !== '')

@@ -244,3 +244,87 @@ test('phone relay deduplicates alternating socket close and capacity probe diagn
   const entriesAfterSecond = await rt.diagnostics.entries()
   assert.equal(entriesAfterSecond.length, 2, 'alternating WS_CLOSE_1006 and SERVER_FULL must remain deduplicated during cooldown')
 })
+
+test('short custom relay hostname does not corrupt prose while redacting custom host, full URL, and non-default path prefix', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt.phoneEndpoint('phone-set', { server: 'wss://server:8787/private-org/v1/link', on: true })
+
+  // 1. Error echoing full custom URL + host:port + custom path prefix + ENOTFOUND single-label host.
+  await waitFor(() => sockets.length === 1)
+  const err = Object.assign(
+    new Error(
+      'Unexpected server response from wss://server:8787/private-org/v1/link '
+      + '(connect ECONNREFUSED server:8787; GET /private-org/v1/auth-info; getaddrinfo ENOTFOUND server)',
+    ),
+    { code: 'ECONNREFUSED' },
+  )
+  sockets[0].onerror?.({ error: err })
+
+  // Local phoneView preserves the full custom host and private path for local debugging.
+  const view = rt.phoneView()
+  assert.ok(view.error?.includes('The Server did not answer the connection'), view.error)
+  assert.ok(view.error?.includes('wss://server:8787/private-org/v1/link'), view.error)
+
+  // Public diagnostics report must preserve "The Server did not answer" and "Unexpected server response"
+  // while redacting the custom URL, host:port, ENOTFOUND host, and non-default path prefix.
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('The Server did not answer the connection'), report.markdown)
+  assert.ok(report.markdown.includes('Unexpected server response from [custom-relay]'), report.markdown)
+  assert.ok(report.markdown.includes('connect ECONNREFUSED [custom-relay]'), report.markdown)
+  assert.ok(report.markdown.includes('GET [custom-relay]/v1/auth-info'), report.markdown)
+  assert.ok(report.markdown.includes('getaddrinfo ENOTFOUND [custom-relay]'), report.markdown)
+  assert.equal(report.markdown.includes('The [custom-relay] did not answer'), false, report.markdown)
+  assert.equal(report.markdown.includes('server:8787'), false, report.markdown)
+  assert.equal(report.markdown.includes('private-org'), false, report.markdown)
+
+  // 2. Custom relay hostname echoed in a server error frame code is also redacted in public diagnostics.
+  await rt.phoneEndpoint('phone-set', { server: 'wss://my-private-relay.corp.example/private-org/v1/link', on: true })
+  await waitFor(() => sockets.length === 2)
+  sockets[1].readyState = 1
+  sockets[1].onopen?.()
+  sockets[1].onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'my-private-relay.corp.example',
+      message: 'rejected at /private-org/v1/link',
+    })),
+  })
+  const report2 = await rt.diagnostics.report()
+  assert.equal(report2.markdown.includes('my-private-relay.corp.example'), false, report2.markdown)
+  assert.equal(report2.markdown.includes('private-org'), false, report2.markdown)
+})
+
+test('synchronous throw from createSocketFn surfaces sanitized diagnostics in phoneView and host report', async (t) => {
+  let attempts = 0
+  const { rt } = makeHarness(t, {
+    relayRetryMs: [500, 1_000],
+    createSocketFn: () => {
+      attempts += 1
+      throw Object.assign(
+        new Error('Invalid proxy URL wss://user:fake-p@ssword@server:8787/private-org/v1/link?auth_token=fake-live-secret'),
+        { code: 'ERR_INVALID_URL' },
+      )
+    },
+  })
+
+  await rt.phoneEndpoint('phone-set', { server: 'wss://server:8787/private-org/v1/link', on: true })
+  await waitFor(() => attempts >= 1 && rt.phoneView().diagnostic !== undefined)
+
+  const view = rt.phoneView()
+  assert.equal(view.diagnostic?.kind, 'error')
+  assert.equal(view.diagnostic?.code, 'ERR_INVALID_URL')
+  assert.equal(view.diagnostic?.accepted, false)
+  assert.ok(view.error?.includes('The Server did not answer the connection'), view.error)
+  assert.ok(view.error?.includes('ERR_INVALID_URL'), view.error)
+  assert.equal(view.error?.includes('fake-p@ssword'), false)
+  assert.equal(view.error?.includes('ssword'), false)
+  assert.equal(view.error?.includes('fake-live-secret'), false)
+
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('[ERR_INVALID_URL]'), report.markdown)
+  assert.ok(report.markdown.includes('The Server did not answer the connection'), report.markdown)
+  assert.ok(report.markdown.includes('[custom-relay]'), report.markdown)
+  assert.equal(report.markdown.includes('server:8787'), false, report.markdown)
+  assert.equal(report.markdown.includes('private-org'), false, report.markdown)
+  assert.equal(report.markdown.includes('fake-p@ssword'), false, report.markdown)
+  assert.equal(report.markdown.includes('fake-live-secret'), false, report.markdown)
+})

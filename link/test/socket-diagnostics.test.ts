@@ -102,6 +102,88 @@ test('sanitizeSocketDiagnosticText redacts URL userinfo, query tokens, headers, 
   )
 })
 
+test('sanitizeSocketDiagnosticText redacts auth_token variants, nested Authorization/URL forms, and unencoded @ in URL passwords', () => {
+  // 1. Unified normalized sensitive keys across query, fragment, percent-encoded query, and standalone key=value forms.
+  const queryInput = [
+    'wss://relay.example.test/v1/link?region=us',
+    'auth_token=fake-live-secret',
+    'authtoken=fake-flat-secret',
+    'auth-token=fake-hyphen-secret',
+    'api_token=fake-api-tok',
+    'apitoken=fake-api-tok2',
+    'id_token=fake-id-tok',
+    'idtoken=fake-id-tok2',
+    'session_token=fake-sess-tok',
+    'sessiontoken=fake-sess-tok2',
+    'client_secret=fake-client-sec',
+    'clientsecret=fake-client-sec2',
+    'private_key=fake-priv-key',
+    'privatekey=fake-priv-key2',
+    'bearer_token=fake-bearer-tok',
+    'bearertoken=fake-bearer-tok2',
+  ].join('&') + '#auth_token=fake-frag-secret'
+  const cleanedQuery = sanitizeSocketDiagnosticText(queryInput, 1024)
+  for (const leaked of [
+    'fake-live-secret', 'fake-flat-secret', 'fake-hyphen-secret',
+    'fake-api-tok', 'fake-api-tok2', 'fake-id-tok', 'fake-id-tok2',
+    'fake-sess-tok', 'fake-sess-tok2', 'fake-client-sec', 'fake-client-sec2',
+    'fake-priv-key', 'fake-priv-key2', 'fake-bearer-tok', 'fake-bearer-tok2',
+    'fake-frag-secret',
+  ]) {
+    assert.equal(cleanedQuery.includes(leaked), false, `query leaked ${leaked}: ${cleanedQuery}`)
+  }
+  assert.ok(cleanedQuery.includes('?region=us&auth_token=[hidden]&authtoken=[hidden]&auth-token=[hidden]'), cleanedQuery)
+  assert.ok(cleanedQuery.includes('#auth_token=[hidden]'), cleanedQuery)
+
+  const kvInput = 'auth_token=fake-live-secret auth-token=fake-hyphen-kv authtoken=fake-flat-kv "api_token": "fake-json-tok" private_key=fake-kv-pkey client_secret=fake-kv-csec bearer_token=fake-kv-btok detail="auth_token=fake-nested-kv" code=1006'
+  const cleanedKv = sanitizeSocketDiagnosticText(kvInput, 1024)
+  for (const leaked of [
+    'fake-live-secret', 'fake-hyphen-kv', 'fake-flat-kv', 'fake-json-tok',
+    'fake-kv-pkey', 'fake-kv-csec', 'fake-kv-btok', 'fake-nested-kv',
+  ]) {
+    assert.equal(cleanedKv.includes(leaked), false, `kv leaked ${leaked}: ${cleanedKv}`)
+  }
+  assert.ok(cleanedKv.includes('auth_token=[hidden]'), cleanedKv)
+  assert.ok(cleanedKv.includes('auth-token=[hidden]'), cleanedKv)
+  assert.ok(cleanedKv.includes('authtoken=[hidden]'), cleanedKv)
+  assert.ok(cleanedKv.includes('"api_token": "[hidden]"'), cleanedKv)
+  assert.ok(cleanedKv.includes('detail="auth_token=[hidden]"'), cleanedKv)
+  assert.ok(cleanedKv.includes('code=1006'), 'benign close code metadata must not be redacted')
+
+  // 2. Nested Authorization / URL / percent-encoded query forms.
+  const nestedAuthBearer = sanitizeSocketDiagnosticText(
+    'Authorization: Bearer https://user:fake-p@ssword@relay.example.test/v1/link?auth_token=fake-nested-secret',
+  )
+  assert.equal(nestedAuthBearer, 'Authorization: Bearer [hidden]')
+  const nestedAuthPlain = sanitizeSocketDiagnosticText(
+    'Authorization: https://user:fake-p@ssword@relay.example.test/v1/link?auth_token=fake-nested-secret',
+  )
+  assert.equal(nestedAuthPlain, 'Authorization: [hidden]')
+  const partialBearer = sanitizeSocketDiagnosticText('Authorization: Bearer fake-head:fake-tail-secret')
+  assert.equal(partialBearer, 'Authorization: Bearer [hidden]')
+  const encodedNested = sanitizeSocketDiagnosticText(
+    'https://proxy.example.test/err?next=wss%3A%2F%2Frelay.example.test%2Fv1%2Flink%3Fauth_token%3Dfake-enc-secret%26v%3D1&ok=1',
+  )
+  assert.equal(encodedNested.includes('fake-enc-secret'), false, encodedNested)
+  assert.ok(encodedNested.includes('%3Fauth_token%3D[hidden]%26v%3D1&ok=1'), encodedNested)
+
+  // 3. Unencoded `@` in raw URL passwords must redact the full userinfo without crossing URL/JSON delimiters.
+  const atInPassword = sanitizeSocketDiagnosticText('connect failed to wss://user:fake-p@ssword@relay.example.test/v1/link')
+  assert.equal(atInPassword, 'connect failed to wss://[hidden]@relay.example.test/v1/link')
+  assert.equal(atInPassword.includes('ssword'), false)
+
+  const multiAt = sanitizeSocketDiagnosticText('wss://alice@example.com:fake-p@ss@word@relay.example.test/v1/link?auth_token=fake-tok')
+  assert.equal(multiAt, 'wss://[hidden]@relay.example.test/v1/link?auth_token=[hidden]')
+
+  const nonUserinfoAt = sanitizeSocketDiagnosticText(
+    '{"url":"wss://relay.example.test","email":"alice@example.com"} wss://relay.example.test/users/bob@example.com?email=carol@example.com#dave@example.com',
+  )
+  assert.equal(
+    nonUserinfoAt,
+    '{"url":"wss://relay.example.test","email":"alice@example.com"} wss://relay.example.test/users/bob@example.com?email=carol@example.com#dave@example.com',
+  )
+})
+
 test('extractSocketErrorDetails handles ws errors, nested causes, AggregateError, HTTP status, cycles, and empty undici TypeErrors', () => {
   // 1. Standard ws ECONNREFUSED where message already includes code.
   const connRefused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8787'), {
@@ -568,4 +650,101 @@ test('HostLink reports capacity errors from upgrade probes, close reasons, and m
   assert.equal(host.diagnostic?.kind, 'close')
   assert.equal(host.diagnostic?.closeCode, 4001)
   assert.equal(host.diagnostic?.accepted, true)
+})
+
+test('HostLink surfaces sanitized diagnostics when socket construction or binaryType setup throws synchronously', async (t) => {
+  // 1. createSocket factory throws synchronously with credentials in message and an error code.
+  const factoryDiagnostics: HostLinkDiagnostic[] = []
+  let factoryCalls = 0
+  const factoryHost = new HostLink({
+    url: 'wss://relay.example.test/v1/link?auth_token=fake-url-secret',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    probeCapacity: false,
+    onError: diag => factoryDiagnostics.push(diag),
+    createSocket: () => {
+      factoryCalls += 1
+      throw Object.assign(
+        new Error('socket factory rejected wss://user:fake-p@ssword@relay.example.test/v1/link?auth_token=fake-live-secret'),
+        { code: 'ERR_INVALID_URL' },
+      )
+    },
+  })
+  t.after(() => factoryHost.stop())
+
+  factoryHost.start()
+  await waitFor(() => factoryDiagnostics.length >= 1)
+  assert.equal(factoryCalls, 1)
+  assert.equal(factoryDiagnostics[0]!.kind, 'error')
+  assert.equal(factoryDiagnostics[0]!.accepted, false)
+  assert.equal(factoryDiagnostics[0]!.code, 'ERR_INVALID_URL')
+  assert.equal(factoryDiagnostics[0]!.url, 'wss://relay.example.test/v1/link')
+  assert.ok(factoryHost.error?.includes('ERR_INVALID_URL'), factoryHost.error)
+  assert.equal(factoryHost.error?.includes('fake-p@ssword'), false)
+  assert.equal(factoryHost.error?.includes('ssword'), false)
+  assert.equal(factoryHost.error?.includes('fake-live-secret'), false)
+  assert.equal(factoryHost.error?.includes('fake-url-secret'), false)
+  assert.equal(factoryHost.diagnostic?.code, 'ERR_INVALID_URL')
+
+  // 2. Real built-in WebSocket constructor throws synchronously on an invalid custom URL.
+  const invalidUrlDiagnostics: HostLinkDiagnostic[] = []
+  const invalidUrlHost = new HostLink({
+    url: 'not-a-valid-relay-url?auth_token=fake-bad-url-secret',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    probeCapacity: false,
+    onError: diag => invalidUrlDiagnostics.push(diag),
+  })
+  t.after(() => invalidUrlHost.stop())
+
+  invalidUrlHost.start()
+  await waitFor(() => invalidUrlDiagnostics.length >= 1)
+  assert.equal(invalidUrlDiagnostics[0]!.kind, 'error')
+  assert.equal(invalidUrlDiagnostics[0]!.accepted, false)
+  assert.equal(invalidUrlDiagnostics[0]!.url.includes('fake-bad-url-secret'), false)
+  assert.ok(invalidUrlHost.error?.startsWith('The Server did not answer the connection ('), invalidUrlHost.error)
+  assert.equal(invalidUrlHost.error?.includes('fake-bad-url-secret'), false)
+
+  // 3. binaryType setter throws synchronously after socket creation -> closes socket and reports sanitized diagnostic.
+  const binaryDiagnostics: HostLinkDiagnostic[] = []
+  let closedOnBinaryThrow = false
+  const binaryHost = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    probeCapacity: false,
+    onError: diag => binaryDiagnostics.push(diag),
+    createSocket: () => {
+      const broken = new MockSocket()
+      broken.onCloseAction = () => { closedOnBinaryThrow = true }
+      Object.defineProperty(broken, 'binaryType', {
+        set() {
+          throw new TypeError('binaryType unsupported: auth_token=fake-binary-secret')
+        },
+        get() { return 'blob' },
+      })
+      return broken as unknown as WebSocket
+    },
+  })
+  t.after(() => binaryHost.stop())
+
+  binaryHost.start()
+  await waitFor(() => binaryDiagnostics.length >= 1)
+  assert.equal(closedOnBinaryThrow, true, 'partially constructed socket must be closed when binaryType init throws')
+  assert.equal(binaryDiagnostics[0]!.kind, 'error')
+  assert.equal(binaryDiagnostics[0]!.accepted, false)
+  assert.ok(binaryHost.error?.includes('binaryType unsupported: auth_token=[hidden]'), binaryHost.error)
+  assert.equal(binaryHost.error?.includes('fake-binary-secret'), false)
 })

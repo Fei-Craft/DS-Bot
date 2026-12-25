@@ -340,8 +340,38 @@ export class HostLink {
       let probeAt = 0
       let suspendGraceUsed = false
       const sanitizedUrl = sanitizeRelayUrl(this.options.url)
-      const socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url)
-      socket.binaryType = 'arraybuffer'
+      let socket: WebSocket | undefined
+      try {
+        socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url)
+        socket.binaryType = 'arraybuffer'
+      } catch (error) {
+        if (socket !== undefined && socket !== null && typeof socket === 'object') {
+          try { closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS) } catch {}
+        }
+        if (this.running && !this.immediateReconnect) {
+          const info = extractSocketErrorDetails(error)
+          const rawFallback = error instanceof Error ? error.message : (typeof error === 'string' ? error : '')
+          const fallbackDetail = sanitizeSocketDiagnosticText(rawFallback)
+          const detail = info.detail ?? (fallbackDetail !== '' ? fallbackDetail : undefined)
+          const message = formatSocketErrorMessage({
+            ...(info.code !== undefined ? { code: info.code } : {}),
+            ...(detail !== undefined ? { detail } : {}),
+          })
+          this.clearAuthError()
+          this.lastErrorCode = undefined
+          this.lastError = message
+          this.reportDiagnostic({
+            kind: 'error',
+            message,
+            ...(info.code !== undefined ? { code: info.code } : {}),
+            ...(detail !== undefined ? { detail } : {}),
+            accepted: false,
+            url: sanitizedUrl,
+          })
+        }
+        resolve({ reachedServer: false, upgradeFailed: false })
+        return
+      }
       this.socket = socket
       this.limits = {}
       this.serverBinaryRelay = false

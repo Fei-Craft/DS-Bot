@@ -39,7 +39,8 @@ const MAX_CAUSE_DEPTH = 6
 const MAX_AGGREGATE_ERRORS = 3
 
 const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g
-const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/@?#]+@/gi
+// Greedy up to the last `@` before URL/delimiter boundaries so passwords with unencoded `@` are fully redacted.
+const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi
 
 const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
@@ -59,21 +60,70 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 
-const SENSITIVE_QUERY_KEYS = new Set([
-  'token', 'access_token', 'accesstoken', 'refresh_token', 'refreshtoken',
-  'id_token', 'idtoken', 'session_token', 'sessiontoken', 'account_token', 'accounttoken',
-  'api_key', 'apikey', 'api-key', 'key', 'secret', 'client_secret', 'clientsecret',
-  'auth', 'authorization', 'password', 'passwd', 'pwd', 'x-api-key',
-  'sig', 'signature', 'x-amz-signature', 'x-amz-security-token', 'x-amz-credential',
-  'jwt', 'code', 'pairing_code', 'pairingcode', 'cookie', 'credential', 'session', 'sid',
+// Normalized (lowercase, `_` and `-` stripped) sensitive credential keys shared by URL query,
+// percent-encoded query, and standalone key=value / header / JSON redaction.
+const SHARED_SENSITIVE_KEYS = new Set([
+  'token',
+  'authtoken',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'sessiontoken',
+  'accounttoken',
+  'apitoken',
+  'bearertoken',
+  'xauthtoken',
+  'apikey',
+  'xapikey',
+  'secret',
+  'clientsecret',
+  'privatekey',
+  'authorization',
+  'proxyauthorization',
+  'password',
+  'passwd',
+  'pwd',
+  'cookie',
+  'setcookie',
+  'pairingcode',
+  'jwt',
+  'credential',
+  'xamzsignature',
+  'xamzsecuritytoken',
+  'xamzcredential',
 ])
+
+// Short/generic keys that commonly carry secrets inside URL queries/fragments (`?key=`, `?code=`),
+// but appear as benign diagnostic metadata in free text (e.g. `code=1006`).
+const QUERY_ONLY_SENSITIVE_KEYS = new Set([
+  'key',
+  'auth',
+  'sig',
+  'signature',
+  'code',
+  'session',
+  'sid',
+])
+
+function normalizeSensitiveKey(raw: string): string {
+  return raw.toLowerCase().replace(/[_-]/g, '')
+}
+
+function isSensitiveCredentialKey(rawKey: string, mode: 'query' | 'keyValue'): boolean {
+  const normalized = normalizeSensitiveKey(rawKey)
+  if (SHARED_SENSITIVE_KEYS.has(normalized)) return true
+  return mode === 'query' && QUERY_ONLY_SENSITIVE_KEYS.has(normalized)
+}
 
 const QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/
 const QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/
+const ENCODED_QUERY_CREDENTIAL_RE = /((?:%3[Ff]|%26|%23)((?:%(?!3[DdFf]|26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9_.-]){1,64})%3[Dd])((?:(?:Bearer|Basic)(?:%20|\+))?(?:%(?!26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[^\s&#"'`<>{}%])+)/gi
 
-// Matches standalone key=value / "key": "value" / Header: value credential assignments
-// outside already-parsed URL query spans.
-const KEY_VALUE_CREDENTIAL_RE = /(?<![A-Za-z0-9_?&#[-])(["']?(?:api[_-]?key|apikey|authorization|x-api-key|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|account[_-]?token|session[_-]?token|id[_-]?token|cookie|set-cookie|pairing[_-]?code)["']?\s*[:=]\s*["']?)(?!\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])(?:(?:Bearer|Basic)[ \t]+[^\s"',;})]+|[^\s"',;})]+)/gi
+// Matches candidate key=value / "key": "value" / Header: value prefixes without consuming
+// the value, so non-sensitive outer fields (e.g. `detail="auth_token=..."`) still scan nested secrets.
+const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*["']?/g
+const KEY_VALUE_BREAK = /[\s"',;})]/
+const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i
 
 function stripControlChars(raw: string): string {
   let out = ''
@@ -109,6 +159,17 @@ function scanQueryValueEnd(text: string, valueStart: number): number {
   return valueEnd
 }
 
+function redactEncodedQueryCredentials(text: string): string {
+  if (!text.includes('%')) return text
+  return text.replace(ENCODED_QUERY_CREDENTIAL_RE, (match, prefix: string, rawKey: string) => {
+    let key = rawKey
+    try {
+      key = decodeURIComponent(rawKey)
+    } catch {}
+    return isSensitiveCredentialKey(key, 'query') ? `${prefix}[hidden]` : match
+  })
+}
+
 function redactQueryCredentials(text: string): { text: string; keySpans: Array<readonly [number, number]> } {
   let out = ''
   let copied = 0
@@ -134,7 +195,7 @@ function redactQueryCredentials(text: string): { text: string; keySpans: Array<r
     try {
       key = decodeURIComponent(rawKey)
     } catch {}
-    if (!SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+    if (!isSensitiveCredentialKey(key, 'query')) {
       i = keyEnd + 1
       continue
     }
@@ -164,6 +225,44 @@ function insideAnySpan(spans: ReadonlyArray<readonly [number, number]>, offset: 
   return false
 }
 
+function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonly [number, number]>): string {
+  KEY_VALUE_CANDIDATE_RE.lastIndex = 0
+  let out = ''
+  let copied = 0
+  let match: RegExpExecArray | null
+  while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
+    const keyStart = match.index + match[1]!.length
+    const rawKey = match[2]!
+    if (!isSensitiveCredentialKey(rawKey, 'keyValue')) continue
+    if (keySpans.length > 0 && insideAnySpan(keySpans, keyStart)) continue
+    const valueStart = match.index + match[0].length
+    let valueEnd = valueStart
+    while (valueEnd < text.length && !KEY_VALUE_BREAK.test(text[valueEnd]!)) valueEnd += 1
+    if (valueEnd === valueStart) continue
+    let authSchemePrefix = ''
+    const firstWord = text.slice(valueStart, valueEnd).toLowerCase()
+    if ((firstWord === 'bearer' || firstWord === 'basic') && (text[valueEnd] === ' ' || text[valueEnd] === '\t')) {
+      let afterSpace = valueEnd
+      while (text[afterSpace] === ' ' || text[afterSpace] === '\t') afterSpace += 1
+      let nextEnd = afterSpace
+      while (nextEnd < text.length && !KEY_VALUE_BREAK.test(text[nextEnd]!)) nextEnd += 1
+      if (nextEnd > afterSpace) {
+        authSchemePrefix = text.slice(valueStart, afterSpace)
+        valueEnd = nextEnd
+      }
+    }
+    const rawValue = text.slice(valueStart, valueEnd)
+    if (ALREADY_REDACTED_VALUE_RE.test(rawValue)) {
+      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+      continue
+    }
+    out += text.slice(copied, valueStart) + authSchemePrefix + '[hidden]'
+    copied = valueEnd
+    KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+  }
+  return copied === 0 ? text : out + text.slice(copied)
+}
+
 /**
  * Strips control characters, redacts credentials (URL userinfo, query/fragment tokens,
  * Bearer/Basic headers, JWTs, API keys, PEM blocks, and key=value secrets), and bounds length.
@@ -177,15 +276,9 @@ export function sanitizeSocketDiagnosticText(input: unknown, maxLength = DEFAULT
   for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
     out = out.replace(pattern, replacement)
   }
+  out = redactEncodedQueryCredentials(out)
   const queryCleaned = redactQueryCredentials(out)
-  out = queryCleaned.text
-  if (queryCleaned.keySpans.length === 0) {
-    out = out.replace(KEY_VALUE_CREDENTIAL_RE, '$1[hidden]')
-  } else {
-    out = out.replace(KEY_VALUE_CREDENTIAL_RE, (match, prefix: string, offset: number) => (
-      insideAnySpan(queryCleaned.keySpans, offset) ? match : `${prefix}[hidden]`
-    ))
-  }
+  out = redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans)
   if (Number.isFinite(maxLength) && out.length > maxLength) {
     return `${out.slice(0, Math.max(1, maxLength - 1))}…`
   }
