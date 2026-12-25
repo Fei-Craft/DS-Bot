@@ -120,11 +120,11 @@ export function BtwTail({ ctx }) {
     h(BtwCardView, { card, compact: true, sessionId, actions })))
 }
 
-export function BtwTurnTail({ turn, sessionId, useRoster, actions }) {
+export function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey }) {
   const partCards = useSessionBtwCards(useRoster, sessionId)
   const facts = useTurnFacts(sessionId, actions, partCards.length > 0)
   const cards = partCards.length > 0 ? tailCards(partCards, turn, facts?.turns) : EMPTY_CARDS
   if (cards.length === 0) return null
-  return h('div', { className: 'bt-btw-stack' }, cards.map(card => h('div', { key: card.id, className: 'bt-q-inline' },
+  return h('div', { className: 'bt-btw-stack', 'data-bt-row-key': rowKey || undefined }, cards.map(card => h('div', { key: card.id, className: 'bt-q-inline' },
     h(BtwCardView, { card, sessionId, actions }))))
 }

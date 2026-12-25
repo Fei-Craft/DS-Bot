@@ -265,3 +265,73 @@ test('pending tabs derive preview and plugin labels for a subject-less Classic p
   assert.equal(workspace.tabs[1].label, 'Notes')
   assert.equal(workspace.active, 'plugin:notes')
 })
+
+test('P2-21: after 3 chunk failures with rightPluginEntries keeping needsRightPanelTabs true, toggling panel or switching tab retries with fresh cache-busted attempts', async () => {
+  const calls = []
+  let failUntil = 3
+  const mod = {
+    buildWorkspaceTabs: panel => (panel?.tab ? [{ id: panel.tab, label: `REAL:${panel.tab}`, closable: true }] : []),
+    buildWorkspacePluginMenuItems: entries => entries.map(e => ({ id: `plugin:${e.id}`, label: e.meta.label })),
+  }
+  const loadTabs = (attempt) => {
+    calls.push(attempt)
+    if (calls.length <= failUntil) return Promise.reject(new Error(`chunk 404 #${attempt}`))
+    return Promise.resolve(mod)
+  }
+  const ui = { details: null, view: 'details', rightPanel: null }
+  const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
+  const slotEntries = [{ id: 'notes', meta: { label: 'Notes' } }]
+  const app = mountApp(loadTabs, { ui, roster, slotEntries })
+
+  // Wave 1: 3 initial failures exhaust automatic retries cleanly without looping forever.
+  for (let i = 0; i < 6; i += 1) {
+    app.render()
+    await flush()
+  }
+  assert.deepEqual(calls, [0, 1, 2], 'initial wave must attempt 0, 1, 2 then stop automatically')
+  assert.deepEqual([...app.workspaceOf(app.render()).menuItems], [], 'plugin menu stays empty while chunk failed')
+
+  // Opening the right panel (details: null -> 'b1') triggers a fresh retry wave with attempt=3 (> 2).
+  ui.details = 'b1'
+  let tree = app.render()
+  await flush()
+  tree = app.render()
+  assert.deepEqual(calls, [0, 1, 2, 3], 'opening right panel must trigger a cache-busted retry at attempt=3')
+  const workspace = app.workspaceOf(tree)
+  assert.deepEqual(
+    [...workspace.menuItems.map(item => ({ id: item.id, label: item.label }))],
+    [{ id: 'plugin:notes', label: 'Notes' }],
+    'resolved chunk populates right-panel plugin menu',
+  )
+
+  // Second scenario: panel already open, 2 failed waves (0..2 then 3..5), switching rightPanel.tab retries at 6.
+  const calls2 = []
+  const loadTabs2 = (attempt) => {
+    calls2.push(attempt)
+    if (attempt < 6) return Promise.reject(new Error(`chunk 404 #${attempt}`))
+    return Promise.resolve(mod)
+  }
+  const ui2 = { details: 'b1', view: 'workspace', rightPanel: { tab: 'files', tabs: ['files', 'terminal'] } }
+  const app2 = mountApp(loadTabs2, { ui: ui2, roster, slotEntries })
+  for (let i = 0; i < 6; i += 1) {
+    app2.render()
+    await flush()
+  }
+  assert.deepEqual(calls2, [0, 1, 2])
+
+  // Switch tab -> Wave 2 tries 3, 4, 5 and stops cleanly.
+  ui2.rightPanel = { tab: 'terminal', tabs: ['files', 'terminal'] }
+  for (let i = 0; i < 6; i += 1) {
+    app2.render()
+    await flush()
+  }
+  assert.deepEqual(calls2, [0, 1, 2, 3, 4, 5], 'tab switch triggers one bounded retry wave (3, 4, 5)')
+
+  // Switch tab back -> Wave 3 tries attempt 6 and recovers.
+  ui2.rightPanel = { tab: 'files', tabs: ['files', 'terminal'] }
+  let tree2 = app2.render()
+  await flush()
+  tree2 = app2.render()
+  assert.deepEqual(calls2, [0, 1, 2, 3, 4, 5, 6])
+  assert.equal(app2.workspaceOf(tree2).tabs[0].label, 'REAL:files')
+})

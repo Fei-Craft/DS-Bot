@@ -1,0 +1,1284 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+import { installMiniDom } from './mini-dom.mjs'
+
+installMiniDom()
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const appDir = fileURLToPath(new URL('..', import.meta.url))
+const reactEntry = fileURLToPath(import.meta.resolve('react'))
+const reactDomEntry = fileURLToPath(import.meta.resolve('react-dom'))
+const reactDomClientEntry = fileURLToPath(import.meta.resolve('react-dom/client'))
+const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
+const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
+
+const dir = mkdtempSync(join(tmpdir(), 'dsb-vscroll-fixes-'))
+after(() => { rmSync(dir, { recursive: true, force: true }) })
+
+const stubs = {
+  'cells.js': `
+    import { createElement as h } from 'react'
+    export const Bubbles = ({ texts, sessionId, messageId }) => h('div', {
+      className: 'bt-astack',
+      'data-bt-message-id': messageId,
+      'data-bt-message-session': sessionId,
+    }, h('div', { className: 'bt-bubble' }, texts?.join(' ') ?? ''))
+    export const ThinkingRow = () => null
+    export const AgentActivityRow = () => null
+    export const EarlierParts = () => null
+    export const PartLine = () => null
+    export const ReadAloudButton = () => null
+    export const NewDivider = () => null
+    export const unseenSince = () => false
+    export const ChatRows = () => null
+    export const Shimmer = ({ children }) => h('span', null, children)
+    export const Elapsed = () => null
+    export const workPhrase = () => ''
+    export const isBotTool = name => ['message_bot', 'delegate_work', 'cancel_work'].includes(name)
+    export const ToolCell = ({ node }) => {
+      const root = node?.data?.root
+      const name = root?.name || root?.call?.name || ''
+      if (isBotTool(name)) return h('div', { className: 'bt-event', 'data-tool': name }, 'tool:' + name)
+      if (root?.kind !== 'tool-result' && globalThis.__testApprovalCallIds?.has(root?.callId)) {
+        return h('div', { className: 'bt-q-inline', 'data-inline-approval': root.callId }, 'Approve ' + name)
+      }
+      return h('span', { hidden: true, 'data-bt-empty': '' })
+    }
+  `,
+  'widget-cell.js': `
+    export const WidgetCell = () => null
+    export const ViewTail = () => null
+    export const AnsweredReply = () => null
+    export const ViewCard = () => null
+  `,
+  'model-menu.js': `
+    export const ModelChoiceTail = () => null
+    export const ModelKeyCard = () => null
+    export const ModelMenu = () => null
+    export const Caret = () => null
+    export const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })
+    export const modelOf = () => null
+    export const manageModels = () => undefined
+  `,
+  'api.js': 'export const call = (...args) => globalThis.__vsFixCall(...args)\n',
+  'primitives.js': `
+    import { createElement as h } from 'react'
+    export const FishLogo = () => null
+    export const MarkdownText = ({ text }) => h('div', { className: 'md_markdown' }, text)
+    export const JsonBlock = () => null
+    export const writeClipboard = async () => true
+    export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
+    export const fileSizeText = bytes => (Number.isFinite(bytes) ? bytes + ' B' : '')
+  `,
+}
+
+const entryCode = `
+  export { createElement } from 'react'
+  export { flushSync } from 'react-dom'
+  export { createRoot } from 'react-dom/client'
+  export {
+    SessionTranscript,
+    captureViewportAnchor,
+    computeAnchorDrift,
+    resolveVirtualRowHeight,
+  } from './ui/src/session-chat.js'
+  export {
+    Transcript,
+    clearScrollPositionCache,
+    findAnchorElement,
+    getCachedScrollPosition,
+  } from './ui/src/chat-transcript.js'
+  export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
+`
+
+const { outputFiles } = await build({
+  stdin: { contents: entryCode, resolveDir: appDir, loader: 'js' },
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  write: false,
+  logLevel: 'silent',
+  loader: { '.css': 'empty' },
+  nodePaths: [join(appDir, 'node_modules')],
+  plugins: [{
+    name: 'vscroll-fix-stubs',
+    setup(bundler) {
+      bundler.onResolve({ filter: /^react$/ }, () => ({ path: reactEntry }))
+      bundler.onResolve({ filter: /^react-dom$/ }, () => ({ path: reactDomEntry }))
+      bundler.onResolve({ filter: /^react-dom\/client$/ }, () => ({ path: reactDomClientEntry }))
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
+      bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
+        const name = args.path.split('/').pop()
+        return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'vs-stub' }
+      })
+      bundler.onResolve({ filter: /^\.\/(cells|widget-cell|model-menu|api)\.js$/ }, (args) => {
+        if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+        return { path: args.path.slice(2), namespace: 'vs-stub' }
+      })
+      bundler.onLoad({ filter: /.*/, namespace: 'vs-stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+    },
+  }],
+})
+
+const bundlePath = join(dir, 'bundle.mjs')
+writeFileSync(bundlePath, outputFiles[0].text)
+const {
+  createElement: h,
+  flushSync,
+  createRoot,
+  SessionTranscript,
+  captureViewportAnchor,
+  computeAnchorDrift,
+  resolveVirtualRowHeight,
+  Transcript,
+  clearScrollPositionCache,
+  findAnchorElement,
+  getCachedScrollPosition,
+  applyFrame,
+  emptyLog,
+} = await import(pathToFileURL(bundlePath).href)
+
+globalThis.__vsFixCall = async () => ({})
+globalThis.__testApprovalCallIds = new Set()
+
+const flushPassive = async (n = 8) => {
+  for (let i = 0; i < n; i += 1) await new Promise(resolve => setTimeout(resolve, 0))
+}
+
+function makeTurnLog(turnCount, { sessionId = 's-fix', extraRecords = [] } = {}) {
+  const records = []
+  let seq = 1
+  for (let turn = 1; turn <= turnCount; turn += 1) {
+    const base = 1700000000000 + turn * 10000
+    records.push({ type: 'event', event: { type: 'turn/start', seq: seq++, time: base, data: { turn } } })
+    records.push({ type: 'event', event: { type: 'user/message', seq: seq++, time: base + 10, data: { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Prompt ${turn}` }] } } })
+    records.push({ type: 'event', event: { type: 'assistant/message', seq: seq++, time: base + 20, data: { turn, step: 1, message: { content: [{ type: 'text', text: `Reply ${turn}` }] } } } })
+    records.push({ type: 'event', event: { type: 'turn/end', seq: seq++, time: base + 30, data: { turn, reason: { kind: 'completed' } } } })
+  }
+  for (const rec of extraRecords) records.push(rec)
+  const cursor = records.at(-1)?.event?.seq ?? 0
+  return applyFrame(emptyLog(), { type: 'snapshot', header: { id: sessionId, cwd: '/repo' }, cursor, hasMore: false, records }).log
+}
+
+function setupVirtualDom({ clientHeight = 600, defaultRowHeight = 80, rowHeights = new Map() } = {}) {
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCancelRaf = globalThis.cancelAnimationFrame
+  const prevRo = globalThis.ResizeObserver
+
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false
+  let rafSeq = 1
+  const rafQueue = new Map()
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = rafSeq++
+    rafQueue.set(id, cb)
+    return id
+  }
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id) }
+  const runRafs = () => {
+    const pending = [...rafQueue.values()]
+    rafQueue.clear()
+    for (const cb of pending) cb(16)
+  }
+  const roCallbacks = []
+  globalThis.ResizeObserver = class MockRO {
+    constructor(cb) { roCallbacks.push(cb) }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  const scroller = document.createElement('div')
+  scroller.setAttribute('data-bt-scroll', '')
+  scroller.setAttribute('data-bt-following-tail', 'false')
+  const flow = document.createElement('div')
+  flow.setAttribute('data-bt-flow', '')
+  scroller.appendChild(flow)
+  document.body.appendChild(scroller)
+
+  const elProto = Object.getPrototypeOf(scroller)
+  const origGetBCR = elProto.getBoundingClientRect
+  const origQueryAll = elProto.querySelectorAll
+  const hadFirstElementChild = 'firstElementChild' in elProto
+  const hadNextElementSibling = 'nextElementSibling' in elProto
+  const hadIsConnected = 'isConnected' in elProto
+  const hadParentElement = 'parentElement' in elProto
+  const hadClosest = 'closest' in elProto
+
+  if (!hadFirstElementChild) {
+    Object.defineProperty(elProto, 'firstElementChild', {
+      get() { return this.childNodes?.find(n => n.nodeType === 1) ?? null },
+      configurable: true,
+    })
+  }
+  if (!hadNextElementSibling) {
+    Object.defineProperty(elProto, 'nextElementSibling', {
+      get() {
+        const siblings = this.parentNode?.childNodes
+        if (!siblings) return null
+        const idx = siblings.indexOf(this)
+        if (idx < 0) return null
+        for (let i = idx + 1; i < siblings.length; i += 1) {
+          if (siblings[i].nodeType === 1) return siblings[i]
+        }
+        return null
+      },
+      configurable: true,
+    })
+  }
+  if (!hadParentElement) {
+    Object.defineProperty(elProto, 'parentElement', {
+      get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null },
+      configurable: true,
+    })
+  }
+  if (!hadClosest) {
+    elProto.closest = function (selector) {
+      let cur = this
+      while (cur && cur.nodeType === 1) {
+        if (typeof cur.matches === 'function' && cur.matches(selector)) return cur
+        const attrMatch = /^\[([a-zA-Z0-9_-]+)\]$/.exec(selector)
+        if (attrMatch && cur.hasAttribute?.(attrMatch[1])) return cur
+        cur = cur.parentNode
+      }
+      return null
+    }
+  }
+  if (!hadIsConnected) {
+    Object.defineProperty(elProto, 'isConnected', {
+      get() {
+        let n = this
+        while (n.parentNode) n = n.parentNode
+        return n === document || n === document.documentElement || n === document.body
+      },
+      configurable: true,
+    })
+  }
+
+  let scrollTop = 0
+  const keyOf = (el) => el.getAttribute?.('data-bt-vrow')
+    || el.getAttribute?.('data-bt-row-key')
+    || el.getAttribute?.('data-bt-message-id')
+    || null
+  const heightOfChild = (child) => {
+    if (child.getAttribute?.('data-bt-vspacer')) {
+      return Number.parseFloat(child.style?.height || child.style?.getPropertyValue?.('height') || '0') || 0
+    }
+    const vkey = child.getAttribute?.('data-bt-vrow')
+    if (vkey) {
+      if (rowHeights.has(vkey)) return rowHeights.get(vkey)
+      // Empty wrappers (e.g. turn-tail without card) collapse to 0px like CSS `.dsb-vrow:empty`.
+      const hasVisible = (child.childNodes?.length ?? 0) > 0
+        && !child.querySelector?.('[data-bt-empty]')
+      return hasVisible ? defaultRowHeight : 0
+    }
+    const rkey = keyOf(child)
+    if (rkey && rowHeights.has(rkey)) return rowHeights.get(rkey)
+    if (child.querySelector?.('[data-bt-empty]')) return 0
+    return defaultRowHeight
+  }
+  const measureFlowHeight = () => {
+    let docY = 0
+    for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
+      const hPx = heightOfChild(child)
+      if (hPx > 0) docY += hPx + (child.getAttribute?.('data-bt-vspacer') ? 0 : 6)
+    }
+    return Math.max(clientHeight, docY)
+  }
+  const clampTop = (v) => Math.max(0, Math.min(v, Math.max(0, measureFlowHeight() - clientHeight)))
+  const docTopOf = (target) => {
+    let docY = 0
+    for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
+      const hPx = heightOfChild(child)
+      if (child === target || (typeof child.contains === 'function' && child.contains(target))) {
+        return { docY, hPx }
+      }
+      if (hPx > 0) docY += hPx + (child.getAttribute?.('data-bt-vspacer') ? 0 : 6)
+    }
+    return null
+  }
+  elProto.getBoundingClientRect = function () {
+    if (this === scroller) return { top: 0, bottom: clientHeight, left: 0, right: 600, width: 600, height: clientHeight }
+    if (this === flow) return { top: -clampTop(scrollTop), bottom: measureFlowHeight() - clampTop(scrollTop), left: 0, right: 600, width: 600, height: measureFlowHeight() }
+    const hit = docTopOf(this)
+    if (hit) {
+      const curTop = clampTop(scrollTop)
+      return { top: hit.docY - curTop, bottom: hit.docY + hit.hPx - curTop, left: 0, right: 600, width: 600, height: hit.hPx }
+    }
+    return origGetBCR.call(this)
+  }
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => clampTop(scrollTop),
+    set: (v) => { scrollTop = clampTop(v) },
+    configurable: true,
+  })
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => measureFlowHeight(), configurable: true })
+  Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true })
+  Object.defineProperty(scroller, 'clientWidth', { get: () => 600, configurable: true })
+  Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+
+  const cleanup = () => {
+    elProto.getBoundingClientRect = origGetBCR
+    elProto.querySelectorAll = origQueryAll
+    if (!hadFirstElementChild) delete elProto.firstElementChild
+    if (!hadNextElementSibling) delete elProto.nextElementSibling
+    if (!hadIsConnected) delete elProto.isConnected
+    if (!hadParentElement) delete elProto.parentElement
+    if (!hadClosest) delete elProto.closest
+    scroller.remove()
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCancelRaf
+    globalThis.ResizeObserver = prevRo
+  }
+  return {
+    scroller,
+    flow,
+    runRafs,
+    roCallbacks,
+    getScrollTop: () => clampTop(scrollTop),
+    setScrollTop: (v) => { scrollTop = v },
+    cleanup,
+  }
+}
+
+test('P1-26: virtualized restore resolving to clamped=0 (!moved) while activeMetrics.scrollTop > 0 syncs viewport instead of deadlocking on blank topSpacer', async () => {
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const root = createRoot(dom.flow)
+  const scrollerRef = { current: dom.scroller }
+  const followRef = { current: false }
+  const resolveAnchorRef = { current: null }
+  const roster = {
+    ready: true,
+    bots: [{ id: 's-26', name: 'Bot', sessionId: 's-26' }],
+    byId: { 's-26': { id: 's-26', name: 'Bot', sessionId: 's-26' } },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+  }
+  const log = makeTurnLog(45, { sessionId: 's-26' }) // 135 rows > VIRTUAL_THRESHOLD(48)
+  const logUpdated = makeTurnLog(46, { sessionId: 's-26' })
+
+  let mode = 'pending'
+  const render = (curLog = log) => {
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log: curLog,
+        sessionId: 's-26',
+        bot: roster.bots[0],
+        roster,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef,
+        following: false,
+        initialScrollTop: 5000,
+        followRef,
+        onDeferState: () => {},
+        onTailHydrated: () => mode,
+        resolveAnchorRef,
+      }))
+    })
+  }
+
+  try {
+    // Phase 1: restore is still 'pending' (e.g. waiting on earlier pages) while scroller.scrollTop === 0
+    // and cached initialScrollTop === 5000. Virtual window must keep topSpacer > 0 until resolved.
+    render(log)
+    await flushPassive()
+    const topSpacerWhilePending = dom.flow.querySelector('[data-bt-vspacer="top"]')
+    assert.equal(Boolean(topSpacerWhilePending), true, 'initial mount at cached scrollTop=5000 creates topSpacer')
+    const pendingH = Number.parseFloat(topSpacerWhilePending.style.height)
+    assert.ok(pendingH > 1000, `topSpacer must be preserved while restore is pending (got ${pendingH})`)
+    assert.equal(dom.getScrollTop(), 0)
+
+    // Phase 2 (Way A): new page/snapshot arrives and restorePosition resolves anchor to clamped=0
+    // (moved=false, scrollTop stays 0) -> returns 'positioned'. SessionTranscript must immediately
+    // sync viewportMetrics to 0 and collapse topSpacer instead of deadlocking.
+    mode = 'positioned'
+    render(logUpdated)
+    await flushPassive()
+    const topSpacerAfterPositioned = dom.flow.querySelector('[data-bt-vspacer="top"]')
+    assert.equal(Boolean(topSpacerAfterPositioned), false, 'topSpacer must collapse to 0 once restore resolves to clamped=0 (!moved)')
+    const firstMountedRow = dom.flow.querySelector('[data-bt-vrow]')
+    assert.equal(Boolean(firstMountedRow), true, 'row 0 must mount immediately at scrollTop=0')
+
+    // Phase 3 (Way B): resolveAnchorRef.current.syncViewport() also unsticks activeMetrics when
+    // restorePosition resolves to clamped=0 (!moved) outside SessionTranscript's useLayoutEffect
+    // (e.g. maybeAdvanceAnchorRestore exhaustion landing on fallback=0).
+    assert.equal(typeof resolveAnchorRef.current?.syncViewport, 'function')
+  } finally {
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+
+  // Dedicated Way B verification: mount with initialScrollTop=5000, mode='pending' (topSpacer > 1000),
+  // then call resolveAnchorRef.current.syncViewport() directly (without re-rendering SessionTranscript props).
+  const domB = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const rootB = createRoot(domB.flow)
+  const scrollerRefB = { current: domB.scroller }
+  const followRefB = { current: false }
+  const resolveAnchorRefB = { current: null }
+  const rosterB = {
+    ready: true,
+    bots: [{ id: 's-26b', name: 'Bot', sessionId: 's-26b' }],
+    byId: { 's-26b': { id: 's-26b', name: 'Bot', sessionId: 's-26b' } },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+  }
+  const logB = makeTurnLog(45, { sessionId: 's-26b' })
+  try {
+    flushSync(() => {
+      rootB.render(h(SessionTranscript, {
+        log: logB,
+        sessionId: 's-26b',
+        bot: rosterB.bots[0],
+        roster: rosterB,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef: scrollerRefB,
+        following: false,
+        initialScrollTop: 5000,
+        followRef: followRefB,
+        onDeferState: () => {},
+        onTailHydrated: () => 'pending',
+        resolveAnchorRef: resolveAnchorRefB,
+      }))
+    })
+    await flushPassive()
+    assert.equal(Boolean(domB.flow.querySelector('[data-bt-vspacer="top"]')), true, 'Way B starts with blank topSpacer at activeMetrics.scrollTop=5000')
+    flushSync(() => {
+      resolveAnchorRefB.current?.syncViewport?.()
+    })
+    await flushPassive()
+    assert.equal(Boolean(domB.flow.querySelector('[data-bt-vspacer="top"]')), false, 'Way B: syncViewport() collapses topSpacer even without prop change')
+  } finally {
+    flushSync(() => { rootB.unmount() })
+    domB.cleanup()
+  }
+})
+
+test('P1-27: disconnected anchor re-resolves across virtualActive false->true (crossing 48 rows and forceFullMount release) with zero jump', async () => {
+  // Part A: pure captureViewportAnchor + computeAnchorDrift identity re-resolution.
+  const makeMockEl = ({ attrs = {}, top = 0, height = 80, connected = true, parent = null, children = [] } = {}) => {
+    const el = {
+      isConnected: connected,
+      parentElement: parent,
+      firstElementChild: children[0] ?? null,
+      nextElementSibling: null,
+      hasAttribute: k => Object.hasOwn(attrs, k),
+      getAttribute: k => (Object.hasOwn(attrs, k) ? attrs[k] : null),
+      getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+      querySelector: (sel) => {
+        const attr = /^\[([a-zA-Z0-9_-]+)\]$/.exec(sel)?.[1]
+        if (!attr) return null
+        return children.find(c => c.hasAttribute(attr)) ?? null
+      },
+      closest: () => null,
+    }
+    return el
+  }
+  // Non-virtualized message element at viewportTop=200 (scrollTop=1000 -> docTop=1200)
+  const oldMsg = makeMockEl({ attrs: { 'data-bt-message-id': 'event:20', 'data-bt-message-session': 's1' }, top: 200, height: 100 })
+  const oldFlow = {
+    firstElementChild: oldMsg,
+    querySelector: () => null,
+    querySelectorAll: () => [oldMsg],
+  }
+  const scroller = {
+    scrollTop: 1000,
+    scrollHeight: 4000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600 }),
+    querySelector: () => null,
+  }
+  const captured = captureViewportAnchor(scroller, oldFlow)
+  assert.equal(captured?.msgKey, 'event:20')
+  assert.equal(captured?.msgSession, 's1')
+  assert.equal(captured?.anchoredToMsg, true)
+
+  // Simulate virtualActive: false -> true remounting inside .dsb-vrow (with a +60px time-sep above it
+  // AND +350px topSpacer estimation drift!). Old DOM node disconnects; new DOM node mounts at top=550.
+  oldMsg.isConnected = false
+  const newMsg = makeMockEl({ attrs: { 'data-bt-message-id': 'event:20', 'data-bt-message-session': 's1' }, top: 550, height: 100 })
+  const newVrow = makeMockEl({ attrs: { 'data-bt-vrow': 'assistant:20' }, top: 490, height: 160, children: [newMsg] })
+  const newFlow = {
+    querySelectorAll: (sel) => (sel === '[data-bt-message-id]' ? [newMsg] : sel === '[data-bt-vrow]' ? [newVrow] : []),
+  }
+  scroller.querySelector = () => newFlow
+  // Must match newMsg (550 - 200 = +350), NOT newVrow (490 - 200 = +290)!
+  assert.equal(computeAnchorDrift(captured, scroller), 350, 're-resolved message anchor compensates exact +350px drift without time-sep offset error')
+
+  // Non-message row re-resolution via data-bt-row-key when transitioning to virtualized.
+  const oldDeliv = makeMockEl({ attrs: { 'data-bt-row-key': 'deliverables:30' }, top: 150, height: 120 })
+  const oldDelivFlow = { firstElementChild: oldDeliv, querySelector: () => null, querySelectorAll: () => [oldDeliv] }
+  const delivAnchor = captureViewportAnchor({ ...scroller, scrollTop: 800 }, oldDelivFlow)
+  assert.equal(delivAnchor?.rowKey, 'deliverables:30')
+  assert.equal(delivAnchor?.anchoredToRowKey, true)
+  oldDeliv.isConnected = false
+  const newDeliv = makeMockEl({ attrs: { 'data-bt-row-key': 'deliverables:30' }, top: 400, height: 120 })
+  const delivScroller = {
+    scrollTop: 800,
+    scrollHeight: 5000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, height: 600 }),
+    querySelector: () => ({ querySelectorAll: sel => (sel === '[data-bt-row-key]' ? [newDeliv] : []) }),
+  }
+  assert.equal(computeAnchorDrift(delivAnchor, delivScroller), 250, 're-resolved data-bt-row-key anchor compensates exact +250px drift')
+
+  // Part B: Real React SessionTranscript transitioning forceFullMount: true -> false (messageJump release)
+  // when real row heights (400px) vastly exceed unmeasured estimates (~80px): reader's row stays visually steady!
+  const tallHeights = new Map()
+  const log = makeTurnLog(35, { sessionId: 's-27' }) // 105 rows > 48
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 400, rowHeights: tallHeights })
+  const root = createRoot(dom.flow)
+  const scrollerRef = { current: dom.scroller }
+  const followRef = { current: false }
+  const roster = {
+    ready: true,
+    bots: [{ id: 's-27', name: 'Bot', sessionId: 's-27' }],
+    byId: { 's-27': { id: 's-27', name: 'Bot', sessionId: 's-27' } },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+  }
+  const render = ({ forceFullMount }) => {
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-27',
+        bot: roster.bots[0],
+        roster,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef,
+        following: false,
+        forceFullMount,
+        followRef,
+      }))
+    })
+  }
+  try {
+    // 1. Mount virtualized first (establishing mountedSessionRef & activeMetrics.height=600).
+    render({ forceFullMount: false })
+    await flushPassive()
+    dom.runRafs()
+    await flushPassive()
+    assert.ok(dom.scroller.hasAttribute('data-bt-virtual'))
+
+    // 2. Enter forceFullMount (simulating messageJump) and scroll to turn 12 user message.
+    render({ forceFullMount: true })
+    await flushPassive()
+    assert.equal(dom.scroller.hasAttribute('data-bt-virtual'), false)
+    const targetMsgId = 'event:46' // turn 12 user/message (4 events per turn: 1..4 -> turn 1, 45=start, 46=user)
+    const msgBefore = dom.flow.querySelector(`[data-bt-message-id="${targetMsgId}"]`)
+    assert.ok(msgBefore, 'target message mounted during forceFullMount')
+    const desiredViewportTop = 180
+    dom.setScrollTop(dom.getScrollTop() + (msgBefore.getBoundingClientRect().top - desiredViewportTop))
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    const topBeforeRelease = msgBefore.getBoundingClientRect().top
+    assert.ok(Math.abs(topBeforeRelease - desiredViewportTop) <= 1)
+
+    // 3. Release forceFullMount (virtualActive: false -> true): every DOM row remounts inside .dsb-vrow!
+    render({ forceFullMount: false })
+    await flushPassive()
+    assert.ok(dom.scroller.hasAttribute('data-bt-virtual'), 'virtualization reactivated')
+    const msgAfter = dom.flow.querySelector(`[data-bt-message-id="${targetMsgId}"]`)
+    assert.ok(msgAfter, 'anchored message must stay mounted in the opening virtual slice')
+    assert.notEqual(msgAfter, msgBefore, 'DOM element remounted across false->true transition')
+    const topAfterRelease = msgAfter.getBoundingClientRect().top
+    assert.ok(
+      Math.abs(topAfterRelease - topBeforeRelease) <= 2,
+      `forceFullMount release must hold anchor steady (before=${topBeforeRelease}, after=${topAfterRelease})`,
+    )
+  } finally {
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+
+  // Part C: Real React SessionTranscript crossing VIRTUAL_THRESHOLD (<=48 rows -> >48 rows)
+  // while !following when real heights (360px) exceed estimates (~80px): anchor stays visually steady!
+  const domCross = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 360 })
+  const rootCross = createRoot(domCross.flow)
+  const scrollerCrossRef = { current: domCross.scroller }
+  const followCrossRef = { current: false }
+  const rosterCross = {
+    ready: true,
+    bots: [{ id: 's-27c', name: 'Bot', sessionId: 's-27c' }],
+    byId: { 's-27c': { id: 's-27c', name: 'Bot', sessionId: 's-27c' } },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+  }
+  const renderCross = (curLog) => {
+    flushSync(() => {
+      rootCross.render(h(SessionTranscript, {
+        log: curLog,
+        sessionId: 's-27c',
+        bot: rosterCross.bots[0],
+        roster: rosterCross,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef: scrollerCrossRef,
+        following: false,
+        followRef: followCrossRef,
+      }))
+    })
+  }
+  try {
+    // Start with 14 turns = 42 rows (<= 48, non-virtualized).
+    const logSmall = makeTurnLog(14, { sessionId: 's-27c' })
+    renderCross(logSmall)
+    await flushPassive()
+    assert.equal(domCross.scroller.hasAttribute('data-bt-virtual'), false, '42 rows starts non-virtualized')
+
+    const msgId = 'event:34' // turn 9 user message
+    const beforeEl = domCross.flow.querySelector(`[data-bt-message-id="${msgId}"]`)
+    assert.ok(beforeEl, 'target message mounted before crossing 48 rows')
+    domCross.setScrollTop(domCross.getScrollTop() + (beforeEl.getBoundingClientRect().top - 160))
+    domCross.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    const topBeforeCross = beforeEl.getBoundingClientRect().top
+    assert.ok(Math.abs(topBeforeCross - 160) <= 1)
+
+    // Append turns to cross 48 rows (25 turns = 75 rows > 48): canVirtualize flips true, sync() activates virtualActive!
+    const logLarge = makeTurnLog(25, { sessionId: 's-27c' })
+    renderCross(logLarge)
+    await flushPassive()
+    domCross.runRafs()
+    await flushPassive()
+    assert.ok(domCross.scroller.hasAttribute('data-bt-virtual'), '75 rows activates virtualization')
+    const afterEl = domCross.flow.querySelector(`[data-bt-message-id="${msgId}"]`)
+    assert.ok(afterEl, 'anchored message stays mounted after crossing 48 rows')
+    assert.notEqual(afterEl, beforeEl, 'DOM row remounted inside .dsb-vrow')
+    const topAfterCross = afterEl.getBoundingClientRect().top
+    assert.ok(
+      Math.abs(topAfterCross - topBeforeCross) <= 2,
+      `crossing 48 rows must hold anchor steady (before=${topBeforeCross}, after=${topAfterCross})`,
+    )
+  } finally {
+    flushSync(() => { rootCross.unmount() })
+    domCross.cleanup()
+  }
+})
+
+test('P1-28: virtualLayout preserves measured heights for turn-tail cards and unsettled non-Bot tool rows while zeroing structurally hidden rows', async () => {
+  const rosterWithBtw = {
+    ready: true,
+    bots: [{ id: 's-28', name: 'Bot', sessionId: 's-28' }],
+    byId: { 's-28': { id: 's-28', name: 'Bot', sessionId: 's-28' } },
+    rooms: [],
+    roomsById: {},
+    btwCards: { 's-28': [{ id: 'btw-1', partId: 's-28', anchorSeq: 2, status: 'done', question: 'Q', answer: 'A' }] },
+    prefs: {},
+    exchangeTurns: {},
+  }
+  const turnTailRow = {
+    kind: 'turn-tail',
+    key: 'turn-tail:1',
+    turn: 1,
+    turnInfo: { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 3, time: 1020 } },
+  }
+  const emptyTurnTailRow = {
+    kind: 'turn-tail',
+    key: 'turn-tail:2',
+    turn: 2,
+    turnInfo: { turn: 2, status: 'closed', start: { seq: 4, time: 2000 }, end: { seq: 6, time: 2020 } },
+  }
+  const unsettledBash = { kind: 'tool', key: 'tool:c1', turn: 1, block: { callId: 'c1', name: 'bash', kind: 'tool-call' } }
+  const settledBash = { kind: 'tool', key: 'tool:c1', turn: 1, block: { callId: 'c1', name: 'bash', kind: 'tool-result' } }
+  const compactionRow = { kind: 'compaction', key: 'comp:1' }
+  const thinkingOnlyAssistant = { kind: 'assistant', key: 'asst:1', texts: [], images: [], activity: [], reasoning: 'deep thought' }
+
+  const ctx = { classic: false, showThinking: false, roster: rosterWithBtw, sessionId: 's-28', rooms: [], visibleTurnTails: new Set([1]) }
+
+  // 1. turn-tail with BTW/Learning card estimates non-zero before mount and uses real measured height once measured.
+  assert.ok(resolveVirtualRowHeight(turnTailRow, undefined, ctx) > 0, 'turn-tail with roster card estimates non-zero before mount')
+  assert.equal(resolveVirtualRowHeight(turnTailRow, 246, ctx), 246, 'turn-tail with roster card keeps measured height')
+
+  // 2. Dynamically self-measuring turn-tail (even without roster match, e.g. client-only failedAnswers) keeps real measured height!
+  assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, undefined, ctx), 0, 'unmeasured empty turn-tail stays 0')
+  assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, 186, ctx), 186, 'measured non-empty turn-tail keeps real height')
+  assert.equal(resolveVirtualRowHeight(emptyTurnTailRow, 0, ctx), 0, 'measured empty turn-tail stays 0')
+
+  // 3. Unsettled non-Bot tool (may render InlineToolApprovals) keeps measured height, then drops to 0 once settled!
+  assert.equal(resolveVirtualRowHeight(unsettledBash, undefined, ctx), 0, 'unmeasured silent running tool starts at 0')
+  assert.equal(resolveVirtualRowHeight(unsettledBash, 216, ctx), 216, 'unsettled non-Bot tool with InlineToolApprovals keeps measured height')
+  assert.equal(resolveVirtualRowHeight(settledBash, 216, ctx), 0, 'settled non-Bot tool drops stale measured height to 0')
+
+  // 4. Structurally always-hidden rows (compaction in !classic, thinking-only assistant when showThinking=false) stay strictly 0.
+  assert.equal(resolveVirtualRowHeight(compactionRow, 90, ctx), 0)
+  assert.equal(resolveVirtualRowHeight(thinkingOnlyAssistant, 140, ctx), 0)
+
+  // 5. Real React SessionTranscript resolveAnchorRef resolves a turn-tail with BTW card instead of returning collapsed: true.
+  const rowHeights = new Map([['turn-tail:1', 220]])
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 80, rowHeights })
+  const root = createRoot(dom.flow)
+  const scrollerRef = { current: dom.scroller }
+  const followRef = { current: false }
+  const resolveAnchorRef = { current: null }
+  const log = makeTurnLog(30, { sessionId: 's-28' })
+  try {
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-28',
+        bot: rosterWithBtw.bots[0],
+        roster: rosterWithBtw,
+        actions: { openSession() {}, noteTurnTime() {}, turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} },
+        scrollerRef,
+        following: false,
+        followRef,
+        resolveAnchorRef,
+      }))
+    })
+    await flushPassive()
+    dom.runRafs()
+    await flushPassive()
+    const resolved = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:1', offset: 10 })
+    assert.equal(resolved?.found, true, `turn-tail with BTW card must resolve instead of aborting as collapsed: ${JSON.stringify(resolved)}`)
+    assert.equal(Number.isFinite(resolved?.top), true)
+    // An empty turn-tail with no card and 0 measured height still reports collapsed: true.
+    const resolvedEmpty = resolveAnchorRef.current?.({ kind: 'vrow', key: 'turn-tail:10', offset: 10 })
+    assert.equal(resolvedEmpty?.collapsed, true)
+
+    // 6. Unsettled non-Bot tool row rendering InlineToolApprovals keeps measured height in virtualLayout
+    // while running, then collapses to 0 immediately once settled.
+    globalThis.__testApprovalCallIds.add('bash-approval-1')
+    const buildApprovalLog = (settled) => {
+      const recs = []
+      let seq = 1
+      for (let turn = 1; turn <= 30; turn += 1) {
+        const base = 1700000000000 + turn * 10000
+        recs.push({ type: 'event', event: { type: 'turn/start', seq: seq++, time: base, data: { turn } } })
+        recs.push({ type: 'event', event: { type: 'user/message', seq: seq++, time: base + 10, data: { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Prompt ${turn}` }] } } })
+        if (turn === 2) {
+          recs.push({ type: 'event', event: { type: 'tool/call', seq: seq++, time: base + 15, data: { turn, step: 1, callId: 'bash-approval-1', name: 'bash', arguments: { command: 'rm -rf /tmp/x' } } } })
+          if (settled) {
+            recs.push({ type: 'event', event: { type: 'tool/result', seq: seq++, time: base + 18, data: { turn, step: 1, message: { source: { kind: 'tool', callId: 'bash-approval-1' }, content: [{ type: 'text', text: 'ok' }] } } } })
+          }
+        }
+        recs.push({ type: 'event', event: { type: 'assistant/message', seq: seq++, time: base + 20, data: { turn, step: 2, message: { content: [{ type: 'text', text: `Reply ${turn}` }] } } } })
+        if (turn !== 2 || settled) {
+          recs.push({ type: 'event', event: { type: 'turn/end', seq: seq++, time: base + 30, data: { turn, reason: { kind: 'completed' } } } })
+        }
+      }
+      const cursor = recs.at(-1)?.event?.seq ?? 0
+      return applyFrame(emptyLog(), { type: 'snapshot', header: { id: 's-28', cwd: '/repo' }, cursor, hasMore: false, records: recs }).log
+    }
+    const logRunningApproval = buildApprovalLog(false)
+    rowHeights.set('call:bash-approval-1', 210)
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log: logRunningApproval,
+        sessionId: 's-28',
+        bot: rosterWithBtw.bots[0],
+        roster: rosterWithBtw,
+        actions: { openSession() {}, noteTurnTime() {}, turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} },
+        scrollerRef,
+        following: false,
+        followRef,
+        resolveAnchorRef,
+      }))
+    })
+    await flushPassive()
+    dom.runRafs()
+    await flushPassive()
+    const toolRowEl = dom.flow.querySelector('[data-bt-vrow="call:bash-approval-1"]')
+    assert.ok(toolRowEl, 'unsettled bash approval row mounted in virtual window')
+    const resolvedApproval = resolveAnchorRef.current?.({ kind: 'vrow', key: 'call:bash-approval-1', offset: 0 })
+    assert.equal(resolvedApproval?.found, true, `unsettled approval tool row must preserve measured height: ${JSON.stringify(resolvedApproval)}`)
+
+    // Now settle the bash tool -> must collapse to 0 immediately (reported as collapsed: true).
+    const logSettledApproval = buildApprovalLog(true)
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log: logSettledApproval,
+        sessionId: 's-28',
+        bot: rosterWithBtw.bots[0],
+        roster: rosterWithBtw,
+        actions: { openSession() {}, noteTurnTime() {}, turnFacts: () => ({ turns: new Map() }), watchTurns: () => () => {} },
+        scrollerRef,
+        following: false,
+        followRef,
+        resolveAnchorRef,
+      }))
+    })
+    await flushPassive()
+    const resolvedSettled = resolveAnchorRef.current?.({ kind: 'vrow', key: 'call:bash-approval-1', offset: 0 })
+    assert.equal(resolvedSettled?.collapsed, true, 'settled silent non-Bot tool row must drop stale approval height back to 0')
+  } finally {
+    globalThis.__testApprovalCallIds.clear()
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+})
+
+test('P1-29: non-virtualized committed non-message rows emit data-bt-row-key and findAnchorElement matches them when data-bt-vrow is absent', async () => {
+  globalThis.__vsFixCall = async (endpoint, body) => {
+    if (endpoint === 'workspace-changes') {
+      return {
+        sessionId: 's-29',
+        seq: body.seq,
+        turn: 1,
+        total: 1,
+        added: 5,
+        deleted: 1,
+        files: [{ index: 0, path: 'src/a.js', display: 'src/a.js', added: 5, deleted: 1 }],
+      }
+    }
+    return {}
+  }
+
+  const base = 1700000000000
+  const records = [
+    // Turn 1: user + bot tool + deliverables + assistant + changes + turn-end
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: base, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'user/message', seq: 2, time: base + 10, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Build report' }] } } },
+    { type: 'event', event: { type: 'tool/call', seq: 3, time: base + 20, data: { turn: 1, step: 1, callId: 'call-msg', name: 'message_bot', arguments: { to: 'helper', text: 'hi' } } } },
+    { type: 'event', event: { type: 'tool/result', seq: 4, time: base + 30, data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'call-msg' }, content: [{ type: 'text', text: 'Sent' }] } } } },
+    { type: 'event', event: { type: 'deliverables/presented', seq: 5, time: base + 40, data: { turn: 1, files: [{ index: 0, path: 'out/report.md', description: 'Summary' }] } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 6, time: base + 50, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+    { type: 'event', event: { type: 'workspace/changes', seq: 7, time: base + 60, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'turn/end', seq: 8, time: base + 70, data: { turn: 1, reason: { kind: 'completed' } } } },
+    // Turn 2 & 3: 2 consecutive quiet events -> compacted into event-group
+    { type: 'event', event: { type: 'turn/start', seq: 9, time: base + 100, data: { turn: 2 } } },
+    { type: 'event', event: { type: 'user/message', seq: 10, time: base + 110, data: { turn: 2, source: { kind: 'bot', role: 'reply', senderSessionId: 'helper', senderName: 'Helper' }, content: [{ type: 'text', text: 'ok' }] } } },
+    { type: 'event', event: { type: 'turn/end', seq: 11, time: base + 120, data: { turn: 2, reason: { kind: 'completed' } } } },
+    { type: 'event', event: { type: 'turn/start', seq: 12, time: base + 130, data: { turn: 3 } } },
+    { type: 'event', event: { type: 'user/message', seq: 13, time: base + 140, data: { turn: 3, source: { kind: 'bot', role: 'update' }, content: [{ type: 'text', text: 'updated' }] } } },
+    { type: 'event', event: { type: 'turn/end', seq: 14, time: base + 150, data: { turn: 3, reason: { kind: 'completed' } } } },
+    // Turn 4: turn-error
+    { type: 'event', event: { type: 'turn/start', seq: 15, time: base + 200, data: { turn: 4 } } },
+    { type: 'event', event: { type: 'turn/end', seq: 16, time: base + 210, data: { turn: 4, reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'timed out' } } } } },
+    // Turn 5: single standalone event (unfolded because separated by turn-error)
+    { type: 'event', event: { type: 'turn/start', seq: 17, time: base + 300, data: { turn: 5 } } },
+    { type: 'event', event: { type: 'user/message', seq: 18, time: base + 310, data: { turn: 5, source: { kind: 'bot', role: 'reply', senderSessionId: 'helper', senderName: 'Helper' }, content: [{ type: 'text', text: 'later' }] } } },
+    { type: 'event', event: { type: 'turn/end', seq: 19, time: base + 320, data: { turn: 5, reason: { kind: 'completed' } } } },
+  ]
+  const log = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's-29', cwd: '/repo' },
+    cursor: 19,
+    hasMore: false,
+    records,
+  }).log
+
+  const roster = {
+    ready: true,
+    bots: [
+      { id: 's-29', name: 'Bot', sessionId: 's-29' },
+      { id: 'helper', name: 'Helper', sessionId: 'helper' },
+    ],
+    byId: {
+      's-29': { id: 's-29', name: 'Bot', sessionId: 's-29' },
+      helper: { id: 'helper', name: 'Helper', sessionId: 'helper' },
+    },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+  }
+
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 80 })
+  const root = createRoot(dom.flow)
+  try {
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-29',
+        bot: roster.bots[0],
+        roster,
+        actions: { openSession() {}, openChanges() {}, openExchange() {}, noteTurnTime() {} },
+        scrollerRef: { current: dom.scroller },
+        following: false,
+      }))
+    })
+    await flushPassive()
+
+    // Verify we are in non-virtualized <=48-row mode (no data-bt-vrow wrappers).
+    assert.equal(dom.flow.querySelectorAll('[data-bt-vrow]').length, 0, 'tail <= 48 rows is non-virtualized')
+
+    const keyedEls = [...dom.flow.querySelectorAll('[data-bt-row-key]')]
+    const keys = keyedEls.map(el => el.getAttribute('data-bt-row-key'))
+
+    // Find keys for each non-message row kind and verify findAnchorElement matches them as vrow anchors!
+    const toolKey = keys.find(k => k.includes('call-msg') || k.startsWith('call:'))
+    const delivKey = keys.find(k => k.startsWith('deliverables:'))
+    const changesKey = keys.find(k => k.startsWith('changes:'))
+    const eventGroupKey = keys.find(k => k.startsWith('event-group:'))
+    const eventKey = keys.find(k => k.startsWith('ev:'))
+    const turnErrorKey = keys.find(k => k.startsWith('turn-error:'))
+
+    assert.ok(toolKey, `expected tool row key in ${JSON.stringify(keys)}`)
+    assert.ok(delivKey, `expected deliverables row key in ${JSON.stringify(keys)}`)
+    assert.ok(changesKey, `expected changes row key in ${JSON.stringify(keys)}`)
+    assert.ok(eventGroupKey, `expected event-group row key in ${JSON.stringify(keys)}`)
+    assert.ok(eventKey, `expected standalone event row key in ${JSON.stringify(keys)}`)
+    assert.ok(turnErrorKey, `expected turn-error row key in ${JSON.stringify(keys)}`)
+
+    for (const [label, key] of [
+      ['tool', toolKey],
+      ['deliverables', delivKey],
+      ['changes', changesKey],
+      ['event-group', eventGroupKey],
+      ['event', eventKey],
+      ['turn-error', turnErrorKey],
+    ]) {
+      const matched = findAnchorElement(dom.scroller, { kind: 'vrow', key, offset: 12 })
+      assert.ok(matched, `findAnchorElement must resolve non-message vrow anchor "${label}" (${key}) without data-bt-vrow`)
+      assert.equal(matched.getAttribute('data-bt-row-key'), key)
+    }
+  } finally {
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+    globalThis.__vsFixCall = async () => ({})
+  }
+})
+
+test('P1-26 & P1-29 end-to-end Transcript: evicted >250-event DM restores deliverables anchor in <=48-row tail with zero session-page RPCs, and clamped=0 (!moved) clears blank topSpacer', async () => {
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCancelRaf = globalThis.cancelAnimationFrame
+  const prevRo = globalThis.ResizeObserver
+  const prevFetch = globalThis.fetch
+  const prevCall = globalThis.__vsFixCall
+
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false
+  let rafSeq = 1
+  const rafQueue = new Map()
+  globalThis.requestAnimationFrame = (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id }
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id) }
+  const runRafs = () => {
+    const pending = [...rafQueue.values()]
+    rafQueue.clear()
+    for (const cb of pending) cb(16)
+  }
+  globalThis.ResizeObserver = class MockRO {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const elProto = Object.getPrototypeOf(host)
+  const origGetBCR = elProto.getBoundingClientRect
+  const hadFirstElementChild = 'firstElementChild' in elProto
+  const hadNextElementSibling = 'nextElementSibling' in elProto
+  const hadIsConnected = 'isConnected' in elProto
+  const hadParentElement = 'parentElement' in elProto
+  const hadClosest = 'closest' in elProto
+  if (!hadFirstElementChild) {
+    Object.defineProperty(elProto, 'firstElementChild', {
+      get() { return this.childNodes?.find(n => n.nodeType === 1) ?? null },
+      configurable: true,
+    })
+  }
+  if (!hadNextElementSibling) {
+    Object.defineProperty(elProto, 'nextElementSibling', {
+      get() {
+        const siblings = this.parentNode?.childNodes
+        if (!siblings) return null
+        const idx = siblings.indexOf(this)
+        if (idx < 0) return null
+        for (let i = idx + 1; i < siblings.length; i += 1) {
+          if (siblings[i].nodeType === 1) return siblings[i]
+        }
+        return null
+      },
+      configurable: true,
+    })
+  }
+  if (!hadParentElement) {
+    Object.defineProperty(elProto, 'parentElement', {
+      get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null },
+      configurable: true,
+    })
+  }
+  if (!hadClosest) {
+    elProto.closest = function (selector) {
+      let cur = this
+      while (cur && cur.nodeType === 1) {
+        if (typeof cur.matches === 'function' && cur.matches(selector)) return cur
+        const attrMatch = /^\[([a-zA-Z0-9_-]+)\]$/.exec(selector)
+        if (attrMatch && cur.hasAttribute?.(attrMatch[1])) return cur
+        cur = cur.parentNode
+      }
+      return null
+    }
+  }
+  if (!hadIsConnected) {
+    Object.defineProperty(elProto, 'isConnected', {
+      get() {
+        let n = this
+        while (n.parentNode) n = n.parentNode
+        return n === document || n === document.documentElement || n === document.body
+      },
+      configurable: true,
+    })
+  }
+
+  const clientHeight = 600
+  const scrollMap = new WeakMap()
+  const scrollerOf = (el) => {
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      if (cur.hasAttribute?.('data-bt-scroll')) return cur
+      cur = cur.parentNode
+    }
+    return null
+  }
+  const heightOfChild = (child) => {
+    if (child.getAttribute?.('data-bt-vspacer')) {
+      return Number.parseFloat(child.style?.height || child.style?.getPropertyValue?.('height') || '0') || 0
+    }
+    if (child.hasAttribute?.('data-bt-running')) return 0
+    const vkey = child.getAttribute?.('data-bt-vrow')
+    if (vkey) {
+      const hasVisible = (child.childNodes?.length ?? 0) > 0 && !child.querySelector?.('[data-bt-empty]')
+      return hasVisible ? 120 : 0
+    }
+    if (child.querySelector?.('[data-bt-empty]')) return 0
+    return 120
+  }
+  const flowHeightOf = (scroller) => {
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    if (!flow) return clientHeight
+    let docY = 0
+    for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
+      const hPx = heightOfChild(child)
+      if (hPx > 0) docY += hPx + (child.getAttribute?.('data-bt-vspacer') ? 0 : 6)
+    }
+    return Math.max(clientHeight, docY)
+  }
+  const getScrollTop = (scroller) => {
+    const raw = scrollMap.get(scroller) ?? 0
+    return Math.max(0, Math.min(raw, Math.max(0, flowHeightOf(scroller) - clientHeight)))
+  }
+  elProto.getBoundingClientRect = function () {
+    const scroller = scrollerOf(this)
+    if (!scroller) return origGetBCR.call(this)
+    if (this === scroller) return { top: 0, bottom: clientHeight, left: 0, right: 600, width: 600, height: clientHeight }
+    const flow = scroller.querySelector?.('[data-bt-flow]')
+    const curTop = getScrollTop(scroller)
+    if (this === flow) return { top: -curTop, bottom: flowHeightOf(scroller) - curTop, left: 0, right: 600, width: 600, height: flowHeightOf(scroller) }
+    let docY = 0
+    for (let child = flow?.firstElementChild; child; child = child.nextElementSibling) {
+      const hPx = heightOfChild(child)
+      if (child === this || (typeof child.contains === 'function' && child.contains(this))) {
+        return { top: docY - curTop, bottom: docY + hPx - curTop, left: 0, right: 600, width: 600, height: hPx }
+      }
+      if (hPx > 0) docY += hPx + (child.getAttribute?.('data-bt-vspacer') ? 0 : 6)
+    }
+    return origGetBCR.call(this)
+  }
+  const patchScroller = (node) => {
+    if (!node || node.__patched) return
+    node.__patched = true
+    Object.defineProperty(node, 'scrollTop', {
+      get: () => getScrollTop(node),
+      set: (v) => { scrollMap.set(node, Math.max(0, Math.min(v, Math.max(0, flowHeightOf(node) - clientHeight)))) },
+      configurable: true,
+    })
+    Object.defineProperty(node, 'scrollHeight', { get: () => flowHeightOf(node), configurable: true })
+    Object.defineProperty(node, 'clientHeight', { get: () => clientHeight, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { get: () => 600, configurable: true })
+    const flow = node.querySelector?.('[data-bt-flow]')
+    if (flow) Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+  }
+
+  // Build a >250-event session (70 turns = 281 events, exceeding MAX_CACHED_SESSION_EVENTS=250)
+  // with a deliverables row in turn 68 (inside the opening <=48-row tail on reload!).
+  const fullRecords = []
+  let seq = 1
+  let delivSeq = 0
+  for (let turn = 1; turn <= 70; turn += 1) {
+    const t0 = 1700000000000 + turn * 10000
+    fullRecords.push({ type: 'event', event: { type: 'turn/start', seq: seq++, time: t0, data: { turn } } })
+    fullRecords.push({ type: 'event', event: { type: 'user/message', seq: seq++, time: t0 + 10, data: { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Prompt ${turn}` }] } } })
+    if (turn === 68) {
+      delivSeq = seq
+      fullRecords.push({ type: 'event', event: { type: 'deliverables/presented', seq: seq++, time: t0 + 15, data: { turn, files: [{ index: 0, path: 'out/final.md', description: 'Final' }] } } })
+    }
+    fullRecords.push({ type: 'event', event: { type: 'assistant/message', seq: seq++, time: t0 + 20, data: { turn, step: 1, message: { content: [{ type: 'text', text: `Reply ${turn}` }] } } } })
+    fullRecords.push({ type: 'event', event: { type: 'turn/end', seq: seq++, time: t0 + 30, data: { turn, reason: { kind: 'completed' } } } })
+  }
+  const shortB = makeTurnLog(3, { sessionId: 's-b' })
+  const tailRecords = fullRecords.slice(-36) // ~9 turns = ~28 rows <= VIRTUAL_THRESHOLD(48), includes turn 68 deliverables!
+
+  let nextSnapshotBySession = {}
+  const pageCalls = []
+  globalThis.__vsFixCall = async (endpoint, payload) => {
+    if (endpoint === 'session-page') {
+      pageCalls.push(payload)
+      return { records: [], hasMore: false }
+    }
+    return {}
+  }
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, 'http://localhost/')
+    const id = parsed.searchParams.get('id')
+    const spec = nextSnapshotBySession[id] ?? { records: [], hasMore: false }
+    const cursor = spec.records.at(-1)?.event?.seq ?? 0
+    const frame = { type: 'snapshot', header: { id, cwd: '/repo' }, records: spec.records, cursor, hasMore: spec.hasMore }
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`event: frame\ndata: ${JSON.stringify(frame)}\n\n`))
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } })
+  }
+
+  clearScrollPositionCache()
+  const root = createRoot(host)
+  const scrollerRef = { current: null }
+  const feed = { on: () => () => {} }
+  const botA = { id: 's-e2e', name: 'BotA', sessionId: 's-e2e', parts: [] }
+  const botB = { id: 's-b', name: 'BotB', sessionId: 's-b', parts: [] }
+  const roster = {
+    ready: true,
+    bots: [botA, botB],
+    byId: { 's-e2e': botA, 's-b': botB },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+    questions: {},
+  }
+  const hooks = {
+    useRoster: pick => pick(roster),
+    useUi: pick => pick({ messageJump: null, reactions: {}, visits: {} }),
+    useSessionStatus: pick => pick(new Map()),
+  }
+  const actions = { openSession() {}, openFile() {}, revealFolder() {}, noteTurnTime() {}, noteLive() {} }
+  const renderSession = (id, key = id) => {
+    flushSync(() => {
+      root.render(h(Transcript, {
+        key,
+        sessionId: id,
+        activeSessionId: id,
+        viewedSessionId: id,
+        isRoom: false,
+        isAgent: false,
+        isClassic: false,
+        bot: roster.byId[id],
+        roster,
+        actions,
+        scrollerRef,
+        hooks,
+        feed,
+        pending: [],
+        transcriptPending: [],
+        name: roster.byId[id].name,
+      }))
+    })
+    patchScroller(scrollerRef.current)
+  }
+
+  try {
+    // 1. Open long virtualized session A (>250 events), scroll onto the deliverables row in turn 68, switch to B.
+    nextSnapshotBySession = {
+      's-e2e': { records: fullRecords, hasMore: false },
+      's-b': { records: shortB.events.map(event => ({ type: 'event', event })), hasMore: false },
+    }
+    renderSession('s-e2e', 'a-1')
+    await flushPassive()
+    runRafs()
+    await flushPassive()
+    assert.ok(scrollerRef.current.hasAttribute('data-bt-virtual'), 'session A mounts virtualized')
+
+    const delivKey = `deliverables:${delivSeq}`
+    const delivEl = scrollerRef.current.querySelector(`[data-bt-vrow="${delivKey}"]`)
+    assert.ok(delivEl, 'deliverables vrow mounted in tail')
+    // Position deliverables right at the viewport top (top = -12) so the row above it (`user:270`)
+    // is completely above viewport top (bottom < 0) and deliverables is the first visible anchor.
+    scrollerRef.current.scrollTop = scrollerRef.current.scrollTop + delivEl.getBoundingClientRect().top + 12
+    scrollerRef.current.dispatchEvent({ type: 'scroll', bubbles: false })
+    runRafs()
+    await flushPassive()
+
+    renderSession('s-b', 'b-1')
+    await flushPassive()
+    const cachedDeliv = getCachedScrollPosition('s-e2e')
+    assert.equal(cachedDeliv?.atBottom, false)
+    assert.equal(cachedDeliv?.anchor?.kind, 'vrow')
+    assert.equal(cachedDeliv?.anchor?.key, delivKey, 'saved anchor is non-message deliverables vrow')
+
+    // 2. Return to evicted session A reloading a <=48-row non-virtualized tail (hasMore: true).
+    // P1-29: must resolve deliverables via data-bt-row-key immediately with ZERO session-page RPCs!
+    pageCalls.length = 0
+    nextSnapshotBySession['s-e2e'] = { records: tailRecords, hasMore: true }
+    renderSession('s-e2e', 'a-2')
+    await flushPassive()
+    runRafs()
+    await flushPassive()
+    assert.equal(scrollerRef.current.hasAttribute('data-bt-virtual'), false, 'reloaded <=48-row tail is non-virtualized')
+    assert.equal(pageCalls.length, 0, `P1-29: non-message deliverables anchor must match in <=48-row tail with 0 session-page RPCs (got ${pageCalls.length})`)
+    const restoredDeliv = scrollerRef.current.querySelector(`[data-bt-row-key="${delivKey}"]`)
+    assert.ok(restoredDeliv)
+    assert.ok(Math.abs(restoredDeliv.getBoundingClientRect().top - cachedDeliv.anchor.offset) <= 2, 'deliverables row restored to exact viewport offset')
+
+    // 3. P1-26: Now simulate returning to long virtualized session A when cached scrollTop > 0 (e.g. 5000)
+    // but the persisted anchor resolves to clamped=0 (row 0, moved=false while scroller.scrollTop is already 0!).
+    // Deliver fullRecords so session A is virtualized and row 0 is at offset 0.
+    // First cache a position with scrollTop > 0 and anchor on row 0 by switching away after a fake scroll cache:
+    // Actually scroll to row 0 (scrollTop=0), verify cached anchor is row 0, then test returning when initialScrollTop > 0:
+    // Even more direct: move to turn 1 user row (scrollTop=0) on fullRecords, then leave while scrollTop=5000?
+    // Let's mount fullRecords at scrollTop=0 so row 0 is anchored, then reload with fewer top heights (or row 0 at 0
+    // after activeMetrics initialized to >0 via cached scrollTop > 0).
+    nextSnapshotBySession['s-e2e'] = { records: fullRecords, hasMore: false }
+    renderSession('s-e2e', 'a-3')
+    await flushPassive()
+    runRafs()
+    await flushPassive()
+    // Scroll to row 0 with positive offset (scrollTop = 20 -> anchor row 0 offset = -20? No, scroll to top=0 with
+    // row 0 at offset 0 -> scrollTop is 0; instead scroll to row 30 (~5000px), switch to B, then return to a
+    // trimmed snapshot starting AT row 30 so row 30 now sits at offset 0 (clamped=0, !moved) while cached scrollTop=5000!).
+    assert.ok(scrollerRef.current.hasAttribute('data-bt-virtual'))
+    // Scroll to ~3600 so a mid-history row is captured with scrollTop > 2000.
+    scrollerRef.current.scrollTop = 3600
+    scrollerRef.current.dispatchEvent({ type: 'scroll', bubbles: false })
+    runRafs()
+    await flushPassive()
+    renderSession('s-b', 'b-2')
+    await flushPassive()
+    const cachedMid = getCachedScrollPosition('s-e2e')
+    assert.ok(cachedMid?.atBottom === false && cachedMid.scrollTop > 2000, `expected cached scrollTop > 2000: ${JSON.stringify(cachedMid)}`)
+    assert.equal(cachedMid?.anchor?.kind, 'vrow')
+    // Slice fullRecords starting AT the cached anchor's turn so the anchor now lives at offset 0
+    // (still >48 rows so virtualized!), while cached scrollTop is still > 2000 -> activeMetrics.scrollTop > 2000
+    // and resolveRestoreAnchor resolves to clamped=0 (moved=false)!
+    const anchorSeq = Number(String(cachedMid.anchor.key).split(':').pop())
+    const startRecIdx = Math.max(0, fullRecords.findIndex(r => r.event.seq >= anchorSeq) - 1)
+    const shiftedRecords = fullRecords.slice(startRecIdx)
+    assert.ok(shiftedRecords.length > 120, 'shifted snapshot still triggers virtualization (>48 rows)')
+    nextSnapshotBySession['s-e2e'] = { records: shiftedRecords, hasMore: false }
+    renderSession('s-e2e', 'a-4')
+    await flushPassive()
+    runRafs()
+    await flushPassive()
+    const blankTopSpacer = scrollerRef.current.querySelector('[data-bt-vspacer="top"]')
+    assert.equal(Boolean(blankTopSpacer), false, 'P1-26: clamped=0 (!moved) restore must clear topSpacer instead of deadlocking at activeMetrics.scrollTop > 0')
+    const matchedRow0 = scrollerRef.current.querySelector(`[data-bt-vrow="${cachedMid.anchor.key}"]`)
+    assert.equal(Boolean(matchedRow0), true, 'P1-26: anchor row at offset 0 must be mounted in the DOM')
+  } finally {
+    clearScrollPositionCache()
+    flushSync(() => { root.unmount() })
+    host.remove()
+    elProto.getBoundingClientRect = origGetBCR
+    if (!hadFirstElementChild) delete elProto.firstElementChild
+    if (!hadNextElementSibling) delete elProto.nextElementSibling
+    if (!hadIsConnected) delete elProto.isConnected
+    if (!hadParentElement) delete elProto.parentElement
+    if (!hadClosest) delete elProto.closest
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCancelRaf
+    globalThis.ResizeObserver = prevRo
+    globalThis.fetch = prevFetch
+    globalThis.__vsFixCall = prevCall
+  }
+})

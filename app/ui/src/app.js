@@ -1019,18 +1019,59 @@ export function App({ initialTeam } = {}) {
   }, [rightPluginEntries])
   const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
   const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
-  const [rightPanelTabsAttempt, setRightPanelTabsAttempt] = useState(0)
+  const [rightPanelTabsWave, setRightPanelTabsWave] = useState({ attempt: 0, limit: 2, exhausted: false })
+  const rightPanelTab = rightPanel?.tab ?? null
+  const rightPanelTabsCount = Array.isArray(rightPanel?.tabs) ? rightPanel.tabs.length : 0
+  const rightPanelTabsTriggerRef = useRef({
+    needs: needsRightPanelTabs,
+    panelOpen,
+    tab: rightPanelTab,
+    tabsCount: rightPanelTabsCount,
+    refreshNonce: rightPanelRefreshNonce,
+    pluginCount: rightPluginEntries.length,
+  })
   useEffect(() => {
-    if (!needsRightPanelTabs || rightPanelTabsMod !== null) return undefined
+    const prev = rightPanelTabsTriggerRef.current
+    const next = {
+      needs: needsRightPanelTabs,
+      panelOpen,
+      tab: rightPanelTab,
+      tabsCount: rightPanelTabsCount,
+      refreshNonce: rightPanelRefreshNonce,
+      pluginCount: rightPluginEntries.length,
+    }
+    rightPanelTabsTriggerRef.current = next
+    if (rightPanelTabsMod !== null || !needsRightPanelTabs) return
+    const openedPanel = next.panelOpen && !prev.panelOpen
+    const becameNeeded = next.needs && !prev.needs
+    const tabChanged = next.tab !== prev.tab && next.tab !== null
+    const tabsChanged = next.tabsCount !== prev.tabsCount && next.tabsCount > 0
+    const refreshed = next.refreshNonce !== prev.refreshNonce
+    const pluginsChanged = next.pluginCount !== prev.pluginCount && next.pluginCount > 0
+    if (openedPanel || becameNeeded || tabChanged || tabsChanged || refreshed || pluginsChanged) {
+      setRightPanelTabsWave(wave => (wave.exhausted
+        ? { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false }
+        : wave))
+    }
+  }, [needsRightPanelTabs, rightPanelTabsMod, panelOpen, rightPanelTab, rightPanelTabsCount, rightPanelRefreshNonce, rightPluginEntries.length])
+  useEffect(() => {
+    if (!needsRightPanelTabs || rightPanelTabsMod !== null || rightPanelTabsWave.exhausted) return undefined
     let active = true
-    void loadRightPanelTabs(rightPanelTabsAttempt).then((mod) => {
+    const attempt = rightPanelTabsWave.attempt
+    const limit = rightPanelTabsWave.limit
+    void loadRightPanelTabs(attempt).then((mod) => {
       if (active) setRightPanelTabsMod(mod)
     }).catch(() => {
-      // A failed chunk must not read as an empty tab strip: retry a bounded number of times.
-      if (active && rightPanelTabsAttempt < 2) setRightPanelTabsAttempt(attempt => attempt + 1)
+      // A failed chunk must not read as an empty tab strip: retry a bounded number of times per wave.
+      if (!active) return
+      setRightPanelTabsWave(wave => {
+        if (wave.attempt !== attempt) return wave
+        if (attempt < limit) return { ...wave, attempt: attempt + 1 }
+        return { ...wave, exhausted: true }
+      })
     })
     return () => { active = false }
-  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsAttempt])
+  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsWave.attempt, rightPanelTabsWave.limit, rightPanelTabsWave.exhausted])
   const workspaceTabs = useMemo(
     () => (rightPanelTabsMod
       ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) })

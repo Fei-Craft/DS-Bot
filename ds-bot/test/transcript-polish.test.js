@@ -9,8 +9,8 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { EventGroup, compactChatRows, compactGroupReplies, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
-      "export { EVENT_TOOLS } from './src/client/transcript-compaction.js'",
+      "export { EventGroup, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EVENT_TOOLS, visibleTurnTailSet } from './src/client/transcript-compaction.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
       "export { CONVERSATION_CSS } from './src/client/styles.js'",
@@ -80,9 +80,11 @@ const {
   EventGroup,
   compactChatRows,
   compactGroupReplies,
+  compactSessionRows,
   readComposerInset,
   summarizeEventGroup,
   EVENT_TOOLS,
+  visibleTurnTailSet,
   turnErrorSignature,
   ChangesCard,
   CHANGES_CSS,
@@ -565,4 +567,87 @@ test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bo
   const unresolvedSummary = summarizeEventGroup(unresolvedBatch, { roster, sessionId: 'self' })
   assert.equal(unresolvedSummary.headline, null, 'unresolved targets without roster id must fall back to list mode instead of dead chips')
   assert.equal(unresolvedSummary.batchChips, null)
+})
+
+test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Learning card so events and errors never reorder across it', () => {
+  const makeTurnRows = () => [
+    { kind: 'event', key: 'ev:1', seq: 2, eventKind: 'reply', botId: 'b1', time: 1010, turn: 1 },
+    { kind: 'turn-tail', key: 'turn-tail:1', seq: 3, time: null, turn: 1, turnInfo: { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 3, time: 1020 } } },
+    { kind: 'event', key: 'ev:2', seq: 5, eventKind: 'note', botId: 'b2', time: 2010, turn: 2 },
+    { kind: 'turn-tail', key: 'turn-tail:2', seq: 6, time: null, turn: 2, turnInfo: { turn: 2, status: 'closed', start: { seq: 4, time: 2000 }, end: { seq: 6, time: 2020 } } },
+    { kind: 'event', key: 'ev:3', seq: 8, eventKind: 'update', time: 3010, turn: 3 },
+    { kind: 'turn-tail', key: 'turn-tail:3', seq: 9, time: null, turn: 3, turnInfo: { turn: 3, status: 'closed', start: { seq: 7, time: 3000 }, end: { seq: 9, time: 3020 } } },
+  ]
+
+  // 1. BTW card on turn 1 stops turn 1 + turn 2 from collapsing across turn-tail:1,
+  // while empty turn-tail:2 still lets turn 2 + turn 3 fold into an event-group.
+  const btwRoster = {
+    ...roster,
+    ready: true,
+    btwCards: {
+      self: [{ id: 'btw-1', partId: 'self', anchorSeq: 2, status: 'done', question: 'Status?', answer: 'Ok' }],
+    },
+  }
+  const rowsBtw = makeTurnRows()
+  const visBtw = visibleTurnTailSet(rowsBtw, btwRoster, 'self')
+  assert.equal(visBtw?.has?.(1), true)
+  assert.equal(visBtw?.has?.(2), false)
+  const outBtw = compactSessionRows(rowsBtw, { classic: false, roster: btwRoster, sessionId: 'self' })
+  assert.deepEqual(
+    Array.from(outBtw, r => r.key),
+    ['ev:1', 'turn-tail:1', 'event-group:ev:2', 'turn-tail:2', 'turn-tail:3'],
+    'turn-tail:1 with BTW card must remain between ev:1 and the later event-group',
+  )
+
+  // 2. Same protection for consecutive turn-errors separated by a BTW card.
+  const errRows = [
+    { kind: 'turn-error', key: 'err:1', seq: 2, time: 1010, turn: 1, error: { code: 'TIMEOUT', message: 'timed out' } },
+    { kind: 'turn-tail', key: 'turn-tail:1', seq: 3, time: null, turn: 1, turnInfo: { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 3, time: 1020 } } },
+    { kind: 'turn-error', key: 'err:2', seq: 5, time: 1050, turn: 2, error: { code: 'TIMEOUT', message: 'timed out' } },
+    { kind: 'turn-tail', key: 'turn-tail:2', seq: 6, time: null, turn: 2, turnInfo: { turn: 2, status: 'closed', start: { seq: 4, time: 1040 }, end: { seq: 6, time: 1060 } } },
+  ]
+  const outErr = compactSessionRows(errRows, { classic: false, roster: btwRoster, sessionId: 'self' })
+  assert.deepEqual(Array.from(outErr, r => r.key), ['err:1', 'turn-tail:1', 'err:2', 'turn-tail:2'])
+
+  // 3. Pending Learning proposal placed on turn 1 prevents collapsing ev:1 + ev:2 across it.
+  const learningRoster = {
+    ...roster,
+    ready: true,
+    learning: {
+      self: [{ id: 'learn-1', at: 1500, name: 'tip' }],
+    },
+  }
+  const outLearn = compactSessionRows(makeTurnRows(), { classic: false, roster: learningRoster, sessionId: 'self' })
+  assert.deepEqual(
+    Array.from(outLearn, r => r.key),
+    ['ev:1', 'turn-tail:1', 'event-group:ev:2', 'turn-tail:2', 'turn-tail:3'],
+    'pending learning proposal on turn 1 must block cross-card folding',
+  )
+
+  // 4. Settled Learning card placed on turn 1 prevents collapsing ev:1 + ev:2 across it.
+  const settledRoster = {
+    ...roster,
+    ready: true,
+    learningSettled: {
+      self: [{ id: 'learn-2', at: 1500, settledAt: 1600, outcome: 'approved', name: 'tip' }],
+    },
+  }
+  const outSettled = compactSessionRows(makeTurnRows(), { classic: false, roster: settledRoster, sessionId: 'self' })
+  assert.deepEqual(
+    Array.from(outSettled, r => r.key),
+    ['ev:1', 'turn-tail:1', 'event-group:ev:2', 'turn-tail:2', 'turn-tail:3'],
+    'settled learning card on turn 1 must block cross-card folding',
+  )
+
+  // 5. Cards belonging to another part or when roster.ready === false keep empty turn-tails foldable.
+  const otherPartRoster = {
+    ...roster,
+    ready: true,
+    byId: { ...roster.byId, 'old-part': { id: 'self', name: 'Lead', color: 'blue', sessionId: 'self' } },
+    btwCards: { self: [{ id: 'btw-other', partId: 'other-part', anchorSeq: 2 }] },
+    learning: { self: [{ id: 'learn-curr', at: 1500, name: 'tip' }] },
+  }
+  const outOther = compactSessionRows(makeTurnRows(), { classic: false, roster: otherPartRoster, sessionId: 'old-part' })
+  assert.equal(outOther[0].kind, 'event-group')
+  assert.equal(outOther[0].items.length, 3, 'unrelated part cards must not prevent folding empty turn-tails')
 })

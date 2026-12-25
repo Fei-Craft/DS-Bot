@@ -147,7 +147,7 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
   }, change)
 }
 
-function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
+function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }) {
   const roster = useRoster(value => value)
   const facts = useTurnFacts(sessionId, actions)
   const [failed, setFailed] = useState({})
@@ -184,7 +184,7 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
     clearFailedAnswer(id)
     return withoutEntry(current, id)
   })
-  return h('div', { className: 'bt-learning-stack' }, cards.map(proposal => h('div', { className: 'bt-q-inline', key: proposal.id },
+  return h('div', { className: 'bt-learning-stack', 'data-bt-row-key': !dock && rowKey ? rowKey : undefined }, cards.map(proposal => h('div', { className: 'bt-q-inline', key: proposal.id },
     h(ProposalCard, {
       proposal,
       initialError: failed[proposal.id]?.error ?? failedAnswerError(proposal.id),

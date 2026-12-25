@@ -47555,6 +47555,7 @@ function DeepViewFileRows({
   variant = "list",
   ariaLabel = void 0,
   className = "",
+  dataAttrs = null,
   moreCount = 0,
   onMore = null
 }) {
@@ -47589,7 +47590,8 @@ function DeepViewFileRows({
     {
       className: ["dsb-deliverables", className].filter(Boolean).join(" "),
       role: ariaLabel ? "region" : void 0,
-      "aria-label": ariaLabel
+      "aria-label": ariaLabel,
+      ...dataAttrs
     },
     visibleFiles.map((file, index) => {
       const name = file.name || baseNameOf(file.path);
@@ -53460,7 +53462,7 @@ function ChangesFilePath({ path: path2 }) {
     (0, import_react22.createElement)(MiddleEllipsis, { text: raw, kind: "path", minLength: 20, title: null })
   );
 }
-function ChangesCard({ changes, actions }) {
+function ChangesCard({ changes, actions, dataAttrs = null }) {
   if (changes === null || typeof changes !== "object") return null;
   const files = Array.isArray(changes.files) ? changes.files : [];
   if (files.length === 0) return null;
@@ -53473,6 +53475,7 @@ function ChangesCard({ changes, actions }) {
     DeepViewRow,
     {
       className: "bt-changes-row",
+      dataAttrs,
       headClassName: "bt-changes",
       headDataAttrs: { "data-bt-changes": "" },
       headTitle: t("Review these changes"),
@@ -80579,6 +80582,204 @@ function peekEarlierPage(sessionId) {
   return entries3?.[0]?.page ?? null;
 }
 
+// src/client/btw-model.js
+function seqNum(value) {
+  const seq = value !== null && typeof value === "object" ? value.seq : value;
+  if (typeof seq === "bigint") return Number(seq);
+  return typeof seq === "number" && Number.isFinite(seq) ? seq : void 0;
+}
+function turnClosed(turn) {
+  return seqNum(turn?.end) !== void 0;
+}
+function anchorOf2(card) {
+  if (card == null || card.anchorSeq == null) return void 0;
+  return seqNum(card.anchorSeq);
+}
+function turnContaining(seq, turns2) {
+  let closed;
+  let closedStart = -Infinity;
+  let open;
+  let openStart = -Infinity;
+  for (const turn of turns2.values()) {
+    const start = seqNum(turn?.start);
+    if (start === void 0 || seq < start) continue;
+    const end = seqNum(turn?.end);
+    if (end !== void 0) {
+      if (seq > end || start < closedStart) continue;
+      closed = turn;
+      closedStart = start;
+      continue;
+    }
+    if (start < openStart) continue;
+    open = turn;
+    openStart = start;
+  }
+  return closed ?? open;
+}
+function turnStartedBy(seq, turns2) {
+  let best;
+  let bestStart = -Infinity;
+  for (const turn of turns2.values()) {
+    const start = seqNum(turn?.start);
+    if (start === void 0 || start > seq || start < bestStart) continue;
+    best = turn;
+    bestStart = start;
+  }
+  return best;
+}
+function owningTurn(card, turns2) {
+  if (!turns2 || typeof turns2.values !== "function") return void 0;
+  const anchor = anchorOf2(card);
+  if (anchor !== void 0) return turnContaining(anchor, turns2);
+  const at3 = seqNum(card?.atSeq);
+  if (at3 === void 0) return void 0;
+  return turnStartedBy(at3, turns2);
+}
+function sameTurn(owner, turn) {
+  if (!owner || !turn) return false;
+  if (typeof owner.turn === "number" && typeof turn.turn === "number") return owner.turn === turn.turn;
+  return owner === turn;
+}
+function dockCards(cards, facts2) {
+  const turns2 = facts2?.turns;
+  return (Array.isArray(cards) ? cards : []).filter((card) => {
+    const owner = owningTurn(card, turns2);
+    return owner === void 0 || !turnClosed(owner);
+  });
+}
+function tailCards(cards, turn, turns2) {
+  if (!turn || !turnClosed(turn) || !turns2) return [];
+  return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
+}
+function sessionCards(roster, sessionId) {
+  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
+  const bot = roster.byId?.[sessionId];
+  if (!bot) return [];
+  const cards = roster.btwCards?.[bot.id];
+  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
+}
+function partChain(bot) {
+  return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
+}
+function partIndexOf(bot, sessionId, cursor) {
+  if (Number.isInteger(cursor?.part)) return cursor.part;
+  return partChain(bot).indexOf(sessionId) - 1;
+}
+function rowTurn(item) {
+  return typeof item?.turn === "number" && Number.isInteger(item.turn) ? item.turn : void 0;
+}
+function rowSeq(item) {
+  return seqNum(item?.seq ?? item?.atSeq);
+}
+function segmentsOf(items) {
+  const segments = [];
+  let current2 = null;
+  const close = () => {
+    if (current2) segments.push(current2);
+    current2 = null;
+  };
+  for (const item of items) {
+    if (item?.kind === "divider") {
+      close();
+      segments.push({ kind: "divider", items: [item] });
+      continue;
+    }
+    const turn = rowTurn(item);
+    if (!current2 || current2.turn !== turn) {
+      close();
+      current2 = { kind: "rows", items: [], turn, startSeq: void 0 };
+    }
+    current2.items.push(item);
+    const seq = rowSeq(item);
+    if (seq !== void 0 && (current2.startSeq === void 0 || seq < current2.startSeq)) current2.startSeq = seq;
+  }
+  close();
+  return segments;
+}
+function segmentAt(seq, content) {
+  let best;
+  let bestSeq = Infinity;
+  for (const segment of content) {
+    for (const item of segment.items) {
+      const row = rowSeq(item);
+      if (row === void 0 || row < seq || row >= bestSeq) continue;
+      best = segment;
+      bestSeq = row;
+    }
+  }
+  return best;
+}
+function segmentStartedBy(seq, content) {
+  let best;
+  let bestStart = -Infinity;
+  for (const segment of content) {
+    const start = segment.startSeq;
+    if (start === void 0 || start > seq || start < bestStart) continue;
+    best = segment;
+    bestStart = start;
+  }
+  return best;
+}
+function cardTurn(card) {
+  if (card == null || typeof card !== "object") return void 0;
+  const value = "turn" in card ? card.turn : card.atTurn;
+  return typeof value === "number" && Number.isInteger(value) ? value : void 0;
+}
+function segmentByTurn(turn, content) {
+  let match;
+  for (const segment of content) if (segment.turn === turn) match = segment;
+  return match;
+}
+function ownerSegment(card, content) {
+  const turn = cardTurn(card);
+  if (turn !== void 0) return segmentByTurn(turn, content);
+  const anchor = anchorOf2(card);
+  if (anchor !== void 0) return segmentAt(anchor, content);
+  const at3 = seqNum(card?.atSeq);
+  if (at3 === void 0) return void 0;
+  return segmentStartedBy(at3, content);
+}
+var btwRow = (card) => ({ kind: "btw", card });
+function withBtwRows(items, cards) {
+  const list = Array.isArray(items) ? items : [];
+  const pending = (Array.isArray(cards) ? cards : []).filter((card) => card && card.id !== void 0 && card.id !== null);
+  if (pending.length === 0) return list;
+  const segments = segmentsOf(list);
+  const content = segments.filter((segment) => segment.kind === "rows");
+  let floor;
+  for (const segment of content) {
+    if (segment.startSeq === void 0) continue;
+    if (floor === void 0 || segment.startSeq < floor) floor = segment.startSeq;
+  }
+  const buckets = /* @__PURE__ */ new Map();
+  const aside = [];
+  for (const card of pending) {
+    const owner = ownerSegment(card, content);
+    if (owner) {
+      const bucket = buckets.get(owner) ?? [];
+      bucket.push(card);
+      buckets.set(owner, bucket);
+      continue;
+    }
+    if (cardTurn(card) !== void 0) {
+      aside.push(card);
+      continue;
+    }
+    const at3 = seqNum(card?.atSeq);
+    if (floor !== void 0 && at3 !== void 0 && at3 < floor) continue;
+    aside.push(card);
+  }
+  if (content.length === 0) return [...list, ...aside.map(btwRow)];
+  const out = [];
+  for (const segment of segments) {
+    out.push(...segment.items);
+    const bucket = buckets.get(segment);
+    if (bucket) for (const card of bucket) out.push(btwRow(card));
+  }
+  for (const card of aside) out.push(btwRow(card));
+  return out;
+}
+
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
@@ -80651,8 +80852,105 @@ function isEventOnlyTool(block, roster, sid, turn) {
   return vis > 0;
 }
 var isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
-function isInvisible(r, classic, showThinking) {
-  if (!r || r.kind === "turn-tail") return true;
+function learningProposalTurn(proposal, turns2) {
+  const settled = proposal?.outcome !== void 0;
+  if (!Number.isFinite(proposal?.at) || typeof turns2?.values !== "function") return void 0;
+  const lastBy = (time) => {
+    let found;
+    for (const location2 of turns2.values()) {
+      const end = location2?.end?.time;
+      if (location2?.status !== "closed" || !Number.isFinite(end) || end > time) continue;
+      if (found === void 0 || end > found.end.time || end === found.end.time && location2.turn > found.turn) found = location2;
+    }
+    return found;
+  };
+  return (lastBy(proposal.at) ?? lastBy(settled ? proposal.settledAt ?? proposal.at : Infinity))?.turn;
+}
+function deriveTurnsFromRows(rows2) {
+  const turns2 = /* @__PURE__ */ new Map();
+  for (const r of rows2) {
+    if (r?.kind === "turn-tail" && r.turnInfo && Number.isInteger(r.turnInfo.turn)) {
+      turns2.set(r.turnInfo.turn, r.turnInfo);
+    }
+  }
+  if (turns2.size > 0) return turns2;
+  const bounds = /* @__PURE__ */ new Map();
+  for (const r of rows2) {
+    if (!r || !Number.isInteger(r.turn)) continue;
+    let entry = bounds.get(r.turn);
+    if (!entry) {
+      entry = { turn: r.turn, minSeq: void 0, maxSeq: void 0, maxTime: void 0, closed: false };
+      bounds.set(r.turn, entry);
+    }
+    if (Number.isFinite(r.seq)) {
+      if (entry.minSeq === void 0 || r.seq < entry.minSeq) entry.minSeq = r.seq;
+      if (entry.maxSeq === void 0 || r.seq > entry.maxSeq) entry.maxSeq = r.seq;
+    }
+    const ts = rowTime(r);
+    if (Number.isFinite(ts) && (entry.maxTime === void 0 || ts > entry.maxTime)) entry.maxTime = ts;
+    if (r.kind === "turn-tail") entry.closed = true;
+  }
+  for (const entry of bounds.values()) {
+    if (!entry.closed) continue;
+    if (entry.minSeq === void 0 && entry.maxSeq === void 0 && entry.maxTime === void 0) continue;
+    const startSeq = entry.minSeq ?? entry.maxSeq;
+    const endSeq = entry.maxSeq ?? entry.minSeq;
+    turns2.set(entry.turn, {
+      turn: entry.turn,
+      status: "closed",
+      ...startSeq !== void 0 ? { start: { seq: startSeq } } : {},
+      end: {
+        ...endSeq !== void 0 ? { seq: endSeq } : {},
+        ...entry.maxTime !== void 0 ? { time: entry.maxTime } : {}
+      }
+    });
+  }
+  return turns2;
+}
+function visibleTurnTailSet(rows2, roster, sessionId) {
+  if (!Array.isArray(rows2) || !roster || !sessionId || roster.roomsById?.[sessionId]) return null;
+  const bot = roster.byId?.[sessionId];
+  if (!bot) return null;
+  const rawBtw = roster.ready === false ? null : roster.btwCards?.[bot.id];
+  const btwCards = Array.isArray(rawBtw) ? rawBtw.filter((card) => card && card.partId === sessionId) : [];
+  const onCurrentPart = currentPart(bot) === sessionId;
+  const rawLearning = onCurrentPart && Array.isArray(roster.learning?.[bot.id]) ? roster.learning[bot.id] : [];
+  const rawSettled = onCurrentPart && Array.isArray(roster.learningSettled?.[bot.id]) ? roster.learningSettled[bot.id] : [];
+  const learningCards = rawLearning.length > 0 || rawSettled.length > 0 ? [...rawSettled, ...rawLearning] : [];
+  if (btwCards.length === 0 && learningCards.length === 0) return null;
+  const turns2 = deriveTurnsFromRows(rows2);
+  const visible = /* @__PURE__ */ new Set();
+  for (const card of btwCards) {
+    if (turns2.size > 0) {
+      const owner = owningTurn(card, turns2);
+      if (owner && owner.end !== void 0 && Number.isInteger(owner.turn)) {
+        visible.add(owner.turn);
+        continue;
+      }
+    }
+    const explicitTurn = Number.isInteger(card.turn) ? card.turn : Number.isInteger(card.atTurn) ? card.atTurn : void 0;
+    if (explicitTurn !== void 0) visible.add(explicitTurn);
+    else if (turns2.size === 0) return "all";
+  }
+  for (const proposal of learningCards) {
+    if (turns2.size > 0) {
+      const targetTurn = learningProposalTurn(proposal, turns2);
+      if (targetTurn !== void 0) {
+        visible.add(targetTurn);
+        continue;
+      }
+    }
+    if (Number.isInteger(proposal?.turn)) visible.add(proposal.turn);
+    else if (turns2.size === 0) return "all";
+  }
+  return visible.size > 0 ? visible : null;
+}
+function isInvisible(r, classic, showThinking, visibleTurnTails = null) {
+  if (!r) return true;
+  if (r.kind === "turn-tail") {
+    if (visibleTurnTails === "all") return false;
+    return !(visibleTurnTails !== null && Number.isInteger(r.turn) && visibleTurnTails.has(r.turn));
+  }
   if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
   if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
     const n = toolName(c);
@@ -80699,7 +80997,8 @@ function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
 }
 function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
   if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
-  const inv = (r) => isInvisible(r, classic, showThinking);
+  const visibleTurnTails = visibleTurnTailSet(rows2, roster, sessionId);
+  const inv = (r) => isInvisible(r, classic, showThinking, visibleTurnTails);
   const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
   const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
   const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
@@ -81163,7 +81462,7 @@ function groupFailureOwner(roster, sessionId) {
   }
   return void 0;
 }
-function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
+function FailureCell({ node, sessionId, useRoster, useTurnClock, actions, dataAttrs = null }) {
   const roster = useRosterPick(useRoster, FAILURE_ROSTER_FIELDS);
   const failRow = node?.data ?? {};
   const chatBot = roster.byId?.[sessionId];
@@ -81221,7 +81520,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const repeatBadge = renderRepeatBadge(mergedRepeat);
   const settled = () => (0, import_react67.createElement)(
     "div",
-    { className: "bt-fail", "data-settled": "", role: "status" },
+    { className: "bt-fail", "data-settled": "", role: "status", ...dataAttrs },
     (0, import_react67.createElement)("div", { className: "bt-fail-head" }, (0, import_react67.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react67.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react67.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     (0, import_react67.createElement)(TechnicalDetails, { facts: facts2 })
@@ -81296,7 +81595,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   if (!row.some(Boolean)) return settled();
   return (0, import_react67.createElement)(
     "div",
-    { className: "bt-fail", role: "status" },
+    { className: "bt-fail", role: "status", ...dataAttrs },
     (0, import_react67.createElement)("div", { className: "bt-fail-head" }, (0, import_react67.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react67.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react67.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
     repeatedCleanPart ? (0, import_react67.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatedCount })) : null,
@@ -81908,7 +82207,7 @@ function revealExpandedGroup(root) {
   }, settleMs);
   return stop;
 }
-function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", children }) {
+function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", dataAttrs = null, children }) {
   const [open, setOpen] = (0, import_react68.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
   const [shownBody] = useLinger(open, SPRING_SHAPE.duration);
   const [expanded, setExpanded] = (0, import_react68.useState)(open);
@@ -81968,7 +82267,8 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       "data-align": align === "start" ? "start" : void 0,
       "data-open": open ? "" : void 0,
       "data-mode": isChips ? "chips" : "list",
-      "data-event-count": String(total)
+      "data-event-count": String(total),
+      ...dataAttrs
     },
     (0, import_react68.createElement)(
       "button",
@@ -82362,204 +82662,6 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   );
 }
 
-// src/client/btw-model.js
-function seqNum(value) {
-  const seq = value !== null && typeof value === "object" ? value.seq : value;
-  if (typeof seq === "bigint") return Number(seq);
-  return typeof seq === "number" && Number.isFinite(seq) ? seq : void 0;
-}
-function turnClosed(turn) {
-  return seqNum(turn?.end) !== void 0;
-}
-function anchorOf2(card) {
-  if (card == null || card.anchorSeq == null) return void 0;
-  return seqNum(card.anchorSeq);
-}
-function turnContaining(seq, turns2) {
-  let closed;
-  let closedStart = -Infinity;
-  let open;
-  let openStart = -Infinity;
-  for (const turn of turns2.values()) {
-    const start = seqNum(turn?.start);
-    if (start === void 0 || seq < start) continue;
-    const end = seqNum(turn?.end);
-    if (end !== void 0) {
-      if (seq > end || start < closedStart) continue;
-      closed = turn;
-      closedStart = start;
-      continue;
-    }
-    if (start < openStart) continue;
-    open = turn;
-    openStart = start;
-  }
-  return closed ?? open;
-}
-function turnStartedBy(seq, turns2) {
-  let best;
-  let bestStart = -Infinity;
-  for (const turn of turns2.values()) {
-    const start = seqNum(turn?.start);
-    if (start === void 0 || start > seq || start < bestStart) continue;
-    best = turn;
-    bestStart = start;
-  }
-  return best;
-}
-function owningTurn(card, turns2) {
-  if (!turns2 || typeof turns2.values !== "function") return void 0;
-  const anchor = anchorOf2(card);
-  if (anchor !== void 0) return turnContaining(anchor, turns2);
-  const at3 = seqNum(card?.atSeq);
-  if (at3 === void 0) return void 0;
-  return turnStartedBy(at3, turns2);
-}
-function sameTurn(owner, turn) {
-  if (!owner || !turn) return false;
-  if (typeof owner.turn === "number" && typeof turn.turn === "number") return owner.turn === turn.turn;
-  return owner === turn;
-}
-function dockCards(cards, facts2) {
-  const turns2 = facts2?.turns;
-  return (Array.isArray(cards) ? cards : []).filter((card) => {
-    const owner = owningTurn(card, turns2);
-    return owner === void 0 || !turnClosed(owner);
-  });
-}
-function tailCards(cards, turn, turns2) {
-  if (!turn || !turnClosed(turn) || !turns2) return [];
-  return (Array.isArray(cards) ? cards : []).filter((card) => sameTurn(owningTurn(card, turns2), turn));
-}
-function sessionCards(roster, sessionId) {
-  if (!roster?.ready || roster.roomsById?.[sessionId]) return [];
-  const bot = roster.byId?.[sessionId];
-  if (!bot) return [];
-  const cards = roster.btwCards?.[bot.id];
-  return (Array.isArray(cards) ? cards : []).filter((card) => card?.partId === sessionId);
-}
-function partChain(bot) {
-  return [...bot?.parts ?? [], bot?.sessionId].filter((id) => typeof id === "string" && id !== "");
-}
-function partIndexOf(bot, sessionId, cursor) {
-  if (Number.isInteger(cursor?.part)) return cursor.part;
-  return partChain(bot).indexOf(sessionId) - 1;
-}
-function rowTurn(item) {
-  return typeof item?.turn === "number" && Number.isInteger(item.turn) ? item.turn : void 0;
-}
-function rowSeq(item) {
-  return seqNum(item?.seq ?? item?.atSeq);
-}
-function segmentsOf(items) {
-  const segments = [];
-  let current2 = null;
-  const close = () => {
-    if (current2) segments.push(current2);
-    current2 = null;
-  };
-  for (const item of items) {
-    if (item?.kind === "divider") {
-      close();
-      segments.push({ kind: "divider", items: [item] });
-      continue;
-    }
-    const turn = rowTurn(item);
-    if (!current2 || current2.turn !== turn) {
-      close();
-      current2 = { kind: "rows", items: [], turn, startSeq: void 0 };
-    }
-    current2.items.push(item);
-    const seq = rowSeq(item);
-    if (seq !== void 0 && (current2.startSeq === void 0 || seq < current2.startSeq)) current2.startSeq = seq;
-  }
-  close();
-  return segments;
-}
-function segmentAt(seq, content) {
-  let best;
-  let bestSeq = Infinity;
-  for (const segment of content) {
-    for (const item of segment.items) {
-      const row = rowSeq(item);
-      if (row === void 0 || row < seq || row >= bestSeq) continue;
-      best = segment;
-      bestSeq = row;
-    }
-  }
-  return best;
-}
-function segmentStartedBy(seq, content) {
-  let best;
-  let bestStart = -Infinity;
-  for (const segment of content) {
-    const start = segment.startSeq;
-    if (start === void 0 || start > seq || start < bestStart) continue;
-    best = segment;
-    bestStart = start;
-  }
-  return best;
-}
-function cardTurn(card) {
-  if (card == null || typeof card !== "object") return void 0;
-  const value = "turn" in card ? card.turn : card.atTurn;
-  return typeof value === "number" && Number.isInteger(value) ? value : void 0;
-}
-function segmentByTurn(turn, content) {
-  let match;
-  for (const segment of content) if (segment.turn === turn) match = segment;
-  return match;
-}
-function ownerSegment(card, content) {
-  const turn = cardTurn(card);
-  if (turn !== void 0) return segmentByTurn(turn, content);
-  const anchor = anchorOf2(card);
-  if (anchor !== void 0) return segmentAt(anchor, content);
-  const at3 = seqNum(card?.atSeq);
-  if (at3 === void 0) return void 0;
-  return segmentStartedBy(at3, content);
-}
-var btwRow = (card) => ({ kind: "btw", card });
-function withBtwRows(items, cards) {
-  const list = Array.isArray(items) ? items : [];
-  const pending = (Array.isArray(cards) ? cards : []).filter((card) => card && card.id !== void 0 && card.id !== null);
-  if (pending.length === 0) return list;
-  const segments = segmentsOf(list);
-  const content = segments.filter((segment) => segment.kind === "rows");
-  let floor;
-  for (const segment of content) {
-    if (segment.startSeq === void 0) continue;
-    if (floor === void 0 || segment.startSeq < floor) floor = segment.startSeq;
-  }
-  const buckets = /* @__PURE__ */ new Map();
-  const aside = [];
-  for (const card of pending) {
-    const owner = ownerSegment(card, content);
-    if (owner) {
-      const bucket = buckets.get(owner) ?? [];
-      bucket.push(card);
-      buckets.set(owner, bucket);
-      continue;
-    }
-    if (cardTurn(card) !== void 0) {
-      aside.push(card);
-      continue;
-    }
-    const at3 = seqNum(card?.atSeq);
-    if (floor !== void 0 && at3 !== void 0 && at3 < floor) continue;
-    aside.push(card);
-  }
-  if (content.length === 0) return [...list, ...aside.map(btwRow)];
-  const out = [];
-  for (const segment of segments) {
-    out.push(...segment.items);
-    const bucket = buckets.get(segment);
-    if (bucket) for (const card of bucket) out.push(btwRow(card));
-  }
-  for (const card of aside) out.push(btwRow(card));
-  return out;
-}
-
 // src/client/btw.js
 var import_react69 = require("react");
 init_i18n();
@@ -82678,12 +82780,12 @@ function BtwTail({ ctx }) {
     (0, import_react69.createElement)(BtwCardView, { card, compact: true, sessionId, actions })
   ));
 }
-function BtwTurnTail({ turn, sessionId, useRoster, actions }) {
+function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey }) {
   const partCards = useSessionBtwCards(useRoster, sessionId);
   const facts2 = useTurnFacts(sessionId, actions, partCards.length > 0);
   const cards = partCards.length > 0 ? tailCards(partCards, turn, facts2?.turns) : EMPTY_CARDS;
   if (cards.length === 0) return null;
-  return (0, import_react69.createElement)("div", { className: "bt-btw-stack" }, cards.map((card) => (0, import_react69.createElement)(
+  return (0, import_react69.createElement)("div", { className: "bt-btw-stack", "data-bt-row-key": rowKey || void 0 }, cards.map((card) => (0, import_react69.createElement)(
     "div",
     { key: card.id, className: "bt-q-inline" },
     (0, import_react69.createElement)(BtwCardView, { card, sessionId, actions })
@@ -116000,7 +116102,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     })
   }, change);
 }
-function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
+function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }) {
   const roster = useRoster((value) => value);
   const facts2 = useTurnFacts(sessionId, actions);
   const [failed, setFailed] = (0, import_react123.useState)({});
@@ -116029,7 +116131,7 @@ function LearningProposals({ turn, dock, sessionId, useRoster, actions }) {
     clearFailedAnswer(id);
     return withoutEntry(current2, id);
   });
-  return (0, import_react123.createElement)("div", { className: "bt-learning-stack" }, cards.map((proposal) => (0, import_react123.createElement)(
+  return (0, import_react123.createElement)("div", { className: "bt-learning-stack", "data-bt-row-key": !dock && rowKey ? rowKey : void 0 }, cards.map((proposal) => (0, import_react123.createElement)(
     "div",
     { className: "bt-q-inline", key: proposal.id },
     (0, import_react123.createElement)(ProposalCard, {

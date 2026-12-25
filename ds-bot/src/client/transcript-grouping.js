@@ -328,7 +328,7 @@ function revealExpandedGroup(root) {
   return stop
 }
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', children }) {
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, children }) {
   const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
   const [shownBody] = useLinger(open, SPRING_SHAPE.duration)
   const [expanded, setExpanded] = useState(open)
@@ -397,6 +397,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     'data-open': open ? '' : undefined,
     'data-mode': isChips ? 'chips' : 'list',
     'data-event-count': String(total),
+    ...dataAttrs,
   },
   h('button', { type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
     shown.length > 0 ? h('span', { className: 'bt-event-group-marks', 'aria-hidden': true }, shown.map((bot, i) => h('span', { key: bot.id ?? bot.name ?? i, className: 'bt-event-group-mark' }, h(BotMark, { bot, size: 15 })))) : null,
