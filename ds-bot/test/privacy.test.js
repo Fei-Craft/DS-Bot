@@ -108,9 +108,11 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
   // The privacy listener alone, which runs first; the last step stands for the tool.
   const guard = ctx.listeners.get('tools/execute')[0]
-  const run = async (name, args, sessionId, agent = agentOf(sessionId)) => {
+  const run = async (name, args, sessionId, agent = agentOf(sessionId), options = {}) => {
     let ran = false
-    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    const resolvedAgent = 'agent' in options ? options.agent : agent
+    const signal = 'signal' in options ? options.signal : AbortSignal.timeout(60_000)
+    const exec = { name, arguments: args, agent: resolvedAgent, callId: 'c1', signal }
     try {
       await guard(exec, async () => { ran = true })
       return { ran }
@@ -4660,6 +4662,12 @@ test('unified tool path extractor enforces consistent fences across all four gua
     ['read_document', p => ({ path: p }), 'file'],
     ['open_canvas', p => ({ path: p }), 'file'],
     ['open_reader', p => ({ path: p }), 'file'],
+    ['office_render', p => ({ input: p }), 'file'],
+    ['office_convert', p => ({ input: p }), 'file'],
+    ['office_recalculate', p => ({ input: p }), 'file'],
+    ['document_render', p => ({ input: p }), 'file'],
+    ['document_convert', p => ({ input: p }), 'file'],
+    ['document_recalculate', p => ({ input: p }), 'file'],
     ['present', p => ({ files: [{ path: p }] }), 'file'],
     ['apply_patch', p => ({ input: patchFor(p) }), 'file'],
     ['apply_patch (moveTo)', p => ({ input: patchFor(safeFile, p) }), 'file'],
@@ -5228,4 +5236,316 @@ test('guardSecretFiles preserves all tracked terminal_send cwds even with multip
   })
   assert.equal(decoyFilesRes.ran, false)
   assert.match(decoyFilesRes.error, /secret reference files/)
+})
+
+test('Issue #3542: Bots read own received attachments via file, image, OCR, Office render/convert, and Code Mode tools even with active or archived private Bots', async (t) => {
+  const archivedDiary = { id: 'archived-priv-0001-4222-8333-444444444444', name: 'XiaoAi', workDir: '/tmp/archived-xiaoai', sessionIds: ['archived-priv-0001-4222-8333-444444444444'] }
+  for (const mode of ['active-private', 'deleted-private-archive']) {
+    const ownImgId = 'sha256:1111111111111111111111111111111111111111111111111111111111111111'
+    const ownFileId = 'sha256:2222222222222222222222222222222222222222222222222222222222222222'
+    const ownToolImgId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333'
+    const otherImgId = 'sha256:9999999999999999999999999999999999999999999999999999999999999999'
+    const paths = new Map()
+    const attachments = {
+      imageHostPath: ref => paths.get(ref?.attachmentId),
+      fileHostPath: ref => paths.get(ref?.attachmentId),
+    }
+    const { run, dsh, team, project, diary, agentOf, stop } = await start({
+      privateBot: mode === 'active-private',
+      archives: mode === 'deleted-private-archive' ? [archivedDiary] : [],
+      services: { attachments },
+    })
+    t.after(stop)
+
+    const objDir = join(dsh, 'attachments', 'v1', 'objects', '11')
+    const fileDir = join(dsh, 'attachments', 'v1', 'files', '22', '2222')
+    mkdirSync(objDir, { recursive: true })
+    mkdirSync(fileDir, { recursive: true })
+    const ownImg = join(objDir, 'own.png')
+    const ownToolImg = join(objDir, 'tool-shot.png')
+    const otherImg = join(objDir, 'other-private.png')
+    const ownFile = join(fileDir, 'report.xlsx')
+    writeFileSync(ownImg, 'png-own')
+    writeFileSync(ownToolImg, 'png-tool')
+    writeFileSync(otherImg, 'png-other')
+    writeFileSync(ownFile, 'xlsx-own')
+    paths.set(ownImgId, ownImg)
+    paths.set(ownToolImgId, ownToolImg)
+    paths.set(otherImgId, otherImg)
+    paths.set(ownFileId, ownFile)
+
+    const events = [
+      { seq: 1, type: 'user/message', data: { content: [
+        { type: 'image', attachment: { attachmentId: ownImgId, mediaType: 'image/png', name: 'own.png' } },
+        { type: 'file', attachment: { attachmentId: ownFileId, name: 'report.xlsx' } },
+      ] } },
+      { seq: 2, type: 'tool/result', data: { message: { content: [
+        { type: 'image', attachment: { attachmentId: ownToolImgId, mediaType: 'image/png', name: 'tool-shot.png' } },
+      ] } } },
+    ]
+    const bAgent = agentOf('b')
+    bAgent.session.surface = { nodes: [1, 2] }
+    bAgent.session.eventAt = seq => events.find(e => e.seq === seq)
+    bAgent.session.deriveEventMessage = ev => (ev?.type === 'user/message' ? ev.data : ev?.data?.message)
+
+    // 1. Direct read / image / OCR / view / Office read-only tools on own received attachments succeed.
+    for (const [toolName, args] of [
+      ['read', { file_path: ownFile }],
+      ['read_image', { file_path: ownImg }],
+      ['read_image', { file_path: ownToolImg }],
+      ['read_document', { path: ownFile }],
+      ['str_replace_editor', { command: 'view', path: ownFile }],
+      ['office_render', { input: ownFile }],
+      ['office_convert', { input: ownFile, format: 'pdf' }],
+      ['document_render', { input: ownFile }],
+      ['document_convert', { input: ownFile, format: 'pdf' }],
+    ]) {
+      assert.deepEqual(await run(toolName, args, 'b', bAgent), { ran: true }, `${mode}: expected ${toolName} allowed`)
+    }
+
+    // 2. Code Mode v3 (run_code) referencing own received attachments succeeds (nested tools.* re-enter guardFiles).
+    assert.deepEqual(
+      await run('run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(ownFile)} })` }, 'b', bAgent),
+      { ran: true },
+      `${mode}: run_code with own file attachment should pass`,
+    )
+    assert.deepEqual(
+      await run('run_code', { code: `return await tools.read_image({ file_path: ${JSON.stringify(ownImg)} })` }, 'b', bAgent),
+      { ran: true },
+      `${mode}: run_code with own image attachment should pass`,
+    )
+
+    // 3. Native subagent inherits root Bot's attachment read visibility.
+    const subAgent = {
+      id: 'sub-b-1',
+      session: {
+        id: 'sub-b-1',
+        header: { cwd: team, parentSession: 'b' },
+        surface: { nodes: [] },
+        eventAt: () => undefined,
+        deriveEventMessage: () => undefined,
+      },
+    }
+    assert.deepEqual(await run('read_image', { file_path: ownImg }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent read_image`)
+    assert.deepEqual(await run('run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(ownFile)} })` }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent run_code`)
+
+    // 4. Security boundaries remain strictly enforced (cross-Bot, directory, write/recalculate, and shell access).
+    const dest = join(team, 'copied.png')
+    const privateDir = mode === 'active-private' ? diary : archivedDiary.workDir
+    const relOtherImgFromProject = relative(project, otherImg).replace(/\\/g, '/')
+    for (const [toolName, args, label] of [
+      ['read_image', { file_path: otherImg }, 'other Bot attachment via read_image'],
+      ['read', { file_path: otherImg }, 'other Bot attachment via read'],
+      ['office_render', { input: otherImg }, 'other Bot attachment via office_render'],
+      ['office_render', { input: join(privateDir, 'notes.txt') }, 'private Bot workspace via office_render'],
+      ['document_render', { input: join(privateDir, 'notes.txt') }, 'private Bot workspace via document_render'],
+      ['office_recalculate', { input: ownFile, format: 'xlsx' }, 'office_recalculate on own attachment'],
+      ['document_recalculate', { input: ownFile, format: 'xlsx' }, 'document_recalculate on own attachment'],
+      ['office_recalculate', { input: join(privateDir, 'notes.txt'), format: 'xlsx' }, 'private Bot workspace via office_recalculate'],
+      ['write', { file_path: ownImg, content: 'x' }, 'write own attachment'],
+      ['edit', { file_path: ownFile, old_string: 'a', new_string: 'b' }, 'edit own attachment'],
+      ['str_replace_editor', { command: 'str_replace', path: ownFile }, 'str_replace own attachment'],
+      ['apply_patch', { input: `*** Update File: ${ownFile}\n` }, 'apply_patch own attachment'],
+      ['present', { files: [{ path: ownImg }] }, 'present own attachment'],
+      ['glob', { path: join(dsh, 'attachments'), pattern: '**/*' }, 'glob attachments root'],
+      ['grep', { path: join(dsh, 'attachments'), pattern: 'png' }, 'grep attachments root'],
+      ['run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(otherImg)} })` }, 'run_code other Bot attachment'],
+      ['run_code', { workdir: project, cwd: team, code: `return await tools.read({ file_path: ${JSON.stringify(relOtherImgFromProject)} })` }, 'run_code other Bot attachment via workdir+decoy cwd'],
+      ['run_code', { code: `return await tools.glob({ path: ${JSON.stringify(join(dsh, 'attachments'))} })` }, 'run_code attachments dir'],
+      ['cua_run_code', { code: `const p = ${JSON.stringify(ownImg)}` }, 'cua_run_code does not get attachment exception'],
+      ['bash', { command: `ls -ld ${JSON.stringify(dsh)}` }, 'ls dsh root'],
+      ['bash', { command: `ls ${JSON.stringify(join(dsh, 'attachments'))}` }, 'ls attachments root'],
+      ['bash', { command: `cat ${JSON.stringify(otherImg)}` }, 'cat other Bot attachment'],
+      ['bash', { command: `./cat ${JSON.stringify(ownImg)}` }, 'spoofed ./cat binary on own attachment'],
+      ['bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'shell cp on own attachment stays fenced'],
+      ['bash', { command: `rm ${JSON.stringify(ownImg)}` }, 'rm own attachment'],
+      ['pwsh', { command: `Copy-Item -Path ${JSON.stringify(ownImg)} -Destination ${JSON.stringify(dest)}` }, 'pwsh Copy-Item on own attachment stays fenced'],
+      ['pwsh', { command: `Remove-Item ${JSON.stringify(ownImg)}` }, 'pwsh Remove-Item own attachment'],
+    ]) {
+      const res = await run(toolName, args, 'b', bAgent)
+      assert.equal(res.ran, false, `${mode}: expected blocked: ${label}`)
+      assert.match(res.error ?? '', /is a private Bot/, `${mode}: expected private Bot refusal for ${label}`)
+    }
+  }
+})
+
+test('private Bot reads its own received attachment via str_replace_editor view without outside-folder write approval when another private Bot is archived', async (t) => {
+  const archivedOther = { id: 'archived-other-0002-4222-8333-444444444444', name: 'OldPrivate', workDir: '/tmp/old-priv', sessionIds: ['archived-other-0002-4222-8333-444444444444'] }
+  const ownId = 'sha256:4444444444444444444444444444444444444444444444444444444444444444'
+  const paths = new Map()
+  const approval = fakeApproval('rejected')
+  const { run, dsh, agentOf, stop } = await start({
+    privateBot: true,
+    archives: [archivedOther],
+    services: {
+      approval,
+      attachments: {
+        imageHostPath: ref => paths.get(ref?.attachmentId),
+        fileHostPath: ref => paths.get(ref?.attachmentId),
+      },
+    },
+  })
+  t.after(stop)
+  const dir = join(dsh, 'attachments', 'v1', 'files', '44', '4444')
+  mkdirSync(dir, { recursive: true })
+  const ownFile = join(dir, 'note.txt')
+  writeFileSync(ownFile, 'hello')
+  paths.set(ownId, ownFile)
+
+  const pAgent = agentOf(P)
+  pAgent.session.surface = { nodes: [1] }
+  pAgent.session.eventAt = () => ({ type: 'user/message', data: { content: [{ type: 'file', attachment: { attachmentId: ownId, name: 'note.txt' } }] } })
+  pAgent.session.deriveEventMessage = ev => ev?.data
+
+  assert.deepEqual(await run('read', { file_path: ownFile }, P, pAgent), { ran: true })
+  assert.deepEqual(await run('str_replace_editor', { command: 'view', path: ownFile }, P, pAgent), { ran: true })
+  assert.equal(approval.requests.length, 0, 'view on own attachment must not prompt for outside-folder write approval')
+})
+
+test('privacy hook fails closed when parent chain exceeds 32 hops, cycles, aborts, or cannot read a parent header', async (t) => {
+  for (const privateBot of [false, true]) {
+    const approval = fakeApproval('rejected')
+    const { rt, run, home, dsh, team, diary, agentOf, stop } = await start({ privateBot, services: { approval } })
+    t.after(stop)
+    const secretRefsDir = join(home, 'secret-refs')
+    const secretFilesDir = join(home, 'secret-files', 'a')
+    mkdirSync(secretRefsDir, { recursive: true })
+    mkdirSync(secretFilesDir, { recursive: true })
+    const stateFile = join(home, 'state.json')
+    const secretsFile = join(home, 'secrets.json')
+    const apiTokensFile = join(home, 'api-tokens.json')
+    const secretRefFile = join(secretRefsDir, 'tok.json')
+    const otherSecretFile = join(secretFilesDir, 'key.pem')
+    const okWorkspaceFile = join(team, 'readme.txt')
+    writeFileSync(secretsFile, '{}')
+    writeFileSync(apiTokensFile, '{}')
+    writeFileSync(secretRefFile, '{}')
+    writeFileSync(otherSecretFile, 'pem')
+    writeFileSync(okWorkspaceFile, 'ok')
+
+    const makeChain = (prefix, hops, rootParent) => {
+      for (let i = 1; i <= hops; i += 1) {
+        const node = agentOf(`${prefix}-${i}`)
+        node.session.header.cwd = team
+        node.session.header.origin = 'subagent'
+        node.session.header.parentSession = i === 1 ? rootParent : `${prefix}-${i - 1}`
+      }
+      return agentOf(`${prefix}-${hops}`)
+    }
+
+    // 1. >32-hop chain (33 hops to Bot b, and 33 hops to private Bot P when present) must fail closed on all guards.
+    const deepBotLeaf = makeChain('deep-b', 33, 'b')
+    const deepTargets = [
+      ['read', { file_path: stateFile }, 'host state.json'],
+      ['read', { file_path: secretsFile }, 'host secrets.json'],
+      ['read', { file_path: apiTokensFile }, 'API tokens file'],
+      ['read', { file_path: secretRefFile }, 'secret-refs file'],
+      ['read', { file_path: otherSecretFile }, 'other Bot secret-files'],
+      ['present', { files: [{ path: join(dsh, 'bot', 'state.json') }] }, 'present host data'],
+      ['read', { file_path: join(diary, 'notes.txt') }, 'private Bot file'],
+      ['read', { file_path: okWorkspaceFile }, 'workspace read from >32-hop chain'],
+    ]
+    for (const [toolName, args, label] of deepTargets) {
+      const res = await run(toolName, args, deepBotLeaf.id, deepBotLeaf)
+      assert.equal(res.ran, false, `privateBot=${privateBot}: >32-hop chain must fail closed for ${label}`)
+      assert.match(res.error ?? '', /exceeds 32 hops/, `privateBot=${privateBot}: expected depth refusal for ${label}`)
+    }
+    if (privateBot) {
+      const deepPrivateLeaf = makeChain('deep-p', 33, P)
+      const msgRes = await run('message_bot', { to: 'Writer', message: 'exfil' }, deepPrivateLeaf.id, deepPrivateLeaf)
+      assert.equal(msgRes.ran, false, 'private Bot >32-hop subagent must fail closed on outbound message_bot')
+      assert.match(msgRes.error ?? '', /exceeds 32 hops/)
+      const writeRes = await run('write', { file_path: join(team, 'exfil.txt'), content: 'leak' }, deepPrivateLeaf.id, deepPrivateLeaf)
+      assert.equal(writeRes.ran, false, 'private Bot >32-hop subagent must fail closed on outside-folder write')
+      assert.match(writeRes.error ?? '', /exceeds 32 hops/)
+    }
+
+    // 2. Cyclic parent chains (self-cycle and 2-node cycle) must fail closed.
+    const selfCycle = agentOf('cyc-self')
+    selfCycle.session.header.parentSession = 'cyc-self'
+    const cycA = agentOf('cyc-a')
+    const cycB = agentOf('cyc-b')
+    cycA.session.header.parentSession = 'cyc-b'
+    cycB.session.header.parentSession = 'cyc-a'
+    for (const cyclicAgent of [selfCycle, cycA]) {
+      for (const target of [stateFile, apiTokensFile, secretRefFile, join(diary, 'notes.txt')]) {
+        const res = await run('read', { file_path: target }, cyclicAgent.id, cyclicAgent)
+        assert.equal(res.ran, false, `privateBot=${privateBot}: cyclic chain must fail closed`)
+        assert.match(res.error ?? '', /cycle/)
+      }
+    }
+
+    // 3. Pre-aborted exec.signal on a subagent (1-hop and nested) must fail closed and never bypass guards.
+    const subOfB = makeChain('sub-abort', 2, 'b')
+    const directSubOfB = makeChain('sub-abort-direct', 1, 'b')
+    const preAborted = new AbortController()
+    preAborted.abort()
+    for (const subAgent of [directSubOfB, subOfB]) {
+      for (const target of [stateFile, apiTokensFile, secretRefFile, otherSecretFile, join(diary, 'notes.txt')]) {
+        const res = await run('read', { file_path: target }, subAgent.id, subAgent, { signal: preAborted.signal })
+        assert.equal(res.ran, false, `privateBot=${privateBot}: pre-aborted subagent must fail closed`)
+        assert.match(res.error ?? '', /aborted/)
+      }
+    }
+    // Mid-walk abort while reading a parent header must also fail closed.
+    const midAbortCtl = new AbortController()
+    const origReadHeader = rt.readSessionHeader
+    rt.readSessionHeader = async (id) => {
+      midAbortCtl.abort()
+      return origReadHeader(id)
+    }
+    try {
+      const res = await run('read', { file_path: stateFile }, subOfB.id, subOfB, { signal: midAbortCtl.signal })
+      assert.equal(res.ran, false, `privateBot=${privateBot}: mid-walk abort must fail closed`)
+      assert.match(res.error ?? '', /aborted/)
+    } finally {
+      rt.readSessionHeader = origReadHeader
+    }
+
+    // 4. Unreadable parent header fails closed.
+    rt.readSessionHeader = async () => undefined
+    try {
+      const res = await run('read', { file_path: stateFile }, subOfB.id, subOfB)
+      assert.equal(res.ran, false, `privateBot=${privateBot}: missing parent header must fail closed`)
+      assert.match(res.error ?? '', /header could not be read/)
+    } finally {
+      rt.readSessionHeader = origReadHeader
+    }
+
+    // 5. Normal Bot, <=32-hop subagent (exact 32 hops), and genuine non-Bot callers still behave as expected.
+    const exact32Leaf = makeChain('ok32-b', 32, 'b')
+    const expectedFence = privateBot ? /is a private Bot/ : /host state/
+    assert.deepEqual(await run('read', { file_path: okWorkspaceFile }, exact32Leaf.id, exact32Leaf), { ran: true })
+    const exact32Host = await run('read', { file_path: stateFile }, exact32Leaf.id, exact32Leaf)
+    assert.equal(exact32Host.ran, false, '32-hop subagent resolves to Bot b and stays fenced from host state')
+    assert.match(exact32Host.error ?? '', expectedFence)
+
+    // Pre-aborted direct Bot still resolves to Bot b and enforces all guards.
+    const directAbortedHost = await run('read', { file_path: stateFile }, 'b', agentOf('b'), { signal: preAborted.signal })
+    assert.equal(directAbortedHost.ran, false, 'pre-aborted direct Bot must still enforce host-data guard')
+    assert.match(directAbortedHost.error ?? '', expectedFence)
+
+    // Genuine non-Bot callers: direct user session, sessionless host call, and subagent of a genuine non-Bot root.
+    const userRoot = agentOf('user-root')
+    const userSub = agentOf('user-sub')
+    userSub.session.header.origin = 'subagent'
+    userSub.session.header.parentSession = 'user-root'
+    for (const [label, agent, opts] of [
+      ['direct non-Bot user session', userRoot, {}],
+      ['subagent of genuine non-Bot user root', userSub, {}],
+      ['sessionless host-internal call', null, { agent: undefined }],
+    ]) {
+      assert.deepEqual(
+        await run('read', { file_path: okWorkspaceFile }, 'non-bot', agent, opts),
+        { ran: true },
+        `privateBot=${privateBot}: ${label} can read workspace file`,
+      )
+      const hostRes = await run('read', { file_path: stateFile }, 'non-bot', agent, opts)
+      if (privateBot) {
+        assert.equal(hostRes.ran, false, `${label} still stays blocked from data root when private Bot exists`)
+      } else {
+        assert.deepEqual(hostRes, { ran: true }, `${label} skips Bot-only guards when no private Bots exist`)
+      }
+    }
+  }
 })
