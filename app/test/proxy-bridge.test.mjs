@@ -5195,7 +5195,7 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
 
   const hostEnv = bridge.applyHostEnv({ ds_bot_public_https_proxy: 'http://stale.example:9999' })
   assert.equal(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY, bridge.publicProxyUrl)
-  assert.equal(hostEnv.ds_bot_public_https_proxy, undefined)
+  assert.equal(hostEnv.ds_bot_public_https_proxy, bridge.publicProxyUrl)
   const parsedPub = new URL(bridge.publicProxyUrl)
   assert.equal(parsedPub.username, 'dsbot-public')
   assert.equal(parsedPub.port, String(bridge.port))
@@ -5249,6 +5249,8 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
       `127.0.0.1:${String(originPort)}`,
       `[fd00::1]:${String(originPort)}`,
       `[64:ff9b::10.0.0.1]:${String(originPort)}`,
+      `[64:ff9b::168.63.129.16]:${String(originPort)}`,
+      `[2002:a83f:8110::1]:${String(originPort)}`,
       `printer.local:${String(originPort)}`,
       `api.internal:${String(originPort)}`,
       `lan-10.example:${String(originPort)}`,

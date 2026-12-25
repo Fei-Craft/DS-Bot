@@ -35,6 +35,7 @@ function isPrivateIpv4Parts(a, b, c, d) {
   if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
   if (a === 0 || a === 10 || a === 127) return true
   if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64.0.0/10
+  if (a === 168 && b === 63 && c === 129 && d === 16) return true // Azure WireServer metadata
   if (a === 169 && b === 254) return true // link-local / cloud metadata 169.254.0.0/16
   if (a === 172 && b >= 16 && b <= 31) return true // RFC1918
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return true // IETF protocol / TEST-NET-1
@@ -307,14 +308,17 @@ export function resolveProbeProxyUrl(rawOrUrl, env = process.env) {
   const hasExplicitHttpsProxy = env.https_proxy !== undefined || env.HTTPS_PROXY !== undefined
   const own = envSlot(env, 'https_proxy')
   const publicUrl = publicBridge.present ? parseHttpProxyUrl(publicBridge.raw) : null
+  const upgradePublicBridge = url => (
+    url && publicUrl && url.protocol === publicUrl.protocol && url.host === publicUrl.host
+      ? publicUrl
+      : url
+  )
   if (own.present) {
-    const ownUrl = parseHttpProxyUrl(own.raw)
-    if (ownUrl && publicUrl && ownUrl.host === publicUrl.host) return publicUrl
-    return ownUrl
+    return upgradePublicBridge(parseHttpProxyUrl(own.raw))
   }
   if (!hasExplicitHttpsProxy && publicUrl) return publicUrl
   const fallbackHttp = envSlot(env, 'http_proxy')
-  return fallbackHttp.present ? parseHttpProxyUrl(fallbackHttp.raw) : null
+  return fallbackHttp.present ? upgradePublicBridge(parseHttpProxyUrl(fallbackHttp.raw)) : null
 }
 
 function raceWithSignal(promise, signal) {
@@ -424,6 +428,9 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
   }
 
   if (proxyUrl !== null) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('Event probe timed out')
+    }
     // Explicit HTTPS proxy path: run a bounded local DNS pre-check (1s cap) so real internal/
     // loopback/metadata rebinds still fail closed before dialing the proxy, while tolerating
     // RFC 2544 TUN fake-IP placeholders (198.18.0.0/15) and proxy-only/firewalled DNS without
@@ -591,6 +598,15 @@ function handleProbeIncoming(incoming, { method, signal, maxRawBodyBytes, resolv
     return
   }
 
+  if (signal?.aborted) {
+    const reason = signal.reason ?? new Error('Event probe timed out')
+    incoming.on?.('error', () => {})
+    incoming.destroy?.(reason)
+    onStreamDone?.()
+    finishError(reason)
+    return
+  }
+
   const bodyStream = decodeResponseStream(incoming, resHeaders.get('content-encoding'), maxRawBodyBytes)
   const onAbort = () => {
     const reason = signal?.reason ?? new Error('Event probe timed out')
@@ -599,13 +615,6 @@ function handleProbeIncoming(incoming, { method, signal, maxRawBodyBytes, resolv
     onStreamDone?.()
   }
   if (signal) {
-    if (signal.aborted) {
-      bodyStream.on?.('error', () => {})
-      if (bodyStream !== incoming) incoming.on?.('error', () => {})
-      onAbort()
-      finishError(signal.reason ?? new Error('Event probe timed out'))
-      return
-    }
     signal.addEventListener('abort', onAbort, { once: true })
     bodyStream.once?.('close', () => {
       signal.removeEventListener('abort', onAbort)
@@ -636,9 +645,10 @@ function requestViaProxy(resolved, {
 
   const targetPort = parsed.port ? Number(parsed.port) : 443
   const bareHost = stripIpBrackets(parsed.hostname)
-  const authorityHost = bareHost.includes(':') ? `[${bareHost}]` : bareHost
+  const isLiteralIp = isIP(host) !== 0
+  const targetHost = isLiteralIp ? host : bareHost
+  const authorityHost = targetHost.includes(':') ? `[${targetHost}]` : targetHost
   const targetAuthority = `${authorityHost}:${targetPort}`
-  const isLiteralIp = isIP(bareHost) !== 0
 
   const proxyHost = stripIpBrackets(proxyUrl.hostname)
   const proxyPort = proxyUrl.port !== '' ? Number(proxyUrl.port) : (proxyUrl.protocol === 'https:' ? 443 : 80)
@@ -740,6 +750,7 @@ function requestViaProxy(resolved, {
 
     connectReq.once('connect', (proxyRes, tunnelSocket, head) => {
       if (settled || signal?.aborted) {
+        try { tunnelSocket?.on?.('error', () => {}) } catch { /* ignore */ }
         try { tunnelSocket?.destroy?.() } catch { /* ignore */ }
         finishError(signal?.reason ?? new Error('Event probe timed out'))
         return
@@ -763,7 +774,7 @@ function requestViaProxy(resolved, {
           ...caOption,
           ...(!isLiteralIp
             ? { servername: host }
-            : { host: bareHost, checkServerIdentity: (_h, cert) => checkServerIdentity(bareHost, cert) }),
+            : { host: targetHost, checkServerIdentity: (_h, cert) => checkServerIdentity(targetHost, cert) }),
         })
       } catch (error) {
         finishError(error)
@@ -799,7 +810,7 @@ function requestViaProxy(resolved, {
         try {
           activeReq = httpsRequest({
             protocol: 'https:',
-            hostname: bareHost,
+            hostname: targetHost,
             port: targetPort,
             path: `${parsed.pathname}${parsed.search}`,
             method,

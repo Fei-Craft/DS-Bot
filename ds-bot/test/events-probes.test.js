@@ -1247,12 +1247,34 @@ test('resolveProbeProxyUrl follows undici/dsh proxy precedence and never routes 
     }),
     null,
   )
+  // Fallback to HTTP_PROXY/http_proxy matching the desktop bridge must ALSO upgrade to dsbot-public,
+  // while a different scheme (https://) on the same host:port must NOT be silently downgraded to http://.
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:mainsecret@127.0.0.1:43210',
+      http_proxy: 'http://dsbot:mainsecret@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pubsecret@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      HTTPS_PROXY: 'https://custom:secret@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
+    })?.href,
+    'https://custom:secret@127.0.0.1:43210/',
+  )
   assert.equal(
     resolveProbeProxyUrl('https://api.github.com/', {
       DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pubsecret@127.0.0.1:43210',
     })?.href,
     'http://dsbot-public:pubsecret@127.0.0.1:43210/',
   )
+  // Azure WireServer metadata IPv4 + NAT64 + 6to4 encodings must all be classified private
+  assert.equal(isPrivateIp('168.63.129.16'), true)
+  assert.equal(isPrivateIp('64:ff9b::168.63.129.16'), true)
+  assert.equal(isPrivateIp('2002:a83f:8110::1'), true)
 })
 
 test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnostics while tolerating TUN fake-IP over explicit HTTPS_PROXY', async (t) => {
@@ -1779,35 +1801,40 @@ test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds
   assert.equal(customReqCalled, true)
   assert.equal(await readBoundedText(directOverrideRes.response), 'pinned-direct-ok')
 
-  // 7) Pre-aborted signal firing response in handleProbeIncoming must reject cleanly with zero uncaughtException
+  // 7) Pre-aborted signal firing response in handleProbeIncoming (both plain and gzip) must reject cleanly with zero uncaughtException
   const uncaught = []
   const onUncaught = (err) => { uncaught.push(err) }
   process.on('uncaughtException', onUncaught)
   try {
-    await assert.rejects(
-      () => fetchSafeProbe('https://good-target.example/pre-aborted', {
-        lookup: async () => [{ address: '93.184.216.34', family: 4 }],
-        env: {},
-        timeoutMs: 20,
-        requestImpl: (opts) => {
-          const req = new EventEmitter()
-          req.destroy = () => {}
-          req.end = () => {
-            opts.lookup(opts.hostname, {}, (_err, addr) => {
-              setTimeout(() => {
-                const incoming = new Readable({ read() {} })
-                incoming.statusCode = 200
-                incoming.statusMessage = 'OK'
-                incoming.headers = { 'content-type': 'text/plain' }
-                incoming.socket = { remoteAddress: addr }
-                req.emit('response', incoming)
-              }, 45)
-            })
-          }
-          return req
-        },
-      }),
-    )
+    for (const headers of [
+      { 'content-type': 'text/plain' },
+      { 'content-type': 'text/plain', 'content-encoding': 'gzip' },
+    ]) {
+      await assert.rejects(
+        () => fetchSafeProbe('https://good-target.example/pre-aborted', {
+          lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+          env: {},
+          timeoutMs: 20,
+          requestImpl: (opts) => {
+            const req = new EventEmitter()
+            req.destroy = () => {}
+            req.end = () => {
+              opts.lookup(opts.hostname, {}, (_err, addr) => {
+                setTimeout(() => {
+                  const incoming = new Readable({ read() {} })
+                  incoming.statusCode = 200
+                  incoming.statusMessage = 'OK'
+                  incoming.headers = headers
+                  incoming.socket = { remoteAddress: addr }
+                  req.emit('response', incoming)
+                }, 45)
+              })
+            }
+            return req
+          },
+        }),
+      )
+    }
     await delay(30)
     assert.deepEqual(uncaught, [], 'pre-aborted response must never trigger uncaughtException')
   } finally {

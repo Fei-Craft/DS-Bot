@@ -4328,13 +4328,42 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   assert.equal(seenConnects.length, 1, 'private-IP DNS target must never reach proxy CONNECT')
   assert.ok(privateSnap.errors.some(e => /private IP/i.test(e.message)))
 
-  // RFC 2544 (198.18.0.0/15) & IPv6 transition-address alignment: literal URL and direct DNS
-  // reject 198.18.0.0/15 (including NAT64/SIIT/6to4 encodings), while explicit HTTPS_PROXY
-  // tolerates TUN fake-IP local DNS and routes via CONNECT.
+  // RFC 2544 (198.18.0.0/15) & IPv6 transition-address & Desktop public-bridge alignment:
+  // literal URL and direct DNS reject 198.18.0.0/15, Azure metadata 168.63.129.16, multi-dot
+  // local/private hosts, and IPv6 NAT64/SIIT/6to4 encodings, while explicit HTTPS_PROXY
+  // tolerates TUN fake-IP local DNS and routes via CONNECT (upgrading to DS_BOT_PUBLIC_HTTPS_PROXY).
   assert.throws(() => validateRegistryUrl('https://198.18.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://168.63.129.16/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://localhost../registry.json'), /local or private/i)
+  assert.throws(() => validateRegistryUrl('https://10.0.0.1../registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[64:ff9b::198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::168.63.129.16]/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[::ffff:0:198.18.0.1]/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[2002:c612:0001::1]/registry.json'), /private IP/i)
+
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTP_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://corp-proxy.example:3128',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://corp-proxy.example:3128/',
+  )
+
   const directFakeIpMgr = createCatalogManager({
     cachePath: join(home, 'cache-direct-fakeip.json'),
     dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
@@ -4342,6 +4371,18 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   })
   const directFakeIpSnap = await directFakeIpMgr.load({ force: true })
   assert.ok(directFakeIpSnap.errors.some(e => /private IP/i.test(e.message)), 'direct catalog DNS via httpsGetPinned must reject RFC 2544 198.18.0.0/15')
+
+  const servfailProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-servfail.json'),
+    dnsLookup: async () => { throw Object.assign(new Error('SERVFAIL'), { code: 'SERVFAIL' }) },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  const servfailSnap = await servfailProxyMgr.load({ force: true })
+  assert.equal(seenConnects.length, 1, 'non-fallback DNS error (SERVFAIL) must fail closed before proxy CONNECT')
+  assert.ok(servfailSnap.errors.some(e => /SERVFAIL/.test(e.message)))
 
   const proxiedFakeIpMgr = createCatalogManager({
     cachePath: join(home, 'cache-proxy-fakeip.json'),

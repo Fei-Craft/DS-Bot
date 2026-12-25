@@ -43,6 +43,7 @@ function isPrivateIpv4Parts(a, b, c, d, { allowBenchmarkIp = false } = {}) {
   if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
   if (a === 0 || a === 10 || a === 127) return true
   if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64.0.0/10
+  if (a === 168 && b === 63 && c === 129 && d === 16) return true // Azure WireServer metadata
   if (a === 169 && b === 254) return true // link-local / cloud metadata 169.254.0.0/16
   if (a === 172 && b >= 16 && b <= 31) return true // RFC 1918
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return true // IETF protocol / TEST-NET-1
@@ -2393,8 +2394,8 @@ export async function createProxyBridge({
     next.HTTPS_PROXY = proxyUrl
     next.http_proxy = proxyUrl
     next.https_proxy = proxyUrl
-    delete next.ds_bot_public_https_proxy
     next.DS_BOT_PUBLIC_HTTPS_PROXY = publicProxyUrl
+    next.ds_bot_public_https_proxy = publicProxyUrl
     next.NO_PROXY = LOOPBACK_NO_PROXY
     next.no_proxy = LOOPBACK_NO_PROXY
     return next
