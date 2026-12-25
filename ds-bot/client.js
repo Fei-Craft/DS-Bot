@@ -120245,6 +120245,7 @@ var steerQueued = async (session, steerBatch) => {
 var import_react129 = require("react");
 var import_react_dom23 = require("react-dom");
 init_i18n();
+var ScreenShareMonitorIcon = lineIcon(["M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z", "M8 17.5h4", "M10 14.5v3"]);
 var speechApi2 = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var desktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
@@ -120836,7 +120837,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
       onShareScreen ? (0, import_react129.createElement)("button", { type: "button", role: "menuitem", onClick: () => {
         setOpen(null);
         onShareScreen();
-      } }, (0, import_react129.createElement)(MonitorIcon), (0, import_react129.createElement)("span", { className: "bt-menu-label" }, t("Share screen"))) : null,
+      } }, (0, import_react129.createElement)(ScreenShareMonitorIcon), (0, import_react129.createElement)("span", { className: "bt-menu-label" }, t("Share screen"))) : null,
       canReference ? (0, import_react129.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react129.createElement)(ChatsIcon), (0, import_react129.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react129.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react129.createElement)(GoalIcon), (0, import_react129.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react129.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react129.createElement)(ClockIcon), (0, import_react129.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))

@@ -24,7 +24,11 @@ import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { ArrowUpIcon, CloseIcon, MonitorIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
+import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
+import { lineIcon } from '../../../ds-bot/src/client/line-icon.js'
+// composer-area is in the eager bundle; MonitorIcon lives in icons-more (on-demand
+// chunk), so duplicate its path locally instead of pulling icons-more into start.
+const ScreenShareMonitorIcon = lineIcon(['M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z', 'M8 17.5h4', 'M10 14.5v3'])
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
@@ -66,7 +70,7 @@ import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } f
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
 const ScreenShareDialog = createLazyGate(
-  createChunkLoader(() => import('./screen-share.js'), /screen-share/),
+  createChunkLoader(() => import('./screen-share.js'), /\/screen-share(?!-controller)(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   'ScreenSharePickerDialog',
   ({ snapshot }) => Boolean(snapshot?.pick || snapshot?.error || snapshot?.confirming || snapshot?.loadingSources),
 )
@@ -3236,7 +3240,7 @@ export const Composer = memo(function Composer({
             'aria-pressed': screenShareState?.phase === 'live' || screenShareState?.phase === 'paused',
             disabled: Boolean(screenShareState?.nativeRequestPending),
             onClick: screenShareStart,
-          }, h(MonitorIcon)) : null),
+          }, h(ScreenShareMonitorIcon)) : null),
         inputField,
         trailingControls)))
 })

@@ -75,7 +75,7 @@ const LazyShortcutsDialog = createRetryableLazy(
   mod => mod.ShortcutsDialog,
 )
 const ScreenSharePod = createLazyPass(
-  createChunkLoader(() => import('./screen-share.js'), /screen-share/),
+  createChunkLoader(() => import('./screen-share.js'), /\/screen-share(?!-controller)(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   'ScreenSharePod',
 )
 
