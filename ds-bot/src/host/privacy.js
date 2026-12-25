@@ -4663,8 +4663,6 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const spanHasBrace = (spans, start, end) => spans !== null && spans.some(([lo, hi]) => lo < end && hi > start)
-
   const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, hasBraceGlob = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
@@ -4895,7 +4893,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const pieces = []
       const addPiece = (text, start, end) => {
         if (!text) return
-        pieces.push({ text, hasBraceGlob: tokBraces !== null && spanHasBrace(tokBraces, start, end) })
+        const pieceSpans = tokBraces === null ? null : sliceBraceSpans(tokBraces, start, end)
+        pieces.push({ text, hasBraceGlob: pieceSpans !== null })
+        if (pieceSpans !== null) {
+          for (const expandedPiece of expandBraceTokenPieces(text, pieceSpans)) {
+            pieces.push(expandedPiece)
+          }
+        }
       }
       if (!isLeadingAssign) addPiece(val, 0, val.length)
       const eqAt = val.indexOf('=')
@@ -4905,23 +4909,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         addPiece(val.slice(colonAt + 1), colonAt + 1, val.length)
       }
       if (val.includes(',')) {
-        // Never slice through the middle of a balanced `${...}` parameter expansion,
-        // or a dangling `${` fragment turns into a bogus wildcard glob.
-        let pos = 0
-        let pDepth = 0
-        for (let k = 0; k <= val.length; k += 1) {
-          const ch = k < val.length ? val[k] : ''
-          if (ch === '$' && val[k + 1] === '{') {
-            pDepth += 1
-            k += 1
-          } else if (pDepth > 0 && ch === '{') {
-            pDepth += 1
-          } else if (pDepth > 0 && ch === '}') {
-            pDepth -= 1
-          } else if (k === val.length || (ch === ',' && pDepth === 0)) {
-            if (k > pos) addPiece(val.slice(pos, k), pos, k)
-            pos = k + 1
-          }
+        // Never slice through the middle of a balanced `${...}` parameter expansion
+        // or a POSIX brace-expansion span (those are stripped and expanded by `expandBraceTokenPieces`).
+        for (const part of splitAtTopLevelCommas(val, tokBraces)) {
+          if (part.start === 0 && part.end === val.length) continue
+          addPiece(val.slice(part.start, part.end), part.start, part.end)
         }
       }
       if (/^-[A-Za-z][^A-Za-z0-9-]/.test(val) && /[/\\~%$.]/.test(val.slice(2))) {
@@ -4954,6 +4946,203 @@ function analyzeShellFlow(rawText, initialBase, vars, {
 
 function collectShellPathCandidates(rawText, initialBase, vars, options = {}) {
   return analyzeShellFlow(rawText, initialBase, vars, options).candidates
+}
+
+function sliceBraceSpans(spans, start, end) {
+  if (spans === null || spans.length === 0) return null
+  const out = []
+  for (const [lo, hi] of spans) {
+    const s = lo > start ? lo : start
+    const e = hi < end ? hi : end
+    if (e > s) out.push([s - start, e - start])
+  }
+  return out.length > 0 ? out : null
+}
+
+function splitAtTopLevelCommas(text, ignoreSpans = null) {
+  const parts = []
+  let pos = 0
+  let pDepth = 0
+  let bDepth = 0
+  let spanIdx = 0
+  for (let k = 0; k <= text.length; k += 1) {
+    const ch = k < text.length ? text[k] : ''
+    while (ignoreSpans !== null && spanIdx < ignoreSpans.length && ignoreSpans[spanIdx][1] <= k) spanIdx += 1
+    const inIgnored = ignoreSpans !== null && spanIdx < ignoreSpans.length && ignoreSpans[spanIdx][0] <= k && k < ignoreSpans[spanIdx][1]
+    if (!inIgnored) {
+      if (ch === '$' && text[k + 1] === '{') {
+        pDepth += 1
+        k += 1
+        continue
+      }
+      if (pDepth > 0 && ch === '{') {
+        pDepth += 1
+        continue
+      }
+      if (pDepth > 0 && ch === '}') {
+        pDepth -= 1
+        continue
+      }
+      if (pDepth === 0 && ch === '{') {
+        bDepth += 1
+        continue
+      }
+      if (pDepth === 0 && bDepth > 0 && ch === '}') {
+        bDepth -= 1
+        continue
+      }
+    }
+    if (k === text.length || (!inIgnored && ch === ',' && pDepth === 0 && bDepth === 0)) {
+      if (k > pos) parts.push({ start: pos, end: k })
+      pos = k + 1
+    }
+  }
+  return parts
+}
+
+function findBraceExpansionCut(text, spans) {
+  for (const [spanLo, spanHi] of spans) {
+    let pDepth = 0
+    const openStack = []
+    let firstUnmatchedClose = -1
+    let outerBalanced = null
+    let innerBalanced = null
+    for (let i = spanLo; i < spanHi; i += 1) {
+      const ch = text[i]
+      if (ch === '$' && text[i + 1] === '{') {
+        pDepth += 1
+        i += 1
+        continue
+      }
+      if (pDepth > 0) {
+        if (ch === '{') pDepth += 1
+        else if (ch === '}') pDepth -= 1
+        continue
+      }
+      if (ch === '{') {
+        openStack.push({ pos: i, hasComma: false })
+      } else if (ch === ',') {
+        if (openStack.length > 0) openStack[openStack.length - 1].hasComma = true
+      } else if (ch === '}') {
+        if (openStack.length > 0) {
+          const opened = openStack.pop()
+          if (opened.hasComma) {
+            if (openStack.length === 0) {
+              if (outerBalanced === null) outerBalanced = { start: opened.pos, end: i + 1 }
+            } else if (innerBalanced === null) {
+              innerBalanced = { start: opened.pos, end: i + 1 }
+            }
+          }
+        } else if (firstUnmatchedClose === -1) {
+          firstUnmatchedClose = i
+        }
+      }
+    }
+    if (firstUnmatchedClose !== -1) {
+      return {
+        kind: 'unmatched-close',
+        spanLo,
+        spanHi,
+        innerStart: spanLo,
+        innerEnd: firstUnmatchedClose,
+        cutStart: spanLo,
+        cutEnd: firstUnmatchedClose + 1,
+      }
+    }
+    if (openStack.length > 0) {
+      const openPos = openStack[0].pos
+      return {
+        kind: 'unmatched-open',
+        spanLo,
+        spanHi,
+        innerStart: openPos + 1,
+        innerEnd: spanHi,
+        cutStart: openPos,
+        cutEnd: spanHi,
+      }
+    }
+    const balanced = outerBalanced ?? innerBalanced
+    if (balanced !== null) {
+      return {
+        kind: 'balanced',
+        spanLo,
+        spanHi,
+        innerStart: balanced.start + 1,
+        innerEnd: balanced.end - 1,
+        cutStart: balanced.start,
+        cutEnd: balanced.end,
+      }
+    }
+  }
+  return null
+}
+
+function rebaseBraceSpans(spans, cutStart, cutEnd, prefixLen, altText, totalDelta) {
+  const out = []
+  const altHasBrace = /[{}]/.test(altText)
+  for (const [lo, hi] of spans) {
+    if (hi <= cutStart) {
+      out.push([lo, hi])
+    } else if (lo >= cutEnd) {
+      out.push([lo + totalDelta, hi + totalDelta])
+    } else {
+      if (altHasBrace) out.push([prefixLen, prefixLen + altText.length])
+      if (hi > cutEnd) out.push([prefixLen + altText.length, hi + totalDelta])
+    }
+  }
+  return out.length > 0 ? out : null
+}
+
+// Expands POSIX brace-expansion spans (including nested groups and cross-substitution
+// fragments split by `saveBraceForSubst`) so comma-separated alternatives lose their
+// outer `{`/`}` and undergo exact path checks while keeping Cartesian re-expansion bounded.
+function expandBraceTokenPieces(rootText, rootSpans, maxExpansions = 32) {
+  const out = []
+  const queue = [{ text: rootText, spans: rootSpans }]
+  const seen = new Set([rootText])
+  let expansions = 0
+  while (queue.length > 0 && expansions < maxExpansions) {
+    const cur = queue.shift()
+    const cut = findBraceExpansionCut(cur.text, cur.spans)
+    if (cut === null) continue
+    expansions += 1
+    const prefix = cur.text.slice(0, cut.cutStart)
+    const suffix = cut.kind === 'unmatched-close' && cut.cutEnd < cut.spanHi
+      ? cur.text.slice(cut.spanHi)
+      : cur.text.slice(cut.cutEnd)
+    const inner = cur.text.slice(cut.innerStart, cut.innerEnd)
+    const alts = splitAtTopLevelCommas(inner)
+    const emit = (nextText, nextSpans) => {
+      if (!nextText || nextText.length > 4096 || seen.has(nextText)) return
+      seen.add(nextText)
+      const nextHasCut = nextSpans !== null && findBraceExpansionCut(nextText, nextSpans) !== null
+      if (nextHasCut) {
+        queue.push({ text: nextText, spans: nextSpans })
+        out.push({ text: nextText, hasBraceGlob: true })
+      } else {
+        out.push({ text: nextText, hasBraceGlob: nextSpans !== null })
+      }
+    }
+    if (alts.length === 0) {
+      const nextText = prefix + suffix
+      emit(nextText, rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, '', nextText.length - cur.text.length))
+    } else {
+      for (const alt of alts) {
+        const altText = inner.slice(alt.start, alt.end)
+        const nextText = prefix + altText + suffix
+        const nextSpans = cut.kind === 'unmatched-close' && cut.cutEnd < cut.spanHi
+          ? (/[{}]/.test(altText) ? [[prefix.length, prefix.length + altText.length]] : null)
+          : rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, altText, nextText.length - cur.text.length)
+        emit(nextText, nextSpans)
+      }
+    }
+    if (cut.kind === 'unmatched-close' && cut.cutEnd < cut.spanHi) {
+      const tailText = cur.text.slice(cut.cutEnd)
+      const tailSpans = sliceBraceSpans(cur.spans, cut.cutEnd, cur.text.length)
+      if (tailSpans !== null) emit(tailText, tailSpans)
+    }
+  }
+  return out
 }
 
 // Returns token indices that hold content-search pattern arguments (not file paths)

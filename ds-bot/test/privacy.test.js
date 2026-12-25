@@ -4797,3 +4797,67 @@ test('PR #4632 R2 #8: vault_shell on Windows follows pwsh dialect and disables P
     if (origPlatform) Object.defineProperty(process, 'platform', origPlatform)
   }
 })
+
+test('PR #4632 R2b: first/last, suffix, nested, and cross-substitution brace alternatives undergo exact path checks', async (t) => {
+  const failures = []
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    const many = Array.from({ length: 33 }, (_, idx) => idx + 1).join(',')
+    for (const command of [
+      'cat {../secrets.json,x}',
+      'cat {x,../secrets.json}',
+      'cat {../secrets.json,y,z}',
+      'cat {../secrets.json,${u:-b,c}}',
+      'cat {../secrets,x}.json',
+      'cat ../{secrets,other}.json',
+      'cat {../secrets.json,$(echo x)}',
+      'cat {../secrets.json,`echo x`}',
+      'cat {x,{../secrets.json,y}}',
+      'cat {{../secrets.json,y},x}',
+      'cat --file={../secrets.json,x}',
+      'cat safe,{../secrets.json,x}',
+      `cat {${many},../secrets.json}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`host-data allowed: ${command}`)
+    }
+    for (const command of [
+      'echo {a,b}',
+      "printf '%s\\n' ${UNSET_XYZ:-{mcp,other}}",
+      'cat {foo,bar}.txt',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (anti-FP): bash ${command}`)
+    }
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    for (const command of [
+      `cat {../${diaryDirName}/notes.txt,x}`,
+      `cat {x,../${diaryDirName}/notes.txt}`,
+      `cat {../${diaryDirName}/notes.txt,y,z}`,
+      `cat {../${diaryDirName}/notes.txt,\${u:-b,c}}`,
+      `cat {../${diaryDirName},x}/notes.txt`,
+      `cat {x,../${diaryDirName}}/notes.txt`,
+      `cat {../${diaryDirName}/notes.txt,$(echo x)}`,
+      `cat {x,{../${diaryDirName}/notes.txt,y}}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`private-bot allowed: ${command}`)
+    }
+  }
+  assert.deepEqual(failures, [], `expected all brace alternatives blocked:\n${failures.join('\n')}`)
+})
