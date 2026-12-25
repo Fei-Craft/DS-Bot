@@ -225,9 +225,14 @@ export async function reviewSecondApproval(rt, { request, firstDecision, grant, 
     untrusted_inspections: firstDecision.inspections ?? [],
   }
   const raw = JSON.stringify(structure)
-  const text = JSON.stringify(redactValue(structure))
+  // Same ordering as the first pass: scan the FULL raw payload for vault
+  // secrets before budgeting or INPUT_MAX so secrets in trimmed/dropped lines
+  // are never missed and an oversized secret payload stays protected-evidence.
+  if (rt.redactSecrets && rt.redactSecrets(raw) !== raw) {
+    throw reviewError('protected-evidence', 'The action contains protected information; review it manually')
+  }
+  const text = budgetSecondReviewInput(redactValue(structure), INPUT_MAX)
   if (text.length > INPUT_MAX) throw reviewError('input-limit', 'The action and grant are too large for the second review')
-  if (rt.redactSecrets && rt.redactSecrets(raw) !== raw) throw reviewError('protected-evidence', 'The action contains protected information; review it manually')
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model)
   const ownerSessionId = request.agent?.session?.id ?? 'owner'
   const reviewSessionId = stableCacheKey('approval-second', ownerSessionId, request.callId ?? ownerSessionId)
@@ -699,14 +704,26 @@ function trimContextText(text, limit) {
 // Runs AFTER structural redaction so credentials spanning a trim boundary
 // are already redacted before any slice occurs.
 function budgetReviewInput(redacted, limit = INPUT_MAX) {
-  const fullText = JSON.stringify(redacted)
+  return fitContextBudget(redacted.context ?? [], limit, context => JSON.stringify({ tool: redacted.tool, action: redacted.action, context }))
+}
+
+// Second-review counterpart: keeps the action, grading, grant, grantor scope
+// and inspections intact and fits the conversation snapshot to INPUT_MAX by
+// the same trim-then-drop rules as the first review. Only when the non-context
+// fields plus pinned user/snapshot lines alone still exceed INPUT_MAX does the
+// caller's length check fail closed with input-limit.
+function budgetSecondReviewInput(redacted, limit = INPUT_MAX) {
+  return fitContextBudget(redacted.context ?? [], limit, context => JSON.stringify({ ...redacted, context }))
+}
+
+function fitContextBudget(contextLines, limit, serialize) {
+  const fullText = serialize(contextLines)
   if (fullText.length <= limit) return fullText
-  const serialize = context => JSON.stringify({ tool: redacted.tool, action: redacted.action, context })
-  const pinnedOnly = redacted.context.filter(isPinnedContextLine)
+  const pinnedOnly = contextLines.filter(isPinnedContextLine)
   const pinnedText = serialize(pinnedOnly)
   if (pinnedText.length > limit) return pinnedText
 
-  let lines = redacted.context.map(line => (
+  let lines = contextLines.map(line => (
     line?.source === 'assistant' && typeof line.text === 'string' && line.text.length > CONTEXT_TRIM_LIMIT
       ? { ...line, text: trimContextText(line.text, CONTEXT_TRIM_LIMIT) }
       : line

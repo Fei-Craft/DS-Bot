@@ -1080,8 +1080,12 @@ export function install(rt) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
-    if (flag === true) bot.private = true
-    else if (flag === false) delete bot.private
+    if (flag === true) {
+      bot.private = true
+      // Private Bots keep their approvals with the user; close any open grant
+      // candidate immediately instead of leaving a dead awaiting-grant phase.
+      rt.cancelApprovalReviews?.({ botId: id, allRooms: true })
+    } else if (flag === false) delete bot.private
     if (presetId !== undefined) {
       if (presetId === null) {
         delete bot.agentPreset

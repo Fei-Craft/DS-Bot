@@ -843,13 +843,13 @@ export function install(rt) {
         auditWritten = true
         void record(entry, decision).catch(error => rt.warn('ds-bot: approval audit not saved: %s', error))
       }
-      const settle = (outcome, reviewed = false) => {
+      const settle = (outcome, reviewed = false, finishTerminal) => {
         if (!pending.has(id)) return false
         pending.delete(id)
         clearTimeout(timer)
         try { original?.removeEventListener('abort', abort) } catch {}
         reviewer.abort()
-        entry.secondReview?.finish?.(entry.secondReview.terminal ?? { outcome, reviewed, reasonCode: entry.review?.reasonCode })
+        entry.secondReview?.finish?.(finishTerminal ?? entry.secondReview.terminal ?? { outcome, reviewed, reasonCode: entry.review?.reasonCode })
         entry.secondReview?.abort?.()
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
@@ -912,7 +912,9 @@ export function install(rt) {
         Promise.resolve().then(next).then(outcome => {
           if (outcome !== 'unavailable' || (owner.ownerSessionId !== owner.sessionId && !entry.secondReview)) complete(outcome)
         }, error => {
-          if (settle('cancelled')) {
+          // The original request failed with an error, not a user cancellation:
+          // report that distinct terminal to a waiting grant completion.
+          if (settle('cancelled', false, { outcome: 'failed', reviewed: false, reasonCode: 'request-failed' })) {
             auditFinal({ decision: 'cancelled', reasonCode: 'cancelled' })
             reject(error)
           }
@@ -995,6 +997,7 @@ export function install(rt) {
           const finalizeChain = (code) => {
             const outcome = code === 'superseded' ? 'superseded' : 'manual'
             chainState.checkingContext = false
+            chainState.refreshing = false
             if (!pending.has(id)) {
               chainState.finish(chainState.terminal ?? { outcome, reviewed: true, reasonCode: code })
               return
@@ -1034,13 +1037,29 @@ export function install(rt) {
             checkGrant()
             if (refreshFirst || JSON.stringify(currentContext) !== JSON.stringify(firstDecision.context)) {
               chainState.refreshing = true
-              firstDecision = await reviewApproval(rt, {
-                request, owner, evidence, validateEvidence, signal: chainReviewer.signal,
-                onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },
-              })
-              chainState.refreshing = false
+              // Drop pre-drift grades up front so a throwing refresh falls back
+              // to manual without recording stale risk/authorization grades.
+              const { riskLevel: _staleRisk, authorization: _staleAuthorization, ...clearedFirst } = chainState.firstDecision ?? {}
+              chainState.firstDecision = clearedFirst
+              let refreshed
+              try {
+                refreshed = await reviewApproval(rt, {
+                  request, owner, evidence, validateEvidence, signal: chainReviewer.signal,
+                  onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },
+                })
+              } catch (error) {
+                chainState.refreshing = false
+                throw error
+              }
+              firstDecision = refreshed
               chainState.firstDecision = firstDecision
-              if (firstDecision.decision !== 'reject') checkGrant()
+              // Keep refreshing=true until a reject settles in the outer handler:
+              // a role withdrawal in the intervening microtasks only marks
+              // `revoked`, which cannot downgrade an already-produced refusal.
+              if (firstDecision.decision !== 'reject' && firstDecision.hardFloor !== true) {
+                chainState.refreshing = false
+                checkGrant()
+              }
               if (firstDecision.decision === 'manual'
                 && (firstDecision.reasonCode !== 'authorization-insufficient' || firstDecision.escalation === undefined
                   || request.privacy === true || rt.botOf(owner.botId)?.private === true || !grantEscalationEnabled())) {
@@ -1106,7 +1125,10 @@ export function install(rt) {
           }).catch(error => {
             if (!pending.has(id) || entry.answering) return
             finalizeChain(error instanceof ReviewError ? error.code : 'model-failed')
-          }).finally(() => clearTimeout(chainTimer))
+          }).finally(() => {
+            chainState.refreshing = false
+            clearTimeout(chainTimer)
+          })
         }
         entry.isAborted = () => original?.aborted === true
         original?.addEventListener('abort', abort, { once: true })
@@ -1195,15 +1217,15 @@ export function install(rt) {
             // independent second review decides whether that grant covers this
             // exact action. The terminal audit is deferred while that chain is
             // open — the chain, a manual answer or an invalidation writes it once.
+            const ownerStillLive = () => {
+              const liveOwner = settlementOwner(request.agent, owner)
+              return liveOwner !== undefined && ownerFingerprint(liveOwner) === ownerFingerprint(owner) && enabled(liveOwner)
+            }
             if (decision.reasonCode === 'authorization-insufficient' && decision.escalation !== undefined
               && request.privacy !== true && rt.botOf(owner.botId)?.private !== true
-              && grantEscalationEnabled() && readOnlyChild()) {
-              const ownerStillLive = () => {
-                const liveOwner = settlementOwner(request.agent, owner)
-                return liveOwner !== undefined && ownerFingerprint(liveOwner) === ownerFingerprint(owner) && enabled(liveOwner)
-              }
+              && grantEscalationEnabled() && readOnlyChild() && ownerStillLive()) {
               entry.escalation = decision.escalation
-              entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => ownerStillLive() && grantEscalationEnabled() && readOnlyChild() }
+              entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => ownerStillLive() && rt.botOf(owner.botId)?.private !== true && grantEscalationEnabled() && readOnlyChild() }
               manual(decision.reasonCode)
               return
             }
@@ -1487,7 +1509,7 @@ export function install(rt) {
     }
     return cancelled
   }
-  const cancelApprovalReviews = ({ botId, roomId, grantorId } = {}) => {
+  const cancelApprovalReviews = ({ botId, roomId, grantorId, allRooms = false } = {}) => {
     for (const entry of pending.values()) {
       if (grantorId !== undefined) {
         const chain = entry.secondReview
@@ -1499,7 +1521,7 @@ export function install(rt) {
         }
         continue
       }
-      if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && entry.roomId === undefined)) entry.cancelReview()
+      if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && (allRooms || entry.roomId === undefined))) entry.cancelReview()
     }
   }
   ctx.effect?.(() => () => {

@@ -1479,6 +1479,9 @@ export function install(rt) {
         if (terminal?.outcome === 'rejected' && terminal.reviewed === true) {
           return `The review rejected the action (${terminal.reasonCode ?? 'rejected'}).`
         }
+        if (terminal?.outcome === 'failed') {
+          return 'The original approval request failed with an error during the review; no approval was granted or executed by this chain.'
+        }
         return `The approval was settled separately with ${terminal?.outcome ?? 'an unknown outcome'}; no grant result was replayed.`
       }
       return result.message

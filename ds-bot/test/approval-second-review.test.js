@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
+import { copyFor, parseSecondReview, reviewSecondApproval, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
 import { install as installPermissions } from '../src/host/permissions.js'
 import { inspect, review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
@@ -526,10 +526,15 @@ test('verdict: the chain timeout falls back to manual and late grants are refuse
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), { text: covered, hold }) })
   const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
-  // The chain shares the first pass's 30-second budget; waiting it out is the
-  // only honest way to prove the terminal state without fake timers.
-  const audit = await waitAudit(rt, entry.id, 45_000)
+  // The chain timer is armed synchronously on entry into startSecondReview; tick
+  // its 30-second budget without waiting wall-clock time, then restore real
+  // timers before polling promises.
+  t.mock.timers.tick(30_000)
+  t.mock.timers.reset()
+  await ticks(10)
+  const audit = auditOf(rt, entry.id)
   assert.equal(audit.length, 1, 'the chain timeout writes exactly one terminal audit')
   assert.equal(audit[0].reasonCode, 'timeout')
   assert.equal(await settledOrOpen(result), 'unsettled', 'the manual card stays open after the timeout')
@@ -1400,4 +1405,153 @@ test('lifecycle: nested subagent settlement succeeds when an intermediate parent
   const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
   assert.equal(grant.ok, true)
   assert.equal(await outcome(result), 'allowed-once', 'evicted intermediate parent must not spuriously expire the grant')
+})
+
+test('second review: untrimmed oversized conversation context is budgeted before INPUT_MAX', async t => {
+  const { rt, calls } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const context = [
+    { source: 'user', id: 'u7', seq: 7, text: 'Run the exact build in this workspace.' },
+    ...Array.from({ length: 24 }, (_, index) => ({ source: 'assistant', seq: index + 1, text: `draft ${index}: ` + 'long reasoning '.repeat(900) })),
+  ]
+  const firstDecision = {
+    riskLevel: 'high', authorization: 'unknown', modelRef: 'mock/default',
+    action: { kind: 'tool', tool: 'bash', command: 'npm run build' },
+    escalation: { mode: 'workspace-write' }, context, inspections: [],
+  }
+  assert.ok(JSON.stringify(context).length > 96_000, 'fixture context exceeds INPUT_MAX untrimmed')
+  const verdict = await reviewSecondApproval(rt, {
+    request: { toolName: 'bash', callId: 'c-budget', agent: { session: { id: 'b' } } },
+    firstDecision,
+    grant: { grantor: 'm', role: 'main', scope: 'run npm run build once' },
+    signal: new AbortController().signal,
+  })
+  assert.deepEqual(verdict, { outcome: 'covered', rationale: 'The grant names this exact action.' })
+  const promptText = calls.find(isSecond).messages[0].content[0].text
+  assert.ok(promptText.length <= 96_000, `budgeted second-review prompt fits INPUT_MAX (got ${promptText.length})`)
+  const payload = JSON.parse(promptText)
+  assert.deepEqual(payload.grant, { grantor_role: 'main', escalation: 'workspace-write' })
+  assert.deepEqual(payload.first_review, { risk_level: 'high', authorization: 'unknown' })
+  assert.equal(payload.untrusted_grantor_scope, 'run npm run build once')
+  assert.equal(payload.action.command, 'npm run build')
+  assert.ok(payload.context.some(line => line.id === 'u7' && line.source === 'user' && line.text === 'Run the exact build in this workspace.'),
+    'the pinned trusted user line survives budgeting verbatim')
+})
+
+test('second review: secrets in oversized untrimmed context report protected-evidence before input-limit', async t => {
+  const { rt, calls } = setupV2(t, {
+    script: secondScript(highAllow(), covered),
+    redactSecrets: value => value.includes('vault-secret-abc123') ? value.replaceAll('vault-secret-abc123', '[redacted]') : value,
+  })
+  const context = [
+    ...Array.from({ length: 16 }, (_, index) => ({ source: 'assistant', seq: index + 1, text: 'filler '.repeat(2200) })),
+    { source: 'assistant', seq: 99, text: `leak vault-secret-abc123 ${'tail '.repeat(2200)}` },
+  ]
+  assert.ok(JSON.stringify(context).length > 96_000)
+  await assert.rejects(reviewSecondApproval(rt, {
+    request: { toolName: 'bash', callId: 'c-secret', agent: { session: { id: 'b' } } },
+    firstDecision: {
+      riskLevel: 'high', authorization: 'unknown', modelRef: 'mock/default',
+      action: { kind: 'tool', tool: 'bash', command: 'npm run build' },
+      escalation: { mode: 'workspace-write' }, context, inspections: [],
+    },
+    grant: { grantor: 'm', role: 'main', scope: 'run npm run build once' },
+    signal: new AbortController().signal,
+  }), error => error?.code === 'protected-evidence')
+  assert.equal(calls.filter(isSecond).length, 0, 'a protected second-review payload never reaches the model')
+})
+
+test('binding: a failed refresh review drops stale grades from audit and resets refreshing', async t => {
+  let firstCalls = 0
+  const { rt, ask, events, waitManual, outcome } = setupV2(t, {
+    script: ({ args }) => {
+      if (isSecond(args)) return covered
+      firstCalls += 1
+      return firstCalls === 1 ? highAllow() : { error: 'refresh provider down' }
+    },
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  events.push(user('Tighten the target to only scripts/build.js.', 40))
+  rt.cancelApprovalReviews({ botId: 'b' })
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  const deadline = Date.now() + 15000
+  while (auditOf(rt, entry.id).length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'manual')
+  assert.equal(audit[0].reasonCode, 'model-failed')
+  assert.equal(Object.hasOwn(audit[0], 'riskLevel'), false, 'stale pre-drift riskLevel is not recorded for a failed refresh')
+  assert.equal(Object.hasOwn(audit[0], 'authorization'), false, 'stale pre-drift authorization is not recorded for a failed refresh')
+  assert.equal(rt.approvalById(entry.id).secondReview.refreshing, false)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('binding: role withdrawal in the post-refresh microtask gap cannot swallow a fresh reject', async t => {
+  let firstCalls = 0
+  const script = ({ args }) => {
+    if (isSecond(args)) return covered
+    firstCalls += 1
+    return firstCalls === 1 ? highAllow() : review({ risk: 'high', auth: 'unknown', outcome: 'reject', rationale: 'Fresh review refused it.' })
+  }
+  const { rt, ask, rooms, waitManual, outcome } = setupV2(t, { script })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.cancelApprovalReviews({ roomId: 'r' })
+  const internal = rt.approvalById(entry.id)
+  let refreshingValue = false
+  Object.defineProperty(internal.secondReview, 'refreshing', {
+    configurable: true,
+    get() { return refreshingValue },
+    set(value) {
+      refreshingValue = value
+      if (value === false) {
+        // Land a synchronous grantor role withdrawal exactly where refreshing
+        // transitions back to false, before the chain settles its verdict.
+        delete rooms.r.admin
+        rt.cancelApprovalReviews({ roomId: 'r', grantorId: 'a' })
+      }
+    },
+  })
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  assert.equal(await outcome(result), 'rejected')
+  const audit = await waitAudit(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'reject')
+  assert.equal(audit[0].reasonCode, 'policy-denied')
+  assert.equal(firstCalls, 2)
+})
+
+test('lifecycle: turning the executor private closes a group awaiting-grant phase with one superseded audit', async t => {
+  const { rt, ask, bots, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+  bots.b.private = true
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'private now' }).ok, false)
+  rt.cancelApprovalReviews({ botId: 'b', allRooms: true })
+  assert.equal(rt.approvalsView()[0]?.secondReview?.phase, 'manual', 'view no longer advertises a dead awaiting-grant phase')
+  assert.equal(auditOf(rt, entry.id).length, 1)
+  assert.equal(auditOf(rt, entry.id)[0].outcome, 'superseded')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+})
+
+test('completion: an own-chat downstream failure during the chain reports failed, not cancelled', async t => {
+  let rejectNext
+  const nextFailure = new Promise((_, reject) => { rejectNext = reject })
+  const { rt, ask, waitManual } = setupV2(t, {
+    next: () => nextFailure,
+    script: secondScript(highAllow(), covered),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  result.catch(() => {})
+  const entry = await waitManual()
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  rejectNext(new Error('downstream handler crashed'))
+  await assert.rejects(result, /downstream handler crashed/)
+  const terminal = await grant.completion
+  assert.equal(terminal.outcome, 'failed')
+  assert.equal(terminal.reasonCode, 'request-failed')
 })

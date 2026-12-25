@@ -376,6 +376,19 @@ test('the grant tool cancels its in-flight review without settling the original 
   assert.equal(await alreadyAborted, 'rejected')
 })
 
+test('the grant tool reports a failed original request as failed rather than settled separately', async t => {
+  const { rt, stop } = start()
+  t.after(stop)
+  rt.authorizePendingEscalation = () => ({
+    ok: true, approvalId: 'a1', status: 'second-review',
+    completion: Promise.resolve({ outcome: 'failed', reviewed: false, reasonCode: 'request-failed' }),
+  })
+  const tool = rt.teamTools.find(def => def.name === 'authorize_pending_escalation')
+  const out = await tool.execute({ approval_id: 'a1', scope: 'the exact build' }, { agent: { id: 'm' }, signal: new AbortController().signal })
+  assert.match(out, /original approval request failed/)
+  assert.doesNotMatch(out, /settled separately/)
+})
+
 test('the client channel answers from the saved state', async (t) => {
   const { call, stop } = start({
     version: 1,
