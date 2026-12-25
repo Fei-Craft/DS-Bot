@@ -1602,6 +1602,7 @@ export function install(rt, {
       ...commonHandlers(myGen),
       url: targetServer,
       accessToken: data.accessToken,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
       ...(allowCloudToken ? {
         getAccountToken: async (opts) => {
           const view = rt.cloudAuthView?.()
