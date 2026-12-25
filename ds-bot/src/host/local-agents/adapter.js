@@ -4347,7 +4347,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.unattachedFreshMcp = mcp
     }
     const releaseFreshMcp = () => {
-      if (live.dead || live.openPromise !== undefined || (live.openAttempts?.size ?? 0) > 0) return
+      if (live.dead || live.openPromise !== undefined || (live.openAttempts?.size ?? 0) > 0 || live.extraDirsRecycle !== undefined) return
       const freshMcp = live.unattachedFreshMcp
       if (freshMcp !== undefined && live.mcp === freshMcp && live.engineSession === undefined && live.pendingAttachMeta === undefined && live.claimedMcpMeta === undefined) {
         live.unattachedFreshMcp = undefined
@@ -4356,21 +4356,66 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     if (signal?.aborted) {
-      if (!live.dead && live.engineSession === undefined && live.openPromise === undefined && (live.openAttempts?.size ?? 0) === 0) live.scheduleIdle?.()
+      if (!live.dead && live.engineSession === undefined && live.openPromise === undefined && (live.openAttempts?.size ?? 0) === 0 && live.extraDirsRecycle === undefined) live.scheduleIdle?.()
       signal.throwIfAborted()
     }
-    const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
-    const extraDirsSig = JSON.stringify(extraDirs)
-    // Claude Code takes extra workspace roots as `--add-dir` spawn flags, so when a
-    // user changes them between turns, recycle an idle process so the next resume
-    // picks up the new directories.
-    if (live.engineSession !== undefined && live.spec.kind === 'claude' && live.state === 'idle' && live.extraDirsSig !== extraDirsSig) {
+    let extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
+    let extraDirsSig = JSON.stringify(extraDirs)
+    const refreshExtraDirs = () => {
+      extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
+      extraDirsSig = JSON.stringify(extraDirs)
+    }
+    const awaitExtraDirsRecycle = async () => {
+      while (live.extraDirsRecycle !== undefined) {
+        const inflightRecycle = live.extraDirsRecycle
+        await (signal === undefined ? inflightRecycle : awaitPromiseOrAbort(inflightRecycle, signal))
+        signal?.throwIfAborted()
+        if (live.dead) {
+          throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
+        }
+        refreshExtraDirs()
+      }
+    }
+    if (live.extraDirsRecycle !== undefined) await awaitExtraDirsRecycle()
+    // Claude Code takes extra workspace roots as `--add-dir` spawn flags, and
+    // capable ACP engines take them per session as `additionalDirectories`, so
+    // when a user changes them between turns, recycle an idle session so the
+    // next resume picks up the new directories.
+    const recyclesForExtraDirs = live.spec.kind === 'claude'
+      || (live.spec.kind === 'acp' && live.engine.shouldRecycleForExtraDirs?.(live.engineSession, extraDirs) === true)
+    if (
+      live.engineSession !== undefined
+      && live.openingSession === undefined
+      && (live.openAttempts?.size ?? 0) === 0
+      && live.extraDirsRecycle === undefined
+      && recyclesForExtraDirs
+      && live.state === 'idle'
+      && live.extraDirsSig !== extraDirsSig
+    ) {
       const stale = live.engineSession
+      let finishRecycle
+      const recycle = new Promise((resolve) => { finishRecycle = resolve })
+      live.extraDirsRecycle = recycle
       live.engineSession = undefined
       live.pumpToken = undefined
       live.events.length = 0
-      await live.engine.closeSession?.(stale).catch(() => {})
-      live.engine.forget?.(sessionId)
+      void (async () => {
+        try {
+          const unloaded = await live.engine.closeSession?.(stale).catch(() => false) === true
+          if (unloaded) {
+            live.claimedMcpMeta = undefined
+            live.pendingAttachMeta = undefined
+          }
+          await Promise.resolve(live.engine.forget?.(sessionId, { expectedSession: stale })).catch(() => {})
+        } finally {
+          if (live.extraDirsRecycle === recycle) live.extraDirsRecycle = undefined
+          if (!live.dead && live.engineSession === undefined && live.openPromise === undefined && (live.openAttempts?.size ?? 0) === 0 && live.openingSession === undefined && (live.openingCount ?? 0) === 0) {
+            live.scheduleIdle?.()
+          }
+          finishRecycle()
+        }
+      })()
+      await awaitExtraDirsRecycle()
     }
 
     if (allowFork && live.engineSession === undefined && live.forkFrom === true && (live.engine.forkSupported === false || this.isForkUnsupported(live.route))) {
@@ -4412,7 +4457,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (refreshMemoryBeforeOpen) refreshMemory()
     const switchOnResumeLost = this.deps.switchOnResumeLost?.(sessionId) === true
     let resumeDropped = false
-    while (live.engineSession === undefined || live.openingSession !== undefined) {
+    while (live.engineSession === undefined || live.openingSession !== undefined || live.extraDirsRecycle !== undefined) {
+      if (live.extraDirsRecycle !== undefined) {
+        await awaitExtraDirsRecycle()
+        continue
+      }
       if (live.openingSession !== undefined) {
         const inflight = live.openingSession
         try {
@@ -4439,12 +4488,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         continue
       }
+      refreshExtraDirs()
+      const openExtraDirs = extraDirs
+      const openExtraDirsSig = extraDirsSig
       const inflight = { promise: undefined, callerAborted: false, resumeDropped: false }
       const isForkOpen = allowFork && live.forkFrom === true && priorCliId !== undefined
       const opener = (async () => {
         try {
           await this.openEngineSession(live, sessionId, this.buildSessionOpenOptions(live, {
-            cwd, extraDirs, mcp, resumeId: priorCliId, forkSession: isForkOpen,
+            cwd, extraDirs: openExtraDirs, mcp, resumeId: priorCliId, forkSession: isForkOpen,
             resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
             model: options.model,
             codexInstructions: () => { if (!freshCli) refreshMemory(); return instructions },
@@ -4456,7 +4508,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               else releaseFreshMcp()
             },
           })
-          live.extraDirsSig = extraDirsSig
+          live.extraDirsSig = openExtraDirsSig
           if (live.dead || live.engineSession === undefined) {
             throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
           }

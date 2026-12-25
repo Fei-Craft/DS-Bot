@@ -29,7 +29,7 @@ export function install(rt) {
   // A Bot on a local agent CLI manages its own file permissions through the CLI rather
   // than DSH's sandbox escalation, so DS Bot's auto-approval and "Always allow" grants
   // apply only to model-backed Sessions, while extra folders still reach the CLI prompt,
-  // Claude's `--add-dir`, and the workspace right panel.
+  // Claude's `--add-dir`, ACP's `additionalDirectories` (when advertised), and the workspace right panel.
   const onLocalAgent = bot => !['model', undefined].includes(rt.engineOfBot?.(bot))
   // A group's own Session only relays and has none.
   const extraDirsOfSession = (sessionId) => {
