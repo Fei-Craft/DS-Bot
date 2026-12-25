@@ -10,6 +10,7 @@ const { outputFiles } = await build({
     contents: [
       "import './src/client/locales/all.js'",
       "export { EventGroup, compactChatRows, compactGroupReplies, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EVENT_TOOLS } from './src/client/transcript-compaction.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
       "export { CONVERSATION_CSS } from './src/client/styles.js'",
@@ -81,6 +82,7 @@ const {
   compactGroupReplies,
   readComposerInset,
   summarizeEventGroup,
+  EVENT_TOOLS,
   turnErrorSignature,
   ChangesCard,
   CHANGES_CSS,
@@ -273,6 +275,17 @@ test('EventGroup summarizes homogeneous Bot batches into semantic headline + com
   assert.match(textOf(walk(delExpanded, n => n.type === 'button' && n.props?.className === 'bt-event-group-toggle')[0]), /Delegated to 2 Bots/)
   walk(delExpanded, n => n.type === 'button' && n.props?.className === 'bt-event-chip')[1].props.onClick()
   assert.deepEqual(openedExchanges, [['self', 'b2']])
+
+  // The chips stand for a whole group, so any other event in it keeps the list: chips would hide it.
+  for (const name of EVENT_TOOLS) {
+    if (name === 'delegate_work') continue
+    const other = { kind: 'tool', key: 'o:1', block: { kind: 'tool-result', callId: 'o1', name, argsRaw: '{}', content: [{ type: 'text', text: 'ok' }] } }
+    for (const items of [[...delegateItems, other], [other, ...delegateItems]]) {
+      const mixed = summarizeEventGroup(items, { roster, sessionId: 'self' })
+      assert.equal(mixed.batchChips, null, name)
+      assert.equal(mixed.headline, null, name)
+    }
+  }
 })
 
 test('turnErrorSignature preserves distinct raw messages without exposing auth secrets', () => {
