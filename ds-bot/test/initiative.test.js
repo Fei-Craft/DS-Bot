@@ -847,6 +847,11 @@ test('what the user changes while the Bot looks is looked at next, however that 
     await host.rt.updateBot('b', { duty: { text: 'The mail' } })
     await ends(host)
     assert.match((await host.look()).content[0].text, /do the next thing/, name)
+    // Switched off and on again by the same text.
+    await host.rt.updateBot('b', { duty: { on: false } })
+    await host.rt.updateBot('b', { duty: { text: 'The mail' } })
+    await ends(host)
+    await host.look()
     // With the text cleared it asks for another in a minute, not in an hour.
     await host.rt.updateBot('b', { duty: { text: '' } })
     await ends(host)

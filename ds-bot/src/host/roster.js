@@ -1145,7 +1145,7 @@ export function install(rt) {
     if (patch.duty !== undefined) {
       // Over what it is by now, not what it was before the waits above.
       const duty = dutyFrom(patch.duty, bot.duty)
-      const resumed = duty?.on === true && (typeof patch.duty === 'string' || patch.duty.on === true || duty.text !== bot.duty?.text)
+      const resumed = duty?.on === true && (bot.duty?.on !== true || typeof patch.duty === 'string' || patch.duty.on === true || duty.text !== bot.duty?.text)
       if (duty === undefined) delete bot.duty
       else bot.duty = duty
       rt.dutyChanged?.(bot, { resumed, sessionId: fromSessionId })
