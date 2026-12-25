@@ -6,6 +6,46 @@ const MAX_SELECTION = 400
 const MAX_TITLE = 120
 const MAX_URL = 240
 
+const BLOCKED_SELECTION_SELECTOR = [
+  '[hidden]',
+  '[inert]',
+  '[aria-hidden="true"]',
+  '[data-leaving]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[aria-modal="true"]',
+  '.bt-modal',
+  '.dsb-dialog',
+  '.dsb-signin-dialog',
+  '.dsb-risk-dialog',
+  '.dsb-engine-page',
+  '.bt-settings',
+  '.bt-overlay',
+  '.bt-palette',
+  '.bt-inbox',
+  '.bt-new-chat',
+  '.bt-side',
+  '.dsb-side',
+  '.dsb-sidebar-plugin-panel',
+  '.bt-island',
+  '.bt-live-pod',
+  '.dsb-secret',
+  'input[type="password"]',
+].join(',')
+
+const toElement = (node) => {
+  if (!node || typeof node !== 'object') return null
+  if (typeof node.closest === 'function') return node
+  if (node.parentElement && typeof node.parentElement.closest === 'function') return node.parentElement
+  if (node.parentNode && typeof node.parentNode.closest === 'function') return node.parentNode
+  return null
+}
+
+const attr = (el, name) => {
+  const val = el?.getAttribute?.(name)
+  return typeof val === 'string' && val.trim() !== '' ? val.trim() : null
+}
+
 const clip = (value, max) => {
   const s = typeof value === 'string' ? value.trim() : ''
   return s.length > max ? `${s.slice(0, max - 1)}…` : s
@@ -134,6 +174,21 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
   const detailsId = typeof ui?.details === 'string' && ui.details.trim() !== '' ? ui.details.trim() : null
   const panelMatchesTarget = !sessionId || !detailsId || matchesLiveTarget(roster, sessionId, detailsId)
 
+  const isPreviewEntryAllowed = (entry) => {
+    if (!entry || typeof entry !== 'object') return true
+    const entryBotId = typeof entry.botId === 'string' && entry.botId.trim() !== '' ? entry.botId.trim() : null
+    const entrySessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim() !== '' ? entry.sessionId.trim() : null
+    const entryPath = typeof entry.path === 'string' && entry.path.trim() !== '' ? entry.path.trim() : ''
+    const ownerAllowed = !sessionId || (
+      (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId))
+      && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId))
+    )
+    const privateLeak = isOtherPrivatePath(entryPath, entry.root ?? null, roster, targetBotId)
+    return ownerAllowed && !privateLeak
+  }
+
+  let panelContentAllowed = effectivePanelVisible && panelMatchesTarget
+
   if (effectivePanelVisible && panelMatchesTarget && ui && typeof ui === 'object') {
     const rp = ui.rightPanel
     const isDesktopWorkspace = ui.view === undefined || ui.view === 'workspace'
@@ -161,15 +216,9 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
           }
         }
       }
-      const entryBotId = typeof entry?.botId === 'string' && entry.botId.trim() !== '' ? entry.botId.trim() : null
-      const entrySessionId = typeof entry?.sessionId === 'string' && entry.sessionId.trim() !== '' ? entry.sessionId.trim() : null
       const entryPath = typeof entry?.path === 'string' && entry.path.trim() !== '' ? entry.path.trim() : ''
-      const entryOwnerAllowed = !sessionId || (
-        (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId))
-        && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId))
-      )
-      const entryPrivateLeak = isOtherPrivatePath(entryPath, entry?.root ?? null, roster, targetBotId)
-      const entryAllowed = entryOwnerAllowed && !entryPrivateLeak
+      const entryAllowed = isPreviewEntryAllowed(entry)
+      if (isPreviewTab && !entryAllowed) panelContentAllowed = false
 
       if (rawTab && (!isPreviewTab || entryAllowed)) {
         context.tab = isPreviewTab ? 'preview' : rawTab
@@ -191,6 +240,7 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
         ? (resolveRosterBot(roster, detailsId)?.id ?? roster?.roomsById?.[detailsId]?.id ?? detailsId)
         : (sessionId ? (resolveRosterBot(roster, sessionId)?.id ?? sessionId) : null)
       const ownerMatches = !sessionId || (ownerId !== null && matchesLiveTarget(roster, sessionId, ownerId))
+      if (!ownerMatches) panelContentAllowed = false
       const list = ownerMatches && ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : []
       const activeFile = list.find(item => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view))
       if (activeFile) {
@@ -210,6 +260,8 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
         if (tabOwnerAllowed && !tabPrivateLeak) {
           if (filePath) context.filePath = filePath
           if (typeof activeFile.app === 'string' && activeFile.app) context.tab = activeFile.app
+        } else {
+          panelContentAllowed = false
         }
       } else if (typeof ui.view === 'string' && ui.view) {
         context.tab = ui.view === 'details' && typeof ui.tab === 'string' && ui.tab ? ui.tab : ui.view
@@ -231,10 +283,100 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
     }
   }
 
+  // Fail-closed DOM selection capture: only include highlighted text when BOTH
+  // selection endpoints reside in the same verified container owned by the active
+  // Live target (never across another Bot's chat, Private Bot's preview, dialogs,
+  // settings, sidebar, secrets, hidden panes, or unowned DOM regions).
+  const isPanelEndpointAllowed = (el, panelEl) => {
+    if (!panelContentAllowed) return false
+    const panelSubject = attr(panelEl, 'data-bt-subject')
+    if (sessionId && panelSubject && !matchesLiveTarget(roster, sessionId, panelSubject)) return false
+    const wsBody = el.closest('.dsb-ws-body')
+    const wsSession = attr(wsBody, 'data-bt-session')
+    if (sessionId && wsSession && !matchesLiveTarget(roster, sessionId, wsSession)) return false
+    const term = el.closest('.dsb-term[data-session-id]')
+    const termSession = attr(term, 'data-session-id')
+    if (sessionId && termSession && !matchesLiveTarget(roster, sessionId, termSession)) return false
+    const previewPane = el.closest('.dsb-ws-pane[data-preview-tab]')
+    let paneOwnerProven = false
+    if (previewPane) {
+      const paneBot = attr(previewPane, 'data-bt-bot')
+      const paneSession = attr(previewPane, 'data-bt-session')
+      if (sessionId && paneBot && !matchesLiveTarget(roster, sessionId, paneBot)) return false
+      if (sessionId && paneSession && !matchesLiveTarget(roster, sessionId, paneSession)) return false
+      paneOwnerProven = Boolean(paneBot || paneSession)
+      const tabId = attr(previewPane, 'data-preview-tab')
+      const entry = tabId && ui?.rightPanel?.previews && typeof ui.rightPanel.previews === 'object'
+        ? ui.rightPanel.previews[tabId]
+        : null
+      if (entry && !isPreviewEntryAllowed(entry)) return false
+    }
+    if (sessionId && !detailsId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
+      return false
+    }
+    return true
+  }
+
+  const isChatSelectionAllowed = (anchorEl, focusEl, chatEl) => {
+    const anchorMsg = anchorEl.closest('[data-bt-message-session]')
+    const focusMsg = focusEl.closest('[data-bt-message-session]')
+    const anchorMsgSession = attr(anchorMsg, 'data-bt-message-session')
+    const focusMsgSession = attr(focusMsg, 'data-bt-message-session')
+    if (sessionId) {
+      if (anchorMsgSession && !matchesLiveTarget(roster, sessionId, anchorMsgSession)) return false
+      if (focusMsgSession && !matchesLiveTarget(roster, sessionId, focusMsgSession)) return false
+    }
+    if (chatEl) {
+      const containerSession = attr(chatEl, 'data-bt-session')
+        ?? attr(chatEl.querySelector?.('.bt-head[data-bt-session]'), 'data-bt-session')
+        ?? attr(chatEl.parentElement?.querySelector?.('.bt-head[data-bt-session]'), 'data-bt-session')
+        ?? attr(chatEl.closest?.('[data-bt-center]')?.querySelector?.('.bt-head[data-bt-session]'), 'data-bt-session')
+      if (sessionId) {
+        if (containerSession) return matchesLiveTarget(roster, sessionId, containerSession)
+        return Boolean(anchorMsgSession && focusMsgSession)
+      }
+      return true
+    }
+    return Boolean(anchorMsgSession && focusMsgSession)
+  }
+
   if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
-    const rawSel = window.getSelection()?.toString?.() ?? ''
-    const sel = clip(rawSel.replace(/\s+/g, ' '), MAX_SELECTION)
-    if (sel.length >= 2) context.selection = sel
+    const selection = window.getSelection()
+    if (selection && selection.isCollapsed !== true) {
+      const rawSel = selection.toString?.() ?? ''
+      const sel = clip(rawSel.replace(/\s+/g, ' '), MAX_SELECTION)
+      if (sel.length >= 2) {
+        const anchorEl = toElement(selection.anchorNode)
+        const focusEl = toElement(selection.focusNode)
+        if (
+          anchorEl && focusEl
+          && !anchorEl.closest(BLOCKED_SELECTION_SELECTOR)
+          && !focusEl.closest(BLOCKED_SELECTION_SELECTOR)
+        ) {
+          const anchorPanel = anchorEl.closest('.bt-panel')
+          const focusPanel = focusEl.closest('.bt-panel')
+          if (anchorPanel || focusPanel) {
+            if (
+              anchorPanel && anchorPanel === focusPanel
+              && isPanelEndpointAllowed(anchorEl, anchorPanel)
+              && isPanelEndpointAllowed(focusEl, focusPanel)
+            ) {
+              context.selection = sel
+            }
+          } else {
+            const anchorChat = anchorEl.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]')
+            const focusChat = focusEl.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]')
+            if (anchorChat || focusChat) {
+              if (anchorChat && anchorChat === focusChat && isChatSelectionAllowed(anchorEl, focusEl, anchorChat)) {
+                context.selection = sel
+              }
+            } else if (isChatSelectionAllowed(anchorEl, focusEl, null)) {
+              context.selection = sel
+            }
+          }
+        }
+      }
+    }
   }
 
   const parts = []

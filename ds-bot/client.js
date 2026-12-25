@@ -48671,11 +48671,11 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
     if (!active) return void 0;
     const el = ref?.current;
     if (!el) return void 0;
-    const attr = axis === "x" ? "data-fade-x" : "data-fade";
+    const attr2 = axis === "x" ? "data-fade-x" : "data-fade";
     const sync2 = () => {
       const next = measureScrollFade(el, axis, threshold);
-      if (next) el.setAttribute?.(attr, next);
-      else el.removeAttribute?.(attr);
+      if (next) el.setAttribute?.(attr2, next);
+      else el.removeAttribute?.(attr2);
     };
     const observed = /* @__PURE__ */ new WeakSet();
     let resizeObserver = null;
@@ -52039,7 +52039,7 @@ function syncTailState(scroller) {
   const following = scroller.querySelector("[data-chat-following-tail]") !== null ? "true" : scroller.querySelector('[class*="_toBottomSlot"] > button') !== null ? "false" : "true";
   setAttrIfChanged(scroller, "data-bt-following-tail", following);
 }
-function syncFlag(el, attr, selectors) {
+function syncFlag(el, attr2, selectors) {
   let matched = false;
   for (const sel of selectors) {
     if (el.matches?.(sel)) {
@@ -52047,12 +52047,12 @@ function syncFlag(el, attr, selectors) {
       break;
     }
   }
-  if (matched) setAttrIfChanged(el, attr, "");
-  else removeAttrIfPresent(el, attr);
+  if (matched) setAttrIfChanged(el, attr2, "");
+  else removeAttrIfPresent(el, attr2);
 }
 function stampOne(el) {
   if (!isElement(el)) return;
-  for (const [attr, selectors] of FLAG_RULES) syncFlag(el, attr, selectors);
+  for (const [attr2, selectors] of FLAG_RULES) syncFlag(el, attr2, selectors);
   for (const [from, to] of MIRROR_ATTRS) {
     if (el.hasAttribute(from)) setAttrIfChanged(el, to, el.getAttribute(from) ?? "");
     else removeAttrIfPresent(el, to);
@@ -52083,8 +52083,8 @@ var DIRECT_FLAG_ATTRS = /* @__PURE__ */ new Map([
   ["data-composer-card", "data-bt-composer"],
   ["data-composer-composing", "data-bt-composing"]
 ]);
-var COMPOSER_INPUT_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-composer-input")[1];
-var TO_BOTTOM_SELS = FLAG_RULES.find(([attr]) => attr === "data-bt-to-bottom")[1];
+var COMPOSER_INPUT_SELS = FLAG_RULES.find(([attr2]) => attr2 === "data-bt-composer-input")[1];
+var TO_BOTTOM_SELS = FLAG_RULES.find(([attr2]) => attr2 === "data-bt-to-bottom")[1];
 function installDshAdapter(doc = document, subscribeCovered) {
   if (!doc) return () => {
   };
@@ -52493,6 +52493,7 @@ var ALWAYS_END = /^[!?。！？…；;]/;
 var CLOSER = /^['"”’」』）)\]]/;
 var ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i;
 var LIST_NUM = /(?:^|\s)\d{1,3}$/;
+var HAS_SPEAKABLE = /[\p{L}\p{N}]/u;
 var SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/;
 var LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\r\n]*\]\s*(?:\r?\n+|$)/i;
 function plainSpeakableText(text) {
@@ -52598,12 +52599,12 @@ function endsWithNonTerminalDot(piece) {
 }
 function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   let baselineChunks = [];
-  let spokenChunks = [];
   let rawBuffer = "";
   let lastClean = "";
   const normChunk = (chunk) => String(chunk ?? "").replace(/[[\]()!|`*_~]+/g, "").replace(/\s+/g, " ").trim();
   const diffChunks = (baseline, all) => {
     if (all.length === 0) return { fresh: [], nextBaseline: [] };
+    const fresh = [];
     let b2 = 0;
     let a = 0;
     while (b2 < baseline.length && a < all.length) {
@@ -52631,17 +52632,28 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         a += 1;
         continue;
       }
+      let rawTail = null;
       if (all[a].length > baseline[b2].length && all[a].startsWith(baseline[b2])) {
-        const tail = all[a].slice(baseline[b2].length).trim();
-        const fresh = [
-          ...tail ? splitSpeech(tail, limit) : [],
-          ...all.slice(a + 1)
-        ];
-        return { fresh, nextBaseline: all };
+        rawTail = all[a].slice(baseline[b2].length);
+      } else if (nb !== "" && na.length > nb.length && na.startsWith(nb) && !HAS_SPEAKABLE.test(na[nb.length])) {
+        rawTail = na.slice(nb.length);
       }
-      return { fresh: all.slice(a), nextBaseline: all };
+      if (rawTail !== null) {
+        const tail = rawTail.trim();
+        if (tail) {
+          for (const part of splitSpeech(tail, limit)) {
+            if (HAS_SPEAKABLE.test(part)) fresh.push(part);
+          }
+        }
+        b2 += 1;
+        a += 1;
+        continue;
+      }
+      fresh.push(...all.slice(a));
+      return { fresh, nextBaseline: all };
     }
-    return { fresh: all.slice(a), nextBaseline: all };
+    if (a < all.length) fresh.push(...all.slice(a));
+    return { fresh, nextBaseline: all };
   };
   const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
     const ready = [];
@@ -52680,7 +52692,6 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const all = extractComplete(clean, { hasTrailingSpace });
       const { fresh, nextBaseline } = diffChunks(baselineChunks, all);
       baselineChunks = nextBaseline;
-      if (fresh.length > 0) spokenChunks.push(...fresh);
       return fresh;
     },
     flush(finalRaw) {
@@ -52694,15 +52705,13 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const all = splitSpeech(clean, limit);
       const { fresh, nextBaseline } = diffChunks(baselineChunks, all);
       baselineChunks = nextBaseline;
-      if (fresh.length > 0) spokenChunks.push(...fresh);
       return fresh;
     },
     spokenSoFar() {
-      return spokenChunks.join(" ");
+      return baselineChunks.join(" ");
     },
     reset() {
       baselineChunks = [];
-      spokenChunks = [];
       rawBuffer = "";
       lastClean = "";
     }
@@ -53059,6 +53068,9 @@ function createStreamingSpeechQueue({
       this.stop();
       ended = false;
       donePromise = Promise.resolve("done");
+    },
+    isPlaying() {
+      return playing;
     },
     isBusy() {
       return busy || queue2.length > 0;
@@ -102216,14 +102228,14 @@ function renderNode(node, prefix, key) {
   const [tag, rawAttrs, ...kids] = node;
   const props = { key };
   if (rawAttrs) {
-    for (const [attr, raw] of Object.entries(rawAttrs)) {
+    for (const [attr2, raw] of Object.entries(rawAttrs)) {
       if (raw === void 0 || raw === null) continue;
       let value = raw;
-      if (attr === "id" && prefix) value = `${prefix}${raw}`;
+      if (attr2 === "id" && prefix) value = `${prefix}${raw}`;
       else if (prefix && typeof raw === "string" && raw.startsWith("url(#") && raw.endsWith(")")) {
         value = `url(#${prefix}${raw.slice(5)}`;
       }
-      props[attr] = value;
+      props[attr2] = value;
     }
   }
   if (kids.length === 0) return (0, import_react100.createElement)(tag, props);
@@ -117736,6 +117748,43 @@ var isSameLiveTarget = (roster, sessionId, voiceTarget) => {
 var MAX_SELECTION = 400;
 var MAX_TITLE = 120;
 var MAX_URL = 240;
+var BLOCKED_SELECTION_SELECTOR = [
+  "[hidden]",
+  "[inert]",
+  '[aria-hidden="true"]',
+  "[data-leaving]",
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[aria-modal="true"]',
+  ".bt-modal",
+  ".dsb-dialog",
+  ".dsb-signin-dialog",
+  ".dsb-risk-dialog",
+  ".dsb-engine-page",
+  ".bt-settings",
+  ".bt-overlay",
+  ".bt-palette",
+  ".bt-inbox",
+  ".bt-new-chat",
+  ".bt-side",
+  ".dsb-side",
+  ".dsb-sidebar-plugin-panel",
+  ".bt-island",
+  ".bt-live-pod",
+  ".dsb-secret",
+  'input[type="password"]'
+].join(",");
+var toElement = (node) => {
+  if (!node || typeof node !== "object") return null;
+  if (typeof node.closest === "function") return node;
+  if (node.parentElement && typeof node.parentElement.closest === "function") return node.parentElement;
+  if (node.parentNode && typeof node.parentNode.closest === "function") return node.parentNode;
+  return null;
+};
+var attr = (el, name) => {
+  const val = el?.getAttribute?.(name);
+  return typeof val === "string" && val.trim() !== "" ? val.trim() : null;
+};
 var clip5 = (value, max) => {
   const s = typeof value === "string" ? value.trim() : "";
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
@@ -117842,6 +117891,16 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
   const effectivePanelVisible = panelVisible !== void 0 ? Boolean(panelVisible) : ui?.details !== void 0 ? Boolean(ui.details) : true;
   const detailsId = typeof ui?.details === "string" && ui.details.trim() !== "" ? ui.details.trim() : null;
   const panelMatchesTarget = !sessionId || !detailsId || matchesLiveTarget(roster, sessionId, detailsId);
+  const isPreviewEntryAllowed = (entry) => {
+    if (!entry || typeof entry !== "object") return true;
+    const entryBotId = typeof entry.botId === "string" && entry.botId.trim() !== "" ? entry.botId.trim() : null;
+    const entrySessionId = typeof entry.sessionId === "string" && entry.sessionId.trim() !== "" ? entry.sessionId.trim() : null;
+    const entryPath = typeof entry.path === "string" && entry.path.trim() !== "" ? entry.path.trim() : "";
+    const ownerAllowed = !sessionId || (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId)) && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId));
+    const privateLeak = isOtherPrivatePath(entryPath, entry.root ?? null, roster, targetBotId);
+    return ownerAllowed && !privateLeak;
+  };
+  let panelContentAllowed = effectivePanelVisible && panelMatchesTarget;
   if (effectivePanelVisible && panelMatchesTarget && ui && typeof ui === "object") {
     const rp = ui.rightPanel;
     const isDesktopWorkspace = ui.view === void 0 || ui.view === "workspace";
@@ -117864,12 +117923,9 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
           };
         }
       }
-      const entryBotId = typeof entry?.botId === "string" && entry.botId.trim() !== "" ? entry.botId.trim() : null;
-      const entrySessionId = typeof entry?.sessionId === "string" && entry.sessionId.trim() !== "" ? entry.sessionId.trim() : null;
       const entryPath = typeof entry?.path === "string" && entry.path.trim() !== "" ? entry.path.trim() : "";
-      const entryOwnerAllowed = !sessionId || (!entryBotId || matchesLiveTarget(roster, sessionId, entryBotId)) && (!entrySessionId || matchesLiveTarget(roster, sessionId, entrySessionId));
-      const entryPrivateLeak = isOtherPrivatePath(entryPath, entry?.root ?? null, roster, targetBotId);
-      const entryAllowed = entryOwnerAllowed && !entryPrivateLeak;
+      const entryAllowed = isPreviewEntryAllowed(entry);
+      if (isPreviewTab && !entryAllowed) panelContentAllowed = false;
       if (rawTab && (!isPreviewTab || entryAllowed)) {
         context.tab = isPreviewTab ? "preview" : rawTab;
       }
@@ -117885,6 +117941,7 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
     } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
       const ownerId = detailsId ? resolveRosterBot(roster, detailsId)?.id ?? roster?.roomsById?.[detailsId]?.id ?? detailsId : sessionId ? resolveRosterBot(roster, sessionId)?.id ?? sessionId : null;
       const ownerMatches = !sessionId || ownerId !== null && matchesLiveTarget(roster, sessionId, ownerId);
+      if (!ownerMatches) panelContentAllowed = false;
       const list = ownerMatches && ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
       const activeFile = list.find((item) => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view));
       if (activeFile) {
@@ -117898,6 +117955,8 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
         if (tabOwnerAllowed && !tabPrivateLeak) {
           if (filePath) context.filePath = filePath;
           if (typeof activeFile.app === "string" && activeFile.app) context.tab = activeFile.app;
+        } else {
+          panelContentAllowed = false;
         }
       } else if (typeof ui.view === "string" && ui.view) {
         context.tab = ui.view === "details" && typeof ui.tab === "string" && ui.tab ? ui.tab : ui.view;
@@ -117914,10 +117973,81 @@ function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVis
       context.browserTitle = clip5(page.title, MAX_TITLE);
     }
   }
+  const isPanelEndpointAllowed = (el, panelEl) => {
+    if (!panelContentAllowed) return false;
+    const panelSubject = attr(panelEl, "data-bt-subject");
+    if (sessionId && panelSubject && !matchesLiveTarget(roster, sessionId, panelSubject)) return false;
+    const wsBody = el.closest(".dsb-ws-body");
+    const wsSession = attr(wsBody, "data-bt-session");
+    if (sessionId && wsSession && !matchesLiveTarget(roster, sessionId, wsSession)) return false;
+    const term = el.closest(".dsb-term[data-session-id]");
+    const termSession = attr(term, "data-session-id");
+    if (sessionId && termSession && !matchesLiveTarget(roster, sessionId, termSession)) return false;
+    const previewPane = el.closest(".dsb-ws-pane[data-preview-tab]");
+    let paneOwnerProven = false;
+    if (previewPane) {
+      const paneBot = attr(previewPane, "data-bt-bot");
+      const paneSession = attr(previewPane, "data-bt-session");
+      if (sessionId && paneBot && !matchesLiveTarget(roster, sessionId, paneBot)) return false;
+      if (sessionId && paneSession && !matchesLiveTarget(roster, sessionId, paneSession)) return false;
+      paneOwnerProven = Boolean(paneBot || paneSession);
+      const tabId = attr(previewPane, "data-preview-tab");
+      const entry = tabId && ui?.rightPanel?.previews && typeof ui.rightPanel.previews === "object" ? ui.rightPanel.previews[tabId] : null;
+      if (entry && !isPreviewEntryAllowed(entry)) return false;
+    }
+    if (sessionId && !detailsId && ui?.details !== true && !panelSubject && !wsSession && !termSession && !paneOwnerProven) {
+      return false;
+    }
+    return true;
+  };
+  const isChatSelectionAllowed = (anchorEl, focusEl, chatEl) => {
+    const anchorMsg = anchorEl.closest("[data-bt-message-session]");
+    const focusMsg = focusEl.closest("[data-bt-message-session]");
+    const anchorMsgSession = attr(anchorMsg, "data-bt-message-session");
+    const focusMsgSession = attr(focusMsg, "data-bt-message-session");
+    if (sessionId) {
+      if (anchorMsgSession && !matchesLiveTarget(roster, sessionId, anchorMsgSession)) return false;
+      if (focusMsgSession && !matchesLiveTarget(roster, sessionId, focusMsgSession)) return false;
+    }
+    if (chatEl) {
+      const containerSession = attr(chatEl, "data-bt-session") ?? attr(chatEl.querySelector?.(".bt-head[data-bt-session]"), "data-bt-session") ?? attr(chatEl.parentElement?.querySelector?.(".bt-head[data-bt-session]"), "data-bt-session") ?? attr(chatEl.closest?.("[data-bt-center]")?.querySelector?.(".bt-head[data-bt-session]"), "data-bt-session");
+      if (sessionId) {
+        if (containerSession) return matchesLiveTarget(roster, sessionId, containerSession);
+        return Boolean(anchorMsgSession && focusMsgSession);
+      }
+      return true;
+    }
+    return Boolean(anchorMsgSession && focusMsgSession);
+  };
   if (typeof window !== "undefined" && typeof window.getSelection === "function") {
-    const rawSel = window.getSelection()?.toString?.() ?? "";
-    const sel = clip5(rawSel.replace(/\s+/g, " "), MAX_SELECTION);
-    if (sel.length >= 2) context.selection = sel;
+    const selection = window.getSelection();
+    if (selection && selection.isCollapsed !== true) {
+      const rawSel = selection.toString?.() ?? "";
+      const sel = clip5(rawSel.replace(/\s+/g, " "), MAX_SELECTION);
+      if (sel.length >= 2) {
+        const anchorEl = toElement(selection.anchorNode);
+        const focusEl = toElement(selection.focusNode);
+        if (anchorEl && focusEl && !anchorEl.closest(BLOCKED_SELECTION_SELECTOR) && !focusEl.closest(BLOCKED_SELECTION_SELECTOR)) {
+          const anchorPanel = anchorEl.closest(".bt-panel");
+          const focusPanel = focusEl.closest(".bt-panel");
+          if (anchorPanel || focusPanel) {
+            if (anchorPanel && anchorPanel === focusPanel && isPanelEndpointAllowed(anchorEl, anchorPanel) && isPanelEndpointAllowed(focusEl, focusPanel)) {
+              context.selection = sel;
+            }
+          } else {
+            const anchorChat = anchorEl.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]');
+            const focusChat = focusEl.closest('.dsb-chat, [data-bt-slot="main.conversation"], [data-bt-scroll]');
+            if (anchorChat || focusChat) {
+              if (anchorChat && anchorChat === focusChat && isChatSelectionAllowed(anchorEl, focusEl, anchorChat)) {
+                context.selection = sel;
+              }
+            } else if (isChatSelectionAllowed(anchorEl, focusEl, null)) {
+              context.selection = sel;
+            }
+          }
+        }
+      }
+    }
   }
   const parts = [];
   if (context.filePath) {
@@ -118043,11 +118173,11 @@ function createCascadeLiveSession({
     phase = next;
     onState?.(next);
   };
-  const stopPlayback = ({ silenceCurrent = false } = {}) => {
+  const stopPlayback = ({ silenceCurrent = false, at: at3 = nowMs() } = {}) => {
     queueCycle += 1;
     const prev = speechQueue;
-    if (phase === "speaking" || prev?.isBusy?.()) {
-      lastSpokeAt = nowMs();
+    if (phase === "speaking" || prev?.isPlaying?.() === true) {
+      lastSpokeAt = at3;
     }
     speechQueue = null;
     prev?.stop();
@@ -118138,6 +118268,8 @@ function createCascadeLiveSession({
           spokenWindow = `${spokenWindow} ${text}`.slice(-260);
           onCaption?.({ role: "bot", text });
           if (!muted && !recordingUtterance) emitPhase("speaking");
+        } else if (status === "loading") {
+          if (phase === "speaking" && spokenWindow) lastSpokeAt = nowMs();
         } else if (status === "failed") {
           const wasStreaming = streamInFlight || activeReplyTurn;
           if (!wasStreaming || !turnTtsFailed) {
@@ -118632,7 +118764,7 @@ function createCascadeLiveSession({
         bargeActive = true;
         recordingUtterance = true;
         utteranceStart = now3;
-        stopPlayback({ silenceCurrent: true });
+        stopPlayback({ silenceCurrent: true, at: now3 });
         capture.beginUtterance();
         emitPhase("hearing");
       } else if (state === "speech") {
@@ -118640,7 +118772,7 @@ function createCascadeLiveSession({
           bargeActive = false;
           recordingUtterance = true;
           utteranceStart = now3;
-          stopPlayback({ silenceCurrent: false });
+          stopPlayback({ silenceCurrent: false, at: now3 });
           capture.beginUtterance();
           emitPhase("hearing");
         } else if (recordingUtterance && now3 - utteranceStart >= limitMs) {
@@ -118695,7 +118827,7 @@ function createCascadeLiveSession({
           const triggeredAt = browserUtteranceAt || nowMs();
           browserBargeIn = false;
           browserUtteranceAt = 0;
-          if (phase === "speaking") stopPlayback({ silenceCurrent: true });
+          if (phase === "speaking") stopPlayback({ silenceCurrent: true, at: triggeredAt });
           void submitSpoken(text, { fromBargeIn, triggeredAt });
         } else {
           interim += text;
@@ -118705,7 +118837,7 @@ function createCascadeLiveSession({
         if (!browserUtteranceAt) browserUtteranceAt = nowMs();
         if (phase === "speaking") {
           browserBargeIn = true;
-          stopPlayback({ silenceCurrent: true });
+          stopPlayback({ silenceCurrent: true, at: browserUtteranceAt });
         }
         onCaption?.({ role: "user", text: interim.trim() });
         emitPhase("hearing");
@@ -120588,7 +120720,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const headRef = (0, import_react128.useRef)(null);
   return (0, import_react128.createElement)(
     "div",
-    { ref: headRef, className: "bt-head" },
+    { ref: headRef, className: "bt-head", "data-bt-session": sessionId || void 0 },
     showIsland ? (0, import_react128.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? (0, import_react128.createElement)(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     (0, import_react128.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
@@ -130351,6 +130483,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       ref: root,
       className: "bt-panel",
       "data-view": view,
+      "data-bt-subject": pane.id || void 0,
       "aria-label": viewLabel,
       "data-leaving": leaving || void 0,
       "aria-hidden": leaving || covered || void 0,

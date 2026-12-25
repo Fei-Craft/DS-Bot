@@ -14,6 +14,7 @@ const ALWAYS_END = /^[!?。！？…；;]/
 const CLOSER = /^['"”’」』）)\]]/
 const ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i
 const LIST_NUM = /(?:^|\s)\d{1,3}$/
+const HAS_SPEAKABLE = /[\p{L}\p{N}]/u
 // A cut inside a long run steps back to the last pause in its tail when one is
 // near the end, so chunks break at clause bounds instead of mid-word.
 const SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/
@@ -157,7 +158,6 @@ function endsWithNonTerminalDot(piece) {
 // soon as a stable boundary lands, holding back unfinished tails & open fences.
 export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   let baselineChunks = []
-  let spokenChunks = []
   let rawBuffer = ''
   let lastClean = ''
 
@@ -169,6 +169,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
   // while already-spoken chunks are never replayed.
   const diffChunks = (baseline, all) => {
     if (all.length === 0) return { fresh: [], nextBaseline: [] }
+    const fresh = []
     let b = 0
     let a = 0
     while (b < baseline.length && a < all.length) {
@@ -196,17 +197,28 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         a += 1
         continue
       }
+      let rawTail = null
       if (all[a].length > baseline[b].length && all[a].startsWith(baseline[b])) {
-        const tail = all[a].slice(baseline[b].length).trim()
-        const fresh = [
-          ...(tail ? splitSpeech(tail, limit) : []),
-          ...all.slice(a + 1),
-        ]
-        return { fresh, nextBaseline: all }
+        rawTail = all[a].slice(baseline[b].length)
+      } else if (nb !== '' && na.length > nb.length && na.startsWith(nb) && !HAS_SPEAKABLE.test(na[nb.length])) {
+        rawTail = na.slice(nb.length)
       }
-      return { fresh: all.slice(a), nextBaseline: all }
+      if (rawTail !== null) {
+        const tail = rawTail.trim()
+        if (tail) {
+          for (const part of splitSpeech(tail, limit)) {
+            if (HAS_SPEAKABLE.test(part)) fresh.push(part)
+          }
+        }
+        b += 1
+        a += 1
+        continue
+      }
+      fresh.push(...all.slice(a))
+      return { fresh, nextBaseline: all }
     }
-    return { fresh: all.slice(a), nextBaseline: all }
+    if (a < all.length) fresh.push(...all.slice(a))
+    return { fresh, nextBaseline: all }
   }
 
   const extractComplete = (clean, { hasTrailingSpace = false } = {}) => {
@@ -260,7 +272,6 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const all = extractComplete(clean, { hasTrailingSpace })
       const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
       baselineChunks = nextBaseline
-      if (fresh.length > 0) spokenChunks.push(...fresh)
       return fresh
     },
     flush(finalRaw) {
@@ -274,13 +285,11 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       const all = splitSpeech(clean, limit)
       const { fresh, nextBaseline } = diffChunks(baselineChunks, all)
       baselineChunks = nextBaseline
-      if (fresh.length > 0) spokenChunks.push(...fresh)
       return fresh
     },
-    spokenSoFar() { return spokenChunks.join(' ') },
+    spokenSoFar() { return baselineChunks.join(' ') },
     reset() {
       baselineChunks = []
-      spokenChunks = []
       rawBuffer = ''
       lastClean = ''
     },
@@ -644,6 +653,7 @@ export function createStreamingSpeechQueue({
       ended = false
       donePromise = Promise.resolve('done')
     },
+    isPlaying() { return playing },
     isBusy() { return busy || queue.length > 0 },
     isActive() { return running || queue.length > 0 },
     wait() { return donePromise },

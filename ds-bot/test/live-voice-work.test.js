@@ -379,7 +379,17 @@ test('createStreamingSpeechQueue resets ended state cleanly across consecutive t
 test('collectWorkspaceContext resolves real desktop rightPanel.tab preview keys and live selection', () => {
   const prevWin = globalThis.window
   let selectedText = ''
-  globalThis.window = { getSelection: () => ({ toString: () => selectedText }) }
+  const panelEl = {
+    getAttribute: () => null,
+    closest: sel => (sel.split(',').some(s => s.trim() === '.bt-panel') ? panelEl : null),
+  }
+  const textNode = { parentElement: panelEl }
+  let includeNodes = true
+  globalThis.window = {
+    getSelection: () => (includeNodes
+      ? { isCollapsed: false, anchorNode: textNode, focusNode: textNode, toString: () => selectedText }
+      : { toString: () => selectedText }),
+  }
   try {
     const ui = {
       rightPanel: {
@@ -399,10 +409,15 @@ test('collectWorkspaceContext resolves real desktop rightPanel.tab preview keys 
     assert.equal(ws1.label, 'second.js:42-48')
     assert.equal(ws1.selection, undefined)
 
-    // Highlighting text afterwards is immediately picked up on the next collection.
+    // Highlighting text inside the right panel is immediately picked up on the next collection.
     selectedText = 'highlighted error message'
     const ws2 = collectWorkspaceContext({ ui })
     assert.equal(ws2.selection, 'highlighted error message')
+
+    // Missing DOM endpoints fail closed so unverified selections never leak.
+    includeNodes = false
+    const ws3 = collectWorkspaceContext({ ui })
+    assert.equal(ws3.selection, undefined)
   } finally {
     globalThis.window = prevWin
   }
@@ -3520,6 +3535,440 @@ test('P2-19: Cascade clears stale zero-text replySilenced on user message & sync
     performance.now = prevPerfNow
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('R2 P1-1: createSentenceSplitter spokenSoFar() stays canonical and skips punctuation-only tails across extensions and link rewrites', async () => {
+  // 1. Extending punctuation ('Really?' -> 'Really?!', 'Wait..' -> 'Wait...', 'Hello!' -> 'Hello!?"')
+  //    never emits bare punctuation to TTS and keeps spokenSoFar() aligned with canonical splitSpeech.
+  const s1 = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(s1.push('Really?'), ['Really?'])
+  assert.deepEqual(s1.push('Really?!'), [])
+  assert.deepEqual(s1.push('Really?! Next sentence. '), ['Next sentence.'])
+  assert.deepEqual(s1.flush(), [])
+  assert.equal(s1.spokenSoFar(), 'Really?! Next sentence.')
+
+  const s2 = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(s2.push('Wait..'), ['Wait..'])
+  assert.deepEqual(s2.push('Wait...'), [])
+  assert.deepEqual(s2.push('Wait... Done!'), ['Done!'])
+  assert.deepEqual(s2.flush(), [])
+  assert.equal(s2.spokenSoFar(), 'Wait... Done!')
+
+  const s3 = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(s3.push('Hello!'), ['Hello!'])
+  assert.deepEqual(s3.push('Hello!?" Next. '), ['Next.'])
+  assert.deepEqual(s3.flush(), [])
+  assert.equal(s3.spokenSoFar(), 'Hello!?" Next.')
+
+  // 2. Completing a Markdown link mid-stream rewrites '[' out of the earlier chunk while
+  //    keeping spokenSoFar() canonical ('See Fig. 1 Done.') so Cascade does not replay.
+  const s4 = createSentenceSplitter({ limit: 800, minChars: 4 })
+  assert.deepEqual(s4.push('See [Fig. '), ['See [Fig.'])
+  assert.deepEqual(s4.push('See [Fig. 1](https://example.com) Done. '), ['1 Done.'])
+  assert.deepEqual(s4.flush(), [])
+  assert.equal(s4.spokenSoFar(), 'See Fig. 1 Done.')
+
+  // 3. End-to-end Cascade session: streaming punctuation extensions and link completions
+  //    followed by settled messages MUST NOT replay from sentence 0 or speak bare punctuation.
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+  class FakeRecognition { start() {} stop() {} abort() {} }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-r2p1-tts',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => false,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'ext-1', phase: 'start' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'ext-1', text: 'Wait..' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'ext-1', text: 'Wait...' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'ext-1', text: 'Wait... Really?' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'ext-1', text: 'Wait... Really?!' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'ext-1', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['Wait..', 'Really?'], 'bare punctuation tails must never be sent to TTS')
+    emit('message', { sessionId: 'b-r2p1-tts', item: { kind: 'bot', seq: 20, text: 'Wait... Really?!' } })
+    await tick()
+    assert.deepEqual(spoken, ['Wait..', 'Really?'], 'settled punctuation-extended reply must not replay')
+    while (FakeAudio.all.some(a => !a.paused)) {
+      FakeAudio.all.find(a => !a.paused)?.end()
+      await tick()
+    }
+
+    spoken.length = 0
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'lnk-1', phase: 'start' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'lnk-1', text: 'See [Fig. ' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'lnk-1', text: 'See [Fig. 1](https://example.com) Done.' })
+    emit('stream', { sessionId: 'b-r2p1-tts', attemptId: 'lnk-1', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['See [Fig.', '1 Done.'])
+    emit('message', { sessionId: 'b-r2p1-tts', item: { kind: 'bot', seq: 21, text: 'See [Fig. 1](https://example.com) Done.' } })
+    await tick()
+    assert.deepEqual(spoken, ['See [Fig.', '1 Done.'], 'settled link-rewritten reply must not replay from sentence 0')
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('R2 P1-2: collectWorkspaceContext enforces fail-closed DOM selection isolation across Bots, Private Bots, dialogs, and unowned regions', () => {
+  const matchesSimple = (el, rawSel) => {
+    const sel = rawSel.trim()
+    if (!sel) return false
+    const tokens = sel.match(/(?:^[a-zA-Z0-9-]+|\.[a-zA-Z0-9_-]+|\[[^\]]+\])/g)
+    if (!tokens || tokens.join('') !== sel) return false
+    for (const tok of tokens) {
+      if (tok.startsWith('.')) {
+        if (!el.classes.has(tok.slice(1))) return false
+      } else if (tok.startsWith('[')) {
+        const inner = tok.slice(1, -1)
+        const eq = inner.indexOf('=')
+        if (eq === -1) {
+          if (!(inner in el.attrs) || el.attrs[inner] === null || el.attrs[inner] === undefined) return false
+        } else {
+          const k = inner.slice(0, eq)
+          const v = inner.slice(eq + 1).replace(/^["']|["']$/g, '')
+          if (el.attrs[k] !== v) return false
+        }
+      } else if (el.tag !== tok.toLowerCase()) {
+        return false
+      }
+    }
+    return true
+  }
+  const makeEl = ({ tag = 'div', classes = [], attrs = {}, parent = null } = {}) => {
+    const el = {
+      tag: tag.toLowerCase(),
+      classes: new Set(classes),
+      attrs: { ...attrs },
+      parentElement: parent,
+      children: [],
+      getAttribute(name) { return name in this.attrs ? this.attrs[name] : null },
+      closest(selector) {
+        const parts = selector.split(',')
+        let cur = this
+        while (cur) {
+          if (parts.some(p => matchesSimple(cur, p))) return cur
+          cur = cur.parentElement
+        }
+        return null
+      },
+      querySelector(selector) {
+        const parts = selector.split(',')
+        const stack = [...this.children]
+        while (stack.length > 0) {
+          const node = stack.shift()
+          if (parts.some(p => matchesSimple(node, p))) return node
+          stack.push(...node.children)
+        }
+        return null
+      },
+    }
+    if (parent) parent.children.push(el)
+    return el
+  }
+
+  const roster = {
+    bots: [
+      { id: 'bot-pub', name: 'Public', sessionId: 'bot-pub:part2', parts: ['bot-pub:part1', 'bot-pub:part2'], private: false, workDir: '/work/public' },
+      { id: 'bot-priv', name: 'Secret', sessionId: 'bot-priv:part1', parts: ['bot-priv:part1'], private: true, workDir: '/work/private-vault' },
+    ],
+    byId: {},
+  }
+  for (const b of roster.bots) {
+    roster.byId[b.id] = b
+    for (const p of b.parts) roster.byId[p] = b
+  }
+
+  const prevWin = globalThis.window
+  let curSel = null
+  globalThis.window = { getSelection: () => curSel }
+  const setSel = (text, anchorNode, focusNode = anchorNode) => {
+    curSel = { isCollapsed: false, anchorNode, focusNode, toString: () => text }
+  }
+
+  try {
+    // 1. Foreign right panel (ui.details = 'bot-priv' while Live targets 'bot-pub') -> selection BLOCKED.
+    const foreignPanel = makeEl({ tag: 'aside', classes: ['bt-panel'], attrs: { 'data-bt-subject': 'bot-priv' } })
+    const foreignPanelText = { parentElement: makeEl({ parent: foreignPanel }) }
+    setSel('TOP SECRET TOKEN', foreignPanelText)
+    const r1 = collectWorkspaceContext({
+      sessionId: 'bot-pub:part2',
+      roster,
+      ui: { details: 'bot-priv', view: 'workspace', rightPanel: { tab: 'preview:1', previews: { 'preview:1': { path: '/work/private-vault/key.txt', botId: 'bot-priv' } } } },
+    })
+    assert.equal(r1, null)
+
+    // 2. Private Bot preview inside desktop rightPanel (even with ui.details = true) -> selection BLOCKED.
+    const sharedPanel = makeEl({ tag: 'aside', classes: ['bt-panel'], attrs: { 'data-bt-subject': 'bot-pub' } })
+    const privPane = makeEl({ classes: ['dsb-ws-pane'], attrs: { 'data-preview-tab': 'preview:priv', 'data-bt-bot': 'bot-priv' }, parent: sharedPanel })
+    const privPaneText = { parentElement: makeEl({ parent: privPane }) }
+    setSel('private salary sheet', privPaneText)
+    const r2 = collectWorkspaceContext({
+      sessionId: 'bot-pub:part2',
+      roster,
+      ui: {
+        details: true,
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:priv',
+          previews: { 'preview:priv': { path: '/work/private-vault/payroll.csv', botId: 'bot-priv' } },
+        },
+      },
+    })
+    assert.equal(r2, null)
+
+    // 3. Own right panel with allowed preview -> selection CAPTURED.
+    const ownPane = makeEl({ classes: ['dsb-ws-pane'], attrs: { 'data-preview-tab': 'preview:pub', 'data-bt-bot': 'bot-pub' }, parent: sharedPanel })
+    const ownPaneText = { parentElement: makeEl({ parent: ownPane }) }
+    setSel('const ok = true', ownPaneText)
+    const r3 = collectWorkspaceContext({
+      sessionId: 'bot-pub:part2',
+      roster,
+      ui: {
+        details: 'bot-pub',
+        view: 'workspace',
+        rightPanel: {
+          tab: 'preview:pub',
+          previews: { 'preview:pub': { path: '/work/public/index.js', botId: 'bot-pub' } },
+        },
+      },
+    })
+    assert.equal(r3?.selection, 'const ok = true')
+
+    // 4. Folded/hidden panel (panelVisible=false or [hidden]) -> selection BLOCKED.
+    const r4 = collectWorkspaceContext({
+      sessionId: 'bot-pub:part2',
+      roster,
+      panelVisible: false,
+      ui: { details: 'bot-pub', view: 'workspace', rightPanel: { tab: 'preview:pub', previews: { 'preview:pub': { path: '/work/public/index.js', botId: 'bot-pub' } } } },
+    })
+    assert.equal(r4, null)
+
+    const hiddenPane = makeEl({ classes: ['dsb-ws-pane'], attrs: { hidden: '' }, parent: sharedPanel })
+    setSel('hidden preview text', { parentElement: hiddenPane })
+    const r4b = collectWorkspaceContext({
+      sessionId: 'bot-pub:part2',
+      roster,
+      ui: { details: 'bot-pub', view: 'workspace', rightPanel: { tab: 'files' } },
+    })
+    assert.equal(r4b?.selection, undefined)
+
+    // 5. Foreign Bot chat pane (.dsb-chat[data-bt-session="bot-priv"]) -> selection BLOCKED.
+    const foreignChat = makeEl({ classes: ['dsb-chat'], attrs: { 'data-bt-session': 'bot-priv:part1' } })
+    const foreignMsg = makeEl({ attrs: { 'data-bt-message-session': 'bot-priv:part1' }, parent: foreignChat })
+    setSel('confidential private chat', { parentElement: foreignMsg })
+    const r5 = collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } })
+    assert.equal(r5, null)
+
+    // 6. Own desktop chat pane (including rolled-over part1 message while targeting part2) -> selection CAPTURED
+    //    even while right panel is showing another Bot (panelMatchesTarget = false suppresses panel fields only).
+    const ownChat = makeEl({ classes: ['dsb-chat'], attrs: { 'data-bt-session': 'bot-pub:part2' } })
+    const ownMsg = makeEl({ attrs: { 'data-bt-message-session': 'bot-pub:part1' }, parent: ownChat })
+    setSel('TypeError: undefined', { parentElement: ownMsg })
+    const r6 = collectWorkspaceContext({
+      sessionId: 'bot-pub:part2',
+      roster,
+      ui: { details: 'bot-priv', view: 'workspace', rightPanel: { tab: 'preview:1', previews: { 'preview:1': { path: '/work/private-vault/a.txt', botId: 'bot-priv' } } } },
+    })
+    assert.equal(r6?.filePath, undefined)
+    assert.equal(r6?.selection, 'TypeError: undefined')
+
+    // 7. DSH Web plugin [data-bt-slot="main.conversation"] resolves owner via .bt-head[data-bt-session].
+    const dshConvForeign = makeEl({ attrs: { 'data-bt-slot': 'main.conversation' } })
+    makeEl({ classes: ['bt-head'], attrs: { 'data-bt-session': 'bot-priv:part1' }, parent: dshConvForeign })
+    const dshForeignBody = makeEl({ parent: dshConvForeign })
+    setSel('foreign dsh message', { parentElement: dshForeignBody })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } }), null)
+
+    const dshConvOwn = makeEl({ attrs: { 'data-bt-slot': 'main.conversation' } })
+    makeEl({ classes: ['bt-head'], attrs: { 'data-bt-session': 'bot-pub:part2' }, parent: dshConvOwn })
+    const dshOwnBody = makeEl({ parent: dshConvOwn })
+    setSel('own dsh message', { parentElement: dshOwnBody })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } })?.selection, 'own dsh message')
+
+    // 8. Settings dialog, sidebar, secret span, unowned div, and cross-region drag -> ALL BLOCKED.
+    const dialog = makeEl({ attrs: { role: 'dialog' } })
+    setSel('sk-live-secret-api-key', { parentElement: makeEl({ parent: dialog }) })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } }), null)
+
+    const sidebar = makeEl({ classes: ['bt-side'] })
+    setSel('Secret Bot preview', { parentElement: makeEl({ parent: sidebar }) })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } }), null)
+
+    const secretSpan = makeEl({ classes: ['dsb-secret'], parent: ownMsg })
+    setSel('ghp_secretToken1234', { parentElement: secretSpan })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } }), null)
+
+    const unownedDiv = makeEl({ tag: 'div' })
+    setSel('random page chrome', { parentElement: unownedDiv })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } }), null)
+
+    // Cross-region selection (anchor in own chat, focus in sidebar) -> BLOCKED.
+    setSel('spanning selection', { parentElement: ownMsg }, { parentElement: sidebar })
+    assert.equal(collectWorkspaceContext({ sessionId: 'bot-pub:part2', roster, ui: { details: null } }), null)
+  } finally {
+    globalThis.window = prevWin
+  }
+})
+
+test('R2 P2: stopPlayback() does not overwrite lastSpokeAt past utteranceStart while cloud TTS is loading, preserving ECHO_TAIL_MS', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  const prevPerfNow = performance.now
+  delete globalThis.dsBotApp
+
+  let audioCallback = null
+  const track = { enabled: true, stop() {} }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en-US', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioCtx {
+    constructor() { this.sampleRate = 16000; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() {
+      const node = { connect() {}, disconnect() {} }
+      Object.defineProperty(node, 'onaudioprocess', {
+        set(fn) { audioCallback = fn },
+        get() { return audioCallback },
+      })
+      return node
+    }
+    close() { return Promise.resolve() }
+  }
+  globalThis.window = { AudioContext: globalThis.AudioContext }
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  let fakeNow = 50_000
+  let driftOnRead = 0
+  performance.now = () => {
+    const val = fakeNow + driftOnRead
+    if (driftOnRead > 0) driftOnRead += 1
+    return val
+  }
+
+  try {
+    const streamListeners = new Set()
+    const sent = []
+    let nextTranscript = ''
+    let synthCount = 0
+    let resolvePendingSynth = null
+
+    const session = createCascadeLiveSession({
+      sessionId: 'b-r2p2',
+      actions: {
+        speech: () => ({
+          catalog: async () => ({
+            ok: true,
+            value: {
+              selection: { mode: 'auto', providerId: 'local' },
+              providers: [{ id: 'local', preparation: { phase: 'ready' } }],
+              maxDurationSeconds: 60,
+            },
+          }),
+          transcribe: async () => ({ ok: true, value: { text: nextTranscript } }),
+        }),
+        send: async (_sid, text) => { sent.push(text) },
+        synthesizeSpeech: () => {
+          synthCount += 1
+          if (synthCount === 1) return Promise.resolve(clip())
+          return new Promise((resolve) => { resolvePendingSynth = () => resolve(clip()) })
+        },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella', asr: false } }),
+      getRunning: () => false,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+    await session.start()
+    await tick()
+    assert.ok(audioCallback, 'audio capture callback registered')
+
+    const pushFrame = (amp) => {
+      const buf = new Float32Array(1024).fill(amp)
+      audioCallback({ inputBuffer: { getChannelData: () => buf } })
+    }
+
+    // 1. Play and finish Turn 1 cloud TTS at t = 50_000 -> phase returns to 'listening', lastSpokeAt = 50_000.
+    emit('message', { sessionId: 'b-r2p2', item: { kind: 'bot', seq: 1, text: 'The release build passed cleanly.' } })
+    await tick()
+    assert.equal(FakeAudio.all.length, 1)
+    FakeAudio.all[0].end()
+    await tick()
+
+    // 2. At t = 50_150, Turn 2 enters cloud TTS 'loading' (unresolved synthesizeSpeech; isBusy()=true, isPlaying()=false).
+    fakeNow = 50_150
+    emit('message', { sessionId: 'b-r2p2', item: { kind: 'bot', seq: 2, text: 'Checking next step now.' } })
+    await tick()
+    assert.equal(synthCount, 2)
+    assert.equal(FakeAudio.all.length, 1, 'Turn 2 is still in cloud TTS loading, not playing yet')
+
+    // 3. At t = 50_300 (300ms after Turn 1 ended, within ECHO_TAIL_MS=1000), VAD triggers while
+    //    performance.now() drifts forward (+1ms per call) between stepVad and stopPlayback.
+    //    Echo tail of Turn 1 MUST still be dropped!
+    nextTranscript = 'release build passed cleanly'
+    fakeNow = 50_300
+    driftOnRead = 1
+    for (let i = 0; i < 6; i += 1) { fakeNow += 40; pushFrame(0.25) }
+    driftOnRead = 0
+    for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushFrame(0.001) }
+    await tick()
+    await tick()
+    assert.equal(sent.length, 0, 'Turn 1 echo tail during Turn 2 cloud TTS loading must be dropped by ECHO_TAIL_MS')
+
+    // 4. Distinct user speech in the same flow passes through normally.
+    resolvePendingSynth?.()
+    nextTranscript = 'Deploy to staging now'
+    fakeNow += 200
+    for (let i = 0; i < 6; i += 1) { fakeNow += 40; pushFrame(0.25) }
+    for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushFrame(0.001) }
+    await tick()
+    await tick()
+    assert.deepEqual(sent, ['Deploy to staging now'])
+
+    session.stop()
+  } finally {
+    performance.now = prevPerfNow
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

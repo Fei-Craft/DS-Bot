@@ -102,13 +102,13 @@ export function createCascadeLiveSession({
     onState?.(next)
   }
 
-  const stopPlayback = ({ silenceCurrent = false } = {}) => {
+  const stopPlayback = ({ silenceCurrent = false, at = nowMs() } = {}) => {
     // Detach speechQueue BEFORE calling stop() so synchronous onState('idle') callbacks
     // from the stopped queue can never re-enter flushAnnouncement() and orphan a live queue.
     queueCycle += 1
     const prev = speechQueue
-    if (phase === 'speaking' || prev?.isBusy?.()) {
-      lastSpokeAt = nowMs()
+    if (phase === 'speaking' || prev?.isPlaying?.() === true) {
+      lastSpokeAt = at
     }
     speechQueue = null
     prev?.stop()
@@ -196,6 +196,8 @@ export function createCascadeLiveSession({
           onCaption?.({ role: 'bot', text })
           // Do not clobber 'hearing' while the user is actively recording a steering utterance.
           if (!muted && !recordingUtterance) emitPhase('speaking')
+        } else if (status === 'loading') {
+          if (phase === 'speaking' && spokenWindow) lastSpokeAt = nowMs()
         } else if (status === 'failed') {
           // Only latch turnTtsFailed while an active stream is in flight so a failure
           // on an already-settled reply never suppresses the next unrelated reply.
@@ -772,7 +774,7 @@ export function createCascadeLiveSession({
         bargeActive = true
         recordingUtterance = true
         utteranceStart = now
-        stopPlayback({ silenceCurrent: true })
+        stopPlayback({ silenceCurrent: true, at: now })
         capture.beginUtterance()
         emitPhase('hearing')
       } else if (state === 'speech') {
@@ -783,7 +785,7 @@ export function createCascadeLiveSession({
           bargeActive = false
           recordingUtterance = true
           utteranceStart = now
-          stopPlayback({ silenceCurrent: false })
+          stopPlayback({ silenceCurrent: false, at: now })
           capture.beginUtterance()
           emitPhase('hearing')
         } else if (recordingUtterance && now - utteranceStart >= limitMs) {
@@ -843,7 +845,7 @@ export function createCascadeLiveSession({
           const triggeredAt = browserUtteranceAt || nowMs()
           browserBargeIn = false
           browserUtteranceAt = 0
-          if (phase === 'speaking') stopPlayback({ silenceCurrent: true })
+          if (phase === 'speaking') stopPlayback({ silenceCurrent: true, at: triggeredAt })
           void submitSpoken(text, { fromBargeIn, triggeredAt })
         } else {
           interim += text
@@ -853,7 +855,7 @@ export function createCascadeLiveSession({
         if (!browserUtteranceAt) browserUtteranceAt = nowMs()
         if (phase === 'speaking') {
           browserBargeIn = true
-          stopPlayback({ silenceCurrent: true })
+          stopPlayback({ silenceCurrent: true, at: browserUtteranceAt })
         }
         onCaption?.({ role: 'user', text: interim.trim() })
         emitPhase('hearing')
