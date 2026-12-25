@@ -4973,7 +4973,7 @@ test('wildcard traversals with dot segments, dot globs, or trailing /.. stay fen
   assert.match((await run('glob', { path: '.', pattern: `*/../../../[.]/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
   assert.match((await run('glob', { path: '.', pattern: `*/../../.?/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
   rt.state.bots[P].private = false
-  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database|secret reference files/)
   assert.match((await run('bash', { command: `cat */../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
   assert.match((await run('glob', { path: '.', pattern: `*/../../../[.]/${homeFromRoot}/api-tokens.json` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
   assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secret-*/*` }, 'b', agent)).error, /secret reference files/)
@@ -4982,6 +4982,37 @@ test('wildcard traversals with dot segments, dot globs, or trailing /.. stay fen
   assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
   assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/sub/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
   assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/ok/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+})
+
+test('wildcard-directory traversals with non-protected extensions cannot bypass private or secret-files guards', async (t) => {
+  const { run, rt, home, team, root, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const siblingBase = join(root, 'bots')
+  const pubBotDir = join(siblingBase, 'public-bot')
+  const privBotDir = join(siblingBase, 'private-bot')
+  mkdirSync(join(pubBotDir, 'sub'), { recursive: true })
+  mkdirSync(privBotDir, { recursive: true })
+  writeFileSync(join(privBotDir, 'notes.md'), 'private diary')
+  rt.state.bots[P].workDir = privBotDir
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = pubBotDir
+  assert.match((await run('bash', { command: 'cat */../../*/*.md' }, 'b', agent)).error, CLOSED)
+  assert.match((await run('glob', { path: pubBotDir, pattern: '*/../../*/*.md' }, 'b', agent)).error, CLOSED)
+
+  // Cross-Bot secret-files bypass via wildcard dirs and non-protected `.secret` suffix (even without private Bots).
+  rt.state.bots[P].private = false
+  const otherSecretDir = join(home, 'secret-files', 'other-bot')
+  mkdirSync(otherSecretDir, { recursive: true })
+  writeFileSync(join(otherSecretDir, 'sf-123.secret'), 'top-secret')
+  mkdirSync(join(team, 'src'), { recursive: true })
+  agent.session.header.cwd = team
+  assert.match((await run('bash', { command: 'cat */../../*/*/*.secret' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+  assert.match((await run('bash', { command: 'cat */../secret-*/*/*.secret' }, 'b', agent)).error, /secret/i)
+  const teamProj = join(team, 'proj')
+  mkdirSync(join(teamProj, 'sub'), { recursive: true })
+  agent.session.header.cwd = teamProj
+  assert.match((await run('glob', { path: teamProj, pattern: '*/../../../*/*/*.secret' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
 })
 
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {

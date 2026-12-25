@@ -758,7 +758,7 @@ function extractTraversalTailVariants(allSegs) {
     }
     if (run.length > 0) add(run)
     const rest = clean.slice(i + 1)
-    if (rest.length > 0 && rest.some(isDotDotSegment)) {
+    if (rest.some(isDotDotSegment)) {
       const collapsed = collapse(rest)
       if (collapsed.length > 0 && !collapsed.some(isDotDotSegment)) add(collapsed)
     }
@@ -6001,23 +6001,74 @@ export function install(rt) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return undefined
     const prefix = normalized.slice(0, metaAt)
+    let dirPart = '.'
+    let patternTail = normalized
+    if (prefix.endsWith('/')) {
+      dirPart = prefix
+      patternTail = normalized.slice(prefix.length)
+    } else {
+      const lastSlash = prefix.lastIndexOf('/')
+      if (lastSlash !== -1) {
+        dirPart = prefix.slice(0, lastSlash + 1)
+        patternTail = normalized.slice(lastSlash + 1)
+      }
+    }
+    const other = bots.find(bot => bot.id !== self)
+    const checkDirKeysWithSegs = async (keysToCheck, segsToCheck, { optionalDot = false } = {}) => {
+      if (segsToCheck.length === 0) return undefined
+      for (const bot of bots) {
+        if (bot.id === self) continue
+        const regions = await regionsOf(bot, memo)
+        for (const region of regions) {
+          for (const dk of keysToCheck) {
+            if (!within(region, dk) || dk === region) continue
+            const targetSegs = normalizeSlashes(region.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
+            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search, optionalDot })) return bot
+          }
+        }
+      }
+      if (other !== undefined) {
+        const [files, dirs, roots] = await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
+        for (const file of files) {
+          for (const dk of keysToCheck) {
+            if (!within(file, dk) || dk === file) continue
+            const targetSegs = normalizeSlashes(file.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
+            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return other
+          }
+        }
+        for (const dir of [...dirs, ...roots]) {
+          for (const dk of keysToCheck) {
+            if (!within(dir, dk) || dk === dir) continue
+            const targetSegs = normalizeSlashes(dir.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
+            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search, optionalDot })) return other
+          }
+        }
+      }
+      return undefined
+    }
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
       const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
-      if (hasEmptyTail) {
-        for (let depth = 1; depth <= dotDotCount; depth += 1) {
-          const parentBot = await ownerOfPath(Array(depth).fill('..').join('/'), { self, search: true, base, memo })
+      const parentPrefix = dirPart === '.' ? '' : dirPart
+      const parentKeyLists = []
+      for (let depth = 1; depth <= dotDotCount; depth += 1) {
+        const parentRel = `${parentPrefix}${Array(depth).fill('..').join('/')}`
+        if (hasEmptyTail) {
+          const parentBot = await ownerOfPath(parentRel, { self, search: true, base, memo })
           if (parentBot) return parentBot
         }
+        parentKeyLists.push(await spellings(parentRel, memo, base))
       }
+      const parentKeys = [...new Set(parentKeyLists.flat())]
       if (variants.length > 0) {
-        const otherBot = bots.find(bot => bot.id !== self)
-        const shared = otherBot !== undefined
+        const shared = other !== undefined
           ? await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
           : undefined
         for (const tailSegs of variants) {
           const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+          const ancestorHit = await checkDirKeysWithSegs(parentKeys, tailSegs, { optionalDot })
+          if (ancestorHit) return ancestorHit
           const wideGlob = ['**', ...tailSegs]
           for (const bot of bots) {
             if (bot.id === self) continue
@@ -6031,26 +6082,14 @@ export function install(rt) {
             const [files, dirs, roots] = shared
             for (const file of files) {
               const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
-              if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return otherBot
+              if (targetSegs.length > 0 && globPathCouldMatch(wideGlob, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return other
             }
             for (const dir of [...dirs, ...roots]) {
               const targetSegs = normalizeSlashes(dir).split('/').filter(Boolean)
-              if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return otherBot
+              if (wideGlobMatchesDir(tailSegs, targetSegs, { search })) return other
             }
           }
         }
-      }
-    }
-    let dirPart = '.'
-    let patternTail = normalized
-    if (prefix.endsWith('/')) {
-      dirPart = prefix
-      patternTail = normalized.slice(prefix.length)
-    } else {
-      const lastSlash = prefix.lastIndexOf('/')
-      if (lastSlash !== -1) {
-        dirPart = prefix.slice(0, lastSlash + 1)
-        patternTail = normalized.slice(lastSlash + 1)
       }
     }
     const dirBot = await ownerOfPath(dirPart, { self, search: false, globDir: true, base, memo })
@@ -6059,40 +6098,6 @@ export function install(rt) {
     const rawGlobSegs = patternTail.split('/').filter(Boolean)
     const globSegs = fold(patternTail).split('/').filter(Boolean)
     if (globSegs.length === 0) return undefined
-
-    const other = bots.find(bot => bot.id !== self)
-    const checkDirKeysWithSegs = async (keysToCheck, segsToCheck) => {
-      if (segsToCheck.length === 0) return undefined
-      for (const bot of bots) {
-        if (bot.id === self) continue
-        const regions = await regionsOf(bot, memo)
-        for (const region of regions) {
-          for (const dk of keysToCheck) {
-            if (!within(region, dk) || dk === region) continue
-            const targetSegs = normalizeSlashes(region.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search })) return bot
-          }
-        }
-      }
-      if (other !== undefined) {
-        const [files, dirs, roots] = await Promise.all([sharedFiles(memo), sharedDirs(memo), spelledDataRoots(memo)])
-        for (const file of files) {
-          for (const dk of keysToCheck) {
-            if (!within(file, dk) || dk === file) continue
-            const targetSegs = normalizeSlashes(file.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return other
-          }
-        }
-        for (const dir of [...dirs, ...roots]) {
-          for (const dk of keysToCheck) {
-            if (!within(dir, dk) || dk === dir) continue
-            const targetSegs = normalizeSlashes(dir.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-            if (targetSegs.length > 0 && globPathCouldMatch(segsToCheck, targetSegs, { prefixDir: true, matchAncestor: search })) return other
-          }
-        }
-      }
-      return undefined
-    }
 
     const directHit = await checkDirKeysWithSegs(dirKeys, globSegs)
     if (directHit) return directHit
@@ -6681,28 +6686,28 @@ export function install(rt) {
     ))))
   )
 
-  const matchesProtectedGlobSegs = (dirKeys, globSegs, protectedSet, { search = false } = {}) => {
+  const matchesProtectedGlobSegs = (dirKeys, globSegs, protectedSet, { search = false, optionalDot = false } = {}) => {
     if (matchesProtectedSet(dirKeys, protectedSet, { search: search && globSegs.length === 0 })) return true
     if (globSegs.length === 0) return false
     for (const file of protectedSet.files ?? []) {
       for (const dk of dirKeys) {
         if (!within(file, dk) || dk === file) continue
         const targetSegs = normalizeSlashes(file.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFileSuffix: true, matchAncestor: search })) return true
+        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFileSuffix: true, matchAncestor: search, optionalDot })) return true
       }
     }
     for (const filePrefix of protectedSet.filePrefixes ?? []) {
       for (const dk of dirKeys) {
         if (!within(filePrefix, dk) || dk === filePrefix) continue
         const targetSegs = normalizeSlashes(filePrefix.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFilePrefix: true, matchAncestor: search })) return true
+        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { allowFilePrefix: true, matchAncestor: search, optionalDot })) return true
       }
     }
     for (const dir of protectedSet.dirs ?? []) {
       for (const dk of dirKeys) {
         if (!within(dir, dk) || dk === dir) continue
         const targetSegs = normalizeSlashes(dir.slice(dk.length)).replace(/^\/+/, '').split('/').filter(Boolean)
-        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { prefixDir: true, matchAncestor: search })) return true
+        if (targetSegs.length > 0 && globPathCouldMatch(globSegs, targetSegs, { prefixDir: true, matchAncestor: search, optionalDot })) return true
       }
     }
     return false
@@ -6712,12 +6717,31 @@ export function install(rt) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return false
     const prefix = normalized.slice(0, metaAt)
+    let dirPart = '.'
+    let patternTail = normalized
+    if (prefix.endsWith('/')) {
+      dirPart = prefix
+      patternTail = normalized.slice(prefix.length)
+    } else {
+      const lastSlash = prefix.lastIndexOf('/')
+      if (lastSlash !== -1) {
+        dirPart = prefix.slice(0, lastSlash + 1)
+        patternTail = normalized.slice(lastSlash + 1)
+      }
+    }
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
       const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
+      const parentPrefix = dirPart === '.' ? '' : dirPart
+      const parentKeyLists = []
+      for (let depth = 1; depth <= dotDotCount; depth += 1) {
+        parentKeyLists.push(await spellings(`${parentPrefix}${Array(depth).fill('..').join('/')}`, memo, baseDir))
+      }
+      const parentKeys = [...new Set(parentKeyLists.flat())]
       for (const tailSegs of variants) {
         const optionalDot = tailSegs.some(seg => !segCanMatchDot(seg))
+        if (matchesProtectedGlobSegs(parentKeys, tailSegs, protectedSet, { search, optionalDot })) return true
         const wideGlob = ['**', ...tailSegs]
         for (const file of protectedSet.files ?? []) {
           const targetSegs = normalizeSlashes(file).split('/').filter(Boolean)
@@ -6737,23 +6761,8 @@ export function install(rt) {
         }
       }
       if (hasEmptyTail) {
-        for (let depth = 1; depth <= dotDotCount; depth += 1) {
-          const parentKeys = await spellings(Array(depth).fill('..').join('/'), memo, baseDir)
-          if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
-          if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
-        }
-      }
-    }
-    let dirPart = '.'
-    let patternTail = normalized
-    if (prefix.endsWith('/')) {
-      dirPart = prefix
-      patternTail = normalized.slice(prefix.length)
-    } else {
-      const lastSlash = prefix.lastIndexOf('/')
-      if (lastSlash !== -1) {
-        dirPart = prefix.slice(0, lastSlash + 1)
-        patternTail = normalized.slice(lastSlash + 1)
+        if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
+        if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
       }
     }
     const dirKeys = await spellings(dirPart, memo, baseDir)
@@ -7203,8 +7212,12 @@ export function install(rt) {
           if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
             throw closedSecret()
           }
-          const parentKeys = await spellings('..', memo, activeSearchBase)
-          await checkKeys(parentKeys)
+          const { dotDotCount } = extractTraversalTailVariants(foldedPat.split('/').filter(Boolean))
+          const parentPrefix = pat.prefix === '' ? '' : (pat.prefix.endsWith('/') ? pat.prefix : pat.prefix.slice(0, pat.prefix.lastIndexOf('/') + 1))
+          for (let depth = 1; depth <= dotDotCount; depth += 1) {
+            const parentKeys = await spellings(`${parentPrefix}${Array(depth).fill('..').join('/')}`, memo, activeSearchBase)
+            await checkKeys(parentKeys)
+          }
         }
         if (pat.isGlob) {
           await checkSecretGlob(pat.expandedPat, activeSearchBase)
