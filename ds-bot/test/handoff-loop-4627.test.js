@@ -853,7 +853,7 @@ test('Issue #4627: loaded skill-invocation (form: instructions) is reclaimable a
   assert.equal(res2.overflowFailure, true)
 })
 
-test('Issue #4627: immediate Turn 2 after bare HANDOFF_ACK does not double-count partBase, and resume:true overflow clears chain after clean Turn 1', async () => {
+test('Issue #4627: immediate Turn 2 after bare HANDOFF_ACK does not double-count partBase, and overflow chains hold across Turn 1 until healthy idle recovery', async () => {
   // Part A: when a non-resuming handoff commits on Turn 1 (bareHandoffStep) and a queued
   // user message immediately enters Turn 2 agent/pre-step before idle checkContext clears
   // `freshParts`, `partBase` must calibrate to the committed session size without adding
@@ -960,92 +960,135 @@ test('Issue #4627: immediate Turn 2 after bare HANDOFF_ACK does not double-count
     )
   }
 
-  // Part B: an overflow switch with `resume: true` executes real work on Turn 1 (no synthetic HANDOFF_ACK),
-  // so a clean Turn 1 finish (`clearAutoSwitchChain(id, { turn: 1, respectHandoffTurn: true })`) must release the chain.
+  // Part B: an overflow switch (`resume: true`, `overflow: true`) MUST keep its chain
+  // across Turn 1 `turn/end` (`minReleaseTurn: 2`) so a still-pressurized Turn 1 that
+  // overflows again cannot reset `resumeSwitches`, while a healthy Turn 1 settling below
+  // `lines.check` releases the chain during idle `checkContext`.
   {
-    let created = 0
-    const ctx = fakeContext({
-      services: {
-        tokenMeter: {
-          estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
-          measure: () => ({
-            totalTokens: 32_000,
-            nodes: [
-              { seq: 1, tokens: 20_000 },
-              { seq: 2, tokens: 12_000 },
-            ],
-          }),
+    const runOverflowSequence = async ({ healthyIdleAfterTurn1 }) => {
+      let created = 0
+      let measuredTotal = 32_000
+      const ctx = fakeContext({
+        services: {
+          tokenMeter: {
+            estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
+            measure: () => ({
+              totalTokens: measuredTotal,
+              nodes: [
+                { seq: 1, tokens: Math.min(20_000, measuredTotal) },
+                { seq: 2, tokens: Math.max(0, measuredTotal - 20_000) },
+              ],
+            }),
+          },
         },
-      },
-    })
-    ctx.logger = { warn: () => {}, info: () => {} }
-    ctx.sessions = { flush: async () => {} }
-    ctx.workspaceRegistry = { archiveSession: async () => {} }
-    ctx.llm = {
-      resolveModelInfo: async () => ({ context: { contextWindow: 32_000 }, defaultMaxTokens: 2_000 }),
-    }
-    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'mock/m', segments: [] }
-    const makeOverflowAgent = (id) => ({
-      id,
-      status: 'running',
-      session: {
+      })
+      ctx.logger = { warn: () => {}, info: () => {} }
+      ctx.sessions = { flush: async () => {} }
+      ctx.workspaceRegistry = { archiveSession: async () => {} }
+      ctx.llm = {
+        resolveModelInfo: async () => ({ context: { contextWindow: 32_000 }, defaultMaxTokens: 2_000 }),
+      }
+      const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'mock/m', segments: [] }
+      const makeOverflowAgent = (id) => ({
         id,
-        seq: 3,
-        header: { cwd: '/tmp/team' },
-        requestHeader: () => ({ config: { provider: 'mock', model: 'm' } }),
-        deriveMessages: () => [
-          { role: 'system', content: [{ type: 'text', text: 'sys' }] },
-          { role: 'user', content: [{ type: 'text', text: 'U'.repeat(48_000) }], source: { kind: 'user' } },
-        ],
-        eventAt: seq => (seq === 1 ? { type: 'system/message' } : { type: 'user/message', data: { source: { kind: 'user' } } }),
-        toolHistory: () => [],
-      },
-      whenIdle: async () => {},
-      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
-      inbox: { nextStep: [], nextTurn: [] },
-      followup: () => {},
-      send: async () => {},
-    })
-    const agents = new Map([['s1', makeOverflowAgent('s1')], ['s2', makeOverflowAgent('s2')], ['s3', makeOverflowAgent('s3')], ['s4', makeOverflowAgent('s4')], ['s5', makeOverflowAgent('s5')]])
-    const live = new Map()
-    const rt = {
-      ctx, home: '/unused', config: {},
-      state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
-      warn: () => {}, load: async () => {}, save: async () => {}, readOnly: () => undefined,
-      botOf: id => rt.state.bots[id], roomOf: () => undefined, selfOf: () => 'b1',
-      chatOf: () => bot.sessionId, sessionOfRoom: () => undefined,
-      isBotSession: id => agents.has(id), isLocalAgentRef: () => false, isLocalAgentRoute: () => false,
-      chatOwners: new Map([['s1', 'b1'], ['s2', 'b1'], ['s3', 'b1'], ['s4', 'b1'], ['s5', 'b1']]),
-      groupOwners: new Map(), pastOwners: new Map(), roomOwners: new Map(),
-      live, liveOf: id => { if (!live.has(id)) live.set(id, { joined: [] }); return live.get(id) },
-      teamTools: [], groupSessionsOf: () => [], unreadOf: () => [],
-      eventsBackwards: (_sid, _sig, _pages, scan) => {
-        if (scan) scan.complete = true
-        return { [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }
-      },
-      resolveAgent: async id => agents.get(id),
-      createSession: async () => { created += 1; return `s${created + 1}` },
-      desiredModel: async () => 'mock/m', desiredEffort: async () => undefined,
-      selectSessionModel: async () => {}, applyPermission: async () => {}, ensureCapabilities: async () => {},
-      renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
-      teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
-      roomProgress: new Map(),
-    }
-    partsInstall(rt)
-    const errorListener = ctx.listeners.get('agent/request-error').at(-1)
+        status: 'running',
+        session: {
+          id,
+          seq: 3,
+          header: { cwd: '/tmp/team' },
+          requestHeader: () => ({ config: { provider: 'mock', model: 'm' } }),
+          deriveMessages: () => [
+            { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+            { role: 'user', content: [{ type: 'text', text: 'U'.repeat(48_000) }], source: { kind: 'user' } },
+          ],
+          eventAt: seq => (seq === 1 ? { type: 'system/message' } : { type: 'user/message', data: { source: { kind: 'user' } } }),
+          toolHistory: () => [],
+        },
+        whenIdle: async () => {},
+        runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+        inbox: { nextStep: [], nextTurn: [] },
+        followup: () => {},
+        send: async () => {},
+      })
+      const agents = new Map([
+        ['s1', makeOverflowAgent('s1')],
+        ['s2', makeOverflowAgent('s2')],
+        ['s3', makeOverflowAgent('s3')],
+        ['s4', makeOverflowAgent('s4')],
+        ['s5', makeOverflowAgent('s5')],
+      ])
+      const live = new Map()
+      const rt = {
+        ctx, home: '/unused', config: {},
+        state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+        warn: () => {}, load: async () => {}, save: async () => {}, readOnly: () => undefined,
+        botOf: id => rt.state.bots[id], roomOf: () => undefined, selfOf: () => 'b1',
+        chatOf: () => bot.sessionId, sessionOfRoom: () => undefined,
+        isBotSession: id => agents.has(id), isLocalAgentRef: () => false, isLocalAgentRoute: () => false,
+        chatOwners: new Map([['s1', 'b1'], ['s2', 'b1'], ['s3', 'b1'], ['s4', 'b1'], ['s5', 'b1']]),
+        groupOwners: new Map(), pastOwners: new Map(), roomOwners: new Map(),
+        live, liveOf: id => { if (!live.has(id)) live.set(id, { joined: [] }); return live.get(id) },
+        teamTools: [], groupSessionsOf: () => [], unreadOf: () => [],
+        eventsBackwards: (_sid, _sig, _pages, scan) => {
+          if (scan) scan.complete = true
+          return { [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }
+        },
+        resolveAgent: async id => agents.get(id),
+        createSession: async () => { created += 1; return `s${created + 1}` },
+        desiredModel: async () => 'mock/m', desiredEffort: async () => undefined,
+        selectSessionModel: async () => {}, applyPermission: async () => {}, ensureCapabilities: async () => {},
+        renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
+        teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
+        roomProgress: new Map(),
+      }
+      partsInstall(rt)
+      const errorListener = ctx.listeners.get('agent/request-error').at(-1)
+      const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+      const statusListeners = ctx.listeners.get('agent/status') ?? []
 
-    // Repeat 4 overflow switches (exceeding AUTO_SWITCH_RESUME_LIMIT = 3) with a clean Turn 1
-    // finish between each one: every clean Turn 1 must release the resume:true overflow chain.
-    for (let i = 1; i <= 4; i += 1) {
-      const sid = `s${i}`
-      const nextSid = `s${i + 1}`
-      await errorListener(
-        { agent: agents.get(sid), failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long' }, signal: AbortSignal.timeout(5_000) },
-        async () => 'next-called',
-      )
-      await waitFor(() => bot.sessionId === nextSid, `overflow switch #${i} to ${nextSid}`)
-      rt.clearAutoSwitchChain(nextSid, { turn: 1, respectHandoffTurn: true })
+      let thrown
+      for (let i = 1; i <= 4; i += 1) {
+        const sid = `s${i}`
+        const nextSid = `s${i + 1}`
+        measuredTotal = 32_000
+        try {
+          await errorListener(
+            { agent: agents.get(sid), failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long' }, signal: AbortSignal.timeout(5_000) },
+            async () => 'next-called',
+          )
+        } catch (error) {
+          thrown = error
+          break
+        }
+        await waitFor(() => bot.sessionId === nextSid, `overflow switch #${i} to ${nextSid}`)
+        // Turn 1 finishes and invokes clearAutoSwitchChain(respectHandoffTurn: true):
+        // minReleaseTurn: 2 keeps the overflow chain alive until idle checkContext verifies headroom.
+        rt.clearAutoSwitchChain(nextSid, { turn: 1, respectHandoffTurn: true })
+        if (healthyIdleAfterTurn1) {
+          const nextAgent = agents.get(nextSid)
+          // Turn 1 ran (clearing freshParts) and settled below lines.check -> idle checkContext releases chain.
+          measuredTotal = 6_000
+          await preStep(
+            { agent: nextAgent, step: 1, messages: [{ role: 'user', content: [{ type: 'text', text: '[Handoff]' }], source: { kind: SOURCE_KIND, handoff: true, resume: true } }], modelSelection: { provider: 'mock', model: 'm' }, signal: AbortSignal.timeout(5_000) },
+            async () => ({ kind: 'enter', messages: [] }),
+          )
+          nextAgent.status = 'idle'
+          for (const listener of statusListeners) listener({ agent: nextAgent, status: 'idle' })
+          await new Promise(resolve => setTimeout(resolve, 40))
+        }
+      }
+      return { created, thrown }
     }
-    assert.equal(created, 4, 'clean Turn 1 after each resume:true overflow must release autoSwitchChains instead of hitting TURN_PAUSED_SWITCH_LIMIT on attempt 4')
+
+    // Without healthy idle recovery below lines.check, Turn 1 turn/end must NOT drop the overflow chain:
+    // the 4th consecutive overflow hits TURN_PAUSED_SWITCH_LIMIT.
+    const capped = await runOverflowSequence({ healthyIdleAfterTurn1: false })
+    assert.equal(capped.created, 3, 'overflow switches without healthy headroom recovery must cap at AUTO_SWITCH_RESUME_LIMIT')
+    assert.equal(capped.thrown?.code, 'TURN_PAUSED_SWITCH_LIMIT')
+
+    // When each Turn 1 genuinely lands below lines.check and runs idle checkContext, the chain resets cleanly.
+    const healthy = await runOverflowSequence({ healthyIdleAfterTurn1: true })
+    assert.equal(healthy.created, 4, 'healthy Turn 1 below lines.check must release autoSwitchChains during idle checkContext')
+    assert.equal(healthy.thrown, undefined)
   }
 })

@@ -6303,7 +6303,11 @@ export function install(rt) {
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
         emptyContextSwitches: nextEmptySwitches,
         ...(forwardedKeys !== undefined ? { forwardedKeys } : {}),
-        ...(!handoffResume && (job.overflow === true || nextEmptySwitches > 0) ? { minReleaseTurn: 2 } : {}),
+        // Keep overflow chains across Turn 1 `turn/end` even when `handoffResume` is true:
+        // `turns.js` runs `clearAutoSwitchChain` before idle `checkContext`, which either
+        // releases the chain when Turn 1 lands below `lines.check` or counts another idle
+        // overflow switch toward `AUTO_SWITCH_RESUME_LIMIT`.
+        ...(job.overflow === true || (!handoffResume && nextEmptySwitches > 0) ? { minReleaseTurn: 2 } : {}),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     }
@@ -7441,6 +7445,7 @@ export function install(rt) {
         if (condensed === undefined) return
         if (condensed !== false) {
           roomRetry.delete(agent.id)
+          autoSwitchChains.delete(agent.id)
           return
         }
       }
@@ -7502,6 +7507,7 @@ export function install(rt) {
         if (condensedLocal === undefined) return
         if (condensedLocal !== false) {
           roomRetry.delete(agent.id)
+          if (!condensedUnmeasured.has(agent.id)) autoSwitchChains.delete(agent.id)
           return
         }
       }
