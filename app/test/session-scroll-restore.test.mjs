@@ -21,7 +21,14 @@ const entry = `
 
   const root = createRoot(document.getElementById('root'))
   const scrollerRef = { current: null }
-  const makeFeed = () => ({ on: () => () => {} })
+  const makeFeed = () => {
+    const listeners = new Set()
+    return {
+      on: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      emit: (event, data) => { for (const fn of [...listeners]) fn(event, data) },
+    }
+  }
+  window.emitFeed = (event, data) => feed.emit(event, data)
   let feed = makeFeed()
   let jump = null
   let roster
@@ -83,9 +90,10 @@ const entry = `
       }
       if (req.endpoint === 'room-chat') {
         return new Promise(resolve => {
-          window.deliverRoom = items => {
+          window.roomRequest = req.payload ?? {}
+          window.deliverRoom = (items, extra = {}) => {
             window.deliverRoom = null
-            resolve(jsonReply({ items, tip: { sessionId: req.payload?.roomId } }))
+            resolve(jsonReply({ items, tip: { sessionId: req.payload?.roomId }, ...extra }))
           }
         })
       }
@@ -1991,6 +1999,60 @@ test('keyed remount restores mid-history position for short and long group chats
     )
     await page.close()
   }
+})
+
+test('a live group message during anchor paging does not abandon the saved position', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const items = Array.from({ length: 40 }, (_, idx) => ({
+    id: `rm-${idx + 1}`,
+    seq: idx + 1,
+    kind: idx % 2 === 0 ? 'user' : 'bot',
+    botId: 'b1',
+    name: 'Bot',
+    text: `Room message ${idx + 1}\n\n` + 'Detailed room context line with formatting. '.repeat(12),
+    time: 1700000000000 + (idx + 1) * 1000,
+  }))
+  const reply = async (slice, extra = {}) => {
+    await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+    return page.evaluate(([data, opts]) => {
+      const request = window.roomRequest
+      window.deliverRoom(data, opts)
+      return request
+    }, [slice, extra])
+  }
+  const cursorAt = beforeSeq => ({ cursor: { part: 0, beforeSeq } })
+
+  await openChat(page, 'RL', false, { isRoom: true, remount: true })
+  await reply(items)
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-urow')
+  const init = await position(page)
+  await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round(init.end * 0.2))
+  await position(page)
+  const anchorId = await visibleRowId(page)
+  const before = await position(page, anchorId)
+  assert.ok(!before.following && before.y !== null, JSON.stringify({ anchorId, before }))
+
+  await openChat(page, 'B', false, { remount: true })
+  await deliver(page, historyOf(4, 'text'))
+  // Come back with only the newest page loaded, so the restore has to page backward.
+  await openChat(page, 'RL', true, { isRoom: true, remount: true })
+  await reply(items.slice(30), cursorAt(31))
+  await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+  await page.evaluate(() => window.emitFeed('room', { roomId: 'RL' }))
+  assert.equal((await reply(items.slice(20, 30), cursorAt(21))).cursor?.beforeSeq, 31)
+  // The queued live refresh now runs while an older page is still needed.
+  await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+  await page.waitForTimeout(150)
+  const refresh = await reply([], { incremental: true, ...cursorAt(21) })
+  assert.equal(refresh.cursor, undefined, JSON.stringify(refresh))
+  assert.equal((await reply(items.slice(0, 20))).cursor?.beforeSeq, 21)
+  await page.waitForSelector(`[data-bt-message-id="${anchorId}"]`)
+  const restored = await position(page, anchorId)
+  assert.ok(
+    !restored.following && restored.y !== null && Math.abs(restored.y - before.y) <= 6,
+    `restore was abandoned: ${JSON.stringify({ anchorId, before, restored })}`,
+  )
 })
 
 test('evicted long DM whose missing anchor exhausts MAX_RESTORE_PAGES falls back to oldest loaded edge instead of bottom', async t => {

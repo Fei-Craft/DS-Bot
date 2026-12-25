@@ -1952,7 +1952,8 @@ export const Transcript = memo(function Transcript({
       restorePositionRef.current?.(scrollerRef.current)
       return
     }
-    if (busy) return
+    // A live room refresh only pauses paging; it does not mean older history ran out.
+    if (busy || (isRoom && roomChat.refreshing)) return
     const anchorSession = target.anchor.kind === 'msg' ? target.anchor.session : target.anchor.msgSession
     const crossPart = !isRoom && Boolean(anchorSession) && Boolean(dmDisplaySessionId) && anchorSession !== dmDisplaySessionId
     if (crossPart && !dmChat.hasMore && !dmChat.pageFailed) {
@@ -2006,7 +2007,7 @@ export const Transcript = memo(function Transcript({
     if (catchUp) target.catchUpAttempts = used + 1
     else target.attempts = used + 1
     loadEarlierRef.current(false)
-  }, [activeSessionId, isRoom, dmDisplaySessionId, dmChat.hasMore, dmChat.pageFailed, roomChat.view.cursor, earlierCursorKey, contentLoading, contentMatches, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
+  }, [activeSessionId, isRoom, dmDisplaySessionId, dmChat.hasMore, dmChat.pageFailed, roomChat.view.cursor, roomChat.refreshing, earlierCursorKey, contentLoading, contentMatches, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
   const maybeAdvanceAnchorRestoreRef = useRef(maybeAdvanceAnchorRestore)
   maybeAdvanceAnchorRestoreRef.current = maybeAdvanceAnchorRestore
   const onEarlierState = useCallback(() => {
