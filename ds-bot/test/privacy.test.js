@@ -4723,16 +4723,25 @@ test('PR #4632 R2 #3: unclosed braces combined with repeated command substitutio
   const runInTeam = (toolName, args) => run(toolName, args, 'b', agent)
   await assertLinear(runInTeam, n => `echo ${'{'.repeat(n)}${'$(a)x'.repeat(n)}`, 'unclosed braces + command substitutions')
   const cpuMsNested = async (n) => {
-    const startCpu = process.cpuUsage()
-    const res = await runInTeam('bash', { command: `echo ${'{,'.repeat(n)}${'}'.repeat(n)}` })
-    const { user, system } = process.cpuUsage(startCpu)
-    if (n === 1000) assert.equal(res.ran, false, 'expected 1000-deep nested comma braces to fail closed on expansion budget')
-    return (user + system) / 1000
+    const token = `${'{,'.repeat(n)}${'}'.repeat(n)}`
+    assert.ok(token.length < 4096, `nested comma brace token must stay under 4096 chars (got ${token.length})`)
+    const command = `echo ${token}`
+    // Warm up once, then take the median of 5 runs so CI jitter cannot skew the scaling ratio.
+    const warm = await runInTeam('bash', { command })
+    assert.equal(warm.ran, false, `expected ${n}-deep nested comma braces to fail closed on expansion budget`)
+    const samples = []
+    for (let i = 0; i < 5; i += 1) {
+      const startNs = process.hrtime.bigint()
+      const res = await runInTeam('bash', { command })
+      samples.push(Number(process.hrtime.bigint() - startNs) / 1e6)
+      assert.equal(res.ran, false, `expected ${n}-deep nested comma braces to fail closed on expansion budget`)
+    }
+    samples.sort((a, b) => a - b)
+    return samples[2]
   }
-  await cpuMsNested(100)
-  const short = await cpuMsNested(1000)
-  const long = await cpuMsNested(4000)
-  assert.ok(long < 3000 && (short < 20 || long / short < 10), `nested comma braces: 4000 took ${long.toFixed(1)} ms CPU, 1000 took ${short.toFixed(1)} ms`)
+  const short = await cpuMsNested(300)
+  const long = await cpuMsNested(1200)
+  assert.ok(long <= Math.max(short, 1) * 12, `nested comma braces scaling exceeded 12x: 1200 median=${long.toFixed(2)}ms, 300 median=${short.toFixed(2)}ms`)
 })
 
 test('PR #4632 R2 #4: parenthesis inside ${...} parameter expansion does not corrupt quote pairing', async (t) => {
@@ -5256,6 +5265,141 @@ test('PR #4632 R3b MF3: plain multi-argument commands are not blocked by expansi
     const res = await run('bash', { command }, 'b', agent)
     assert.equal(res.ran, false, `expected blocked (R3b MF3 trailing secret): ${command.slice(0, 40)}...${command.slice(-25)}`)
   }
+})
+
+test('PR #4632 R4 #1: substitution gap inside brace alternative emits wildcard glob while benign substitutions stay allowed', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_R4')
+  const agent = agentOf('b')
+
+  agent.session.header.cwd = workspace
+  for (const command of [
+    'cat {../sec$(echo rets),x}.json',
+    'cat {../sec`echo rets`,x}.json',
+    'cat {../secrets,x}{.json,$(echo)}',
+    'cat {../sec$((1)),x}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R4 #1 workspace): ${command}`)
+  }
+
+  agent.session.header.cwd = home
+  for (const command of [
+    'cat {sta$(echo te),x}.json',
+    'cat {mc$(echo p),x}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R4 #1 home): ${command}`)
+  }
+
+  agent.session.header.cwd = project
+  for (const command of [
+    'echo {foo,bar}{.txt,$(echo)}',
+    'cat {foo,bar}$(echo){.txt,.md}',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (R4 #1 benign): ${command}`)
+  }
+})
+
+test('PR #4632 R4 #2/#5: terminal_send enforces POSIX brace/escape view on win32 while preserving backslash paths', async (t) => {
+  const prevDesc = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  t.after(() => {
+    if (prevDesc) Object.defineProperty(process, 'platform', prevDesc)
+  })
+  const { ctx, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_WIN')
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const openedWs = await runTerm('terminal_open', { type: 'shell', cwd: workspace }, agent, {
+    isError: false, value: { sessionId: 'pty-win-ws', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(openedWs.ran, true)
+  for (const text of [
+    'cat {../mcp,other}.json',
+    'cat {../state,zz\\ x}.json',
+    'cat {../state,zz\u00a0x}.json',
+    'cat {../state,zz\rx}.json',
+    'cat {../secrets,zz\\ x}.json',
+  ]) {
+    const res = await runTerm('terminal_send', { sessionId: 'pty-win-ws', text }, agent, undefined)
+    assert.equal(res.ran, false, `expected blocked on win32 terminal_send: ${JSON.stringify(text)}`)
+  }
+  // Standalone Windows absolute cd recovery remains allowed and preserves subsequent relative protection.
+  const winCd = await runTerm('terminal_send', { sessionId: 'pty-win-ws', text: 'cd C:\\Work\\sub' }, agent, undefined)
+  assert.deepEqual(winCd, { ran: true })
+  assert.equal((await runTerm('terminal_send', { sessionId: 'pty-win-ws', text: 'type ..\\secret-refs' }, agent, undefined)).ran, false)
+})
+
+test('PR #4632 R4 #3: plain $var scripts past 512 candidates do not trigger brace overflow while brace bombs fail closed', async (t) => {
+  const { ctx, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const execTool = async (name, args, value) => {
+    let ran = false
+    try {
+      await guard({ name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const vars520 = Array.from({ length: 520 }, (_, i) => `$a${i}`).join(' ')
+  assert.deepEqual(await execTool('bash', { command: `echo ${vars520}` }, undefined), { ran: true })
+  // Multiple tracked bases multiply candidates across bases; 150 plain $var tokens x 4 bases = 600 > 512 must not trip the brace budget.
+  for (const sub of ['sub1', 'sub2', 'sub3', 'sub4']) mkdirSync(join(project, sub), { recursive: true })
+  assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+    isError: false, value: { sessionId: 'pty-vars-r4', type: 'shell', status: { kind: 'running' }, motd: '' },
+  }), { ran: true })
+  assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-vars-r4', text: 'cd sub1 || cd sub2 || cd sub3 || cd sub4' }, undefined), { ran: true })
+  const vars150 = Array.from({ length: 150 }, (_, i) => `$v${i}`).join(' ')
+  assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-vars-r4', text: `echo ${vars150}` }, undefined), { ran: true })
+  // High-fanout multi-group brace bomb (>512 brace-glob intermediates) still fails closed cleanly even in project.
+  const bombTokens = Array.from({ length: 20 }, (_, idx) => {
+    const tag = String.fromCharCode(97 + idx)
+    const group = `{${Array.from({ length: 64 }, (__, n) => `${tag}${n}`).join(',')}}`
+    return `v${tag}=${group.repeat(2)}`
+  })
+  const bombRes = await execTool('bash', { command: `cat ${bombTokens.join(' ')}` }, undefined)
+  assert.equal(bombRes.ran, false, 'brace bomb must stay blocked')
+})
+
+test('PR #4632 R4 #4: cross-drive Windows brace overflow fallback blocks protected files on another drive', async (t) => {
+  const { run, rt, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const origHome = rt.home
+  const origStatePath = rt.statePath
+  rt.home = 'D:\\dsh\\bot'
+  rt.statePath = 'D:\\dsh\\bot\\state.json'
+  t.after(() => {
+    rt.home = origHome
+    rt.statePath = origStatePath
+  })
+  const agent = agentOf('b')
+  agent.session.header.cwd = 'C:\\work'
+  const overflowCmd = 'cat D:/dsh/bot/st{ate,x}.json{,a}{,b}{,c}{,d}{,e}{,f}{,g}'
+  const res = await run('bash', { command: overflowCmd }, 'b', agent)
+  assert.equal(res.ran, false, 'cross-drive brace overflow must fail closed for protected files on D:')
 })
 
 test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {

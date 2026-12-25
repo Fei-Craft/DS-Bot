@@ -1878,21 +1878,23 @@ async function checkCodePathCandidates(cmd, shellDirs, cache, onPath) {
 
 function shellDialectFlags(toolName, isTerminalSend) {
   const isPs = isPowerShellShellTool(toolName)
-  const termPosix = isTerminalSend && !isPs && process.platform !== 'win32'
+  const termPosix = isTerminalSend && !isPs
   const usePosix = isTerminalSend ? termPosix : !isPs
   return { isPs, termPosix, usePosix }
 }
 
+const needsTerminalBackslashOverlay = (termPosix, text) => termPosix && (process.platform === 'win32' || text.includes('\\'))
+
 function getDialectInlineScripts(cache, toolName, rawText, isTerminalSend) {
   const { termPosix, usePosix } = shellDialectFlags(toolName, isTerminalSend)
-  return termPosix && rawText.includes('\\')
+  return needsTerminalBackslashOverlay(termPosix, rawText)
     ? [...cache.getInlineScripts(rawText, { braceExpansion: true, posixEscape: true }), ...cache.getInlineScripts(rawText, { braceExpansion: false, posixEscape: false })]
     : cache.getInlineScripts(rawText, { braceExpansion: usePosix, posixEscape: usePosix })
 }
 
 function getDialectShellSegments(cache, toolName, rawText, isTerminalSend) {
   const { termPosix, usePosix } = shellDialectFlags(toolName, isTerminalSend)
-  return termPosix && rawText.includes('\\')
+  return needsTerminalBackslashOverlay(termPosix, rawText)
     ? [...cache.getShellSegments(rawText, { braceExpansion: true, posixEscape: true }), ...cache.getShellSegments(rawText, { braceExpansion: false, posixEscape: false })]
     : cache.getShellSegments(rawText, { braceExpansion: usePosix, posixEscape: usePosix })
 }
@@ -1912,7 +1914,7 @@ async function checkShellPathCandidates(cmd, shellDirs, cache, termCtx, { onGlob
   }
   const cands = [
     ...cache.getShellCandidates(srcCandText, effectiveBase, candOpts),
-    ...(termPosix && srcCandText.includes('\\')
+    ...(needsTerminalBackslashOverlay(termPosix, srcCandText)
       ? cache.getShellCandidates(srcCandText, effectiveBase, { ...candOpts, braceExpansion: false, posixEscape: false })
       : []),
     ...(termPosix && termCtx.rawCheckText !== ''
@@ -3239,24 +3241,40 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       word.overflow = true
       return
     }
-    word.parts.push({ tok })
+    word.parts.push({ tok, gapAfter: false })
     word.totalLen += tok.value.length
   }
   const finalizeSubstWord = (word) => {
     if (!word || !word.hasSubst || !word.ownerEvent) return
     let hasAnySpan = false
-    let value = ''
-    let spans = null
+    let hasAnyGap = word.leadingGap
+    let emptyValue = ''
+    let emptySpans = null
+    let wildValue = word.leadingGap ? '*' : ''
+    let wildSpans = null
+    let prevGapMerged = false
     for (const part of word.parts) {
       const pTok = part.tok
       if (pTok.braceSpans && pTok.braceSpans.length > 0) {
         hasAnySpan = true
-        const offset = value.length
+        const emptyOff = emptyValue.length
+        const wildOff = wildValue.length
         for (const [lo, hi] of pTok.braceSpans) {
-          spans = mergeBraceSpan(spans, lo + offset, hi + offset)
+          emptySpans = mergeBraceSpan(emptySpans, lo + emptyOff, hi + emptyOff)
+          const wildLo = (prevGapMerged && lo === 0) ? wildOff - 1 : lo + wildOff
+          wildSpans = mergeBraceSpan(wildSpans, wildLo, hi + wildOff)
         }
       }
-      value += pTok.value
+      const endsInSpan = pTok.braceSpans?.some(([, hi]) => hi === pTok.value.length) ?? false
+      emptyValue += pTok.value
+      wildValue += pTok.value
+      if (part.gapAfter) {
+        hasAnyGap = true
+        wildValue += '*'
+        prevGapMerged = endsInSpan
+      } else {
+        prevGapMerged = false
+      }
     }
     if (!hasAnySpan) return
     if (word.overflow) {
@@ -3264,9 +3282,18 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true })
       return
     }
-    if (word.parts.length < 2 || spans === null || spans.length === 0) return
-    word.ownerEvent.braceWords ??= []
-    word.ownerEvent.braceWords.push({ value, braceSpans: spans, overflow: false })
+    if (word.parts.length >= 2 && emptySpans !== null && emptySpans.length > 0) {
+      word.ownerEvent.braceWords ??= []
+      word.ownerEvent.braceWords.push({ value: emptyValue, braceSpans: emptySpans, overflow: false })
+    }
+    if (hasAnyGap && wildValue !== emptyValue && wildSpans !== null && wildSpans.length > 0) {
+      word.ownerEvent.braceWords ??= []
+      if (wildValue.length > 4096) {
+        word.ownerEvent.braceWords.push({ value: '/**', braceSpans: [[0, 3]], overflow: true })
+      } else {
+        word.ownerEvent.braceWords.push({ value: wildValue, braceSpans: wildSpans, overflow: false })
+      }
+    }
   }
   const flushToken = ({ finalizeWord = true } = {}) => {
     if (braceSession !== null) {
@@ -3307,7 +3334,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     const savedSession = braceSession
     const savedParamDepth = paramDepth
     const savedWord = braceExpansion
-      ? (substWord ?? { parts: [], ownerEvent: null, hasSubst: false, totalLen: 0, overflow: false })
+      ? (substWord ?? { parts: [], ownerEvent: null, hasSubst: false, totalLen: 0, overflow: false, leadingGap: false })
       : null
     braceStack = []
     braceSession = null
@@ -3323,8 +3350,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     }
     if (savedWord !== null) {
       if (savedTok !== null) appendSubstWordPart(savedWord, savedTok)
+      if (savedWord.parts.length > 0) savedWord.parts[savedWord.parts.length - 1].gapAfter = true
+      else savedWord.leadingGap = true
       savedWord.hasSubst = true
-      if (savedWord.ownerEvent === null && savedTok !== null) pendingBraceWordOwners.push(savedWord)
+      if (savedWord.ownerEvent === null) pendingBraceWordOwners.push(savedWord)
     }
     return { stack: savedStack, session: savedSession, paramDepth: savedParamDepth, word: savedWord }
   }
@@ -5230,13 +5259,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     const fkey = `${baseDir ?? ''}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}`
     if (overflowFallbacks.has(fkey)) return
     overflowFallbacks.add(fkey)
-    candidates.push({ raw: '/**', baseDir, isGlob: true, isCdTarget, search })
+    candidates.push({ raw: '/**', baseDir, isGlob: true, isCdTarget, search, anyRoot: true })
   }
-  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false, { budgeted = false } = {}) => {
+  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false, { budgeted = false, anyRoot = false } = {}) => {
     if (!raw || raw.length > 4096) return
-    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}`
+    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}\0${anyRoot ? 1 : 0}`
     if (seen.has(key)) return
-    const trackBudget = budgeted || isGlob || SHELL_GLOB_RE.test(raw)
+    const trackBudget = budgeted
     if (trackBudget) {
       if (candidateBudgetExhausted) {
         emitOverflowFallback(baseDir, isCdTarget, search)
@@ -5251,7 +5280,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       candidateChars += raw.length
     }
     seen.add(key)
-    candidates.push({ raw, baseDir, isGlob, isCdTarget, search })
+    candidates.push({ raw, baseDir, isGlob, isCdTarget, search, ...(anyRoot ? { anyRoot: true } : {}) })
   }
 
   let cwdSet = new Set(initialBases !== undefined
@@ -5278,23 +5307,23 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, hasBraceGlob = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, hasBraceGlob = false, anyRoot = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
-    const budgeted = hasBraceGlob || meta.values.length > 1 || meta.indeterminate
+    const budgeted = hasBraceGlob
     for (const expanded of meta.values) {
       // Brace expansion runs before parameter expansion in POSIX shells and never runs in PowerShell or cmd.exe,
       // so `{` only triggers glob matching when this expanded fragment still contains `{` or `}`.
       const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || (braceExpansion && hasBraceGlob && /[{}]/.test(expanded))
-      addCandidate(expanded, baseDir, isGlob, false, search, { budgeted })
+      addCandidate(expanded, baseDir, isGlob, false, search, { budgeted, anyRoot })
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
-        addCandidate('/**', baseDir, true, false, true, { budgeted: true })
+        addCandidate('/**', baseDir, true, false, true, { budgeted: false })
       }
     }
     if (meta.indeterminate && !skipIndeterminateGlob) {
-      addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search, { budgeted: true })
+      addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search, { budgeted })
     }
   }
 
@@ -5474,7 +5503,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
             posixEscape: nestedEntry.braceExpansion,
             depth: depth + 1,
           })) {
-            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
+            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true })
           }
         }
       }
@@ -5489,7 +5518,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
             posixEscape: false,
             depth: depth + 1,
           })) {
-            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
+            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, { anyRoot: nested.anyRoot === true })
           }
         }
       }
@@ -5518,7 +5547,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
           if (expanded.truncated) {
             // Fail closed: replace unexpanded/oversized brace intermediates with a bounded conservative glob.
             pieces.length = 0
-            pieces.push({ text: expanded.fallback, hasBraceGlob: true })
+            pieces.push({ text: expanded.fallback, hasBraceGlob: true, ...(expanded.fallback === '/**' ? { anyRoot: true } : {}) })
             return
           }
           pieces.push({ text, hasBraceGlob: true })
@@ -5555,23 +5584,23 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         }
       }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece.text, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, piece.hasBraceGlob)
+        for (const piece of pieces) pushSubCands(piece.text, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, piece.hasBraceGlob, piece.anyRoot === true)
       }
     }
     if (braceExpansion && Array.isArray(event.braceWords) && event.braceWords.length > 0) {
       for (const bw of event.braceWords) {
         if (bw.overflow) {
-          for (const baseDir of bases) addCandidate('/**', baseDir, true, false, false, { budgeted: true })
+          for (const baseDir of bases) addCandidate('/**', baseDir, true, false, false, { budgeted: true, anyRoot: true })
           continue
         }
         const bwBudget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
         const expanded = expandBraceTokenPieces(bw.value, bw.braceSpans, bwBudget)
         const bwPieces = expanded.truncated
-          ? [{ text: expanded.fallback, hasBraceGlob: true }]
+          ? [{ text: expanded.fallback, hasBraceGlob: true, ...(expanded.fallback === '/**' ? { anyRoot: true } : {}) }]
           : [{ text: bw.value, hasBraceGlob: true }, ...expanded.pieces]
         for (const baseDir of bases) {
           for (const piece of bwPieces) {
-            pushSubCands(piece.text, baseDir, cmdVars, false, isNonFileCmd, piece.hasBraceGlob)
+            pushSubCands(piece.text, baseDir, cmdVars, false, isNonFileCmd, piece.hasBraceGlob, piece.anyRoot === true)
           }
         }
       }
@@ -6114,7 +6143,7 @@ export function install(rt) {
       submit,
     )
     const effectiveCheckText = checkText !== '' ? checkText : incomingText
-    const termPosix = process.platform !== 'win32'
+    const termPosix = true
     const rawCheckText = (termPosix && !overflow && /\r(?!\n|$)/.test(incomingText))
       ? `${existing?.pendingInput ?? ''}${incomingText}`
       : ''
@@ -6189,7 +6218,7 @@ export function install(rt) {
           posixEscape: termPosix,
         }).endState
       }
-      if (termPosix && submittedText !== '' && submittedText.includes('\\')) {
+      if (termPosix && submittedText !== '' && (process.platform === 'win32' || submittedText.includes('\\'))) {
         const winFlow = analyzeShellFlow(submittedText, undefined, vars, {
           initialBases: activeCwds,
           initialPrevBases: prevCwds,
@@ -6980,9 +7009,10 @@ export function install(rt) {
     return undefined
   }
 
-  async function ownerOfShellGlob(raw, { self, base, search = false, memo = new Map() } = {}) {
+  async function ownerOfShellGlob(raw, { self, base, search = false, anyRoot = false, memo = new Map() } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
+    if (anyRoot) return bots.find(bot => bot.id !== self)
     const normalized = raw.replace(/\\/g, '/')
     if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
       const brace = expandSearchBracePatterns(normalized)
@@ -7518,7 +7548,7 @@ export function install(rt) {
       await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
         toolName: exec.name,
         onGlob: async (cand) => {
-          const targetBot = await ownerOfShellGlob(cand.raw, { self, base: cand.baseDir, search: cand.search, memo })
+          const targetBot = await ownerOfShellGlob(cand.raw, { self, base: cand.baseDir, search: cand.search, anyRoot: cand.anyRoot === true, memo })
           if (targetBot) refuse(targetBot)
         },
         onPath: async (resolved, cand) => {
@@ -7677,7 +7707,15 @@ export function install(rt) {
     return false
   }
 
-  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false } = {}) {
+  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false, anyRoot = false } = {}) {
+    if (anyRoot) {
+      return (
+        (protectedSet.files?.length > 0)
+        || (protectedSet.filePrefixes?.length > 0)
+        || (protectedSet.dirs?.length > 0)
+        || (protectedSet.containers?.length > 0)
+      )
+    }
     const normalized = raw.replace(/\\/g, '/')
     if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
       const brace = expandSearchBracePatterns(normalized)
@@ -7814,7 +7852,7 @@ export function install(rt) {
       await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
         toolName: exec.name,
         onGlob: async (cand) => {
-          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search })) throw refuse()
+          if (await matchesProtectedGlob(cand.raw, cand.baseDir, protectedSet, memo, { search: cand.search, anyRoot: cand.anyRoot === true })) throw refuse()
         },
         onPath: async (resolved, cand) => {
           const keys = await spellings(resolved, memo)
@@ -8269,7 +8307,7 @@ export function install(rt) {
       await checkShellPathCandidates(cmd, shellDirs, cache, termCtx, {
         toolName: exec.name,
         onGlob: async (cand) => {
-          if (await matchesProtectedGlob(cand.raw, cand.baseDir, secretProtectedSet, memo, { search: cand.search })) throw closedSecret()
+          if (await matchesProtectedGlob(cand.raw, cand.baseDir, secretProtectedSet, memo, { search: cand.search, anyRoot: cand.anyRoot === true })) throw closedSecret()
         },
         onPath: async (resolved, cand) => {
           const keys = await spellings(resolved, memo)
