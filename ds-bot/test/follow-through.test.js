@@ -170,7 +170,7 @@ async function openRoomTurn(t, host) {
 
 // Chief asks Writer for the plan; Writer's turn takes it up and the work waits in coordDb.
 const askWriter = async (host) => {
-  await host.tool('delegate_work', { to: 'Writer', goal: 'Draft the plan' }, 'a')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Draft the plan', deliver_to: 'me' }, 'a')
   await settle(() => host.agentOf('b').calls.length >= 1)
   const request = host.agentOf('b').calls[0]
   run(host, 'b', 1, request)
@@ -213,7 +213,7 @@ test('a group room_work cut off mid-tool by a restart pauses as needs_verificati
 test('a request cut off before execution resumes under the same work on restart with zero inflight.json', async (t) => {
   const home = freshHome(t)
   const first = await start(home)
-  await first.tool('delegate_work', { to: 'Writer', goal: 'Draft the plan' }, 'a')
+  await first.tool('delegate_work', { to: 'Writer', goal: 'Draft the plan', deliver_to: 'me' }, 'a')
   await settle(() => first.agentOf('b').calls.length === 1)
   const workId = first.agentOf('b').calls[0].source.coordWorkId
   assert.equal(existsSync(join(home, 'inflight.json')), false, 'v2 writes zero inflight.json')
@@ -605,8 +605,8 @@ test('a turn DSH stops as it shuts down (disposed) stays running for recovery; o
   const home = freshHome(t, state)
   const host = await start(home)
 
-  await host.tool('delegate_work', { to: 'Writer', goal: 'Work disposed' }, 'a')
-  await host.tool('delegate_work', { to: 'Reviewer', goal: 'Work user-stopped' }, 'a')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Work disposed', deliver_to: 'me' }, 'a')
+  await host.tool('delegate_work', { to: 'Reviewer', goal: 'Work user-stopped', deliver_to: 'me' }, 'a')
   await settle(() => host.agentOf('b').calls.length === 1 && host.agentOf('c').calls.length === 1)
   const reqB = host.agentOf('b').calls[0]
   const reqC = host.agentOf('c').calls[0]
@@ -692,7 +692,7 @@ test('a delivery whose dispatch fails transiently stays queued in SQLite via D2 
       return { agent: fallback(sid) }
     },
   })
-  await first.tool('delegate_work', { to: 'Writer', goal: 'Draft the plan' }, 'a')
+  await first.tool('delegate_work', { to: 'Writer', goal: 'Draft the plan', deliver_to: 'me' }, 'a')
   // Dispatch failed before DSH accepted it -> D2 sees not_found in b's log -> coordDb requeues work instead of dropping it!
   const works = first.rt.coordDb.listWorks({ botId: 'b', kind: 'task', activeOnly: true })
   assert.equal(works.length, 1)
@@ -792,7 +792,7 @@ test('a child request kept for retry keeps its parent work waiting, and the resu
   })
   first.rt.openWork('x1', { from: 'a', to: 'b', toSession: 'b' })
   run(first, 'b', 1, { content: [{ type: 'text', text: '[Message from Chief]\nDraft the plan' }], source: { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'x1', senderName: 'Chief', senderSessionId: 'a' } })
-  await first.tool('delegate_work', { to: 'Reviewer', goal: 'Check the numbers' }, 'b')
+  await first.tool('delegate_work', { to: 'Reviewer', goal: 'Check the numbers', deliver_to: 'me' }, 'b')
   first.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'Reviewer is on the numbers.' }] } })
   first.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
