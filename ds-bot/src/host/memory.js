@@ -1801,7 +1801,7 @@ export function install(rt) {
       windows.delete(bot.id)
       return
     }
-    windows.set(bot.id, linesFor({ window: resolved.window, reserve: resolved.reserve }).usable)
+    windows.set(bot.id, linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable)
   }
   const windowUsable = bot => windows.get(bot.id)
   const windowTokens = (bot) => {
