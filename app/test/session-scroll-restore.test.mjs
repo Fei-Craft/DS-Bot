@@ -2001,7 +2001,7 @@ test('keyed remount restores mid-history position for short and long group chats
   }
 })
 
-test('a live group message during anchor paging does not abandon the saved position', async t => {
+test('steady live group messages during anchor paging do not abandon or starve the restore', async t => {
   const page = await fixture(t)
   if (!page) return
   const items = Array.from({ length: 40 }, (_, idx) => ({
@@ -2041,12 +2041,17 @@ test('a live group message during anchor paging does not abandon the saved posit
   await page.waitForFunction(() => typeof window.deliverRoom === 'function')
   await page.evaluate(() => window.emitFeed('room', { roomId: 'RL' }))
   assert.equal((await reply(items.slice(20, 30), cursorAt(21))).cursor?.beforeSeq, 31)
-  // The queued live refresh now runs while an older page is still needed.
-  await page.waitForFunction(() => typeof window.deliverRoom === 'function')
-  await page.waitForTimeout(150)
-  const refresh = await reply([], { incremental: true, ...cursorAt(21) })
-  assert.equal(refresh.cursor, undefined, JSON.stringify(refresh))
-  assert.equal((await reply(items.slice(0, 20))).cursor?.beforeSeq, 21)
+  // Messages keep arriving, so every refresh already has another one queued behind it.
+  // Older pages must still get their turn in between.
+  for (const [from, to] of [[10, 20], [0, 10]]) {
+    await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+    await page.waitForTimeout(150)
+    await page.evaluate(() => window.emitFeed('room', { roomId: 'RL' }))
+    const refresh = await reply([], { incremental: true, ...cursorAt(to + 1) })
+    assert.equal(refresh.cursor, undefined, JSON.stringify(refresh))
+    const older = await reply(items.slice(from, to), from > 0 ? cursorAt(from + 1) : {})
+    assert.equal(older.cursor?.beforeSeq, to + 1, `live refreshes starved the restore: ${JSON.stringify(older)}`)
+  }
   await page.waitForSelector(`[data-bt-message-id="${anchorId}"]`)
   const restored = await position(page, anchorId)
   assert.ok(

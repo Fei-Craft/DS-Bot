@@ -1952,8 +1952,7 @@ export const Transcript = memo(function Transcript({
       restorePositionRef.current?.(scrollerRef.current)
       return
     }
-    // A live room refresh only pauses paging; it does not mean older history ran out.
-    if (busy || (isRoom && roomChat.refreshing)) return
+    if (busy) return
     const anchorSession = target.anchor.kind === 'msg' ? target.anchor.session : target.anchor.msgSession
     const crossPart = !isRoom && Boolean(anchorSession) && Boolean(dmDisplaySessionId) && anchorSession !== dmDisplaySessionId
     if (crossPart && !dmChat.hasMore && !dmChat.pageFailed) {
@@ -1993,7 +1992,12 @@ export const Transcript = memo(function Transcript({
     clearEarlierObserver()
     const catchUp = crossPart && dmChat.hasMore
     const used = catchUp ? (target.catchUpAttempts ?? 0) : (target.attempts ?? 0)
-    if (!canAutoLoadEarlier || used >= (catchUp ? MAX_CROSS_PART_CATCHUP_PAGES : MAX_RESTORE_PAGES)) {
+    // A live room refresh does not mean older history ran out. Queue the next page behind it once:
+    // the room loader runs a queued page before another refresh, so steady messages can't starve it.
+    const refreshingRoom = isRoom && roomChat.refreshing
+    if (refreshingRoom && earlierCursorKey !== null && target.queuedPage === earlierCursorKey) return
+    const canPage = canAutoLoadEarlier || (refreshingRoom && earlierCursorKey !== null && !roomChat.view.failed)
+    if (!canPage || used >= (catchUp ? MAX_CROSS_PART_CATCHUP_PAGES : MAX_RESTORE_PAGES)) {
       const earlierCtrl = crossPart && earlierCtrlRef.current?.sessionId === dmDisplaySessionId ? earlierCtrlRef.current : null
       const hasOlderHistory = isRoom ? Boolean(roomChat.view.cursor) : Boolean(dmChat.hasMore || earlierCtrl?.hasMore)
       target.exhausted = true
@@ -2006,6 +2010,7 @@ export const Transcript = memo(function Transcript({
     }
     if (catchUp) target.catchUpAttempts = used + 1
     else target.attempts = used + 1
+    if (refreshingRoom) target.queuedPage = earlierCursorKey
     loadEarlierRef.current(false)
   }, [activeSessionId, isRoom, dmDisplaySessionId, dmChat.hasMore, dmChat.pageFailed, roomChat.view.cursor, roomChat.refreshing, earlierCursorKey, contentLoading, contentMatches, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
   const maybeAdvanceAnchorRestoreRef = useRef(maybeAdvanceAnchorRestore)
