@@ -109,6 +109,23 @@ function formatBytes(bytes) {
   return `${bytes} B`
 }
 
+function formatErrorMessage(err, fallback = 'Unknown error') {
+  if (err === null || err === undefined) return fallback
+  if (typeof err === 'string') return err || fallback
+  if (err instanceof Error || typeof err === 'object') {
+    try {
+      if (typeof err.message === 'string' && err.message) return err.message
+    } catch {
+      return fallback
+    }
+  }
+  try {
+    return String(err) || fallback
+  } catch {
+    return fallback
+  }
+}
+
 function formatGlobalMemoryError(projected, limit, heldElsewhere) {
   return `Global script memory limit exceeded (${formatBytes(projected)} > ${formatBytes(limit)}; held elsewhere: ${formatBytes(heldElsewhere)}). Filter or slice large outputs instead of holding them across concurrent scripts.`
 }
@@ -516,9 +533,8 @@ export class ScriptWorkerPool {
 
         const sendCompactToolError = (callId, message, heldElsewhere) => {
           if (finished || !worker) return false
-          const safeMsg = typeof message === 'string' && message.length > 4096
-            ? `${message.slice(0, 4096)}…`
-            : String(message ?? 'Tool call failed')
+          const rawMsg = formatErrorMessage(message, 'Tool call failed')
+          const safeMsg = rawMsg.length > 4096 ? `${rawMsg.slice(0, 4096)}…` : rawMsg
           const ok = worker.send({
             type: 'tool_result',
             id: callId,
@@ -541,14 +557,18 @@ export class ScriptWorkerPool {
           return ok
         }
 
-        const sendToolResult = (callId, { value, isError, isExecuteResult }) => {
+        const sendToolResult = (callId, rawRes) => {
           if (finished || !worker) return
           const heldElsewhere = this._heldElsewhere(worker)
+          let value
+          let isError
+          let isExecuteResult
           let lifted
           try {
+            ({ value, isError, isExecuteResult } = unpackToolResult(rawRes))
             lifted = liftStringSlots(value)
           } catch (err) {
-            sendCompactToolError(callId, `Tool result is not serializable: ${err.message}`, heldElsewhere)
+            sendCompactToolError(callId, `Tool result is not serializable: ${formatErrorMessage(err)}`, heldElsewhere)
             return
           }
           const slotBytes = measureSlotBuffersBytes(lifted.buffers)
@@ -564,7 +584,7 @@ export class ScriptWorkerPool {
           try {
             payloadBytes = measureLiftedBytes(lifted)
           } catch (err) {
-            sendCompactToolError(callId, `Tool result is not serializable: ${err.message}`, heldElsewhere)
+            sendCompactToolError(callId, `Tool result is not serializable: ${formatErrorMessage(err)}`, heldElsewhere)
             return
           }
           const projected = heldElsewhere + worker.heldBytes + payloadBytes
@@ -592,7 +612,7 @@ export class ScriptWorkerPool {
           } catch (err) {
             sendCompactToolError(
               callId,
-              `Tool result exceeds IPC header limit (${formatBytes(MAX_HEADER_BYTES)}): ${err.message}`,
+              `Tool result exceeds IPC header limit (${formatBytes(MAX_HEADER_BYTES)}): ${formatErrorMessage(err)}`,
               heldElsewhere,
             )
             return
@@ -629,7 +649,7 @@ export class ScriptWorkerPool {
               status: 'failed',
               error: {
                 origin: 'runtime',
-                message: err instanceof Error ? err.message : String(err ?? 'Output callback failed'),
+                message: formatErrorMessage(err, 'Output callback failed'),
               },
               inFlightCount: inFlight.size,
             }, false)
@@ -682,12 +702,12 @@ export class ScriptWorkerPool {
               rawRes => {
                 if (finished || !worker) return
                 inFlight.delete(callId)
-                sendToolResult(callId, unpackToolResult(rawRes))
+                sendToolResult(callId, rawRes)
               },
               err => {
                 if (finished || !worker) return
                 inFlight.delete(callId)
-                const errMsg = err instanceof Error ? err.message : String(err)
+                const errMsg = formatErrorMessage(err, 'Tool call failed')
                 sendToolResult(callId, { value: errMsg, isError: true, isExecuteResult: false })
               },
             )
@@ -751,7 +771,7 @@ export class ScriptWorkerPool {
           } else {
             finish({
               status: 'failed',
-              error: { origin: 'runtime', message: err?.message || 'Sandbox IPC error' },
+              error: { origin: 'runtime', message: formatErrorMessage(err, 'Sandbox IPC error') },
               inFlightCount: inFlight.size,
             }, false)
           }
@@ -786,16 +806,39 @@ export class ScriptWorkerPool {
         } catch (err) {
           finish({
             status: 'failed',
-            error: { origin: 'runtime', message: `Failed to serialize inputs: ${err.message}` },
+            error: { origin: 'runtime', message: `Failed to serialize inputs: ${formatErrorMessage(err)}` },
             inFlightCount: 0,
           }, true)
           return
         }
 
-        const toolDocsBytes = toolDocs && typeof toolDocs === 'object'
-          ? Buffer.byteLength(JSON.stringify(toolDocs), 'utf8')
-          : 0
-        const inputBytes = measureLiftedBytes(liftedPayload) + toolDocsBytes
+        const inputSlotBytes = measureSlotBuffersBytes(liftedPayload.buffers)
+        if (inputSlotBytes > MAX_SLOTS_BYTES) {
+          finish({
+            status: 'failed',
+            error: {
+              origin: 'runtime',
+              message: `Inputs payload (${formatBytes(inputSlotBytes)}) exceeds IPC slot limit (${formatBytes(MAX_SLOTS_BYTES)}).`,
+            },
+            inFlightCount: 0,
+          }, true)
+          return
+        }
+
+        let inputBytes
+        try {
+          const toolDocsBytes = toolDocs && typeof toolDocs === 'object'
+            ? Buffer.byteLength(JSON.stringify(toolDocs), 'utf8')
+            : 0
+          inputBytes = measureLiftedBytes(liftedPayload) + toolDocsBytes
+        } catch (err) {
+          finish({
+            status: 'failed',
+            error: { origin: 'runtime', message: `Failed to serialize inputs: ${formatErrorMessage(err)}` },
+            inFlightCount: 0,
+          }, true)
+          return
+        }
         const heldElsewhere = this._heldElsewhere(worker)
         const projected = heldElsewhere + worker.heldBytes + inputBytes
         if (projected > this._maxGlobalHeldBytes) {
@@ -844,7 +887,7 @@ export class ScriptWorkerPool {
         } else {
           finish({
             status: 'failed',
-            error: { origin: 'runtime', message: err?.message || 'Failed to spawn sandbox worker' },
+            error: { origin: 'runtime', message: formatErrorMessage(err, 'Failed to spawn sandbox worker') },
             inFlightCount: 0,
           }, false)
         }
@@ -1030,7 +1073,7 @@ export class ScriptWorkerPool {
             ok: false,
             truncated: true,
             reason: cancelled ? 'cancelled' : 'runtime',
-            error: err?.message || 'Dry-run IPC error',
+            error: formatErrorMessage(err, 'Dry-run IPC error'),
             recordedCalls: [],
             unboundCalls: [],
           }, false)
@@ -1055,7 +1098,7 @@ export class ScriptWorkerPool {
             ok: false,
             truncated: true,
             reason: 'error',
-            error: `Failed to serialize inputs: ${err.message}`,
+            error: `Failed to serialize inputs: ${formatErrorMessage(err)}`,
             recordedCalls: [],
             unboundCalls: [],
           }, true)
@@ -1098,7 +1141,7 @@ export class ScriptWorkerPool {
           ok: false,
           truncated: true,
           reason: cancelled ? 'cancelled' : (this._disposed ? 'disposed' : 'runtime'),
-          ...(this._disposed ? {} : { error: err?.message || 'Failed to spawn sandbox worker' }),
+          ...(this._disposed ? {} : { error: formatErrorMessage(err, 'Failed to spawn sandbox worker') }),
           recordedCalls: [],
           unboundCalls: [],
         }, false)
