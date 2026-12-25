@@ -1116,12 +1116,6 @@ export function install(rt) {
       return true
     }
   }
-  async function firstImageCapable(entries) {
-    for (const entry of entries) {
-      if (await acceptsImages(entry)) return entry.ref
-    }
-    return undefined
-  }
   // Nor is a Bot given a local agent unasked: what it runs on changes only in its settings.
   const usableOf = entries => keyed(entries).filter(entry => !isLocal(entry.ref))
   // By the catalog as last listed, without waiting for a fresh one.
@@ -1686,29 +1680,116 @@ export function install(rt) {
     return ref
   }
 
+  async function acceptsRoomEntry(entry, sessionId, room, { requireImage = true } = {}) {
+    if (entry === undefined) return false
+    if (requireImage && !await acceptsImages(entry)) return false
+    if (!isLocal(entry.ref)) return true
+    const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, entry.ref)
+    const scoped = workspaceModels(entry.ref, modelScope)
+    if (scoped === undefined) return true
+    try {
+      const models = await scoped
+      return Array.isArray(models) && models.some(item => item.id === entry.id)
+    } catch {
+      return false
+    }
+  }
+
+  async function firstRoomModel(entries, sessionId, room, options) {
+    for (const entry of entries) {
+      if (await acceptsRoomEntry(entry, sessionId, room, options)) return entry.ref
+    }
+    return undefined
+  }
+
+  function rankRoomEntries(items) {
+    const ranked = new Map()
+    let order = 0
+    for (const item of items) {
+      if (item.entry === undefined) continue
+      const existing = ranked.get(item.entry.ref)
+      if (existing === undefined) {
+        ranked.set(item.entry.ref, { entry: item.entry, count: 1, index: order++ })
+      } else {
+        existing.count += 1
+      }
+    }
+    return [...ranked.values()]
+      .sort((a, b) => b.count - a.count || a.index - b.index)
+      .map(item => item.entry)
+  }
+
   // A group's own Session never asks the model (groups.js synthesizes its relay step),
-  // but DSH resolves the Session's selection before every step and rejects image uploads
-  // (MODEL_DOES_NOT_SUPPORT_IMAGES) when that selection declares text-only input. Keep
-  // the group Session on an image-capable route when one is available so members with
-  // vision (or OCR) can still receive pictures even when the team default is text-only.
+  // but DSH resolves its selection for attachment admission (MODEL_DOES_NOT_SUPPORT_IMAGES)
+  // and per-session provider integrations (such as regional account/quota badges). When all
+  // members share one provider, reflect that provider before falling back to the team
+  // default while preserving image admission whenever an image-capable route exists (#4542).
   async function roomModel(sessionId, room = rt.roomOf?.(sessionId)) {
-    const entries = await catalog()
+    const { entries, failed } = await listedCatalog()
     const fallback = pickBotDefault(entries)
+    const defaultFallback = pickDefault(entries)
     const byRef = new Map(entries.map(entry => [entry.ref, entry]))
-    if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
-    const memberRefs = (room?.members ?? []).map(id => state.bots?.[id]?.model ?? state.bots?.[id]?.appliedModel).filter(Boolean)
     const usable = answerable(usableOf(entries))
     const usableByRef = new Map(usable.map(entry => [entry.ref, entry]))
-    const memberUsable = await firstImageCapable(memberRefs.map(ref => usableByRef.get(ref)).filter(Boolean))
-    if (memberUsable !== undefined) return memberUsable
-    const anyUsable = await firstImageCapable(usable)
-    if (anyUsable !== undefined) return anyUsable
     const local = answerable(keyed(entries).filter(entry => isLocal(entry.ref)))
     const localByRef = new Map(local.map(entry => [entry.ref, entry]))
-    const memberLocal = await firstImageCapable(memberRefs.map(ref => localByRef.get(ref)).filter(Boolean))
+
+    const memberRoutes = []
+    for (const id of room?.members ?? []) {
+      const bot = state.bots?.[id]
+      if (bot === undefined) continue
+      let ref
+      if (bot.model) {
+        if (isLocal(bot.model) || byRef.has(bot.model) || (failed.has(splitRef(bot.model)?.provider) && !refused.has(bot.model))) {
+          ref = bot.model
+        } else {
+          ref = usableByRef.has(bot.appliedModel) ? bot.appliedModel : defaultFallback
+        }
+      } else if (bot.appliedModel && (usableByRef.has(bot.appliedModel) || localByRef.has(bot.appliedModel))) {
+        ref = bot.appliedModel
+      } else {
+        ref = fallback
+      }
+      const provider = ref === undefined ? undefined : splitRef(ref)?.provider
+      const entry = ref === undefined ? undefined : (usableByRef.get(ref) ?? localByRef.get(ref))
+      memberRoutes.push({ ref, provider, entry })
+    }
+
+    const providers = new Set(memberRoutes.map(item => item.provider).filter(Boolean))
+    const sharedProvider = memberRoutes.length > 0
+      && memberRoutes.every(item => item.provider !== undefined)
+      && providers.size === 1
+      ? [...providers][0]
+      : undefined
+
+    if (sharedProvider !== undefined) {
+      // Avoid overwriting a room Session onto another provider/region while the
+      // shared provider's model listing is transiently unavailable.
+      if (failed.has(sharedProvider)) return undefined
+      const rankedShared = rankRoomEntries(memberRoutes)
+      const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room)
+      if (sharedMemberImage !== undefined) return sharedMemberImage
+      // All members use text-only models on this provider: stay on the same provider
+      // via another image-capable route if it serves one, preserving region isolation.
+      const sameProviderUsable = await firstRoomModel(usable.filter(entry => entry.provider === sharedProvider), sessionId, room)
+      if (sameProviderUsable !== undefined) return sameProviderUsable
+      const sameProviderLocal = await firstRoomModel(local.filter(entry => entry.provider === sharedProvider), sessionId, room)
+      if (sameProviderLocal !== undefined) return sameProviderLocal
+    }
+
+    if (fallback !== undefined && await acceptsImages(byRef.get(fallback))) return fallback
+    const memberUsable = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && !isLocal(item.entry.ref))), sessionId, room)
+    if (memberUsable !== undefined) return memberUsable
+    const anyUsable = await firstRoomModel(usable, sessionId, room)
+    if (anyUsable !== undefined) return anyUsable
+    const memberLocal = await firstRoomModel(rankRoomEntries(memberRoutes.filter(item => item.entry !== undefined && isLocal(item.entry.ref))), sessionId, room)
     if (memberLocal !== undefined) return memberLocal
-    const anyLocal = await firstImageCapable(local)
+    const anyLocal = await firstRoomModel(local, sessionId, room)
     if (anyLocal !== undefined) return anyLocal
+    if (sharedProvider !== undefined) {
+      const sharedText = await firstRoomModel(rankRoomEntries(memberRoutes), sessionId, room, { requireImage: false })
+      if (sharedText !== undefined) return sharedText
+    }
     return fallback
   }
 
@@ -1717,39 +1798,51 @@ export function install(rt) {
   // Sessions that are permanently gone (`session/not-found`) are dropped from retries
   // and logged once instead of spamming diagnostics on every sync tick (#2265).
   const roomRetry = new Map()
+  const roomSelecting = new Map()
   const missingRoomSessions = new Set()
   // Active task or group member Sessions (not the foreground chat) whose Session is gone:
   // their model cannot be applied again this run, and they do not set `bot.sessionMissing`.
   const goneParts = new Set()
   async function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
     if (readOnly()) return
-    if (missingRoomSessions.has(sessionId)) {
-      if (!force) {
-        roomRetry.delete(sessionId)
-        return
+    const prior = roomSelecting.get(sessionId)
+    const run = (prior ?? Promise.resolve()).then(async () => {
+      if (readOnly() || llm() === undefined) return
+      if (missingRoomSessions.has(sessionId)) {
+        if (!force) {
+          roomRetry.delete(sessionId)
+          return
+        }
+        missingRoomSessions.delete(sessionId)
       }
-      missingRoomSessions.delete(sessionId)
-    }
-    const forced = force === true || roomRetry.get(sessionId) === true
+      const forced = force === true || roomRetry.get(sessionId) === true
+      try {
+        const ref = await roomModel(sessionId, room)
+        if (ref === undefined) return
+        const route = splitRef(ref)
+        const applied = sessionSelections.get(sessionId)
+        if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
+        const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
+        await selectSessionModel(sessionId, route, { force: forced, modelScope })
+        if (llm() === undefined || readOnly()) return
+        roomRetry.delete(sessionId)
+      } catch (error) {
+        if (isMissingSessionError(error)) {
+          roomRetry.delete(sessionId)
+          missingRoomSessions.add(sessionId)
+          rt.warn('ds-bot: group Session %s no longer exists; stopped retrying model selection: %s', sessionId, error)
+          return
+        }
+        roomRetry.set(sessionId, forced)
+        rt.warn('ds-bot: model for the group Session %s not applied: %s', sessionId, error)
+      }
+    })
+    const settled = run.catch(() => {})
+    roomSelecting.set(sessionId, settled)
     try {
-      const ref = await roomModel(sessionId, room)
-      if (ref === undefined) return
-      const route = splitRef(ref)
-      const applied = sessionSelections.get(sessionId)
-      if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
-      const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
-      await selectSessionModel(sessionId, route, { force: forced, modelScope })
-      if (llm() === undefined || readOnly()) return
-      roomRetry.delete(sessionId)
-    } catch (error) {
-      if (isMissingSessionError(error)) {
-        roomRetry.delete(sessionId)
-        missingRoomSessions.add(sessionId)
-        rt.warn('ds-bot: group Session %s no longer exists; stopped retrying model selection: %s', sessionId, error)
-        return
-      }
-      roomRetry.set(sessionId, forced)
-      rt.warn('ds-bot: model for the group Session %s not applied: %s', sessionId, error)
+      await run
+    } finally {
+      if (roomSelecting.get(sessionId) === settled) roomSelecting.delete(sessionId)
     }
   }
   async function syncRoomSessions() {
@@ -2029,6 +2122,7 @@ export function install(rt) {
     selectedSessions.clear()
     sessionRetry.clear()
     roomRetry.clear()
+    roomSelecting.clear()
     missingRoomSessions.clear()
     goneParts.clear()
     refused.clear()
