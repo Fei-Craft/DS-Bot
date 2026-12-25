@@ -1,6 +1,12 @@
 import { Platform } from 'react-native'
 import { phoneName } from './phone-name.ts'
-import { RelayTransport, RpcClient, SecureTransport } from '../../link/src/index.ts'
+import {
+  RelayTransport,
+  RpcClient,
+  SecureTransport,
+  type P2pUpgradeState,
+  type P2pWebRtcRuntime,
+} from '../../link/src/index.ts'
 import type { PhoneIdentity, SavedComputer } from './store.ts'
 import { canSendCloudTokenToRelay, getCloudAccessToken, invalidateRelayAuthInfo, isAccountAuthError, loadCloudSession, resolveRelayTokenIssuer } from './team/cloud-auth.ts'
 import type { ConnectorsView } from './team/connectors.ts'
@@ -253,6 +259,13 @@ export interface OpenLinkOptions {
    * computer) may take. Omitted keeps the transports' 10 s default.
    */
   handshakeTimeoutMs?: number
+  /** Optional post-authentication public-network WebRTC DataChannel upgrade (off by default, Android only). */
+  p2p?: {
+    enabled?: boolean
+    stunServers?: readonly string[]
+    runtime?: P2pWebRtcRuntime | null
+    onStateChange?: (state: P2pUpgradeState) => void
+  }
 }
 
 function openAndroidRelaySocket(url: string): WebSocket {
@@ -317,9 +330,20 @@ export async function openLink(
       targetDeviceId: computer.hostDeviceId,
       ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
     })
+    const p2pRuntime = options.p2p?.enabled === true && Platform.OS === 'android' && pairingCode === undefined
+      ? (options.p2p.runtime ?? null)
+      : null
     const secure = new SecureTransport(relay, identity, { deviceId: computer.hostDeviceId, identityKey: computer.hostKey }, {
       hello: { name: phoneName(Platform.OS, Platform.constants as Parameters<typeof phoneName>[1]), ...(pairingCode === undefined ? {} : { pairingCode }) },
       ...(handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs }),
+      ...(p2pRuntime !== null ? {
+        p2p: {
+          enabled: true,
+          runtime: p2pRuntime,
+          ...(options.p2p?.stunServers !== undefined ? { stunServers: options.p2p.stunServers } : {}),
+          ...(options.p2p?.onStateChange !== undefined ? { onStateChange: options.p2p.onStateChange } : {}),
+        },
+      } : {}),
     })
     const client = new RpcClient(secure)
     const onAbort = () => { void client.close().catch(() => {}) }

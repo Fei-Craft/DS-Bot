@@ -101,6 +101,7 @@
 | [移动端客户端 API](2026-10-24-mobile-api.md) | 握手版本、头像引用、群聊分页、提醒补发、分块下载与 Gateway Remote 方法 |
 | [浏览器远程客户端](2026-11-17-web-remote.md) | Expo 网页版与 Relay 同源部署；浏览器链接配对、独立设备身份、localStorage 与 CSP 安全边界 |
 | [远程传输模式（Relay / Tailscale / SSH）](2026-12-05-remote-transports.md) | 中转之外的局域网、Tailscale 与 SSH 隧道直连传输及路由切换（英文） |
+| [可选公网 P2P 数据通道升级](2026-12-25-remote-p2p-upgrade.md) | 已配对 Android 与桌面经单 Relay 认证后可选升级 WebRTC DataChannel 直连、身份重验、安全回落与隐私边界（英文） |
 | [远程媒体与极端负载性能](2026-12-04-remote-media-performance.md) | 远程端图片/文件传输优化与大消息高负载性能治理（英文） |
 | [云账号登录与官方 Relay 鉴权](2026-11-30-cloud-auth.md) | 开源 Cloudflare Worker + D1 账号服务（Google / GitHub / 知乎 OAuth + Ed25519 JWT）、Relay 三态验签（自建默认关）与三端 PKCE 登录 |
 | [iOS 出包与 TestFlight](2026-11-13-ios-release.md) | Apple 账号准备、签名归档与 TestFlight 上传指引 |

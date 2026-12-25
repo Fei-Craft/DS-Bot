@@ -1,6 +1,7 @@
 import { deviceIdFor, randomToken } from './keys.ts'
 
 export const BINARY_RPC_FEATURE = 'binary-rpc'
+export { P2P_WEBRTC_FEATURE } from './p2p.ts'
 
 /** What each side tells the other inside the encrypted handshake. */
 export interface HandshakeHello {

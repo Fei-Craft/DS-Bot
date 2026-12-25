@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
-import type { RpcClient } from '../../../link/src/index.ts'
+import type { P2pWebRtcRuntime, RpcClient, TransportPath } from '../../../link/src/index.ts'
 import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
 import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
@@ -63,6 +63,12 @@ interface Asked { since: number; gen: number }
 export type FeedHandler = (event: string, data: any) => void
 export interface TeamLinkHooks {
   keepAliveInBackground?: () => boolean
+  /** Whether the user explicitly opted into optional Android P2P DataChannel upgrade (default false). */
+  p2pEnabled?: () => boolean
+  /** Loads the platform WebRTC runtime when P2P is enabled; returns null when unavailable. */
+  p2pRuntime?: () => P2pWebRtcRuntime | null
+  /** Subscribe to P2P preference changes so disabling P2P falls back to Relay immediately. */
+  subscribeP2pPref?: (listener: (enabled: boolean) => void) => () => void
   subscribeCloudAuth?: (listener: () => void) => () => void
   onDialState?: (dialing: boolean) => void
   onConnected?: (hello: Hello, call: (endpoint: string, payload?: unknown) => Promise<unknown>) => void
@@ -112,6 +118,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   // The encrypted link is up (calls can go), before the handshake says the computer is current.
   const [linked, setLinked] = useState(false)
   const [supportsBinary, setSupportsBinary] = useState(false)
+  const [transportPath, setTransportPath] = useState<TransportPath>('relay')
   const [error, setError] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
@@ -162,6 +169,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setOnline(false)
     setLinked(false)
     setSupportsBinary(false)
+    setTransportPath('relay')
     setError(null)
     setAuthError(null)
     setHello(null)
@@ -393,6 +401,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setOnline(false)
     setLinked(false)
     setSupportsBinary(false)
+    setTransportPath('relay')
     setError(null)
     setAuthError(null)
     setHello(null)
@@ -451,6 +460,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       setOnline(false)
       setLinked(false)
       setSupportsBinary(false)
+      setTransportPath('relay')
       hooksRef.current?.onDisconnected?.()
       void client.close()
     }
@@ -507,19 +517,29 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       let client: RpcClient | undefined
       let notifiedConnected = false
       try {
+        const wantP2p = hooksRef.current?.p2pEnabled?.() === true
+        const p2pRuntime = wantP2p ? (hooksRef.current?.p2pRuntime?.() ?? null) : null
         client = await openLink(computerRef.current, identityRef.current, undefined, {
           signal: controller.signal,
           ...(budget === undefined ? {} : { handshakeTimeoutMs: budget }),
+          ...(wantP2p && p2pRuntime !== null ? { p2p: { enabled: true, runtime: p2pRuntime } } : {}),
         })
         if (dialAbort === controller) dialAbort = undefined
         if (superseded() || (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true)) {
           void client.close()
           return
         }
+        // Re-check P2P consent after dialing: SecureTransport starts the P2P upgrade as soon
+        // as the Relay Noise handshake finishes, so a mid-dial opt-out must drop P2P at once
+        // rather than wait for hello/notices to complete.
+        const stillWantP2p = hooksRef.current?.p2pEnabled?.() === true
+        if (wantP2p && !stillWantP2p) client.fallbackToRelay('user_disabled')
+        if (!wantP2p && stillWantP2p) reconnectAfterConnect = true
         activeClient = client
         clientRef.current = client
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
+        setTransportPath(typeof client.transportPath === 'function' ? client.transportPath() : 'relay')
 
         // Register close and feed handlers immediately after openLink() so a drop
         // or event during the hello/notices handshake is never missed.
@@ -568,6 +588,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
+          setTransportPath('relay')
           if (reasonAuth || reasonCapacity) {
             setError(errorText(reason))
             const code = (reason as { code?: unknown } | undefined)?.code
@@ -578,6 +599,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
             scheduleReconnect(reasonAuth, reasonCapacity)
           }
+        })
+
+        client.onPathChange?.((path) => {
+          if (stopped || clientRef.current !== client) return
+          setTransportPath(path)
+          // After a P2P drop back to Relay, trigger an idempotent state read to
+          // reconcile any feed events missed during the cutover window (never replays writes).
+          if (path === 'relay') void poll()
         })
 
         client.onEvent(({ event, data }: { event: string; data: any }) => {
@@ -714,6 +743,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
+          setTransportPath('relay')
           if (notifiedConnected) hooksRef.current?.onDisconnected?.()
           void client.close()
         }
@@ -779,6 +809,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setOnline(false)
             setLinked(false)
             setSupportsBinary(false)
+            setTransportPath('relay')
             hooksRef.current?.onDisconnected?.()
             void current.close()
           }
@@ -810,11 +841,42 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setOnline(false)
         setLinked(false)
         setSupportsBinary(false)
+        setTransportPath('relay')
         hooksRef.current?.onDisconnected?.()
         void current.close()
       }
       if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
         void connect()
+      }
+    })
+    const offP2pPref = hooksRef.current?.subscribeP2pPref?.((enabled) => {
+      if (stopped || configBlocked) return
+      const current = activeClient
+      if (current === undefined) {
+        // While openLink() is still dialing there is no client yet: queue opt-ins for a clean
+        // post-auth handshake; mid-dial opt-outs are applied by connect()'s post-openLink() check.
+        if (enabled) reconnectAfterConnect = true
+        return
+      }
+      if (!enabled) {
+        current.fallbackToRelay('user_disabled')
+        return
+      }
+      // Enabling P2P takes effect on a clean post-auth Noise handshake that advertises the capability.
+      if (current.transportPath() !== 'p2p') {
+        failStreak = 0
+        clearTimeout(timer)
+        activeClient = undefined
+        detach(current)
+        setOnline(false)
+        setLinked(false)
+        setSupportsBinary(false)
+        setTransportPath('relay')
+        hooksRef.current?.onDisconnected?.()
+        void current.close()
+        if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+          void connect()
+        }
       }
     })
     void connect()
@@ -877,6 +939,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       clearTimeout(bgTimer)
       offTransfersIdle()
       offCloudAuth?.()
+      offP2pPref?.()
       foreground.remove()
       hooksRef.current?.onDialState?.(false)
       if (activeClient !== undefined) {
@@ -907,6 +970,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     call,
     callBinary,
     supportsBinary: switched ? false : supportsBinary,
+    transportPath: switched ? 'relay' : transportPath,
     refresh,
     clientRef,
     hello: switched ? null : hello,
@@ -932,8 +996,12 @@ export const offline = () => Object.assign(new Error(t('Not connected to the com
 
 // Host errors arrive in the plugin's English; screens show error.message as is.
 function localized(failure: unknown): unknown {
+  const code = (failure as { code?: unknown })?.code
   // The link dropping mid-call is the same state as being offline.
-  if ((failure as { code?: unknown })?.code === 'TRANSPORT_CLOSED') return offline()
+  if (code === 'TRANSPORT_CLOSED') return offline()
+  if (code === 'TRANSPORT_FALLBACK') {
+    return Object.assign(new Error(t('Direct P2P connection dropped and fell back to Relay. Please retry if needed.')), { code: 'TRANSPORT_FALLBACK' })
+  }
   if (failure instanceof Error) failure.message = t(failure.message)
   return failure
 }

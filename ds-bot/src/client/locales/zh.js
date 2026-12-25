@@ -4170,5 +4170,10 @@ const HOST_ZH = {
   'Remote port': '远端端口',
   'SSH port': 'SSH 端口',
   'Identity file': '私钥路径',
+  'Direct P2P upgrade': '公网 P2P 直连升级',
+  'WebRTC runtime is unavailable on this host; staying on Relay.': '当前宿主未安装 WebRTC 运行时，将继续使用中转连接。',
+  'Upgrades paired Android connections over WebRTC DataChannel after Relay auth. Reveals peer IPs to each other and to STUN. Falls back to Relay; cannot connect if Relay is unreachable.': '在中转认证成功后，为已配对的 Android 设备尝试通过 WebRTC DataChannel 升级直连。会向对端和 STUN 服务器暴露双方 IP 地址。失败时自动回落中转；中转完全不可达时无法冷启动。',
+  'STUN servers': 'STUN 服务器',
+  'Connected · P2P': '已连接 · P2P',
 }
 Object.assign(ZH, HOST_ZH)

@@ -14,6 +14,14 @@ import {
 } from './frames.ts'
 import { toBase64Url } from './keys.ts'
 import type { NoiseIkSession } from './noise.ts'
+import {
+  BoundedIdSet,
+  type P2pDataChannel,
+  type P2pDataReassembler,
+  type P2pIceCandidate,
+  type P2pPeerConnection,
+  type TransportPath,
+} from './p2p.ts'
 import { waitForRelayCapacity } from './transport.ts'
 
 export interface HostRequest {
@@ -26,6 +34,28 @@ export interface HostRequest {
 }
 
 export type HostLinkStatus = 'stopped' | 'connecting' | 'online' | 'offline'
+
+export interface HostP2pSession {
+  upgradeId: string
+  pc: P2pPeerConnection
+  dc?: P2pDataChannel
+  stage: 'signaling' | 'connecting' | 'authenticating' | 'ready' | 'closed'
+  noise?: NoiseIkSession
+  reassembler: P2pDataReassembler
+  incoming: SecureMessageCodec
+  outgoing: SecureMessageCodec
+  sendTail: Promise<void>
+  remoteDescriptionSet: boolean
+  localDescriptionSent: boolean
+  pendingLocalCandidates: (P2pIceCandidate | null)[]
+  pendingRemoteCandidates: (P2pIceCandidate | null)[]
+  remoteCandidateCount: number
+  localCandidateCount: number
+  upgradeTimer?: ReturnType<typeof setTimeout>
+  keepaliveTimer?: ReturnType<typeof setInterval>
+  lastHeard: number
+  pingSentAt: number
+}
 
 export interface HostTunnel {
   connectionId: string
@@ -47,6 +77,14 @@ export interface HostTunnel {
   readyReserved?: boolean
   // Unsettled emit() sends; a phone too far behind gets dropped and reconnects.
   emitPending?: number
+  /** Active data path for outbound events ('relay' or upgraded 'p2p'). */
+  activePath?: TransportPath
+  /** Whether both sides negotiated P2P capability during Noise handshake. */
+  p2pNegotiated?: boolean
+  /** Active or in-flight WebRTC DataChannel upgrade bound to this tunnel. */
+  p2p?: HostP2pSession
+  /** Bounded set of recently accepted rpc.request IDs to prevent duplicate execution across paths. */
+  recentRequestIds?: BoundedIdSet
 }
 
 export interface HostTunnelSocket {
@@ -62,6 +100,8 @@ export interface HostTunnelControllerOptions<T extends HostTunnel, S extends Hos
   getSocket(tunnel: T): S | undefined
   sendBinary(socket: S, frame: Uint8Array<ArrayBuffer>): void
   sendText(socket: S, frame: string): void
+  sendP2p?(tunnel: T, data: Uint8Array): Promise<void>
+  onP2pSendFailure?(tunnel: T, reason: string): void
   getLimits(): ControlFrameByteLimits
   handle(method: string, params: unknown, request: HostRequest): Promise<unknown>
   onReadyCount?: (count: number) => void
@@ -104,6 +144,16 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     return [...new Set([...this.readyTunnels.values()].map(tunnel => tunnel.deviceId))]
   }
 
+  /** Active transport path per connected device ('p2p' when upgraded, else 'relay'). */
+  connectedDevicePaths(): Map<string, TransportPath> {
+    const out = new Map<string, TransportPath>()
+    for (const tunnel of this.readyTunnels.values()) {
+      const path: TransportPath = tunnel.activePath === 'p2p' ? 'p2p' : 'relay'
+      if (out.get(tunnel.deviceId) !== 'p2p') out.set(tunnel.deviceId, path)
+    }
+    return out
+  }
+
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId: string): void {
     for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
@@ -116,7 +166,13 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     let shared: Uint8Array | undefined
     for (const tunnel of this.readyTunnels.values()) {
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        this.options.dropTunnel(tunnel, 'SEND_FAILED')
+        // A stalled P2P DataChannel can back up emits for seconds while Relay is still
+        // healthy: drop only the P2P session so Relay stays connected.
+        if (tunnel.activePath === 'p2p' && this.options.onP2pSendFailure !== undefined) {
+          this.options.onP2pSendFailure(tunnel, 'emit_backpressure')
+        } else {
+          this.options.dropTunnel(tunnel, 'SEND_FAILED')
+        }
         continue
       }
       let message: Uint8Array
@@ -128,9 +184,13 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
         message = encodeMessage(createMessage('event', { event, data: deviceData }))
       }
       tunnel.emitPending = (tunnel.emitPending ?? 0) + 1
-      void this.sendSecure(tunnel, message)
-        .catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
-        .finally(() => { if (tunnel.emitPending !== undefined) tunnel.emitPending -= 1 })
+      const useP2p = tunnel.activePath === 'p2p' && this.options.sendP2p !== undefined
+      const sendTask = useP2p
+        ? this.options.sendP2p!(tunnel, message).catch(() => {
+            this.options.onP2pSendFailure?.(tunnel, 'emit_send_failed')
+          })
+        : this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
+      void sendTask.finally(() => { if (tunnel.emitPending !== undefined) tunnel.emitPending -= 1 })
     }
   }
 
@@ -182,8 +242,10 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     }
   }
 
-  async serve(tunnel: T, message: RemoteMessage, binary?: Uint8Array): Promise<void> {
+  async serve(tunnel: T, message: RemoteMessage, binary?: Uint8Array, replyPath: TransportPath = 'relay'): Promise<void> {
     if (message.type !== 'rpc.request' || tunnel.calls.has(message.id)) return
+    const recent = (tunnel.recentRequestIds ??= new BoundedIdSet(512))
+    if (!recent.add(message.id)) return
     const { method, params } = message.payload as Partial<RpcRequestPayload>
     const requestId = message.id
     let reply: RemoteMessage
@@ -217,7 +279,16 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
       if (controller.signal.aborted) return
     }
     if (this.tunnelFor(tunnel.connectionId) !== tunnel) return
-    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
+    const encoded = encodeMessage(reply, replyBinary)
+    if (replyPath === 'p2p' && this.options.sendP2p !== undefined) {
+      // Reply on the same P2P channel that delivered the request; if P2P already fell
+      // back, never cross-deliver on Relay (client already rejected P2P-in-flight calls).
+      await this.options.sendP2p(tunnel, encoded).catch(() => {
+        this.options.onP2pSendFailure?.(tunnel, 'reply_send_failed')
+      })
+      return
+    }
+    await this.sendSecure(tunnel, encoded).catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
   }
 
   /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */

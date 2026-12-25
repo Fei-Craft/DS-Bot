@@ -138,6 +138,9 @@
     "undici": "8.11.2",
     "ws": "8.18.3"
   },
+  "optionalDependencies": {
+    "werift": "0.29.4"
+  },
   "bin": {
     "ds-bot": "./bin/ds-bot-cli.mjs",
     "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"

@@ -45,7 +45,7 @@ export const controlFrameTypes = [
 ] as const
 export type ControlFrameType = typeof controlFrameTypes[number]
 
-export const messageTypes = ['rpc.request', 'rpc.response', 'rpc.error', 'event'] as const
+export const messageTypes = ['rpc.request', 'rpc.response', 'rpc.error', 'event', 'p2p.signal'] as const
 export type MessageType = typeof messageTypes[number]
 
 export interface ControlFrame<TPayload = unknown> {
@@ -162,7 +162,7 @@ export interface EventPayload<TData = unknown> {
 }
 
 export interface TransportStats {
-  mode: 'Relay' | 'Disconnected'
+  mode: 'Relay' | 'P2P' | 'Disconnected'
   connected: boolean
   bytesSent: number
   bytesReceived: number
