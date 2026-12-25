@@ -232,6 +232,11 @@ function flowCanvasHeight(nodes) {
   const span = Math.max(...ys) - Math.min(...ys);
   return Math.min(420, Math.max(236, Math.round(span + 150)));
 }
+// The wheel and one finger belong to the page the graph sits in. Pinching, or two
+// fingers, moves the graph; a node can still be dragged.
+const leaveToPage = (event) => {
+  if (event.touches.length === 1 && !event.target.closest?.(".react-flow__node.draggable, .react-flow__minimap")) event.stopPropagation();
+};
 function FlowView({ node, lookup, setInput, t = english, editable = true, ask }) {
   const rawSelected = (() => {
     try {
@@ -328,7 +333,7 @@ function FlowView({ node, lookup, setInput, t = english, editable = true, ask })
   const followup = useMemo(() => ({ ask, t }), [ask, t]);
   const caption = typeof node.caption === "string" && node.caption !== "" ? node.caption : "";
   return <FlowAskContext.Provider value={followup}><div className="dvui-flow" data-focus={focusId === "" ? void 0 : focusId}>
-    <div className="dvui-flow-canvas" style={{ height }}>
+    <div className="dvui-flow-canvas" style={{ height }} onTouchStartCapture={leaveToPage}>
       <ReactFlow
     nodes={allNodes}
     edges={shownEdges}
@@ -343,6 +348,8 @@ function FlowView({ node, lookup, setInput, t = english, editable = true, ask })
     fitViewOptions={FIT_VIEW_OPTIONS}
     minZoom={0.25}
     maxZoom={2.2}
+    zoomOnScroll={false}
+    preventScrolling={false}
     nodesDraggable={editable}
     nodesConnectable={false}
     elementsSelectable={editable}

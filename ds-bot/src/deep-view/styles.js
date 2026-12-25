@@ -66,7 +66,8 @@ const COMPAT_CSS = `
 .dv-widget-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dv-widget-field-label{font-size:12px;line-height:16px;color:var(--dv-ink-2)}
 .dv-widget-field .dv-q-field:has(.dv-q-input:disabled){cursor:default;opacity:.75}
-.dv-widget-field[data-inline]{flex-direction:row;align-items:center;gap:12px;padding:7px 0;border-bottom:.5px solid var(--dv-line)}
+.dv-widget-field[data-inline]{flex-direction:row;align-items:center;gap:12px;padding:7px 0;border-bottom:.5px solid var(--dv-line);transition:border-color .12s ease}
+.dv-widget-field[data-inline]:not([data-readonly]):focus-within{border-color:color-mix(in srgb,var(--dv-ink) 45%,transparent)}
 .dv-widget-field[data-inline] .dv-widget-field-label{flex:none;min-width:44px;font-size:13px;line-height:20px}
 .dv-widget-field[data-inline] .dv-q-field{border:0;border-radius:0;padding:0;min-height:20px;background:none}
 .dv-widget-field[data-inline][data-readonly] .dv-q-input{color:var(--dv-ink-2);cursor:default}

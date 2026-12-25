@@ -1,12 +1,12 @@
 // Deep View declarative UI renderer for DS Bot.
 // Adapted from @klarkxy/dsh-deep-view@0.4.0 (Apache-2.0) and deep-view@0.1.2 (Apache-2.0).
-import React, { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ANSWER_TYPES, FRAMED_TYPES, asText, choiceValue, hasInputs, inputDefault, inputsSummary, mathDefaults, resolve, viewInputs, viewScope } from '../core/index.js'
+import React, { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ANSWER_TYPES, FRAMED_TYPES, asText, choiceValue, groupedText as grouped, hasInputs, inputDefault, inputsSummary, mathDefaults, resolve, viewInputs, viewScope } from '../core/index.js'
 import { isSourceItem, isStepItem } from '../contracts.js'
 import { subscribeWorkspaceImageReader } from '../workspace-image.js'
 import { PALETTE, WidgetChart, formatNumber, sparkline } from './chart.jsx'
 import { HtmlFrame } from './frame.jsx'
-import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, InfoIcon, LinkIcon, Segmented, TableIcon, english, keyLetter, useOptionKeys, useViewUi } from './ui.jsx'
+import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, InfoIcon, LinkIcon, Segmented, TableIcon, english, keyLetter, stepListFocus, useOptionKeys, useViewUi } from './ui.jsx'
 import { cardMarkdown, hasTabular } from './export.js'
 import { RichNode } from './rich-lazy.jsx'
 import { AskButton } from './ask.jsx'
@@ -48,7 +48,6 @@ function hasType(node, types) {
 }
 const answerValues = (answer, node) => (answer != null && answer.action === node.id ? answer.values : undefined)
 const withUnit = (value, unit) => `${asText(value)}${unit ? ` ${unit}` : ''}`
-const grouped = value => (typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('en-US', { maximumFractionDigits: 6 }) : asText(value))
 
 function ActionButton({ primary = false, className = '', children, host: Host, ...props }) {
   const classes = `${primary ? 'dvui-submit dv-q-submit' : 'dvui-button dv-q-btn'}${className ? ` ${className}` : ''}`
@@ -138,7 +137,7 @@ function OptionsInput({ node, ctx, t }) {
     : (activeCustom.length > 0 ? activeCustom : picked)
   const values = () => ({ selected: effectivePicked })
   const onKey = (event) => {
-    if (globalKeys) return
+    if (stepListFocus(event, 'button.dvui-option:not(:disabled), .dvui-custom-input') || globalKeys) return
     const tag = event.target?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA') return
     if (event.key.length !== 1) return
@@ -767,6 +766,7 @@ function SliderInput({ node, ctx }) {
         step={node.step ?? 'any'}
         value={value}
         disabled={ctx.locked}
+        aria-valuetext={withUnit(grouped(value), node.unit)}
         style={{ '--_dvui-fill': `${percent}%` }}
         onChange={event => ctx.setInput(node.id, Number(event.target.value))}
       />
@@ -1336,8 +1336,16 @@ export function ViewMenuList({ charts, pick, t: tProp }) {
   const ui = useViewUi()
   const t = tProp ?? ui.t ?? english
   const runPick = fn => (pick ? pick(fn) : fn)
+  const menu = useRef(null)
+  // Focus moves into the menu when it opens and back to its button when it closes.
+  useLayoutEffect(() => {
+    const node = menu.current
+    const opener = document.activeElement
+    node?.querySelector('[role=menuitem]')?.focus({ preventScroll: true })
+    return () => { if (node?.contains(document.activeElement)) opener?.focus?.({ preventScroll: true }) }
+  }, [])
   return (
-    <div className="dv-menu dv-view-menu" role="menu">
+    <div ref={menu} className="dv-menu dv-view-menu" role="menu" onKeyDown={event => stepListFocus(event, '[role=menuitem]')}>
       {charts.map((chart, index) => (
         <Fragment key={index}>
           {charts.length > 1 ? (
