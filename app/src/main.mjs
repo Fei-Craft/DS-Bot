@@ -129,8 +129,8 @@ const windowIcon = process.platform === 'linux' ? join(assets, 'icons', '128x128
 // The tray icon of this platform: Windows takes the .ico, macOS the template and its @2x,
 // Linux the plain png.
 const trayIconFile = () => join(assets, process.platform === 'win32' ? 'tray.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')
-// Windows 11 draws Mica behind the page and macOS its sidebar vibrancy; material.css keeps
-// the frameless layout while painting the sidebar opaque so chat rows never turn translucent.
+// Windows 11 draws Mica behind the page and macOS its sidebar vibrancy; material.css lets it
+// through the sidebar.
 const material = materialOf(process.platform, release())
 configureIdentity(app)
 if (process.env.DS_BOT_SHELL_DATA) app.setPath('userData', process.env.DS_BOT_SHELL_DATA)

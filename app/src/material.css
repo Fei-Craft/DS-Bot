@@ -1,15 +1,14 @@
-/* Windows 11 with Mica, and macOS with its sidebar vibrancy: keep the frameless layout and
-   caption owned by the window. The sidebar layers paint their own opaque theme color so
-   native material never makes chat rows translucent; the body and frame keep their original
-   material treatment, and the conversation/panel surfaces keep their existing fills.
-   The Windows caption buttons stand on the conversation; the traffic lights stand on the
-   sidebar. Theme variables only.
+/* Windows 11 with Mica, and macOS with its sidebar vibrancy: the sidebar shows the material
+   for the full window height, and the conversation reaches the top edge. The Windows caption
+   buttons stand on the conversation, because Windows paints them opaque; the traffic lights
+   stand on the sidebar. Theme variables only.
    Disabled cleanly whenever the user turns off Window material or picks a custom background. */
 
-/* The sidebar layers carry the opaque sidebar color over the original material coat. */
+/* The sidebar's coat lies on the whole frame, once: the conversation stands on the same coat
+   as the sidebar beside it, not on the bare material. */
 body:not([data-bt-material="off"]):not([data-bt-bg]) {
   background: transparent !important;
-  --bt-leftcol-fill: var(--bt-sidebar);
+  --bt-leftcol-fill: transparent;
 }
 body:not([data-bt-material="off"]):not([data-bt-bg]) .dsb-frame {
   padding-top: 0 !important;
@@ -17,7 +16,7 @@ body:not([data-bt-material="off"]):not([data-bt-bg]) .dsb-frame {
 }
 body:not([data-bt-material="off"]):not([data-bt-bg]) .bt-leftcol:not([data-left="drawer"]),
 body:not([data-bt-material="off"]):not([data-bt-bg]) .dsb-side {
-  background: var(--bt-sidebar) !important;
+  background: transparent !important;
 }
 body:not([data-bt-material="off"]):not([data-bt-bg]) .dsb-main,
 body:not([data-bt-material="off"]):not([data-bt-bg]) .bt-panel {
