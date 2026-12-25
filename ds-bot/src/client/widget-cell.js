@@ -360,6 +360,11 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-view-card>.bt-q-head:has(+.dv-view-body>.dv-q-list:first-child){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-view-card :is(button.dv-q-opt:hover,.dv-q-opt[aria-pressed=true]) .dv-key{background:var(--bt-card);color:var(--bt-ink)}
 .bt-view-card>.bt-q-head .dv-view-tools{margin:-4px -6px -4px 0}
+.bt-view-card{position:relative}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)){margin-bottom:-6px}
+.bt-view-card>.bt-q-head:has(>.bt-q-text:empty):not(:has(>.bt-q-x)):has(+.dv-view-body>.dvui-chart:first-child,+.dv-view-body>.dvui-stack:first-child>.dvui-chart:first-child){position:absolute;z-index:2;top:var(--bt-q-py);right:var(--bt-q-px);margin:0}
+.dvui-root :is(.bt-md,.md-compact)>:first-child{margin-top:0}
+.dvui-root :is(.bt-md,.md-compact)>:last-child{margin-bottom:0}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check){counter-reset:bt-opt}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt{counter-increment:bt-opt;gap:16px;align-items:center}
 .bt-view-card.bt-q-settled .dv-q-list:has(.dv-q-check)>.dv-q-opt:not(:has(.dv-q-check)){visibility:hidden;height:0;min-height:0;padding-block:0;overflow:hidden}

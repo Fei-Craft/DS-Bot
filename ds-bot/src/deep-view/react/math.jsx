@@ -34,6 +34,13 @@ function mathBounds(domain, range) {
   };
   return { x: read(domain, DEFAULT_DOMAIN), y: read(range, DEFAULT_RANGE) };
 }
+// About eight labels per axis whatever the range, on 1/2/5 steps.
+function axisLines([from, to]) {
+  const rough = (to - from) / 8;
+  const base = 10 ** Math.floor(Math.log10(rough));
+  const lines = [1, 2, 5, 10].map((k) => k * base).find((step) => step >= rough * 0.999) ?? rough;
+  return { lines, labels: (value) => String(Number(value.toPrecision(6))) };
+}
 const DEFAULT_PARAMETER = [0, 2 * Math.PI];
 function compileCurves(curves) {
   if (!Array.isArray(curves)) return [];
@@ -165,6 +172,9 @@ function EditableMathPoint({ point, lookup, setInput }) {
 function MathView({ node, lookup, setInput, t = english, editable = true }) {
   const safe = safeLookup(lookup);
   const bounds = mathBounds(node.domain, node.range);
+  // A hair of room above and below, so the outermost y labels are not cut in half.
+  const rim = (bounds.y[1] - bounds.y[0]) * 0.04;
+  const viewY = [bounds.y[0] - rim, bounds.y[1] + rim];
   const curves = compileCurves(node.curves);
   const declared = (Array.isArray(node.mathPoints) ? node.mathPoints : []).filter((point) => isRecord(point) && isName(point.id));
   const points = declared.map((spec) => ({
@@ -178,10 +188,10 @@ function MathView({ node, lookup, setInput, t = english, editable = true }) {
   const readouts = points.filter((item) => typeof item.spec.label === "string" && item.spec.label !== "");
   return <figure className="dvui-math">
     <div className="dvui-math-plot">
-      <Mafs height={320} pan={node.panZoom === true} zoom={node.panZoom === true} viewBox={{ x: bounds.x, y: bounds.y, padding: 0 }}>
-        <Coordinates.Cartesian />
+      <Mafs height={320} pan={node.panZoom === true} zoom={node.panZoom === true} viewBox={{ x: bounds.x, y: viewY, padding: 0 }}>
+        <Coordinates.Cartesian xAxis={axisLines(bounds.x)} yAxis={axisLines(bounds.y)} />
         {intervals.map((interval, index) => <g key={`interval-${index}`}>
-          <Polygon points={[[interval.from, bounds.y[0]], [interval.to, bounds.y[0]], [interval.to, bounds.y[1]], [interval.from, bounds.y[1]]]} color={curveColor(index)} fillOpacity={0.16} />
+          <Polygon points={[[interval.from, viewY[0]], [interval.to, viewY[0]], [interval.to, viewY[1]], [interval.from, viewY[1]]]} color={curveColor(index)} fillOpacity={0.16} />
           {typeof interval.label === "string" && interval.label !== "" ? <Text x={(interval.from + interval.to) / 2} y={bounds.y[1]} attach="s" attachDistance={8} color={curveColor(index)}>{interval.label}</Text> : null}
         </g>)}
         {shown.map((curve, index) => {

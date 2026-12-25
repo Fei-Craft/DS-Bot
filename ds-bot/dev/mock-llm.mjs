@@ -751,6 +751,41 @@ function decideCalls(body) {
       },
     })]
   }
+  // 视图组件 shows the components the other scenes leave out; 视图流程 the flow and math
+  // canvases; 视图内联 the same engine drawn from a fence inside the reply.
+  if (/^\s*视图组件/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Release plan',
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'row', children: [{ type: 'badge', text: 'Healthy', tone: 'good' }, { type: 'badge', text: 'Watch', tone: 'warn' }, { type: 'badge', text: 'Failed', tone: 'bad' }, { type: 'badge', text: 'New', tone: 'accent' }] },
+          { type: 'steps', items: [{ label: 'Collect', status: 'done', detail: 'Three sources' }, { label: 'Verify', status: 'active', time: '10:20' }, { label: 'Publish', status: 'pending' }, { label: 'Notify', status: 'blocked' }] },
+          { type: 'row', children: [{ type: 'metric', label: 'Revenue', value: 1200, unit: '$', delta: 12, deltaLabel: 'vs last week', trend: [3, 5, 4, 8, 9], target: 1500 }, { type: 'progress', label: 'Coverage', percent: 64, variant: 'ring', tone: 'good' }] },
+          { type: 'progress', label: 'Traffic', segments: [{ label: 'Web', value: 40 }, { label: 'App', value: 35 }, { label: 'API', value: 25 }] },
+          { type: 'choice', id: 'targets', label: 'Targets', multi: true, options: ['macOS', 'Windows', 'Linux'], value: ['macOS'] },
+          { type: 'toggle', id: 'notes', label: 'Include release notes', value: true },
+          { type: 'input', id: 'memo', label: 'Memo', placeholder: 'Anything to add' },
+          { type: 'submit', id: 'go' },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图流程/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Request path', await_reply: false,
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'flow', id: 'path', nodes: [{ id: 'a', label: 'Client' }, { id: 'b', label: 'Gateway', tone: 'accent' }, { id: 'c', label: 'Worker', tone: 'success' }, { id: 'd', label: 'Queue', tone: 'warn' }], edges: [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'b', target: 'd' }] },
+          { type: 'math', id: 'plane', mathPoints: [{ id: 'p', label: 'P', x: 1, y: 1 }], curves: [{ expression: 'x ^ 2 / 2', label: 'cost' }] },
+        ],
+      },
+    })]
+  }
+  if (/^\s*视图内联/.test(userText)) {
+    return [text('先看结论：\n\n```deepui\ntitle = "Quarterly KPI"\nroot = Stack([kpi, steps])\nkpi = Row([Metric("Revenue", 1200, "$"), Metric("Orders", 86)])\nsteps = Steps([{ label: "Collect", status: "done" }, { label: "Verify", status: "active" }])\n```\n\n下一步继续核对。')]
+  }
   if (/^\s*视图网页/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', {
       view: {

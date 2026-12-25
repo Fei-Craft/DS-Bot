@@ -13,15 +13,13 @@ import { DvuiRoot, ViewMenuList as CoreViewMenuList, WidgetView as CoreWidgetVie
 import { ANSWER_TYPES, INPUT_SET } from '../deep-view/core.js'
 import { MarkdownText } from './dsh-primitives.js'
 import { DotsIcon } from './icons.js'
+import { viewT } from './deep-view-copy.js'
 import { t } from './i18n.js'
 import { DeepView, setBlueprintRenderer } from './ui/deep-view.js'
 import { useOptionKeyCount, useOptionKeys } from './ui/deep-view-blocks.js'
 
 const noop = () => {}
 
-// The core components draw with the host's labels: submit keeps ds-bot's wording,
-// the rest resolve through ds-bot's dictionary.
-const viewT = (key, params) => (key === 'Send' ? t('Send to Bot') : t(key, params))
 const VIEW_UI = { t: viewT, Markdown: MarkdownText }
 
 const withUi = Component => props => h(ViewUi.Provider, { value: VIEW_UI }, h(Component, props))

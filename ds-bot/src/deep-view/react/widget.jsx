@@ -515,14 +515,17 @@ function WidgetProgress({ node, lookup, t }) {
       value: Math.max(0, Number(resolve(segment?.value, lookup, 0)) || 0),
     }))
     const total = parts.reduce((sum, part) => sum + part.value, 0) || 1
+    // Parts without a tone take the chart series colors, so neighbours stay apart.
+    const plain = toneAttr === undefined && parts.every(part => part.tone === undefined)
+    const colorOf = index => (plain ? { background: PALETTE[index % PALETTE.length] } : undefined)
     const summary = parts.map(part => `${part.label !== '' ? `${part.label} ` : ''}${Math.round((part.value / total) * 100)}%`).join(', ')
     return (
       <div className="dvui-progress dvui-progress-segmented" data-tone={toneAttr}>
         {node.label !== undefined || right !== undefined ? <span className="dvui-progress-label"><span>{node.label}</span>{right !== undefined ? <span>{right}</span> : null}</span> : null}
         <div className="dvui-progress-track dvui-progress-segments" role="img" aria-label={`${node.label ?? t('Progress')}: ${summary}`} aria-roledescription={t('Segmented bar')}>
-          {parts.map((part, index) => <div key={index} className="dvui-progress-fill" data-tone={part.tone} style={{ flexGrow: part.value, flexBasis: 0 }} />)}
+          {parts.map((part, index) => <div key={index} className="dvui-progress-fill" data-tone={part.tone} style={{ flexGrow: part.value, flexBasis: 0, ...colorOf(index) }} />)}
         </div>
-        {parts.some(part => part.label !== '') ? <div className="dvui-progress-legend">{parts.filter(part => part.label !== '').map((part, index) => <span key={index}><i data-tone={part.tone} />{part.label} {Math.round((part.value / total) * 100)}%</span>)}</div> : null}
+        {parts.some(part => part.label !== '') ? <div className="dvui-progress-legend">{parts.map((part, index) => (part.label === '' ? null : <span key={index}><i data-tone={part.tone} style={colorOf(index)} />{part.label} {Math.round((part.value / total) * 100)}%</span>))}</div> : null}
       </div>
     )
   }
