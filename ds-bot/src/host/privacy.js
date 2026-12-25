@@ -4400,21 +4400,26 @@ const SHELL_ATTACHMENT_READ_COMMANDS = new Set([
   'get-content', 'gc', 'type', 'get-filehash',
 ])
 const SHELL_ATTACHMENT_COPY_POSIX = new Set(['cp'])
-const SHELL_ATTACHMENT_COPY_PWSH = new Set(['copy', 'copy-item', 'cpi'])
+const SHELL_ATTACHMENT_COPY_PWSH = new Set(['copy-item', 'cpi'])
 const CP_SAFE_BOOL_FLAGS = new Set([
   '-f', '-n', '-p', '-v', '-i', '-u', '-c', '-H', '-L', '-P',
   '--force', '--no-clobber', '--preserve', '--verbose', '--update', '--reflink',
 ])
 const PWSH_COPY_SAFE_BOOL_FLAGS = new Set(['-force', '-passthru', '-verbose'])
+const COPY_UNSAFE_OPERAND_RE = /[$`%*?{[]/
+const WIN_SWITCH_RE = /^\/-?[A-Za-z][A-Za-z0-9]?$/
 
 function shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName) {
   const out = new Set()
-  if (cmdIdx === -1 || cmdName === '') return out
+  // Reject wrapper-prefixed invocations (e.g. `xargs`, `env`, `sudo`) so argument-injecting
+  // wrappers can never alter operand count or flag positions at runtime.
+  if (cmdIdx !== 0 || cmdName === '') return out
   const cmdRaw = tokens[cmdIdx]?.value ?? ''
   if (/[$`%]/.test(cmdRaw)) return out
-  // Reject any output/read-write redirection anywhere in this simple command.
+  // Reject any output/read-write redirection or unquoted `#` comment token anywhere in the
+  // simple command so trailing comments cannot spoof positional operand counts.
   for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i].redirOut) return out
+    if (tokens[i].redirOut || tokens[i].unquotedHash) return out
   }
   if (SHELL_ATTACHMENT_READ_COMMANDS.has(cmdName)) {
     for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
@@ -4430,6 +4435,7 @@ function shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName) {
       const tok = tokens[i]
       if (tok.redir) return new Set()
       const v = tok.value
+      if (v === '' || COPY_UNSAFE_OPERAND_RE.test(v)) return new Set()
       if (!afterDoubleDash && v === '--') {
         afterDoubleDash = true
         continue
@@ -4439,6 +4445,8 @@ function shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName) {
         if (operands.length > 0) return new Set()
         if (v === '-t' || v === '--target-directory') {
           if (i + 1 >= tokens.length || tokens[i + 1].redir) return new Set()
+          const targetVal = tokens[i + 1].value
+          if (targetVal === '' || COPY_UNSAFE_OPERAND_RE.test(targetVal)) return new Set()
           hasTargetDir = true
           i += 1
           continue
@@ -4469,9 +4477,12 @@ function shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName) {
       const tok = tokens[i]
       if (tok.redir) return new Set()
       const v = tok.value
+      if (v === '' || COPY_UNSAFE_OPERAND_RE.test(v) || WIN_SWITCH_RE.test(v)) return new Set()
       const lower = v.toLowerCase()
       if (lower === '-path' || lower === '-literalpath') {
         if (i + 1 >= tokens.length || tokens[i + 1].redir) return new Set()
+        const srcVal = tokens[i + 1].value
+        if (srcVal === '' || COPY_UNSAFE_OPERAND_RE.test(srcVal) || WIN_SWITCH_RE.test(srcVal)) return new Set()
         sources.push(i + 1)
         i += 1
         continue
@@ -4482,6 +4493,8 @@ function shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName) {
       }
       if (lower === '-destination') {
         if (i + 1 >= tokens.length || tokens[i + 1].redir) return new Set()
+        const dstVal = tokens[i + 1].value
+        if (dstVal === '' || COPY_UNSAFE_OPERAND_RE.test(dstVal) || WIN_SWITCH_RE.test(dstVal)) return new Set()
         hasDest = true
         i += 1
         continue

@@ -4665,6 +4665,10 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
       ['bash', { command: `cp -t ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'cp -t own attachment'],
       ['bash', { command: `cp -r ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'cp -r rejected'],
       ['bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)} -f` }, 'cp trailing flag after operands rejected'],
+      ['bash', { command: `cp -f ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} #comment` }, 'cp trailing unquoted #comment spoof'],
+      ['bash', { command: `EMPTY=""; cp -f ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} $EMPTY` }, 'cp trailing empty var expansion spoof'],
+      ['bash', { command: `OPT=-f; cp ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} $OPT` }, 'cp trailing flag var expansion spoof'],
+      ['bash', { command: `echo -f | xargs -I % cp ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} %` }, 'xargs wrapper cp operand spoof'],
       ['bash', { command: `dd if=/dev/zero of=${JSON.stringify(ownImg)}` }, 'dd of own attachment'],
       ['bash', { command: `cat ${JSON.stringify(ownImg)} && rm ${JSON.stringify(ownImg)}` }, 'cat then rm own attachment'],
       ['bash', { command: `bash -c "rm ${ownImg}"` }, 'nested bash -c rm own attachment'],
@@ -4672,6 +4676,8 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
       ['pwsh', { command: `Remove-Item ${JSON.stringify(ownImg)}` }, 'pwsh Remove-Item own attachment'],
       ['pwsh', { command: `Set-Content ${JSON.stringify(ownImg)} x` }, 'pwsh Set-Content own attachment'],
       ['pwsh', { command: `Copy-Item -Path ${JSON.stringify(dest)} -Destination ${JSON.stringify(ownImg)}` }, 'pwsh Copy-Item into own attachment'],
+      ['pwsh', { command: `Copy-Item -Force ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} #comment` }, 'pwsh Copy-Item trailing #comment spoof'],
+      ['pwsh', { command: `copy ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} /Y` }, 'cmd copy /Y switch spoof'],
       ['pwsh', { command: `Copy-Item -Recurse ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'pwsh Copy-Item -Recurse rejected'],
     ]) {
       const res = await run(toolName, args, 'b', bAgent)
