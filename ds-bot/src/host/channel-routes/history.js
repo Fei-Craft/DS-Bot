@@ -29,11 +29,23 @@ export function historyRoutes(rt, ch) {
     // A long Bot post's file (attachLong), for the group chat's "Show all".
     'file-text': {
       readOnly: true,
-      handler: async ({ body }) => {
-        if (typeof body.file?.attachmentId !== 'string') throw ch.fail('No file named', 'bot/invalid')
+      handler: async ({ body, remote, meta }) => {
+        if (typeof body.file?.attachmentId !== 'string' || body.file.attachmentId.trim() === '') throw ch.fail('No file named', 'bot/invalid')
         await rt.load()
         await rt.loadSecrets()
-        const read = await rt.fileText(body.file, undefined, rt.roomFileTextMask())
+        // Remote callers must never pass an unverified attachmentId (or spoof a team
+        // sessionId) to read attachments belonging to isolated Classic Agents or
+        // unadopted standalone DSH sessions. Resolve the server-owned attachment record
+        // strictly within the caller's authorized sessions before reading bytes.
+        const resolvedFile = remote
+          ? (typeof rt.mobileEndpoint === 'function'
+              ? await rt.mobileEndpoint('file-text-resolve', body, {
+                  allowAgents: meta?.browser === true ? meta?.allowBrowserAgents === true : true,
+                })
+              : undefined)
+          : body.file
+        if (resolvedFile === undefined) throw ch.fail('This file cannot be read here', 'bot/unavailable')
+        const read = await rt.fileText(resolvedFile, undefined, rt.roomFileTextMask())
         if (read === undefined) throw ch.fail('This file cannot be read here', 'bot/unavailable')
         return read
       },

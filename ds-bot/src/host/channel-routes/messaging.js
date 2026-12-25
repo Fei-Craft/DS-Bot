@@ -201,6 +201,7 @@ export function cardRoutes(rt, ch) {
   return {
     'dismiss-question': {
       handler: async ({ body }) => {
+        if (typeof body.sessionId !== 'string') throw ch.fail('Nothing to dismiss', 'bot/invalid')
         await rt.load()
         if (rt.own(state.questions, body.sessionId) !== undefined) {
           const card = state.questions[body.sessionId]
@@ -220,6 +221,7 @@ export function cardRoutes(rt, ch) {
     },
     'dismiss-view': {
       handler: async ({ body }) => {
+        if (typeof body.sessionId !== 'string') throw ch.fail('Nothing to dismiss', 'bot/invalid')
         await rt.load()
         if (rt.own(state.views, body.sessionId) !== undefined) {
           const card = state.views[body.sessionId]
