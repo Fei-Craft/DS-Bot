@@ -606,9 +606,12 @@ export function install(rt) {
     const source = messages[lastHandoffIdx]?.source
     return source?.kind === SOURCE_KIND && source?.handoff === true && source?.resume !== true
   }
-  const snapshotResidentKeyOf = (source) => (
-    isSnapshotContextSource(source) ? (source.kind ?? source.form ?? 'snapshot') : undefined
-  )
+  const snapshotResidentKeyOf = (source) => {
+    if (isSnapshotContextSource(source)) return source.kind ?? source.form ?? 'snapshot'
+    if (source?.kind === 'agent-instructions' || source?.form === 'instructions') return 'agent-instructions'
+    if (source?.kind === 'skill-catalog' && source?.update !== true && source?.archived !== true) return 'skill-catalog'
+    return undefined
+  }
   // Replacing a handoff must shrink the request, not just create another Session.
   async function canMakeRoom(agent, carry = [], { activeTurn = false } = {}) {
     const session = agent.session
@@ -753,8 +756,12 @@ export function install(rt) {
     const target = splitRef(ref)
     if (target !== undefined) {
       const current = session?.requestHeader?.()?.config
-      const sameLocal = current?.provider === target.provider && current?.model === target.model && localPart(session)
-      const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: target }, { route: target }).catch(() => undefined)
+      const sameRoute = current?.provider === target.provider && current?.model === target.model
+      const targetRoute = sameRoute && Number.isInteger(current?.maxTokens) && current.maxTokens > 0
+        ? { ...target, maxTokens: current.maxTokens }
+        : target
+      const sameLocal = sameRoute && localPart(session)
+      const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: targetRoute }, { route: targetRoute }).catch(() => undefined)
       if (Number.isInteger(resolved?.window) && resolved.window > 0) {
         const targetLines = linesFor({
           window: resolved.window,
@@ -3485,6 +3492,11 @@ export function install(rt) {
       // Register forwarded copy IDs before enqueueing so pre-step / user/message never
       // misclassify a recovery re-enqueue as fresh user input that clears the guard.
       if (recoveryEntry !== undefined) addToolHistoryRecoveryKeys(recoveryEntry.forwardedTransferIds, copy)
+      const chainEntry = autoSwitchChains.get(target)
+      if (chainEntry?.forwardedKeys instanceof Set) {
+        addMessageFailureKeys(chainEntry.forwardedKeys, message)
+        addMessageFailureKeys(chainEntry.forwardedKeys, copy)
+      }
       if (isSilentRelay(message)) {
         agent.inject(copy)
         flushNeeded = true
@@ -6247,13 +6259,23 @@ export function install(rt) {
       ? (prevChain.emptyContextSwitches ?? 0) + 1
       : 0
     if (resume || job.overflow === true || nextEmptySwitches > 0) {
+      const forwardedKeys = nextEmptySwitches > 0 ? new Set() : undefined
+      if (forwardedKeys !== undefined) {
+        for (const msg of [...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry]) {
+          addMessageFailureKeys(forwardedKeys, msg)
+        }
+        for (const id of job.carriedIds) {
+          if (id !== undefined) forwardedKeys.add(id)
+        }
+      }
       autoSwitchChains.set(freshId, {
         resumeSwitches: (resume || job.overflow === true)
           ? (job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1)
           : prevChain.resumeSwitches,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
         emptyContextSwitches: nextEmptySwitches,
-        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
+        ...(forwardedKeys !== undefined ? { forwardedKeys } : {}),
+        ...(job.overflow === true || (!handoffResume && nextEmptySwitches > 0) ? { minReleaseTurn: 2 } : {}),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     }
@@ -6553,7 +6575,10 @@ export function install(rt) {
           const failState = switchFailures.get(agent.id)
           const isRequeuedFailed = failState?.failedKeys instanceof Set
             && messageFailureKeysOf(msg).some(key => failState.failedKeys.has(key))
-          if (!isRequeuedFailed) {
+          const chainForwarded = autoSwitchChains.get(agent.id)?.forwardedKeys
+          const isForwardedEmptyChain = chainForwarded instanceof Set
+            && messageFailureKeysOf(msg).some(key => chainForwarded.has(key))
+          if (!isRequeuedFailed && !isForwardedEmptyChain) {
             clearAutoSwitchChain(agent.id)
             clearPartSwitchBackoff(agent.id)
           }

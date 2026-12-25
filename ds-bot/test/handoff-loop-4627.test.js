@@ -13,6 +13,7 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
+import { SOURCE_KIND } from '../src/host/constants.js'
 import { GROUP_MEMORY_SOURCE, OWN_MEMORY_SOURCE } from '../src/host/memory-copy.js'
 import { install as partsInstall } from '../src/host/parts.js'
 import { fakeContext } from './fake-ctx.js'
@@ -312,18 +313,28 @@ test('Issue #4627: canMakeRoom does not count resident memory snapshots as recla
   let switchesStarted = 0
   const ownMemoryMsg = {
     role: 'user',
-    content: [{ type: 'text', text: 'M'.repeat(56_000) }],
+    content: [{ type: 'text', text: 'M'.repeat(40_000) }],
     source: { kind: OWN_MEMORY_SOURCE, form: 'snapshot' },
   }
   const groupMemoryMsg = {
     role: 'user',
-    content: [{ type: 'text', text: 'G'.repeat(48_000) }],
+    content: [{ type: 'text', text: 'G'.repeat(32_000) }],
     source: { kind: GROUP_MEMORY_SOURCE, form: 'snapshot' },
+  }
+  const instructionsMsg = {
+    role: 'user',
+    content: [{ type: 'text', text: 'I'.repeat(20_000) }],
+    source: { kind: 'agent-instructions', form: 'instructions' },
+  }
+  const skillCatalogMsg = {
+    role: 'user',
+    content: [{ type: 'text', text: 'K'.repeat(12_000) }],
+    source: { kind: 'skill-catalog', form: 'catalog' },
   }
   const handoffMsg = {
     role: 'user',
     content: [{ type: 'text', text: '[Handoff · part 2]\n## Handoff note\n- same note' }],
-    source: { kind: 'ds-bot', handoff: true },
+    source: { kind: SOURCE_KIND, handoff: true },
   }
   const tinyUser = { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }
   const tinyReply = { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
@@ -332,6 +343,8 @@ test('Issue #4627: canMakeRoom does not count resident memory snapshots as recla
     handoffMsg,
     ownMemoryMsg,
     groupMemoryMsg,
+    instructionsMsg,
+    skillCatalogMsg,
     tinyUser,
     tinyReply,
   ]
@@ -340,22 +353,26 @@ test('Issue #4627: canMakeRoom does not count resident memory snapshots as recla
     [2, { type: 'user/message', data: { source: handoffMsg.source } }],
     [3, { type: 'user/message', data: { source: ownMemoryMsg.source } }],
     [4, { type: 'user/message', data: { source: groupMemoryMsg.source } }],
-    [5, { type: 'user/message', data: { source: tinyUser.source } }],
-    [6, { type: 'assistant/message' }],
+    [5, { type: 'user/message', data: { source: instructionsMsg.source } }],
+    [6, { type: 'user/message', data: { source: skillCatalogMsg.source } }],
+    [7, { type: 'user/message', data: { source: tinyUser.source } }],
+    [8, { type: 'assistant/message' }],
   ])
   const ctx = fakeContext({
     services: {
       tokenMeter: {
         estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
         measure: () => ({
-          totalTokens: 4_000 + 20 + 14_000 + 12_000 + 5 + 5, // 30,030 >= check(25.6K)
+          totalTokens: 4_000 + 20 + 10_000 + 8_000 + 5_000 + 3_000 + 5 + 5, // 30,030 >= check(25.6K)
           nodes: [
             { seq: 1, tokens: 4_000 },
             { seq: 2, tokens: 20 },
-            { seq: 3, tokens: 14_000 },
-            { seq: 4, tokens: 12_000 },
-            { seq: 5, tokens: 5 },
-            { seq: 6, tokens: 5 },
+            { seq: 3, tokens: 10_000 },
+            { seq: 4, tokens: 8_000 },
+            { seq: 5, tokens: 5_000 },
+            { seq: 6, tokens: 3_000 },
+            { seq: 7, tokens: 5 },
+            { seq: 8, tokens: 5 },
           ],
         }),
       },
@@ -554,4 +571,146 @@ test('Issue #4627: moveOn budgets handoff history against usable window (deducti
   assert.ok(pkgNoReserve.includes('OLD_TURN_THAT_MUST_TRIM_'), 'with 0 reserve, full 12K window fits older turns')
   assert.equal(pkgHalfReserve.includes('OLD_TURN_THAT_MUST_TRIM_'), false, 'with 6K reserve (usable=6K), older turns must trim to keep fresh part under check line')
   assert.ok(pkgHalfReserve.includes('LATEST_REQUEST_KEPT'), 'latest request still survives verbatim')
+})
+
+test('Issue #4627: empty-part context switch preserves emptyContextSwitches across Turn 1 HANDOFF_ACK and forwarded group prompts', async () => {
+  // Drives a non-overflow unworked-part context switch carrying a user-originated group prompt,
+  // verifies Turn 1 clearAutoSwitchChain(respectHandoffTurn: true) does NOT erase the counter,
+  // and verifies the same forwarded group prompt on step 1 does NOT reset it either.
+  const followed = []
+  let created = 0
+  const ctx = fakeContext({
+    services: {
+      tokenMeter: {
+        estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
+        measure: () => ({ totalTokens: 60_000 }),
+      },
+    },
+  })
+  ctx.logger = { warn: () => {}, info: () => {} }
+  ctx.sessions = { flush: async () => {} }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+  ctx.llm = {
+    resolveModelInfo: async () => ({ context: { contextWindow: 64_000 }, defaultMaxTokens: 32_000 }),
+    stream: () => (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: VALID_NOTE }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: VALID_NOTE } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })(),
+  }
+
+  const hugeOldHandoff = {
+    role: 'user',
+    content: [{ type: 'text', text: `[Handoff · part 2]\n## Handoff note\n- ok\n\n## Latest messages\n${'X'.repeat(60_000)}` }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'handoff', handoff: true },
+  }
+  const room = {
+    id: 'r1', name: 'Team Room', sessionId: 'r1-self', members: ['b1'],
+    sessions: { b1: 's1' }, segments: { b1: [{ sessionId: 's0', endedAt: 1, note: VALID_NOTE, number: 1 }] },
+    seen: {}, seq: 1,
+  }
+  const bot = { id: 'b1', name: 'Kai', sessionId: 'b1-own', model: 'mock/m', segments: [] }
+  const makeAgent = (id, deriveMessages) => {
+    const inbox = {
+      nextStep: [],
+      nextTurn: [],
+      prepend(target, message) {
+        (target === 'next-step' ? inbox.nextStep : inbox.nextTurn).unshift(message)
+      },
+      remove(message) {
+        for (const list of [inbox.nextStep, inbox.nextTurn]) {
+          const idx = list.indexOf(message)
+          if (idx !== -1) { list.splice(idx, 1); return true }
+        }
+        return false
+      },
+    }
+    return {
+      id,
+      status: 'idle',
+      session: {
+        id,
+        header: { cwd: '/tmp/team' },
+        requestHeader: () => ({ config: { provider: 'mock', model: 'm', maxTokens: 32_000 } }),
+        deriveMessages,
+        toolHistory: () => [],
+      },
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox,
+      followup: message => followed.push([id, message]),
+      inject: message => followed.push([id, message]),
+      send: async () => {},
+    }
+  }
+  const s1 = makeAgent('s1', () => [hugeOldHandoff])
+  const s2 = makeAgent('s2', () => [hugeOldHandoff])
+  const s3 = makeAgent('s3', () => [hugeOldHandoff])
+  const s4 = makeAgent('s4', () => [hugeOldHandoff])
+  const byId = new Map([['s1', s1], ['s2', s2], ['s3', s3], ['s4', s4]])
+  const live = new Map()
+  const rt = {
+    ctx, home: '/unused', config: {},
+    state: { bots: { b1: bot }, rooms: { r1: room }, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+    warn: () => {}, load: async () => {}, save: async () => {}, readOnly: () => undefined,
+    tagUsage: messages => messages,
+    botOf: id => rt.state.bots[id], roomOf: id => rt.state.rooms[id], selfOf: () => 'b1',
+    chatOf: () => bot.sessionId, sessionOfRoom: r => r?.sessionId,
+    isBotSession: id => byId.has(id), isLocalAgentRef: () => false, isLocalAgentRoute: () => false,
+    chatOwners: new Map(),
+    groupOwners: new Map([['s1', { botId: 'b1', roomId: 'r1' }], ['s2', { botId: 'b1', roomId: 'r1' }], ['s3', { botId: 'b1', roomId: 'r1' }], ['s4', { botId: 'b1', roomId: 'r1' }]]),
+    pastOwners: new Map(), roomOwners: new Map(),
+    live, liveOf: id => { if (!live.has(id)) live.set(id, { joined: [] }); return live.get(id) },
+    teamTools: [], groupSessionsOf: () => [room.sessions.b1], unreadOf: () => [],
+    eventsBackwards: (_sid, _sig, _pages, scan) => {
+      if (scan) scan.complete = true
+      return { [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }
+    },
+    resolveAgent: async id => byId.get(id),
+    createSession: async () => { created += 1; return `s${created + 1}` },
+    desiredModel: async () => 'mock/m', desiredEffort: async () => undefined,
+    selectSessionModel: async () => {}, applyPermission: async () => {}, ensureCapabilities: async () => {},
+    renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
+    teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
+    roomProgress: new Map(),
+  }
+  partsInstall(rt)
+
+  // Override measure so each part looks huge enough to hit lines.hard while hugeOldHandoff shrinks below hard on replacement.
+  ctx.get('tokenMeter').measure = () => ({
+    totalTokens: 31_000,
+    nodes: [{ seq: 1, tokens: 16_000 }, { seq: 2, tokens: 15_000 }],
+  })
+  for (const ag of byId.values()) {
+    ag.session.eventAt = seq => ({ type: seq === 1 ? 'system/message' : 'user/message', data: seq === 2 ? { source: hugeOldHandoff.source } : {} })
+  }
+
+  const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+  let promptMsg = {
+    id: 'grp-msg-1',
+    role: 'user',
+    content: [{ type: 'text', text: 'hello group' }],
+    source: { kind: SOURCE_KIND, role: 'room', userOriginated: true, exchangeId: 'ex-1' },
+  }
+
+  // Run 3 consecutive step-1 empty-part switches with the same forwarded prompt, simulating Turn 1 HANDOFF_ACK
+  // calling clearAutoSwitchChain(nextId, { turn: 1, respectHandoffTurn: true }) after each switch.
+  for (const expectedSid of ['s1', 's2', 's3']) {
+    const ag = byId.get(expectedSid)
+    await preStep({ agent: ag, step: 1, messages: [promptMsg], modelSelection: { provider: 'mock', model: 'm' }, signal: AbortSignal.timeout(5_000) }, async () => ({ kind: 'enter', messages: [promptMsg] }))
+    const nextSid = `s${Number(expectedSid.slice(1)) + 1}`
+    await waitFor(() => room.sessions.b1 === nextSid && followed.some(([id, m]) => id === nextSid && m.source?.role === 'room'), `switched to ${nextSid}`)
+    // Turn 1 HANDOFF_ACK finishes on nextSid: must NOT clear emptyContextSwitches because minReleaseTurn is 2.
+    rt.clearAutoSwitchChain(nextSid, { turn: 1, respectHandoffTurn: true })
+    promptMsg = followed.findLast(([id, m]) => id === nextSid && m.source?.role === 'room')[1]
+  }
+
+  // On s4 (4th attempt = AUTO_SWITCH_RESUME_LIMIT reached), pre-step must pause with TURN_PAUSED_SWITCH_LIMIT
+  // instead of continuing to bounce the forwarded prompt across empty parts.
+  await assert.rejects(
+    () => preStep({ agent: s4, step: 1, messages: [promptMsg], modelSelection: { provider: 'mock', model: 'm' }, signal: AbortSignal.timeout(5_000) }, async () => ({ kind: 'enter', messages: [promptMsg] })),
+    err => err?.code === 'TURN_PAUSED_SWITCH_LIMIT',
+    'consecutive empty-part switches carrying the same forwarded group prompt must pause at AUTO_SWITCH_RESUME_LIMIT',
+  )
 })
