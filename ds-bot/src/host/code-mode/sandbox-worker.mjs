@@ -904,6 +904,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   const origStrSplit = String.prototype.split
   const origStrMatch = String.prototype.match
   const origStrMatchAll = String.prototype.matchAll
+  const origStrToLowerCase = String.prototype.toLowerCase
+  const origStrIncludes = String.prototype.includes
   const INDEX_RE = /^(?:0|[1-9]\\d*)$/
   const TAINTED_STRING_METHODS = new Set([
     'slice',
@@ -954,8 +956,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
 
   function isTaintedString(str) {
     return typeof str === 'string' && TAINT_SENTINEL.length > 0 && (
-      str.includes(TAINT_SENTINEL) ||
-      str.toLowerCase().includes(TAINT_SENTINEL_LOWER)
+      origStrIncludes.call(str, TAINT_SENTINEL) ||
+      origStrIncludes.call(origStrToLowerCase.call(str), TAINT_SENTINEL_LOWER)
     )
   }
 
@@ -1260,6 +1262,29 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   String.prototype.matchAll = function dryStrMatchAll(re) {
     if (isTaintedString(this)) return makeTaintedArray()
     return origStrMatchAll.call(this, re)
+  }
+
+  const TAINTED_STRING_ARG_CHECK_METHODS = new Set([
+    'concat',
+    'replace',
+    'replaceAll',
+    'padStart',
+    'padEnd',
+  ])
+  for (const methodName of TAINTED_STRING_METHODS) {
+    if (methodName === 'join') continue
+    const origFn = String.prototype[methodName]
+    if (typeof origFn !== 'function') continue
+    const checkArgs = TAINTED_STRING_ARG_CHECK_METHODS.has(methodName)
+    String.prototype[methodName] = function dryStrMethod() {
+      if (isTaintedString(this)) return makeTainted()
+      if (checkArgs) {
+        for (let i = 0; i < arguments.length; i++) {
+          if (isTaintedValue(arguments[i])) return makeTainted()
+        }
+      }
+      return origFn.apply(this, arguments)
+    }
   }
 
   Object.keys = function dryObjectKeys(obj) {

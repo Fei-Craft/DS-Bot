@@ -728,6 +728,62 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     assert.equal(staticNullFail.ok, false)
     assert.match(staticNullFail.message, /tools\.read property "file_path" expects string, got null/)
   })
+
+  it('preserves taint across materialized String(tainted) / template-literal scalar methods while validating untainted strings strictly', async () => {
+    // 1. Materialized tainted strings transformed via slice/substring/trim/replace/concat/etc.
+    //    must keep taint even when slicing off sentinel boundary characters (e.g. .slice(0, -1)),
+    //    so const/enum-constrained parameters do not false-reject.
+    const materializedOk = await dryRunScript({
+      workerPool: pool,
+      code: `
+        const raw = await tools.read({ file_path: 'mode.txt' })
+        const modeFromStringSlice = String(raw).slice(0, -1)
+        const modeFromTemplateSlice = \`\${raw}\\n\`.slice(0, -1)
+        const encFromSubstring = String(raw).substring(1)
+        const encFromTrim = String(raw).trim()
+        const encFromLowerReplace = String(raw).toLowerCase().replace(/^x/, '').trimStart().trimEnd()
+        const encFromConcat = 'utf'.concat(String(raw))
+        const encFromReplaceArg = 'placeholder'.replace('placeholder', String(raw))
+        const encFromCharAt = String(raw).charAt(0)
+        const encFromAt = String(raw).at(-1)
+
+        await tools.write({ file_path: 'out1.txt', content: 'ok', mode: modeFromStringSlice })
+        await tools.write({ file_path: 'out2.txt', content: 'ok', mode: modeFromTemplateSlice })
+        await tools.read({ file_path: 'in1.txt', encoding: encFromSubstring })
+        await tools.read({ file_path: 'in2.txt', encoding: encFromTrim })
+        await tools.read({ file_path: 'in3.txt', encoding: encFromLowerReplace })
+        await tools.read({ file_path: 'in4.txt', encoding: encFromConcat })
+        await tools.read({ file_path: 'in5.txt', encoding: encFromReplaceArg })
+        await tools.read({ file_path: 'in6.txt', encoding: encFromCharAt })
+        await tools.read({ file_path: 'in7.txt', encoding: encFromAt })
+      `,
+      bindings: SAMPLE_BINDINGS,
+      toolSchemas: SAMPLE_SCHEMAS,
+    })
+    assert.equal(materializedOk.ok, true, `Expected materialized tainted strings to pass, got: ${materializedOk.message}`)
+    assert.equal(materializedOk.errors.length, 0)
+
+    // 2. Untainted strings transformed via the exact same methods still fail const/enum validation.
+    const untaintedBad = await dryRunScript({
+      workerPool: pool,
+      code: `
+        const badMode = 'append\\n'.slice(0, -1)
+        const badEnc = 'xutf16'.substring(1).trim()
+        const goodMode = 'overwrite\\n'.slice(0, -1)
+        const goodEnc = '  utf8  '.trim()
+        await tools.write({ file_path: 'good.txt', content: 'ok', mode: goodMode })
+        await tools.read({ file_path: 'good.txt', encoding: goodEnc })
+        await tools.write({ file_path: 'bad.txt', content: 'ok', mode: badMode })
+        await tools.read({ file_path: 'bad.txt', encoding: badEnc })
+      `,
+      bindings: SAMPLE_BINDINGS,
+      toolSchemas: SAMPLE_SCHEMAS,
+    })
+    assert.equal(untaintedBad.ok, false)
+    assert.equal(untaintedBad.errors.length, 2)
+    assert.match(untaintedBad.message, /tools\.write property "mode" must equal "overwrite", got "append"/)
+    assert.match(untaintedBad.message, /tools\.read property "encoding" must be one of "utf8", "latin1", got "utf16"/)
+  })
 })
 
 describe('code-mode cross-worker global memory accounting', () => {

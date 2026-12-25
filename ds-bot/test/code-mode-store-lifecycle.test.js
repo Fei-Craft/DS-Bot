@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { createScope } from '@deepseek-ai/dsh-scope'
 import { createRuntime } from '../index.js'
+import { installBotCodeMode } from '../src/host/bot-code-mode.js'
+import { ScriptOutputLedger } from '../src/host/code-mode/output.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 import { manifestEntry } from '../src/host/storage-manifest.js'
 import { fakeContext } from './fake-ctx.js'
@@ -189,11 +193,19 @@ test('script-logs directories are cleaned on permanent session release (not idle
   await rt.load()
   assert.deepEqual(listLogs(), ['README.txt', 'b2', 'g1', 'g2', 'm1', 'r1'])
 
-  // 2. idle-unload preserves script-logs; permanent release (part-switched / bot-deleted) removes them.
+  // 2. Reversible/transient release reasons preserve script-logs; only permanent reasons delete them.
   seedLog('seg-idle')
-  rt.releaseSession('seg-idle', { reason: 'idle-unload', force: true })
-  assert.equal(existsSync(join(logRoot, 'seg-idle')), true, 'idle-unload must keep script logs')
+  for (const keepReason of ['idle-unload', 'archived', 'agent-archived', 'replace', 'shutdown', 'released']) {
+    rt.releaseSession('seg-idle', { reason: keepReason, force: true })
+    assert.equal(existsSync(join(logRoot, 'seg-idle')), true, `${keepReason} must keep script logs`)
+  }
 
+  for (const permReason of ['part-switched', 'group-new-part', 'bot-deleted', 'room-deleted', 'task-archived', 'task-pruned']) {
+    const dirName = `seg-${permReason}`
+    seedLog(dirName)
+    rt.releaseSession(dirName, { reason: permReason, force: true })
+    assert.equal(existsSync(join(logRoot, dirName)), false, `${permReason} must delete script logs`)
+  }
   rt.releaseSession('seg-idle', { reason: 'part-switched', force: true })
   assert.equal(existsSync(join(logRoot, 'seg-idle')), false, 'permanent session release must delete script logs')
 
@@ -240,4 +252,179 @@ test('read-only hosts and lost-lease hosts never delete script-logs directories'
   await lost.rt.save().catch(() => {})
   lost.rt.releaseSession('b2', { reason: 'bot-deleted', force: true })
   assert.equal(existsSync(join(lostLogs, 'b2')), true)
+})
+
+test('stale-agent release and async remount during scope disposal preserve live session script-logs', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-log-guards-'))
+  const logRoot = join(home, 'script-logs')
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const makeAgent = (id) => {
+    const agent = { session: { id } }
+    const scope = createScope(ctx, agent)
+    agent.ctx = scope.ctx
+    t.after(() => scope.dispose())
+    return agent
+  }
+
+  let releaseListener
+  let releaseDisposeGate
+  let blockNextDispose = false
+  const fakePlugin = {
+    apply(scopeCtx) {
+      if (blockNextDispose) {
+        blockNextDispose = false
+        const gate = new Promise(resolve => { releaseDisposeGate = resolve })
+        const origDispose = scopeCtx.fiber.dispose.bind(scopeCtx.fiber)
+        scopeCtx.fiber.dispose = async () => {
+          await gate
+          return origDispose()
+        }
+      }
+      return { disposeSync() {}, settled: Promise.resolve() }
+    },
+  }
+
+  const liveBotSessions = new Set(['s-live', 's-remount'])
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {} },
+    hasLoaded: () => true,
+    isBotSession: id => liveBotSessions.has(id),
+    onSaved: () => () => {},
+    onSessionReleased: fn => { releaseListener = fn; return () => {} },
+    warn: () => {},
+  }
+  const fiber = ctx.plugin({
+    name: 'test-log-guards',
+    apply(child) {
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'layered' } })
+    },
+  })
+  await fiber
+
+  // (a) Stale-agent release while a newer live agent owns the session must NOT delete script-logs.
+  const oldAgent = makeAgent('s-live')
+  const liveAgent = makeAgent('s-live')
+  rt.scopeCodeMode(liveAgent)
+  const liveLogDir = join(logRoot, 's-live')
+  mkdirSync(liveLogDir, { recursive: true })
+  writeFileSync(join(liveLogDir, 'c1.log'), 'live log')
+
+  await releaseListener('s-live', { agent: oldAgent, reason: 'bot-deleted' })
+  assert.equal(existsSync(join(liveLogDir, 'c1.log')), true, 'stale-agent release must preserve live agent script-logs')
+  await releaseListener('s-live', { agent: oldAgent, reason: 'replace' })
+  assert.equal(existsSync(join(liveLogDir, 'c1.log')), true)
+
+  // (b) Async remount while held1.scope.dispose() is pending must preserve the newly mounted session's script-logs.
+  blockNextDispose = true
+  const agent1 = makeAgent('s-remount')
+  const agent2 = makeAgent('s-remount')
+  rt.scopeCodeMode(agent1)
+  const remountLogDir = join(logRoot, 's-remount')
+  mkdirSync(remountLogDir, { recursive: true })
+  writeFileSync(join(remountLogDir, 'c1.log'), 'before remount')
+
+  const pendingRelease = releaseListener('s-remount', { agent: agent1, reason: 'bot-deleted' })
+  // Session is re-mounted onto agent2 before held1.scope.dispose() finishes.
+  rt.scopeCodeMode(agent2)
+  writeFileSync(join(remountLogDir, 'c2.log'), 'after remount')
+  releaseDisposeGate()
+  await pendingRelease
+
+  assert.equal(existsSync(join(remountLogDir, 'c2.log')), true, 'async remount during release must preserve script-logs')
+  await fiber.dispose()
+})
+
+test('permanent session release awaits settled run and closed ledger cannot recreate deleted script-logs', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-log-settle-'))
+  const logRoot = join(home, 'script-logs')
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const agent = { session: { id: 's-cancel' } }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  let releaseListener
+  let resolveSettled
+  let capturedManager
+  let capturedLogDir
+  const settledPromise = new Promise(resolve => { resolveSettled = resolve })
+  const fakePlugin = {
+    apply(_scopeCtx, _config, options) {
+      capturedManager = options.manager
+      capturedLogDir = options.logDir
+      return { disposeSync() {}, settled: settledPromise }
+    },
+  }
+
+  let owned = true
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {} },
+    hasLoaded: () => true,
+    isBotSession: id => owned && id === 's-cancel',
+    onSaved: () => () => {},
+    onSessionReleased: fn => { releaseListener = fn; return () => {} },
+    warn: () => {},
+  }
+  const fiber = ctx.plugin({
+    name: 'test-log-settle',
+    apply(child) {
+      installBotCodeMode(rt, { ctx: child, plugin: fakePlugin, config: { mode: 'layered' } })
+    },
+  })
+  await fiber
+
+  rt.scopeCodeMode(agent)
+  const ledger = new ScriptOutputLedger({ logDir: capturedLogDir, sessionId: 's-cancel', callId: 'call-1' })
+  let runAborted = false
+  await capturedManager.startRun({
+    sessionId: 's-cancel',
+    toolCallId: 'call-1',
+    startInBackground: true,
+    ledger,
+    executeFn: ({ runSignal }) => new Promise(resolve => {
+      ledger.recordNestedResult({ handle: 'r1', toolName: 'bash', label: 'initial', value: 'started' })
+      runSignal.addEventListener('abort', () => {
+        runAborted = true
+        resolve({ status: 'cancelled' })
+      }, { once: true })
+    }),
+  })
+  const sessionLogDir = join(logRoot, 's-cancel')
+  assert.equal(existsSync(sessionLogDir), true)
+
+  // Permanently delete session while run is in-flight: release awaits executor.settled before removing logs.
+  owned = false
+  const releaseTask = releaseListener('s-cancel', { agent, reason: 'bot-deleted' })
+  assert.equal(runAborted, true, 'disposeSessionManager must abort in-flight run synchronously')
+  assert.equal(ledger.closed, true, 'disposeSessionManager must close ledger synchronously')
+
+  // Release waits on settledPromise before deleting directory.
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(existsSync(sessionLogDir), true, 'log dir removal should wait for settled run')
+
+  resolveSettled()
+  await releaseTask
+  assert.equal(existsSync(sessionLogDir), false, 'log dir must be deleted once run settles')
+
+  // Late settling callbacks on the closed ledger must NOT recreate the deleted log directory.
+  ledger.recordNestedResult({ handle: 'r2', toolName: 'bash', label: 'late', value: 'late output' })
+  ledger.admitText({ value: 'x'.repeat(100_000) })
+  ledger.writeLogSection('late', 'should not recreate dir')
+  assert.equal(existsSync(sessionLogDir), false, 'closed ledger must never recreate deleted script-logs dir')
+
+  await fiber.dispose()
 })

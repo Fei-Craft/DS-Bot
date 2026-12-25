@@ -17,6 +17,17 @@ const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
 const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
 
 const ACTIVE_MODES = new Set(['layered', 'hybrid', 'script', 'code-only'])
+// Only irreversible deletion / part-rollover / task-retirement reasons may delete script-logs;
+// reversible/transient reasons ('idle-unload', 'archived', 'agent-archived', 'replace', 'shutdown', etc.)
+// keep logs intact so unarchiving or remounting never loses spilled output pointers.
+const PERMANENT_LOG_CLEANUP_REASONS = new Set([
+  'bot-deleted',
+  'room-deleted',
+  'part-switched',
+  'group-new-part',
+  'task-archived',
+  'task-pruned',
+])
 
 export function deliverCodeModeNotice(agent, text, warn, images = []) {
   if (!agent || agent.ctx?.fiber?.disposed === true) return false
@@ -250,10 +261,10 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (!isDurableStoreKey(key)) sessionStores.delete(key)
   }
 
-  const collectActiveLogSessions = (excludeId) => {
+  const collectActiveLogSessions = () => {
     const active = new Set()
     const keep = sid => {
-      if (typeof sid === 'string' && sid !== '' && sid !== excludeId) {
+      if (typeof sid === 'string' && sid !== '') {
         active.add(sanitizeLogSession(sid))
       }
     }
@@ -288,10 +299,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const removeSessionLogs = id => {
     if (logDir === undefined || typeof id !== 'string' || id === '' || rt.hasLoaded?.() === false || !canWriteTeam()) return
+    // Never delete logs for a session that is live in runtime registries or owned by an active agent.
+    if (scopes.has(id) || managers.has(id) || fallbackKeys.has(id) || rt.agentOf?.(id) !== undefined) return
     const dirName = sanitizeLogSession(id)
-    if (collectActiveLogSessions(id).has(dirName)) return
+    if (collectActiveLogSessions().has(dirName)) return
     try {
       rmSync(join(logDir, dirName), { recursive: true, force: true })
+      prunedLogs = undefined
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         rt.warn?.('ds-bot: removing script logs for %s failed: %s', id, error)
@@ -625,23 +639,48 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const offReleased = rt.onSessionReleased?.((id, { agent, reason } = {}) => {
     const held = scopes.get(id)
     const trackedFallback = fallbackKeys.get(id)
+    const isStaleAgentRelease = agent !== undefined && (
+      (held !== undefined && held.agent !== agent)
+      || (held === undefined && trackedFallback !== undefined && trackedFallback.agent !== agent)
+    )
     const targetAgent = agent ?? held?.agent ?? trackedFallback?.agent
     if (targetAgent !== undefined) releasedAgents.add(targetAgent)
     const tasks = []
+    let settledTask
     if (held !== undefined && (agent === undefined || held.agent === agent)) {
+      settledTask = held.executor?.settled
       tasks.push(releaseEntry(id, held, { restore: false, disposeManager: true }))
     } else if (held === undefined && (agent === undefined || trackedFallback?.agent === agent || trackedFallback === undefined)) {
       disposeSessionManager(id)
     }
-    evictEphemeralStoreFor(id)
-    const key = held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx))
+    if (!isStaleAgentRelease) evictEphemeralStoreFor(id)
+    const key = isStaleAgentRelease
+      ? (agent.ctx === undefined ? undefined : scopeOf(agent.ctx))
+      : (held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx)))
     // Archived Agents stay alive in DSH without firing `agent/disposed`, so actively dispose
     // any mounted native fallback fiber instead of dropping its only disposer.
     if (key !== undefined) {
-      const fallbackTask = clearFallback(key, true, id)
+      const fallbackTask = clearFallback(key, true, isStaleAgentRelease ? undefined : id)
       if (fallbackTask !== undefined) tasks.push(fallbackTask)
     }
-    const shouldPruneLogs = reason !== 'idle-unload'
+    const shouldPruneLogs = !isStaleAgentRelease && PERMANENT_LOG_CLEANUP_REASONS.has(reason)
+    if (shouldPruneLogs && settledTask !== undefined) {
+      const settled = Promise.resolve(settledTask).catch(() => {})
+      let timer
+      const bounded = Promise.race([
+        settled,
+        new Promise(resolve => {
+          timer = setTimeout(resolve, 5_000)
+          timer.unref?.()
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer)
+      })
+      tasks.push(bounded)
+      void settled.then(() => {
+        removeSessionLogs(id)
+      })
+    }
     if (tasks.length > 0) {
       return Promise.all(tasks).then(() => {
         if (shouldPruneLogs) removeSessionLogs(id)
