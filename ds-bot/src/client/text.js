@@ -511,10 +511,6 @@ export function commRunFromIndex(index, turn) {
   return { count: index.countFrom[at], peerIds: index.peerIdsFrom[at] }
 }
 
-export function commRunOf(order, peers, turn, hiddenTurns = []) {
-  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn)
-}
-
 export function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline
 }

@@ -29356,9 +29356,6 @@ function commRunFromIndex(index, turn) {
   if (previous?.peer !== void 0 && previous.hidden) return "folded";
   return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
-  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn);
-}
 function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
 }
