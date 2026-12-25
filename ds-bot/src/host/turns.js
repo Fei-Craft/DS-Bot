@@ -684,15 +684,17 @@ export function install(rt) {
       ? (parentEntry.info.coordWorkId ?? rt.workOf?.(parentEntry.info))
       : undefined
     if (typeof entryWorkId === 'string' && entryWorkId !== '' && !entryWorkId.startsWith('fg:')) return entryWorkId
-    // A user-opened foreground turn (`entry.info === undefined` or `fg:*`) never owns a parked
-    // `#W` claim on this session, whereas `#W`-owned `REPLY_KIND` continuations and user-steered
-    // `#W` turns already resolved their explicit non-foreground `entryWorkId` above.
+    // An already-opened turn whose `info` carries no non-foreground `#W` (user turns,
+    // `schedule` turns, `resumeBot` continue turns, etc.) never owns a parked `#W` claim
+    // on this session; `#W`-owned continuations already resolved their `entryWorkId` above
+    // or stamped `dispatchedWorkId` explicitly.
     if (parentEntry?.userInput === true) return undefined
-    const claimedWorkId = rt.activeWorkIdOf?.(parentSessionId)
-    if (typeof claimedWorkId === 'string' && claimedWorkId !== '') return claimedWorkId
     if (typeof parentEntry?.dispatchedWorkId === 'string' && parentEntry.dispatchedWorkId !== '') {
       return parentEntry.dispatchedWorkId
     }
+    if (parentEntry?.opened === true) return undefined
+    const claimedWorkId = rt.activeWorkIdOf?.(parentSessionId)
+    if (typeof claimedWorkId === 'string' && claimedWorkId !== '') return claimedWorkId
     const taskRecord = rt.taskBySession?.(parentSessionId)?.task
     return taskRecord?.workId ?? (taskRecord?.origin === 'bot-handoff' ? taskRecord.exchangeId : undefined)
   }
@@ -4835,6 +4837,18 @@ export function install(rt) {
               const roomId = rt.groupOwners.get(id).roomId
               void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
               void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
+            }
+            if (watched) {
+              rt.notifyTurnLifecycle?.({
+                type: 'turn/aborted',
+                sessionId: id,
+                turn,
+                reasonKind: reason?.kind ?? 'aborted',
+                ...(reason?.reason?.kind !== undefined ? { cancelCause: reason.reason.kind } : {}),
+                info: undefined,
+                isUserTurn: false,
+                hadUserMessage: false,
+              })
             }
             break
           }

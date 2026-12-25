@@ -1625,3 +1625,74 @@ test('#4620-R15: required wait/card guard, mixed human-after-adoption turn isola
   }
   assert.equal(rt.hasDispatchedSessions('b', w3Id), false, 'hard wall-clock ceiling must fire despite sub-10ms event bursts')
 })
+
+test('#4620-R16: unread sibling inbox declines raw adoption & suppressed turn wakes unified dispatch; schedule turn never hijacks parked #W claim', async (t) => {
+  const { rt, agents, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // 1) Sibling `sib-err` fails while `sib-ok` is still running -> error persisted to SQLite inbox (`wake: false`).
+  //    When `sib-ok` later sends a direct DSH receipt on an idle turn, `adoptDispatchedSessionContinuation`
+  //    must decline raw adoption, suppress/abort that turn, notify `turn/aborted` to reset `latestObservedTurn`,
+  //    and immediately wake ONE unified turn carrying BOTH `sib-err`'s error AND `sib-ok`'s receipt.
+  await tool('delegate_work', { to: 'Writer', goal: 'Unified sibling error + receipt dispatch', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-u1', name: 'create_session', arguments: '{"title":"sib-err"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-u1', content: [{ type: 'text', text: '{"session_id":"sib-err-1"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-u2', name: 'create_session', arguments: '{"title":"sib-ok"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-u2', content: [{ type: 'text', text: '{"session_id":"sib-ok-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on sib-err-1 and sib-ok-1.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  // Sibling 1 crashes while sibling 2 is still active -> persisted unread in SQLite inbox, work stays waiting.
+  emit('sib-err-1', 'turn/start', { turn: 1 })
+  emit('sib-err-1', 'turn/end', { turn: 1, reason: { kind: 'error', message: 'crash' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+  assert.equal(rt.hasDispatchedSessions('b', w1Id), true)
+
+  // Sibling 2 returns a direct DSH receipt on Turn 2 -> must NOT blindly adopt Turn 2; must suppress Turn 2,
+  // persist sib-ok-1's receipt alongside sib-err-1's error, and dispatch unified Turn 3 immediately after Turn 2 aborts.
+  const callsBeforeReceipt = followupsOf('b').length
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'sib-ok-1 final findings.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'sib-ok-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'queued', 'raw adoption declined; work queued for unified dispatch')
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } })
+
+  await settled(() => followupsOf('b').length > callsBeforeReceipt)
+  const unifiedMsg = followupsOf('b').at(-1)
+  assert.equal(unifiedMsg.source.coordWorkId, w1Id)
+  const unifiedText = textOf(unifiedMsg.content)
+  assert.match(unifiedText, /sib-err-1.*error/i, 'unified turn must include earlier sibling error')
+  assert.match(unifiedText, /sib-ok-1 final findings/, 'unified turn must include second sibling receipt')
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: unifiedMsg.content, source: unifiedMsg.source })
+  emit('b', 'assistant/message', assistantText('Reported both sib-err-1 failure and sib-ok-1 findings.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // 2) R15-P2: An unowned `schedule` turn calling `create_session` while a `#W2` claim is parked in `activeClaims`
+  //    must NOT attach its dispatched child to `#W2`.
+  await tool('delegate_work', { to: 'Writer', goal: 'Parked claim isolation', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id))
+  const w2Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id)
+  const w2Id = w2Msg.source.coordWorkId
+  assert.equal(rt.activeWorkIdOf('b'), w2Id, 'W2 claim is parked on session b')
+
+  // Unrelated schedule turn runs BEFORE W2's queued message and calls `create_session`.
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Scheduled check' }], source: { kind: 'schedule' } })
+  emit('b', 'tool/call', { callId: 'c-sched', name: 'create_session', arguments: '{"title":"sched-helper"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-sched', content: [{ type: 'text', text: '{"session_id":"sched-child-1"}' }] } })
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), false, 'schedule turn create_session must NOT attach to parked #W2')
+  emit('b', 'assistant/message', assistantText('Scheduled check done.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
+})

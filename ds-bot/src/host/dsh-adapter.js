@@ -3594,9 +3594,13 @@ export function install(rt) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || coordDb.readonly) return undefined
     const work = coordDb.getWork(workId)
-    if (!work || (work.status !== 'waiting' && work.status !== 'queued') || work.kind === 'foreground') return undefined
+    if (!work || work.status !== 'waiting' || work.kind === 'foreground') return undefined
     if (rt.startupDispatchHoldReason?.(work) !== undefined) return undefined
     if (hasBlockingRequiredWaitsForDispatched(coordDb, work, sessionId)) return undefined
+    // Decline raw DSH adoption if `#W` already has unread non-note SQLite inbox messages
+    // (e.g. an earlier sibling's error/timeout/receipt or a caller `revise`) so `turns.js`
+    // appends this receipt into SQLite inbox and the scheduler dispatches one unified turn.
+    if (coordDb.listInbox?.(workId, { unreadOnly: true })?.some(m => m.kind !== 'note')) return undefined
     const existingForWork = activeWorkClaims.get(workId)
     if (existingForWork !== undefined && pruneStaleActiveClaim(existingForWork) !== undefined) return undefined
     if (pruneStaleActiveClaim(sessionId) !== undefined) return undefined
