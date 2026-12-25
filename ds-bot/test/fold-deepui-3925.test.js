@@ -203,3 +203,172 @@ test('#3925 only the registered card languages skip the fold', () => {
     assert.ok(result.control)
   }
 })
+
+// ---------------------------------------------------------------------------
+// CommonMark container contexts (blockquotes, list items) and HTML blocks.
+// ---------------------------------------------------------------------------
+
+test('#3925 complete cards inside blockquotes stay unfolded', () => {
+  // Single blockquote layer with deepui-html, deepui, and dsh-ui.
+  for (const language of ['deepui-html', 'deepui', 'dsh-ui']) {
+    fresh()
+    const inner = [`\`\`\`${language}`, ...lines(30).split('\n'), '```']
+    const quoted = inner.map(line => `> ${line}`).join('\n')
+    const result = render(quoted, { limit: FOLD_AT, markdown: true })
+    assert.equal(result.folded, undefined, `quoted ${language} card must not fold`)
+    assert.equal(result.control, null)
+    assert.equal(result.shown, quoted)
+  }
+
+  // Nested blockquote (`> > `) and blank blockquote line inside the fence.
+  fresh()
+  const nested = [
+    '> > ```deepui-html',
+    `> > <div>${'x'.repeat(1600)}</div>`,
+    '> >',
+    '> > <div>tail</div>',
+    '> > ```',
+  ].join('\n')
+  assert.equal(render(nested, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  // Blockquote wrapping a list item holding a card.
+  fresh()
+  const quotedList = [
+    '> - ```deepui-html',
+    ...lines(30).split('\n').map(line => `>   ${line}`),
+    '>   ```',
+  ].join('\n')
+  assert.equal(render(quotedList, { limit: FOLD_AT, markdown: true }).folded, undefined)
+})
+
+test('#3925 complete cards inside unordered and ordered list items stay unfolded', () => {
+  // Unordered list marker sharing the opener line.
+  fresh()
+  const bullet = [
+    '- ```deepui-html',
+    `  <div>${'x'.repeat(1600)}</div>`,
+    '  ```',
+  ].join('\n')
+  assert.equal(render(bullet, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  // Two-digit ordered list item with 4-space continuation indent.
+  fresh()
+  const ordered = [
+    '10. item',
+    '    ```deepui-html',
+    ...lines(30).split('\n').map(line => `    ${line}`),
+    '    ```',
+  ].join('\n')
+  assert.equal(render(ordered, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  // Blank line inside a list-hosted card does not close the list item or fence.
+  fresh()
+  const withBlank = [
+    '- ```deepui-html',
+    '  line 1',
+    '',
+    ...lines(28).split('\n').map(line => `  ${line}`),
+    '  ```',
+  ].join('\n')
+  assert.equal(render(withBlank, { limit: FOLD_AT, markdown: true }).folded, undefined)
+})
+
+test('#3925 top-level 4-space indented code and over-indented list blocks still fold', () => {
+  // Standalone 4-space indent (not inside a list) is an indented code block.
+  fresh()
+  const indented = [
+    '    ```deepui-html',
+    ...lines(30).split('\n').map(line => `    ${line}`),
+    '    ```',
+  ].join('\n')
+  assert.equal(render(indented, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // 5+ spaces after a list marker starts an indented code block inside the item.
+  fresh()
+  const overIndented = [
+    '-     ```deepui-html',
+    ...lines(30).split('\n').map(line => `      ${line}`),
+    '      ```',
+  ].join('\n')
+  assert.equal(render(overIndented, { limit: FOLD_AT, markdown: true }).folded, true)
+})
+
+test('#3925 nested, unclosed, and container-mismatched fences still fold', () => {
+  // Outer plain fence inside blockquote wraps a card fence.
+  fresh()
+  const quotedOuter = [
+    '> ````markdown',
+    '> ```deepui-html',
+    ...lines(30).split('\n').map(line => `> ${line}`),
+    '> ```',
+    '> ````',
+  ].join('\n')
+  assert.equal(render(quotedOuter, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // Outer plain fence inside list item wraps a card fence.
+  fresh()
+  const listOuter = [
+    '10. item',
+    '    ````markdown',
+    '    ```deepui-html',
+    ...lines(30).split('\n').map(line => `    ${line}`),
+    '    ```',
+    '    ````',
+  ].join('\n')
+  assert.equal(render(listOuter, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // Closing fence drops out of the blockquote (`>` missing on close line).
+  fresh()
+  const dropQuote = [
+    '> ```deepui-html',
+    ...lines(30).split('\n').map(line => `> ${line}`),
+    '```',
+  ].join('\n')
+  assert.equal(render(dropQuote, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // Closing fence drops one level from nested blockquote (`> >` -> `>`).
+  fresh()
+  const dropNestedQuote = [
+    '> > ```deepui-html',
+    ...lines(30).split('\n').map(line => `> > ${line}`),
+    '> ```',
+  ].join('\n')
+  assert.equal(render(dropNestedQuote, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // Closing fence under-indented relative to two-digit ordered list item.
+  fresh()
+  const underIndentedClose = [
+    '10. item',
+    '    ```deepui-html',
+    ...lines(30).split('\n').map(line => `    ${line}`),
+    '  ```',
+  ].join('\n')
+  assert.equal(render(underIndentedClose, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // Unclosed card inside blockquote still folds.
+  fresh()
+  const unclosedQuote = [
+    '> ```deepui-html',
+    ...lines(30).split('\n').map(line => `> ${line}`),
+  ].join('\n')
+  assert.equal(render(unclosedQuote, { limit: FOLD_AT, markdown: true }).folded, true)
+})
+
+test('#3925 card-like fences inside HTML comments or <pre> blocks still fold', () => {
+  fresh()
+  const inComment = `<!--\n${card('deepui-html', lines(30))}\n-->`
+  assert.equal(render(inComment, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  fresh()
+  const inPre = `<pre>\n${card('deepui-html', lines(30))}\n</pre>`
+  assert.equal(render(inPre, { limit: FOLD_AT, markdown: true }).folded, true)
+
+  // Closed single-line comment or <pre> before a real card does not hide the card.
+  fresh()
+  const afterComment = `<!-- note -->\n${card('deepui-html', lines(30))}`
+  assert.equal(render(afterComment, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  fresh()
+  const afterPre = `<pre>example</pre>\n${card('deepui-html', lines(30))}`
+  assert.equal(render(afterPre, { limit: FOLD_AT, markdown: true }).folded, undefined)
+})

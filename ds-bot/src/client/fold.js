@@ -32,29 +32,185 @@ const closes = (line, open) => {
   return marker !== undefined && marker[0] === open[0] && marker.length >= open.length
 }
 
-// A complete (closed) ```dsh-ui card block is interactive UI rather than prose or raw code;
-// folding it at FOLD_AT (25 lines / 1500 chars) would strip its language tag and turn the
-// rendered card into a truncated JSON block in group chats. Unclosed/streaming/truncated
-// blocks still fold normally.
+const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
+const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
+const HTML_COMMENT_OPEN = /^ {0,3}<!--/
+const HTML_RAW_OPEN = /^ {0,3}<(pre|script|style|textarea)(?:[\s>]|$)/i
+
+// Column-aware cursor over a line (CommonMark 2.2: tabs expand to multiples of 4).
+// `pad` holds leftover virtual spaces when a container boundary splits a tab.
+function consumeColumns(line, state, maxCols) {
+  let consumed = 0
+  while (consumed < maxCols) {
+    if (state.pad > 0) {
+      state.pad -= 1
+      state.col += 1
+      consumed += 1
+      continue
+    }
+    const ch = line[state.pos]
+    if (ch === ' ') {
+      state.pos += 1
+      state.col += 1
+      consumed += 1
+    } else if (ch === '\t') {
+      const width = 4 - (state.col % 4)
+      state.pos += 1
+      state.col += 1
+      state.pad = width - 1
+      consumed += 1
+    } else {
+      break
+    }
+  }
+  return consumed
+}
+
+const restOf = (line, state) => ' '.repeat(state.pad) + line.slice(state.pos)
+
+// Peels matching CommonMark container prefixes (`>` blockquotes and list item indents).
+// A blank line stays inside active list items without closing them.
+function peelContainers(line, containers) {
+  const state = { pos: 0, col: 0, pad: 0 }
+  let kept = 0
+  let blankInList = false
+  for (let i = 0; i < containers.length; i += 1) {
+    const frame = containers[i]
+    if (frame.kind === 'blockquote') {
+      const saved = { ...state }
+      consumeColumns(line, state, 3)
+      if (state.pad > 0 || line[state.pos] !== '>') {
+        Object.assign(state, saved)
+        break
+      }
+      state.pos += 1
+      state.col += 1
+      state.pad = 0
+      // CommonMark 5.1: at most one optional space (or column of a tab) follows `>`.
+      consumeColumns(line, state, 1)
+      kept += 1
+      blankInList = false
+    } else {
+      const rest = restOf(line, state)
+      if (/^[ \t]*$/.test(rest)) {
+        kept += 1
+        blankInList = true
+        continue
+      }
+      const saved = { ...state }
+      if (consumeColumns(line, state, frame.indent) < frame.indent) {
+        Object.assign(state, saved)
+        break
+      }
+      kept += 1
+      blankInList = false
+    }
+  }
+  return { state, kept, blankInList }
+}
+
+// Opens nested blockquote and list-item containers starting at `state` (called only
+// outside an open code fence or HTML block).
+function openContainers(line, state, containers) {
+  while (true) {
+    const rest = restOf(line, state)
+    const probe = { ...state }
+    const lead = consumeColumns(line, probe, 3)
+    const afterLead = restOf(line, probe)
+    if (afterLead[0] === '>') {
+      probe.pos += 1
+      probe.col += 1
+      probe.pad = 0
+      consumeColumns(line, probe, 1)
+      containers.push({ kind: 'blockquote' })
+      Object.assign(state, probe)
+      continue
+    }
+    if (THEMATIC_BREAK.test(rest)) break
+    const marker = LIST_MARKER.exec(afterLead)
+    if (!marker) break
+    const markerToken = marker[0].trimEnd()
+    probe.pos += markerToken.length
+    probe.col += markerToken.length
+    const wsProbe = { ...probe }
+    let wsCols = 0
+    while (wsProbe.pad > 0 || wsProbe.pos < line.length) {
+      if (consumeColumns(line, wsProbe, 1) === 0) break
+      wsCols += 1
+    }
+    const isBlankAfterMarker = restOf(line, wsProbe) === ''
+    // CommonMark 5.2: blank line or >=5 columns of padding starts with 1-column padding.
+    const padding = isBlankAfterMarker || wsCols === 0 || wsCols >= 5 ? 1 : wsCols
+    consumeColumns(line, probe, padding)
+    containers.push({ kind: 'list', indent: lead + markerToken.length + padding })
+    Object.assign(state, probe)
+  }
+}
+
+// A complete (closed) card fence (`dsh-ui` or a registered Deep View / `deepui-html`
+// fence, including one inside a CommonMark blockquote or list item) is interactive UI
+// rather than prose or raw code; folding it at FOLD_AT (25 lines / 1500 chars) would
+// strip its language tag and turn the rendered card into truncated source in group chats.
+// Unclosed, streaming, over-limit, container-truncated, HTML-block, or nested blocks
+// still fold normally.
 function hasCompleteUiFence(text) {
   if (typeof text !== 'string' || !CARD_FENCE_HINT.test(text)) return false
   // CRLF messages fold the same as LF ones.
   const lines = text.split(/\r?\n/)
+  const containers = []
   let open = null
   let isUi = false
+  let openDepth = 0
+  let htmlBlock = null
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
-    if (open === null) {
-      const opened = BACKTICK_FENCE_OPEN.exec(line) ?? TILDE_FENCE_OPEN.exec(line)
-      if (opened) {
-        open = opened[1]
-        isUi = CARD_FENCE_LANGUAGES.has((opened[2] ?? '').toLowerCase())
+    const active = open !== null ? containers.slice(0, openDepth) : containers
+    const { state, kept, blankInList } = peelContainers(line, active)
+    if (htmlBlock !== null && kept < htmlBlock.depth) htmlBlock = null
+    if (open !== null) {
+      if (kept === openDepth) {
+        if (!blankInList && closes(restOf(line, state), open)) {
+          // A card fence nested in an outer code fence is content, not a card.
+          if (isUi) return true
+          open = null
+          isUi = false
+          openDepth = 0
+        }
+        continue
       }
-    } else if (closes(line, open)) {
-      // A card fence nested in an outer code fence is content, not a card.
-      if (isUi) return true
+      // Enclosing container ended before a closing fence; drop the unclosed fence
+      // and re-scan the current line at the surviving container depth.
       open = null
       isUi = false
+      openDepth = 0
+    }
+    containers.length = kept
+    if (blankInList) continue
+    if (htmlBlock !== null) {
+      const rest = restOf(line, state)
+      const closed = htmlBlock.kind === 'comment'
+        ? rest.includes('-->')
+        : htmlBlock.end.test(rest)
+      if (closed) htmlBlock = null
+      continue
+    }
+    openContainers(line, state, containers)
+    const rest = restOf(line, state)
+    if (HTML_COMMENT_OPEN.test(rest)) {
+      if (!rest.includes('-->')) htmlBlock = { kind: 'comment', depth: containers.length }
+      continue
+    }
+    const rawHtml = HTML_RAW_OPEN.exec(rest)
+    if (rawHtml) {
+      const end = new RegExp(`</${rawHtml[1]}>`, 'i')
+      if (!end.test(rest)) htmlBlock = { kind: 'raw', end, depth: containers.length }
+      continue
+    }
+    const opened = BACKTICK_FENCE_OPEN.exec(rest) ?? TILDE_FENCE_OPEN.exec(rest)
+    if (opened) {
+      open = opened[1]
+      isUi = CARD_FENCE_LANGUAGES.has((opened[2] ?? '').toLowerCase())
+      openDepth = containers.length
     }
   }
   return false
