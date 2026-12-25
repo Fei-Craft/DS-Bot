@@ -4289,7 +4289,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    keepGroupLine, dropGroupLines, groupRows, groupRowsView: rowsView, groupRelayReplies, groupSearch, projectRoomLine,
+    dropGroupLines, groupRows, groupRowsView: rowsView, groupRelayReplies, groupSearch, projectRoomLine,
     findRoomLedgerRpc, roomLedgerGen, pruneCommittedRoomInbox,
     isRoomIdentityCancelled: (roomOrSid, identity) => {
       const resolvedId = typeof roomOrSid === 'string'
@@ -9222,10 +9222,30 @@ export function install(rt) {
     }
   }
 
+  const offAdoptMigration = rt.registerAdoptMigration?.(({ state: adoptedState, writer }) => {
+    if (!writer) return false
+    let changed = false
+    for (const room of Object.values(adoptedState.rooms)) {
+      if (!Array.isArray(room.log)) continue
+      const log = room.log.map(line => (typeof line.text === 'string' && line.length === undefined && typeof line.seq === 'number' ? keepGroupLine(room.id, line, line.text) : line))
+      if (log.some((line, index) => line !== room.log[index])) {
+        room.log = log
+        changed = true
+      }
+    }
+    return changed
+  })
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ roomId, botId, sessionId, reason }) => {
+    if (reason !== 'drop') return
+    rt.clearGroupPresented?.(roomId, botId)
+    if (sessionId !== undefined) rt.abortRoomWaiters?.(sessionId, { left: true })
+  })
   const DISPOSE_ROUND_WAIT_MS = 2_000
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    offAdoptMigration?.()
+    offRoomMemberDropped?.()
     roomReports.dispose?.()
     creatingGroupSessions.clear()
     presented.clear()
@@ -11184,7 +11204,11 @@ export function install(rt) {
     held.delete(sessionId)
   }
   rt.forgetHeldSteps = forgetHeldSteps
+  const offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    forgetHeldSteps(sessionId)
+  })
   ctx.effect(() => () => {
+    offSessionForgotten?.()
     for (const entry of held.values()) clearTimeout(entry.timer)
     held.clear()
   }, 'ds-bot: group step lines')
