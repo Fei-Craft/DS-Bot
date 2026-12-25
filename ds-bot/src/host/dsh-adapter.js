@@ -6298,7 +6298,7 @@ export function install(rt) {
                   verifiedConsumed: status?.consumed === true,
                   toolCount: event.toolCount ?? status.toolCalls ?? (status?.consumed === false ? 0 : undefined),
                 })
-              } else if (!BLOCKING_CODES.has(event.failure?.code)) {
+              } else if (!BLOCKING_CODES.has(event.failure?.code) || event.suppressedQuota === true) {
                 scheduleRetryIfReady()
               }
               // D2 `not_found` is absence of evidence, not proof that this failed turn carried the work.
@@ -6312,7 +6312,7 @@ export function install(rt) {
           }
           // Never infer ownership merely from an active claim on the same session,
           // but keep ready/deferred works driven once an unrelated turn completes (#2694).
-          if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code)) {
+          if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code) || event.suppressedQuota === true) {
             scheduleRetryIfReady()
           }
           return
@@ -6327,7 +6327,7 @@ export function install(rt) {
           // The turn was opened by a user message or a direct non-coordDb relay (`info`
           // undefined / without coordWorkId) and this delivery was not provably its input:
           // it never carries this work's answer.
-          if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code)) {
+          if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code) || event.suppressedQuota === true) {
             scheduleRetryIfReady()
           }
           return
@@ -6337,7 +6337,7 @@ export function install(rt) {
           // the joined request is re-asked in a turn of its own (`turns.js` deferred
           // handback), and only that dedicated turn may settle the work. The live claim
           // deliberately survives so the session stays claimed until then.
-          if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code)) {
+          if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code) || event.suppressedQuota === true) {
             scheduleRetryIfReady()
           }
           return
@@ -6441,7 +6441,7 @@ export function install(rt) {
           }
         }
         // Any non-coordDb turn (e.g. a user turn) ending frees the session for queued works.
-        if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code)) {
+        if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code) || event.suppressedQuota === true) {
           queueMicrotask(() => kickSchedulerSafe())
         }
         return
@@ -6469,7 +6469,7 @@ export function install(rt) {
       // provably carried this work's input, so the settlement must not be dropped —
       // only the terminal check matters. Live-claim actives keep the strict gate.
       if (!active.forceSettle && !activeClaimOwnsWork(coordDb, active, work)) {
-        if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code)) {
+        if (event.type !== 'turn/failed' || !BLOCKING_CODES.has(event.failure?.code) || event.suppressedQuota === true) {
           queueMicrotask(() => kickSchedulerSafe())
         }
         return
@@ -6533,7 +6533,7 @@ export function install(rt) {
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
           })
         }
-        if (event.type === 'turn/failed' && BLOCKING_CODES.has(event.failure?.code) && work.botId) {
+        if (event.type === 'turn/failed' && BLOCKING_CODES.has(event.failure?.code) && event.suppressedQuota !== true && work.botId) {
           blockedBotId = work.botId
         }
       } else if (event.type === 'turn/failed') {
@@ -6632,7 +6632,7 @@ export function install(rt) {
         // When a blocking provider/quota error hits a Bot (e.g. LOCAL_AGENT_QUOTA, AUTH),
         // fail its other queued non-foreground works cleanly instead of dispatching them into
         // the blocked agent and draining waiting user messages.
-        if (BLOCKING_CODES.has(failure?.code) && work.botId && !res.conflict) {
+        if (BLOCKING_CODES.has(failure?.code) && event.suppressedQuota !== true && work.botId && !res.conflict) {
           blockedBotId = work.botId
           for (const queued of coordDb.listWorks({ botId: work.botId, statuses: ['queued'], limit: 200 })) {
             if (queued.kind === 'foreground' || queued.workId === active.workId) continue

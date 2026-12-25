@@ -5,7 +5,17 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { DEFAULT_COOLDOWN_MS, QuotaFailoverPool, parseQuotaCooldownMs, quotaViewProvesHealthy } from '../src/host/local-agents/failover.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import { fingerprintKeyIdOf, fingerprintsComparable, parseAntigravityKeyringMeta, readFileAccountIdentity, readRouteAccountFingerprint } from '../src/host/local-agents/accounts.js'
+import {
+  fingerprintKeyIdOf,
+  fingerprintsComparable,
+  hasAntigravityKeyringEntry,
+  invalidateAntigravityKeyringMeta,
+  parseAntigravityKeyringMeta,
+  peekAntigravityKeyringMeta,
+  probeAntigravityKeyringMeta,
+  readFileAccountIdentity,
+  readRouteAccountFingerprint,
+} from '../src/host/local-agents/accounts.js'
 import { parseCodexRateLimits, QuotaProbes } from '../src/host/local-agents/quota.js'
 import { install as installStore } from '../src/host/store.js'
 import { install as installTurns } from '../src/host/turns.js'
@@ -1888,4 +1898,426 @@ test('R2b [MF2] canLiftLocalAgentQuotaBlock with undefined meta (null fingerprin
   entry.quotaAttempt = { route: primary, accountFingerprint: null, generations: { [primary]: 999 } }
   host.emitTurnEvent('s', primary, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   assert.equal(bot.blocked, undefined, 'turn/end completed lifts legacy block on null-fingerprint route without throwing')
+})
+
+// ---------------------------------------------------------------------------
+// Batch 22 R5 (#3834 review): Margo 4x error + 14x warning and klarkxy items.
+// ---------------------------------------------------------------------------
+
+test('R5 [1] Windows go-keyring constant User=antigravity fails closed without reading stale disk tokens and never guesses blockIndex=2', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-r5-win-'))
+  const home = join(root, 'host')
+  const userHome = join(root, 'user')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(join(userHome, '.gemini', 'antigravity-cli'), { recursive: true })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  writeAgyToken(userHome, { sub: 'stale-disk-sub', email: 'stale@example.test' })
+  const winGoKeyring = '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: antigravity\n'
+  const winOemGarbled = '\n\ufffd\ufffd:\n\n    \ufffd\ufffd: LegacyGeneric:target=gemini:antigravity\n    \ufffd\ufffd: \ufffd\ufffd\n    \ufffd\ufffd\ufffd: Local machine persistence\n'
+
+  assert.equal(hasAntigravityKeyringEntry('win32', winGoKeyring), true)
+  assert.equal(hasAntigravityKeyringEntry('win32', winOemGarbled), true)
+  assert.equal(parseAntigravityKeyringMeta('win32', winGoKeyring), null)
+  assert.equal(parseAntigravityKeyringMeta('win32', winOemGarbled), null, 'garbled localized non-User line must never be guessed via blockIndex=2')
+
+  // Confirmed keyring entry without usable account id must fail closed to null rather than reading stale disk token.
+  assert.equal(
+    readRouteAccountFingerprint({ id: 'antigravity' }, {
+      home: userHome,
+      stateDir: home,
+      env: {},
+      readKeyringMeta: () => ({ present: true, meta: null }),
+    }),
+    null,
+  )
+  // Absent keyring still falls back to CLI token file.
+  assert.ok(
+    readRouteAccountFingerprint({ id: 'antigravity' }, {
+      home: userHome,
+      stateDir: home,
+      env: {},
+      readKeyringMeta: () => ({ present: false, meta: null }),
+    }),
+  )
+})
+
+test('R5 [2] Antigravity keyring probe caches async runCommand results, coalesces in-flight calls, and fails closed on cold cache', async (t) => {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return
+  const root = mkdtempSync(join(tmpdir(), 'dsb-r5-kr-'))
+  const home = join(root, 'host')
+  const userHome = join(root, 'user')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(join(userHome, '.gemini', 'antigravity-cli'), { recursive: true })
+  writeAgyToken(userHome, { sub: 'disk-fallback-sub' })
+  t.after(() => {
+    invalidateAntigravityKeyringMeta()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  invalidateAntigravityKeyringMeta()
+  assert.equal(peekAntigravityKeyringMeta({ env: {} }), null)
+  assert.equal(
+    readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {} }),
+    null,
+    'cold keyring cache must fail closed without calling execFileSync or falling back to shadowed disk files',
+  )
+
+  let clock = 1_000_000
+  let calls = 0
+  const stdout = process.platform === 'darwin'
+    ? '"acct"<blob>="antigravity"\n"cdat"<timedate>=0x32303236  "2026"\n'
+    : '    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: alice@example.com\n'
+  const runCommand = async () => {
+    calls += 1
+    await new Promise(resolve => setTimeout(resolve, 10))
+    return { ok: true, stdout, stderr: '', code: 0, timedOut: false, aborted: false }
+  }
+  const [r1, r2] = await Promise.all([
+    probeAntigravityKeyringMeta({ env: {}, runCommand, now: () => clock }),
+    probeAntigravityKeyringMeta({ env: {}, runCommand, now: () => clock }),
+  ])
+  assert.equal(calls, 1, 'concurrent probes must coalesce')
+  assert.equal(r1.present, true)
+  assert.equal(r2.meta, r1.meta)
+  const fpWarm = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {} })
+  assert.ok(fpWarm)
+  assert.equal(calls, 1)
+
+  // TTL expiry marks cached entry stale until next async refresh; invalidation drops it.
+  clock += 60_000
+  assert.equal(peekAntigravityKeyringMeta({ env: {}, now: () => clock })?.stale, true)
+  invalidateAntigravityKeyringMeta()
+  assert.equal(peekAntigravityKeyringMeta({ env: {}, now: () => clock }), null)
+})
+
+test('R5 [3] quota-fingerprint.key enforces commit-point assertWriteLease before create and replace', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-r5-lease-'))
+  const home = join(root, 'host')
+  const userHome = join(root, 'user')
+  const codexHome = join(userHome, '.codex')
+  mkdirSync(home, { recursive: true })
+  writeCodexAuth(codexHome, { accountId: 'acct-lease', sub: 'sub-lease' })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const keyPath = join(home, 'quota-fingerprint.key')
+  let leaseChecks = 0
+  const denyLease = () => {
+    leaseChecks += 1
+    throw new Error('lease lost')
+  }
+  assert.equal(
+    readRouteAccountFingerprint({ id: 'codex-cli' }, { home: userHome, env: { CODEX_HOME: codexHome }, stateDir: home, readOnly: false, assertWriteLease: denyLease }),
+    null,
+  )
+  assert.ok(leaseChecks >= 1)
+  assert.throws(() => statSync(keyPath), { code: 'ENOENT' }, 'refused lease must never create key file')
+
+  // Damaged key must not be replaced when commit-point lease assertion throws.
+  writeFileSync(keyPath, 'bad', { mode: 0o600 })
+  assert.equal(
+    readRouteAccountFingerprint({ id: 'codex-cli' }, { home: userHome, env: { CODEX_HOME: codexHome }, stateDir: home, readOnly: false, assertWriteLease: denyLease }),
+    null,
+  )
+  assert.equal(readFileSync(keyPath, 'utf8'), 'bad', 'refused lease must never replace damaged key file')
+
+  const fp = readRouteAccountFingerprint({ id: 'codex-cli' }, { home: userHome, env: { CODEX_HOME: codexHome }, stateDir: home, readOnly: false, assertWriteLease: () => {} })
+  assert.ok(fp)
+  assert.equal(statSync(keyPath).size, 32)
+})
+
+test('R5 [4] AGY profile token lookup preserves fixed priority even when legacy acp_token.json is newer', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-r5-prof-'))
+  const home = join(root, 'host')
+  const profDir = join(root, 'agy-prof')
+  const dataDir = join(profDir, 'antigravity-acp')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(dataDir, { recursive: true })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const primaryFile = join(dataDir, 'antigravity-oauth-token')
+  const legacyFile = join(dataDir, 'acp_token.json')
+  writeFileSync(primaryFile, JSON.stringify({ sub: 'primary-b' }))
+  const spec = { id: 'antigravity', profile: true, profileDir: profDir }
+  const fpPrimary = readRouteAccountFingerprint(spec, { home: root, stateDir: home, env: {} })
+
+  writeFileSync(legacyFile, JSON.stringify({ sub: 'legacy-a' }))
+  utimesSync(legacyFile, new Date('2035-01-01'), new Date('2035-01-01'))
+  assert.equal(
+    readRouteAccountFingerprint(spec, { home: root, stateDir: home, env: {} }),
+    fpPrimary,
+    'newer mtime on legacy acp_token.json must never shadow profile antigravity-oauth-token',
+  )
+})
+
+test('R5 [5] ordinaryUsageAllowed=false passive cooldown expires after resetAt and anchors missing resetAt to fetchedAt', () => {
+  let clock = Date.parse('2026-12-24T08:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const withReset = {
+    status: 'ok',
+    fetchedAt: clock,
+    ordinaryUsageAllowed: false,
+    groups: [{ label: null, description: null, windows: [{ window: '5h', remainingFraction: 0.2, resetAt: clock + 60_000, disabled: true }] }],
+  }
+  assert.equal(pool.cooldownOf(primary, { quotaView: withReset })?.cooldownUntil, clock + 60_000)
+  clock += 60_001
+  assert.equal(pool.cooldownOf(primary, { quotaView: withReset }), null, 'expired resetAt must end ordinaryUsageAllowed=false cooldown instead of renewing')
+
+  const noResetFetchedAt = clock
+  const withoutReset = {
+    status: 'ok',
+    fetchedAt: noResetFetchedAt,
+    ordinaryUsageAllowed: false,
+    groups: [],
+  }
+  assert.equal(pool.cooldownOf(primary, { quotaView: withoutReset })?.cooldownUntil, noResetFetchedAt + DEFAULT_COOLDOWN_MS)
+  clock += 10_000
+  assert.equal(pool.cooldownOf(primary, { quotaView: withoutReset })?.cooldownUntil, noResetFetchedAt + DEFAULT_COOLDOWN_MS, 'missing resetAt must stay anchored to fetchedAt')
+  clock = noResetFetchedAt + DEFAULT_COOLDOWN_MS
+  assert.equal(pool.cooldownOf(primary, { quotaView: withoutReset }), null)
+  assert.equal(pool.cooldownOf(primary, { quotaView: { status: 'ok', ordinaryUsageAllowed: false, groups: [] } }), null, 'missing fetchedAt and resetAt must not loop forever')
+})
+
+test('R5 [6] markExhausted(null) clears conflicting accountCooldowns and syncAccount does not falsely flag unchanged account as switched', () => {
+  let clock = 1_000_000
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  pool.syncAccount(primary, 'fpA')
+  pool.markExhausted(primary, { accountFingerprint: 'fpA', error: { message: 'Usage limit reached. Resets in 20m.' } })
+  pool.markExhausted(primary, { accountFingerprint: null, error: { message: 'Usage limit reached. Resets in 5m.' } })
+  assert.equal(pool.exportState().byAccount[`${primary}::fpA`], undefined)
+
+  clock += 5 * 60_000 + 1
+  assert.equal(pool.cooldownOf(primary), null)
+  const res = pool.syncAccount(primary, 'fpA')
+  assert.equal(res.switched, false)
+  assert.equal(res.activeCooldown, null)
+})
+
+test('R5 [7] importState enforces byRoute map key and canonicalizes byAccount keys while dropping null-owner entries', () => {
+  const pool = new QuotaFailoverPool({ now: () => fixtureTime })
+  pool.importState({
+    byRoute: {
+      [primary]: { route: backup, accountFingerprint: 'fp1', exhaustedAt: fixtureTime, cooldownUntil: fixtureTime + 600_000 },
+    },
+    byAccount: {
+      'forged::key': { route: primary, accountFingerprint: 'fp2', exhaustedAt: fixtureTime, cooldownUntil: fixtureTime + 600_000 },
+      'unowned::key': { route: primary, accountFingerprint: null, exhaustedAt: fixtureTime, cooldownUntil: fixtureTime + 600_000 },
+    },
+  })
+  assert.ok(pool.cooldownOf(primary), 'byRoute key wins over mismatched raw.route')
+  assert.equal(pool.cooldownOf(backup), null, 'mismatched raw.route must not pollute another route')
+  const exported = pool.exportState().byAccount
+  assert.equal(exported['forged::key'], undefined)
+  assert.equal(exported['unowned::key'], undefined)
+  assert.ok(exported[`${primary}::fp2`])
+})
+
+test('R5 [8] markHealthy rejects mismatched active cooldown owner on keyMismatch and observeQuota returns false', () => {
+  const pool = new QuotaFailoverPool({ now: () => fixtureTime })
+  const fpOld = 'codex:k:aaaaaaaaaaaa:1111'
+  const fpNew = 'codex:k:bbbbbbbbbbbb:2222'
+  pool.syncAccount(primary, fpOld)
+  pool.markExhausted(primary, { accountFingerprint: fpOld, error: quotaError })
+  assert.equal(pool.syncAccount(primary, fpNew).keyMismatch, true)
+
+  assert.equal(pool.markHealthy(primary, { accountFingerprint: fpNew }), false)
+  assert.ok(pool.cooldownOf(primary))
+  assert.ok(pool.exportState().byAccount[`${primary}::${fpOld}`])
+  const healthyView = {
+    status: 'ok',
+    fetchedAt: fixtureTime + 10_000,
+    groups: [{ label: null, description: null, windows: [{ window: '5h', remainingFraction: 0.9, resetAt: fixtureTime + 3_600_000, disabled: false }] }],
+  }
+  assert.equal(pool.observeQuota(primary, healthyView), false)
+  assert.ok(pool.cooldownOf(primary))
+})
+
+test('R5 [9] clearProfileProbe persists cleared quotaCooldowns on profile update and remove', async (t) => {
+  const host = await quotaHost(t, { profile: true })
+  const { rt, adapter, state } = host
+  adapter.deps.onQuotaExhausted(backup, { error: quotaError })
+  assert.ok(state.quotaCooldowns?.byRoute?.[backup])
+
+  const altDir = mkdtempSync(join(tmpdir(), 'dsb-r5-prof-upd-'))
+  t.after(() => rmSync(altDir, { recursive: true, force: true }))
+  writeCodexAuth(altDir, { accountId: 'alt-acct', sub: 'alt-acct' })
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: backup, configDir: altDir })
+  assert.equal(state.quotaCooldowns?.byRoute?.[backup], undefined, 'profile update must clear persisted route cooldown')
+  assert.equal(Object.keys(state.quotaCooldowns?.byAccount ?? {}).some(k => k.startsWith(`${backup}::`)), false)
+
+  adapter.deps.onQuotaExhausted(backup, { error: quotaError })
+  assert.ok(state.quotaCooldowns?.byRoute?.[backup])
+  await rt.localAgentsEndpoint('local-agent-profile-remove', { route: backup })
+  assert.equal(state.quotaCooldowns?.byRoute?.[backup], undefined, 'profile remove must clear persisted route cooldown')
+  assert.equal(Object.keys(state.quotaCooldowns?.byAccount ?? {}).some(k => k.startsWith(`${backup}::`)), false)
+})
+
+test('R5 [10] ingestLive preserves ordinaryUsageAllowed=false even when windows are empty', () => {
+  const probes = new QuotaProbes(() => fixtureTime)
+  const view = probes.ingestLive(primary, [], { planType: 'plus', ordinaryUsageAllowed: false })
+  assert.equal(view?.status, 'ok')
+  assert.equal(view?.ordinaryUsageAllowed, false)
+  assert.deepEqual(view?.groups, [])
+  const pool = new QuotaFailoverPool({ now: () => fixtureTime })
+  assert.equal(pool.isCoolingDown(primary, { quotaView: view }), true)
+})
+
+test('R5 [11] failover sibling quota block tracks quotaRoute so primary reconcile never wipes backup block', async (t) => {
+  const host = await quotaHost(t, { profile: true })
+  const { rt, adapter, bot } = host
+  adapter.deps.onQuotaExhausted(backup, { error: quotaError })
+  const backupMeta = rt.localAgentQuotaBlockMeta(backup)
+
+  // Session targets primary, served by backup, which hits quota with partial output.
+  host.emitTurnEvent('s', primary, { type: 'turn/start', data: { turn: 1 } })
+  const entry = rt.liveOf('s')
+  entry.quotaAttempt = { route: backup, accountFingerprint: backupMeta.accountFingerprint, generations: {} }
+  host.emitTurnEvent('s', primary, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: quotaError } } })
+
+  assert.equal(bot.blocked?.provider, primary)
+  assert.equal(bot.blocked?.quotaRoute, backup)
+  assert.equal(bot.blocked?.accountFingerprint, backupMeta.accountFingerprint)
+
+  // Primary has NO cooldown; reconciling primary must NOT clear backup's block card.
+  rt.reconcileLocalAgentQuota(primary)
+  assert.equal(bot.blocked?.quotaRoute, backup, 'healthy primary reconcile must leave backup quota block intact')
+
+  // Switching backup's account lifts the block card owned by backup.
+  host.change('backup-new-acct', backup)
+  rt.reconcileLocalAgentQuota(backup)
+  assert.equal(bot.blocked, undefined)
+})
+
+test('R5 [12] suppressed LOCAL_AGENT_QUOTA/EXIT skips rememberFailure/blockTasks and passes suppressedQuota=true', async (t) => {
+  const host = await quotaHost(t)
+  const { rt } = host
+  const lifecycle = []
+  const blockedTasks = []
+  rt.state.rooms.r1 = { id: 'r1', members: ['b'], sessions: { b: 's' } }
+  rt.roomOf = id => rt.state.rooms[id]
+  rt.notifyTurnLifecycle = event => lifecycle.push(event)
+  rt.groupOwners.set('s', { roomId: 'r1', botId: 'b' })
+  rt.blockTasks = (...args) => blockedTasks.push(args)
+  let metaChecks = 0
+  const origMeta = rt.localAgentQuotaBlockMeta
+  rt.localAgentQuotaBlockMeta = () => { metaChecks += 1; return null }
+  try {
+    host.emitTurnEvent('s', primary, { type: 'turn/start', data: { turn: 1 } })
+    rt.liveOf('s').quotaAttempt = { route: primary, accountFingerprint: 'stale-fp' }
+    host.emitTurnEvent('s', primary, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_EXIT', message: 'recycled' } } } })
+  } finally {
+    rt.localAgentQuotaBlockMeta = origMeta
+  }
+  assert.equal(metaChecks, 1)
+  assert.equal(host.bot.blocked, undefined)
+  assert.equal(blockedTasks.length, 0, 'suppressed exit must not mark group tasks blocked')
+  assert.equal(lifecycle.at(-1)?.type, 'turn/failed')
+  assert.equal(lifecycle.at(-1)?.suppressedQuota, true)
+})
+
+test('R5 [13] adapter.recycleQuotaRoute fails closed with LOCAL_AGENT_ERROR when write lease drops mid-close', async (t) => {
+  let lease = 'locked'
+  const host = await quotaHost(t, { teamWriteAccess: () => lease })
+  const { adapter, state, change } = host
+  state.sessions.s = { route: primary, cliSessionId: 'stale-a' }
+  host.rt.reconcileLocalAgentQuota(primary)
+  change('second')
+  const closing = Promise.withResolvers()
+  adapter.closeRoute = () => closing.promise
+  const recyclePromise = adapter.deps.resolveQuotaRoute(primary, { sessionId: 's' })
+  assert.equal(recyclePromise.recycleRoute, true)
+  const pending = adapter.recycleQuotaRoute(primary)
+  lease = undefined
+  closing.resolve()
+  await assert.rejects(() => pending, { code: 'LOCAL_AGENT_ERROR' })
+  assert.equal(state.sessions.s?.cliSessionId, 'stale-a')
+})
+
+test('R5 [14] onAdopted replaces currentAccounts from adopted state and drops idle stale pendingRouteRecycle entries', async (t) => {
+  const host = await quotaHost(t)
+  const { rt, state, change } = host
+  const fpA = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  change('second')
+  const fpB = readRouteAccountFingerprint({ id: 'codex-cli' }, { home: host.userHome, env: { CODEX_HOME: host.codexHome }, stateDir: host.home })
+  assert.notEqual(fpB, fpA)
+
+  // Another host already switched to B, cleared pendingRecycles, and saved B's session record.
+  state.sessions.sB = { route: primary, cliSessionId: 'thread-B' }
+  state.quotaCooldowns = {
+    byRoute: {},
+    byAccount: {},
+    currentAccounts: { [primary]: fpB },
+  }
+  host.triggerAdopted()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(state.sessions.sB?.cliSessionId, 'thread-B', 'adopted B session must not be wiped as a fake A->B switch')
+  assert.equal(state.quotaCooldowns?.pendingRecycles, undefined)
+})
+
+test('R5 [15] onQuotaHealthy refuses to lift bot.blocked or release kickoff when markHealthy refuses under keyMismatch', async (t) => {
+  const host = await quotaHost(t)
+  const { rt, adapter, bot } = host
+  const keyPath = join(host.home, 'quota-fingerprint.key')
+  adapter.deps.onQuotaExhausted(primary, { error: quotaError })
+  const origMeta = rt.localAgentQuotaBlockMeta(primary)
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, quotaRoute: primary, sessionId: 's', ...origMeta }
+  const released = []
+  rt.releaseKickoff = async target => { released.push(target.id); return true }
+
+  unlinkSync(keyPath)
+  rt.reconcileLocalAgentQuota(primary)
+  adapter.deps.onQuotaHealthy(primary, { accountFingerprint: origMeta.accountFingerprint })
+  assert.deepEqual(bot.blocked?.accountFingerprint, origMeta.accountFingerprint, 'keyMismatch must keep bot.blocked intact')
+  assert.deepEqual(released, [])
+})
+
+test('R5 [16] maintain and forkSession reconcile accounts before reusing sessions, and compact/note snapshot quotaAttempt before dispatch', async (t) => {
+  const host = await quotaHost(t)
+  const { rt, adapter, state, change } = host
+  const firstFp = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
+  assert.ok(state.sessions.s?.cliSessionId)
+
+  // External switch A -> B before forkSession: must NOT fork A's cliSessionId.
+  change('second')
+  const forked = await adapter.forkSession('s', 's-fork')
+  assert.equal(forked, undefined)
+  assert.equal(state.sessions.s, undefined, 'forkSession reconcile clears stale session A')
+
+  // External switch B -> C before maintain: must reconcile and refuse stale session B.
+  assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
+  assert.ok(state.sessions.s?.cliSessionId)
+  change('third')
+  await assert.rejects(() => adapter.maintain('s', undefined, async () => 'should-not-run'), { code: 'LOCAL_AGENT_ERROR' })
+  assert.equal(state.sessions.s, undefined, 'maintain reconcile clears stale session B')
+
+  // compact/note snapshot quotaAttempt BEFORE dispatch even if disk switches before collect sees quota error.
+  const fpC = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  assert.notEqual(fpC, firstFp)
+  assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
+  const live = adapter.live.get('s')
+  const reported = []
+  const origExhausted = adapter.deps.onQuotaExhausted
+  adapter.deps.onQuotaExhausted = (_route, opts) => { reported.push(opts?.accountFingerprint) }
+  live.engine.compact = () => {
+    change('fourth')
+    live.engineSession.push({ type: 'error', error: { message: 'Usage limit reached. Resets in 20m.' } })
+    return true
+  }
+  await assert.rejects(() => adapter.compact('s'), { code: 'LOCAL_AGENT_QUOTA' })
+  assert.equal(reported[0], fpC, 'compact quota error must attribute to pre-dispatch account C, not post-swap D')
+
+  // Same guarantee for adapter.note(): pre-dispatch account D, not post-swap E.
+  assert.equal(await host.runTurn('s', primary), 'ok-from-' + primary)
+  const fpD = rt.localAgentQuotaBlockMeta(primary).accountFingerprint
+  assert.notEqual(fpD, fpC)
+  const liveNote = adapter.live.get('s')
+  reported.length = 0
+  liveNote.engine.prompt = async (session) => {
+    change('fifth')
+    session.push({ type: 'error', error: { message: 'Usage limit reached. Resets in 20m.' } })
+  }
+  await assert.rejects(() => adapter.note('s', 'handoff note'), { code: 'LOCAL_AGENT_QUOTA' })
+  assert.equal(reported[0], fpD, 'note quota error must attribute to pre-dispatch account D, not post-swap E')
+  adapter.deps.onQuotaExhausted = origExhausted
 })

@@ -2280,4 +2280,38 @@ describe('dsh-adapter cross-module production regressions', () => {
       await cleanup()
     }
   })
+
+  it('suppressed LOCAL_AGENT_QUOTA and LOCAL_AGENT_EXIT failures do not batch-fail queued works or block scheduler kick', async () => {
+    for (const failure of [
+      { code: 'LOCAL_AGENT_QUOTA', message: 'stale account quota' },
+      { code: 'LOCAL_AGENT_EXIT', message: 'worker recycled after account switch' },
+    ]) {
+      const { agent, ctx, rt } = makeHarness()
+      try {
+        const active = createDelegatedWork(rt, { text: 'Active stale-account work' })
+        const queued = createDelegatedWork(rt, { text: 'Queued healthy-account work' })
+        await rt.kickScheduler({ workId: active.workId })
+        assert.equal(agent.followups.length, 1)
+
+        const sent = agent.followups[0]
+        rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-child', turn: 1 })
+        rt.notifyTurnLifecycle({
+          type: 'turn/failed',
+          sessionId: 'sess-child',
+          turn: 1,
+          reasonKind: 'error',
+          failure,
+          suppressedQuota: true,
+          text: '',
+          hadUserMessage: true,
+          info: sent.msg.source,
+        })
+        assert.equal(rt.coordDb.getWork(active.workId).status, 'failed', failure.code)
+        assert.equal(rt.coordDb.getWork(queued.workId).status, 'queued', `${failure.code} with suppressedQuota must keep queued work alive`)
+        await waitUntil(() => agent.followups.length === 2)
+      } finally {
+        ctx.dispose()
+      }
+    }
+  })
 })

@@ -2319,12 +2319,14 @@ export function install(rt) {
     }
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
     const quotaFailure = failure.code === 'LOCAL_AGENT_QUOTA'
+    const quotaRoute = quotaAttempt?.route ?? provider
     // A route change can end the old worker before its queued quota error arrives.
     // Suppression must compare fingerprints on the route that actually served the
-    // attempt (e.g. failover sibling route), while bot.blocked.provider below keeps
-    // the route selected by the Session.
+    // attempt (e.g. failover sibling route), while bot.blocked.provider keeps
+    // the route selected by the Session and bot.blocked.quotaRoute names the route
+    // that owns the cooldown metadata.
     const account = provider && (quotaFailure || (quotaAttempt && failure.code === 'LOCAL_AGENT_EXIT'))
-      ? rt.localAgentQuotaBlockMeta?.(quotaAttempt?.route ?? provider, quotaAttempt)
+      ? rt.localAgentQuotaBlockMeta?.(quotaRoute, quotaAttempt)
       : undefined
     if (account === null) {
       onSuppressedQuota?.()
@@ -2336,6 +2338,7 @@ export function install(rt) {
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(provider ? { provider } : {}),
+      ...(quotaFailure && quotaRoute ? { quotaRoute } : {}),
       ...(quotaMeta?.accountFingerprint ? { accountFingerprint: quotaMeta.accountFingerprint } : {}),
       ...(Number.isFinite(quotaMeta?.cooldownUntil) ? { cooldownUntil: quotaMeta.cooldownUntil } : {}),
       sessionId: id,
@@ -3793,16 +3796,16 @@ export function install(rt) {
         const premature = cutOff && prematureCutOff(usage, route)
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
+        let suppressedQuota = false
         if (!suppressed && failure !== undefined) {
+          const blockedNow = blockBot(id, session, failure, quotaAttempt, () => { suppressedQuota = true })
           if (claimedUser.length > 0) rememberLostUserPrompt(id, claimedUser)
           const endedGuard = runawayGuards.get(id)
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
-          if (watched) rememberFailure(id, turn, failure, session)
-          let suppressedQuota = false
-          const blockedNow = blockBot(id, session, failure, quotaAttempt, () => { suppressedQuota = true })
+          if (watched && !suppressedQuota) rememberFailure(id, turn, failure, session)
           if ((blockedNow || suppressedQuota) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
-          if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
+          if (!suppressedQuota && groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           if (!replayingLostTurn) dropLostUserPrompt(id)
           clearRunawayGuard(id)
@@ -3816,8 +3819,8 @@ export function install(rt) {
           const canLift = blocked?.code !== 'LOCAL_AGENT_QUOTA' || !quotaAttempt
             || (typeof rt.canLiftLocalAgentQuotaBlock === 'function'
               ? rt.canLiftLocalAgentQuotaBlock(blocked, quotaAttempt)
-              : (blocked.provider === quotaAttempt.route && blocked.accountFingerprint === quotaAttempt.accountFingerprint
-                && !rt.localAgentQuotaBlockMeta?.(blocked.provider, quotaAttempt)?.cooldownUntil))
+              : ((blocked.quotaRoute ?? blocked.provider) === quotaAttempt.route && blocked.accountFingerprint === quotaAttempt.accountFingerprint
+                && !rt.localAgentQuotaBlockMeta?.(blocked.quotaRoute ?? blocked.provider, quotaAttempt)?.cooldownUntil))
           if (canLift) {
             unblockBot(bot, id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
           }
@@ -4027,6 +4030,7 @@ export function install(rt) {
             reasonKind,
             ...(cancelCause !== undefined ? { cancelCause } : {}),
             ...(failure !== undefined ? { failure } : {}),
+            ...(suppressedQuota ? { suppressedQuota: true } : {}),
             text: replyText(),
             toolCount: toolCount + localSideEffectTools,
             toolNames,

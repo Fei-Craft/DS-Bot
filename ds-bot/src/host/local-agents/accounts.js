@@ -8,7 +8,6 @@
 // keys for key-authenticated routes); rotating Claude refresh tokens are never
 // used as identity. Plaintext tokens are never logged, exported, or persisted —
 // only the keyed HMAC digest (with a truncated key id) crosses into state.json.
-import { execFileSync } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { chmodSync, linkSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -24,6 +23,10 @@ const LOGIN_LINGER_MS = 5 * 60_000
 const LOGIN_STATUS_TTL_MS = 30_000
 const IDENTITY_TTL_MS = 60_000
 const IDENTITY_RETRY_TTL_MS = 15_000
+export const KEYRING_META_TTL_MS = 10_000
+const KEYRING_META_RETRY_TTL_MS = 2_000
+const keyringMetaCache = new Map()
+const keyringMetaInFlight = new Map()
 // Verified empirically against agy 1.5.20 with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 // + `--gemini-dir <profileDir> --app-data-dir antigravity-acp`: agy reads/writes
 // `<profileDir>/antigravity-acp/antigravity-oauth-token` with JSON schema
@@ -292,11 +295,12 @@ export function fingerprintsComparable(a, b) {
   return keyA === keyB
 }
 
-function writeNewFingerprintKey(path, { replace = false } = {}) {
+function writeNewFingerprintKey(path, { replace = false, assertWriteLease } = {}) {
   const tmp = join(dirname(path), `.quota-fingerprint.key.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
   try {
     writeFileSync(tmp, randomBytes(32), { mode: 0o600, flag: 'wx' })
     if (process.platform !== 'win32') chmodSync(tmp, 0o600)
+    if (typeof assertWriteLease === 'function') assertWriteLease('quota-fingerprint.key')
     if (replace) {
       renameSync(tmp, path)
     } else {
@@ -317,18 +321,21 @@ const isValidKeyStat = (stat) => (
 
 // The host key stays outside the exported state. A reader must never replace a
 // missing or damaged key. Writers atomically create or rebuild damaged keys
-// (temp + chmod 0600 + link/rename); embedded key IDs keep old blocks fail-closed.
-function fingerprintKey(stateDir, readOnly) {
+// (temp + chmod 0600 + link/rename) under a commit-point write lease assertion;
+// embedded key IDs keep old blocks fail-closed.
+function fingerprintKey(stateDir, readOnly, assertWriteLease) {
   if (!stateDir || !isAbsolute(stateDir)) return null
   const path = join(stateDir, 'quota-fingerprint.key')
   try {
     const existing = lstatSync(path, { throwIfNoEntry: false })
     if (!existing) {
       if (readOnly) return null
-      writeNewFingerprintKey(path, { replace: false })
+      if (typeof assertWriteLease === 'function') assertWriteLease('quota-fingerprint.key')
+      writeNewFingerprintKey(path, { replace: false, assertWriteLease })
     } else if (!isValidKeyStat(existing)) {
       if (readOnly || existing.isDirectory()) return null
-      writeNewFingerprintKey(path, { replace: true })
+      if (typeof assertWriteLease === 'function') assertWriteLease('quota-fingerprint.key')
+      writeNewFingerprintKey(path, { replace: true, assertWriteLease })
     }
     const stat = lstatSync(path)
     if (!isValidKeyStat(stat)) return null
@@ -336,6 +343,9 @@ function fingerprintKey(stateDir, readOnly) {
   } catch { return null }
 }
 
+// Keep fixed priority order (`antigravity-oauth-token` before legacy
+// `acp_token.json`) for both profiles and global routes so a newer legacy
+// mtime can never shadow the active CLI login.
 function antigravityFiles(spec, home) {
   const paths = spec.profile === true
     ? (spec.profileDir ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name)) : [])
@@ -348,7 +358,7 @@ function antigravityFiles(spec, home) {
       const stat = statSync(path)
       return stat.isFile() ? [{ path, time: stat.mtimeMs }] : []
     } catch { return [] }
-  }).sort((a, b) => b.time - a.time)
+  })
 }
 
 // Non-profile file fallback order aligned with probeSignIn once the OS keyring
@@ -395,11 +405,44 @@ function isActiveGrokSession(session, nowMs = Date.now()) {
   return Number.isFinite(expiresAt) && expiresAt > nowMs
 }
 
+function winCmdkeyEntryTarget(rawLine) {
+  const trimmed = rawLine.trim()
+  const typed = /(?:^|[\s:：\ufffd])(?:[A-Za-z]+:)?target=(.+)$/u.exec(trimmed)
+  if (typed !== null) return typed[1].trim().toLowerCase()
+  const sep = trimmed.search(/[:：]/u)
+  return sep !== -1 ? trimmed.slice(sep + 1).trim().toLowerCase() : ''
+}
+
+// Detects whether cmdkey /list reports the `gemini:antigravity` entry even when
+// Windows OEM prefixes decode with U+FFFD or `User:` holds go-keyring's constant
+// `antigravity` label.
+export function hasAntigravityKeyringEntry(platform, stdout) {
+  if (platform !== 'win32') return false
+  const wanted = 'gemini:antigravity'
+  const lines = String(stdout ?? '').split(/\r?\n/u)
+  let prevIndented = false
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (trimmed === '') {
+      prevIndented = false
+      continue
+    }
+    const indented = /^[ \t]/u.test(rawLine)
+    const isEntryFirstLine = indented && !prevIndented
+    prevIndented = indented
+    if (isEntryFirstLine && winCmdkeyEntryTarget(rawLine) === wanted) return true
+  }
+  return false
+}
+
 // Parses non-secret OS keyring metadata for Antigravity without ever reading
 // secrets (-w/-g are never passed to `security`). OS metadata carries no
 // email/sub claim. On macOS, `mdat` is intentionally excluded because OAuth
 // token refreshes update it for the same account; `acct` + `cdat` tracks
 // credential creation/replacement without false switches on refresh.
+// On Windows, `zalando/go-keyring` writes a constant `User: antigravity`, so
+// constant `antigravity` returns null (and localized non-User lines are never
+// guessed by block index).
 export function parseAntigravityKeyringMeta(platform, stdout) {
   const text = String(stdout ?? '')
   if (platform === 'darwin') {
@@ -419,39 +462,24 @@ export function parseAntigravityKeyringMeta(platform, stdout) {
     const lines = text.split(/\r?\n/u)
     let inMatch = false
     let prevIndented = false
-    let blockIndex = 0
     for (const rawLine of lines) {
       const trimmed = rawLine.trim()
       if (trimmed === '') {
         if (inMatch) break
         prevIndented = false
-        blockIndex = 0
         continue
       }
       const indented = /^[ \t]/u.test(rawLine)
       const isEntryFirstLine = indented && !prevIndented
       prevIndented = indented
       if (isEntryFirstLine) {
-        blockIndex = 0
-        const typed = /(?:^|[\s:：\ufffd])(?:[A-Za-z]+:)?target=(.+)$/u.exec(trimmed)
-        let entryTarget = ''
-        if (typed !== null) {
-          entryTarget = typed[1].trim().toLowerCase()
-        } else {
-          const sep = trimmed.search(/[:：]/u)
-          if (sep !== -1) entryTarget = trimmed.slice(sep + 1).trim().toLowerCase()
-        }
-        inMatch = entryTarget === wanted
+        inMatch = winCmdkeyEntryTarget(rawLine) === wanted
         continue
       }
       if (!inMatch) continue
-      blockIndex += 1
       const userMatch = /^(?:User|用户|ユーザー|Benutzer|Utilisateur|Usuario|Nombre de usuario)\s*[:：]\s*(.+)$/i.exec(trimmed)
-      let user = userMatch !== null ? userMatch[1].trim() : ''
-      if (user === '' && blockIndex === 2) {
-        const sep = trimmed.search(/[:：]/u)
-        if (sep !== -1) user = trimmed.slice(sep + 1).trim()
-      }
+      if (userMatch === null) continue
+      const user = userMatch[1].trim()
       if (user !== '') {
         if (user.toLowerCase() === 'antigravity') return null
         return `keyring|win32|target=${wanted}|user=${user}`
@@ -462,38 +490,95 @@ export function parseAntigravityKeyringMeta(platform, stdout) {
   return null
 }
 
-function readAntigravityKeyringMeta({ platform = process.platform, env = process.env } = {}) {
-  if (platform !== process.platform) return null
-  if (platform === 'darwin') {
-    try {
-      // Metadata only — never pass -w or -g.
-      const out = execFileSync('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'], {
-        encoding: 'utf8',
-        timeout: 1500,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-      return parseAntigravityKeyringMeta('darwin', out)
-    } catch { return null }
-  }
+function keyringCacheKey(platform, env) {
   if (platform === 'win32') {
+    return `win32:${envString(env, 'SystemRoot', 'win32').toLowerCase()}`
+  }
+  return platform
+}
+
+export function peekAntigravityKeyringMeta({ platform = process.platform, env = process.env, now = Date.now } = {}) {
+  if (platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) return null
+  const entry = keyringMetaCache.get(keyringCacheKey(platform, env))
+  if (entry === undefined) return null
+  const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
+  return { ...entry, stale: nowMs >= entry.expiresAt }
+}
+
+export function invalidateAntigravityKeyringMeta() {
+  keyringMetaCache.clear()
+}
+
+// Asynchronous OS keyring metadata probe backed by `runProbeCommand` (bounded
+// timeout, SIGTERM->SIGKILL escalation, `windowsHide: true` on Windows). Never
+// blocks the host event loop and never passes secret-reading flags (-w/-g).
+export async function probeAntigravityKeyringMeta({
+  platform = process.platform,
+  env = process.env,
+  force = false,
+  runCommand = runProbeCommand,
+  now = Date.now,
+  signal,
+} = {}) {
+  const nowMs = () => (typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now()))
+  if (platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) {
+    return { present: false, meta: null, checkedAt: nowMs(), expiresAt: nowMs() + KEYRING_META_TTL_MS }
+  }
+  const key = keyringCacheKey(platform, env)
+  const cached = keyringMetaCache.get(key)
+  if (!force && cached !== undefined && nowMs() < cached.expiresAt) return { ...cached }
+  const inFlight = keyringMetaInFlight.get(key)
+  if (inFlight !== undefined && !force) return inFlight
+
+  const storeResult = (present, meta, ttlMs = KEYRING_META_TTL_MS) => {
+    const t = nowMs()
+    const entry = { present, meta, checkedAt: t, expiresAt: t + ttlMs }
+    keyringMetaCache.set(key, entry)
+    return { ...entry }
+  }
+
+  const probePromise = (async () => {
+    if (platform === 'darwin') {
+      // Metadata only — never pass -w or -g.
+      const res = await runCommand('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'], {
+        env,
+        timeoutMs: 1500,
+        signal,
+      })
+      if (res?.ok) {
+        return storeResult(true, parseAntigravityKeyringMeta('darwin', res.stdout))
+      }
+      if (res?.timedOut || res?.aborted || (res?.error && res.error.code !== 'ENOENT')) {
+        return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
+      }
+      return storeResult(false, null)
+    }
     const root = envString(env, 'SystemRoot', 'win32')
     const primary = root !== '' && win32.isAbsolute(root) ? win32.join(root, 'System32', 'cmdkey.exe') : 'cmdkey.exe'
     const candidates = primary === 'cmdkey.exe' ? [primary] : [primary, 'cmdkey.exe']
     for (const file of candidates) {
-      try {
-        const out = execFileSync(file, ['/list'], {
-          encoding: 'utf8',
-          timeout: 1500,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        })
-        return parseAntigravityKeyringMeta('win32', out)
-      } catch (error) {
-        if (error?.code === 'ENOENT' && file !== 'cmdkey.exe') continue
-        return null
+      const res = await runCommand(file, ['/list'], {
+        env,
+        timeoutMs: 1500,
+        signal,
+      })
+      if (res?.error?.code === 'ENOENT' && file !== 'cmdkey.exe') continue
+      if (res?.ok) {
+        const present = hasAntigravityKeyringEntry('win32', res.stdout)
+        const meta = present ? parseAntigravityKeyringMeta('win32', res.stdout) : null
+        return storeResult(present, meta)
       }
+      if (res?.timedOut || res?.aborted || (res?.error && res.error.code !== 'ENOENT')) {
+        return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
+      }
+      return storeResult(false, null)
     }
-  }
-  return null
+    return storeResult(false, null)
+  })().finally(() => {
+    if (keyringMetaInFlight.get(key) === probePromise) keyringMetaInFlight.delete(key)
+  })
+  keyringMetaInFlight.set(key, probePromise)
+  return probePromise
 }
 
 // Prefer a stable account identifier over a rotating token. No raw identity
@@ -504,13 +589,14 @@ export function readRouteAccountFingerprint(spec, {
   env = process.env,
   stateDir,
   readOnly = false,
+  assertWriteLease,
   now = Date.now,
   readKeyringMeta,
 } = {}) {
   if (!spec) return null
   const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
   const hashFingerprint = (prefix, material) => {
-    const key = fingerprintKey(stateDir, readOnly)
+    const key = fingerprintKey(stateDir, readOnly, assertWriteLease)
     if (key === null) return null
     const keyId = fingerprintKeyId(key)
     return `${prefix}:k:${keyId}:${createHmac('sha256', key).update(prefix + '|' + material).digest('hex').slice(0, 24)}`
@@ -638,14 +724,31 @@ export function readRouteAccountFingerprint(spec, {
     // Non-profile global route matches probeSignIn order: OS keyring/Credential
     // Manager first, then the CLI token file, then legacy acp_token.json; each
     // layer is consulted only when no earlier layer yields a usable identity.
-    let meta = null
-    try {
-      meta = typeof readKeyringMeta === 'function'
-        ? readKeyringMeta(spec, { platform, env })
-        : readAntigravityKeyringMeta({ platform, env })
-    } catch { meta = null }
-    if (typeof meta === 'string' && meta.trim() !== '') {
-      return hashFingerprint('agy', meta.trim())
+    // When the keyring entry is confirmed present without a usable account ID
+    // (e.g. Windows go-keyring constant `User: antigravity`), fail closed to
+    // null instead of reading stale disk token files shadowed by the keyring.
+    if (typeof readKeyringMeta === 'function') {
+      let result = null
+      try {
+        result = readKeyringMeta(spec, { platform, env })
+      } catch { result = null }
+      if (result !== null && typeof result === 'object') {
+        if (result.present === true) {
+          return typeof result.meta === 'string' && result.meta.trim() !== ''
+            ? hashFingerprint('agy', result.meta.trim())
+            : null
+        }
+      } else if (typeof result === 'string' && result.trim() !== '') {
+        return hashFingerprint('agy', result.trim())
+      }
+    } else if (platform === process.platform && (platform === 'darwin' || platform === 'win32')) {
+      const cached = peekAntigravityKeyringMeta({ platform, env, now: nowMs })
+      if (cached === null) return null
+      if (cached.present === true) {
+        return typeof cached.meta === 'string' && cached.meta.trim() !== ''
+          ? hashFingerprint('agy', cached.meta.trim())
+          : null
+      }
     }
     for (const path of antigravityGlobalFallbackPaths(home)) {
       const material = agyMaterial(readJsonSilent(path))

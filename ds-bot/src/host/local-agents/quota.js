@@ -863,16 +863,19 @@ export class QuotaProbes {
   // Merges live-streamed rate-limit windows from an active Codex/Claude session
   // directly into the cache at zero probe cost.
   ingestLive(route, windows, { planType = null, ordinaryUsageAllowed } = {}) {
-    if (!route || !Array.isArray(windows) || windows.length === 0) return null
+    const hasWindows = Array.isArray(windows) && windows.length > 0
+    if (!route || (!hasWindows && typeof ordinaryUsageAllowed !== 'boolean')) return null
     const checkedAt = this.now()
     const prev = this.lastGood.get(route)
     const mergedWindows = (prev?.groups?.[0]?.windows ?? []).map(rawWindow)
-    for (const incoming of windows) {
-      const idx = mergedWindows.findIndex(w => w.window === incoming.window && (w.label ?? null) === (incoming.label ?? null))
-      if (idx === -1) mergedWindows.push(rawWindow(incoming))
-      else mergedWindows[idx] = rawWindow(incoming)
+    if (hasWindows) {
+      for (const incoming of windows) {
+        const idx = mergedWindows.findIndex(w => w.window === incoming.window && (w.label ?? null) === (incoming.label ?? null))
+        if (idx === -1) mergedWindows.push(rawWindow(incoming))
+        else mergedWindows[idx] = rawWindow(incoming)
+      }
     }
-    const groups = [{ label: null, description: null, windows: mergedWindows }]
+    const groups = mergedWindows.length > 0 ? [{ label: null, description: null, windows: mergedWindows }] : []
     const resolvedPlan = planType ?? prev?.planType ?? null
     const good = {
       fetchedAt: checkedAt, groups, planType: resolvedPlan, source: 'live',

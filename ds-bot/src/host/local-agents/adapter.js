@@ -390,9 +390,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  recycleQuotaRoute(route) {
-    if (this.deps.recycleQuotaRoute) return this.deps.recycleQuotaRoute(route)
-    return this.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+  async recycleQuotaRoute(route) {
+    try {
+      if (!this.deps.recycleQuotaRoute) {
+        await this.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
+        return
+      }
+      const finished = await this.deps.recycleQuotaRoute(route)
+      if (finished === false) {
+        throw new LlmError('could not finish recycling local agent route after account change', 'LOCAL_AGENT_ERROR')
+      }
+    } catch (error) {
+      if (error instanceof LlmError) throw error
+      throw new LlmError(error?.message || 'could not finish recycling local agent route after account change', 'LOCAL_AGENT_ERROR')
+    }
   }
 
   providerInfo(route) {
@@ -1862,8 +1873,18 @@ export class LocalAgentAdapter extends LlmAdapter {
     // during an identity switch that chain belongs to the old account, so the
     // fork waits exactly like a new session would.
     await this.gateOfRoute(route)
-    // Everything read above predates the gate. An identity change that landed
-    // while waiting closed the live session and dropped the persisted record:
+    if (typeof this.deps.reconcileQuotaRoute === 'function') {
+      try {
+        const reconciled = await this.deps.reconcileQuotaRoute(route)
+        if (reconciled === false) return undefined
+      } catch {
+        return undefined
+      }
+    }
+    const closing = this.closingRoutes.get(route)
+    if (closing !== undefined) await closing.catch(() => {})
+    // Everything read above predates the gate and quota reconcile. An identity change
+    // that landed while waiting closed the live session and dropped the persisted record:
     // the source must be re-read afterwards, and a fork whose parent thread no
     // longer exists (or no longer carries the same CLI session id) falls back
     // to a fresh session instead of resuming the OLD account's thread under
@@ -1899,6 +1920,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       })
       if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
       if (!forked?.cliSessionId) return undefined
+      const currentAfter = this.live.get(fromId)?.cliSessionId ?? this.deps.record(fromId)?.cliSessionId
+      if (this.closingRoutes.has(route) || currentAfter !== sourceCliId) return undefined
       this.deps.saveRecord(toId, {
         route,
         cliSessionId: forked.cliSessionId,
@@ -3904,6 +3927,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
         live.dispatched = true
       }
+      const quotaAttempt = this.quotaAttempt(live.route)
       try {
         const sent = live.engine.compact?.(live.engineSession, {
           signal: compactSignal,
@@ -3916,7 +3940,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           return 'unsupported'
         }
         live.scheduleIdle()
-        this.meter(live, await this.collect(live, () => this.take(live), effectiveSignal, { compaction: true }))
+        this.meter(live, await this.collect(live, () => this.take(live), effectiveSignal, { compaction: true, quotaAttempt }))
         return 'done'
       } finally {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
@@ -3942,11 +3966,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       return await this.maintain(sessionId, signal, async (live, effectiveSignal) => {
         effectiveSignal?.throwIfAborted()
+        const quotaAttempt = this.quotaAttempt(live.route)
         await this.sendInput(live, text, effectiveSignal, undefined, undefined, undefined, {
           onDispatch: () => { promptDispatched = true },
         })
         effectiveSignal?.throwIfAborted()
-        return this.meter(live, await this.collect(live, () => this.take(live), effectiveSignal)).text
+        return this.meter(live, await this.collect(live, () => this.take(live), effectiveSignal, { quotaAttempt })).text
       })
     } catch (error) {
       if (error && typeof error === 'object') error.reachedCli = promptDispatched
@@ -3959,6 +3984,22 @@ export class LocalAgentAdapter extends LlmAdapter {
   // opens it again with its own tools and instructions.
   async maintain(sessionId, signal, work, { retryCliFlags = 2 } = {}) {
     const key = String(sessionId)
+    if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
+    signal?.throwIfAborted()
+    const initialRoute = this.live.get(key)?.route ?? this.deps.record(key)?.route
+    if (initialRoute !== undefined && typeof this.deps.reconcileQuotaRoute === 'function') {
+      let reconciled
+      try {
+        reconciled = await this.deps.reconcileQuotaRoute(initialRoute)
+      } catch (error) {
+        if (error instanceof LlmError) throw error
+        throw new LlmError(error?.message || 'could not finish recycling local agent route after account change', 'LOCAL_AGENT_ERROR')
+      }
+      if (reconciled === false) {
+        throw new LlmError('could not finish recycling local agent route after account change', 'LOCAL_AGENT_ERROR')
+      }
+      signal?.throwIfAborted()
+    }
     let queue = this.maintainingSessions.get(key)
     if (queue === undefined) this.maintainingSessions.set(key, queue = [])
     const predecessors = [...queue]
