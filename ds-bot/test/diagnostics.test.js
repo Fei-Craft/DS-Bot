@@ -1343,3 +1343,37 @@ test('cleanText redacts auth_token variants, nested Authorization/URL forms, and
   assert.match(out, /\/users\/bob@example\.com\?email=carol@example\.com#dave@example\.com/)
   assert.match(out, /\[custom-relay\]/, 'atomic [custom-relay] placeholder must not be corrupted by private name replacement')
 })
+
+test('cleanText closes nested encoded query, encoded userinfo, query whitespace, key-value ;/)/quote/Cookie, and JWT ReDoS edge cases', () => {
+  const input = [
+    'https://proxy.example.test/err?u=https%3A%2F%2Fproxy.example.test%2Ferr%3Fnext%3D%3Fauth_token%3Dfake-nested-enc',
+    'connect wss%3A%2F%2Fuser%3Afake-enc-pass%40relay.example.test%2Fv1%2Flink%3Ftoken%3Dfake-enc-query',
+    'wss%3A%2F%2Frelay.example.test%2Fusers%2Fbob%40example.com',
+    'wss://relay.example.test/v1/link?auth_token=\nfake-nl-secret&ok=1',
+    'wss://relay.example.test/v1/link?auth_token =fake-sp-secret&ok=2',
+    'password=abc;defgh password=ab)cd123 password=abcdef;ghijkl secret=hunter2;admin999 (password=outerParen123)',
+    'token="abc123,def456" Cookie: sid=aaaaaa; sessionid=bbbbbb; tok=cccccc',
+  ].join('\n')
+  const out = cleanText(input, { home: '' })
+  for (const leaked of [
+    'fake-nested-enc', 'fake-enc-pass', 'fake-enc-query',
+    'fake-nl-secret', 'fake-sp-secret',
+    'abc;defgh', 'ab)cd123', 'ghijkl', 'hunter2', 'admin999', 'outerParen123',
+    'abc123', 'def456', 'aaaaaa', 'bbbbbb', 'cccccc',
+  ]) {
+    assert.equal(out.includes(leaked), false, `cleanText leaked ${leaked}: ${out}`)
+  }
+  assert.match(out, /%3Fnext%3D%3Fauth_token%3D\[hidden\]/)
+  assert.match(out, /wss%3A%2F%2F\[hidden\]%40relay\.example\.test%2Fv1%2Flink%3Ftoken%3D\[hidden\]/)
+  assert.match(out, /wss%3A%2F%2Frelay\.example\.test%2Fusers%2Fbob%40example\.com/)
+  assert.match(out, /\?auth_token=\n\[hidden\]&ok=1/)
+  assert.match(out, /\?auth_token =\[hidden\]&ok=2/)
+  assert.match(out, /password=\[hidden\] password=\[hidden\] password=\[hidden\] secret=\[hidden\] \(password=\[hidden\]\)/)
+  assert.match(out, /token="\[hidden\]" Cookie: \[hidden\]/)
+
+  // JWT ReDoS check on 64 KiB repeated `'eyJ-'` string (diagnostics.js must stay linear, not quadratic).
+  const started = performance.now()
+  cleanText('eyJ-'.repeat(16_000), { home: '' })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 1000, `JWT cleanText must not backtrack quadratically (<1000ms), took ${elapsed.toFixed(1)}ms`)
+})

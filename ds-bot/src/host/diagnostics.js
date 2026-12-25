@@ -33,7 +33,7 @@ const CREDENTIALS = [
   [/\bxox[baprs]-[A-Za-z0-9-]{8,}/g, '[hidden]'],
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   // JSON web tokens: three base64url parts, the first always starting eyJ.
-  [/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
   [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 // Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
@@ -88,16 +88,104 @@ const isSensitiveCredentialKey = (rawKey, mode) => {
 // Runs after `redactQueryCredentials`, skipping matches whose key starts inside a
 // parsed URL query key span while standalone key/password fields still consume `&`
 // and `#` inside the credential value instead of leaking suffixes.
-const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*["']?/g
-const KEY_VALUE_BREAK = /[\s"',;})]/
+const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*(["']?)/g
+const KEY_VALUE_BREAK = /[\s"',}]/
+const COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
+const QUOTED_AUTH_SCHEME_RE = /^(Bearer|Basic)[ \t]+/i
 const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i
-const ENCODED_QUERY_CREDENTIAL_RE = /((?:%3[Ff]|%26|%23)((?:%(?!3[DdFf]|26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9_.-]){1,64})%3[Dd])((?:(?:Bearer|Basic)(?:%20|\+))?(?:%(?!26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[^\s&#"'`<>{}%])+)/gi
+const ENCODED_SCHEME_SEP_RE = /%3[Aa]%2[Ff]%2[Ff]/g
 
 const QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/
 // Brackets and balanced parentheses stay inside query values: RFC 3986 allows
 // `(` and `)` in query values (`?token=demo(tail)&v=1`), while an unmatched outer
 // `)` closing a parenthesized URL `(https://example.test?token=abc)` ends the value.
 const QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/
+const isHexCharCode = code => (code >= 0x30 && code <= 0x39)
+  || (code >= 0x41 && code <= 0x46)
+  || (code >= 0x61 && code <= 0x66)
+const hexPairAt = (text, pos) => (pos + 1 < text.length && isHexCharCode(text.charCodeAt(pos)) && isHexCharCode(text.charCodeAt(pos + 1))
+  ? text.slice(pos, pos + 2).toLowerCase()
+  : undefined)
+const isWhitespaceChar = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\v' || ch === '\f'
+const skipWhitespace = (text, pos) => {
+  let next = pos
+  while (next < text.length && isWhitespaceChar(text[next])) next += 1
+  return next
+}
+const skipEncodedWhitespace = (text, pos) => {
+  let next = pos
+  while (next < text.length) {
+    if (isWhitespaceChar(text[next])) {
+      next += 1
+      continue
+    }
+    if (text[next] === '%') {
+      const hex = hexPairAt(text, next + 1)
+      if (hex === '20' || hex === '09' || hex === '0a' || hex === '0d') {
+        next += 3
+        continue
+      }
+    }
+    break
+  }
+  return next
+}
+const redactEncodedUrlUserinfo = (text) => {
+  if (!text.includes('%')) return text
+  ENCODED_SCHEME_SEP_RE.lastIndex = 0
+  let out = ''
+  let copied = 0
+  let match
+  while ((match = ENCODED_SCHEME_SEP_RE.exec(text)) !== null) {
+    const sepIdx = match.index
+    let schemeStart = sepIdx
+    while (schemeStart > 0 && sepIdx - schemeStart < 31 && /[A-Za-z0-9+.-]/.test(text[schemeStart - 1])) {
+      schemeStart -= 1
+    }
+    const schemeLen = sepIdx - schemeStart
+    if (schemeLen < 2 || !/[A-Za-z]/.test(text[schemeStart])) continue
+    if (schemeStart > 0 && /[A-Za-z0-9_]/.test(text[schemeStart - 1])) continue
+
+    const authStart = sepIdx + 9
+    let lastAt = -1
+    let j = authStart
+    while (j < text.length) {
+      const ch = text[j]
+      if (/[\s/?#"'`<>]/.test(ch)) break
+      if (ch === '@') {
+        lastAt = j
+        j += 1
+        continue
+      }
+      if (ch === '%') {
+        const hex = hexPairAt(text, j + 1)
+        if (hex !== undefined) {
+          if (hex === '40') {
+            lastAt = j
+            j += 3
+            continue
+          }
+          if (
+            hex === '2f' || hex === '3f' || hex === '23'
+            || hex === '20' || hex === '09' || hex === '0a' || hex === '0d'
+            || hex === '22' || hex === '27' || hex === '3c' || hex === '3e'
+          ) {
+            break
+          }
+          j += 3
+          continue
+        }
+      }
+      j += 1
+    }
+    if (lastAt > authStart) {
+      out += text.slice(copied, authStart) + '[hidden]'
+      copied = lastAt
+    }
+    ENCODED_SCHEME_SEP_RE.lastIndex = j
+  }
+  return copied === 0 ? text : out + text.slice(copied)
+}
 const scanQueryValueEnd = (text, valueStart) => {
   let valueEnd = valueStart
   let parenDepth = 0
@@ -109,7 +197,34 @@ const scanQueryValueEnd = (text, valueStart) => {
     } else if (ch === ')') {
       if (parenDepth === 0) {
         const after = text[valueEnd + 1]
-        if (after === undefined || /[\s"'`<>{}]/.test(after)) break
+        if (after === undefined || /[\s"'`<>{}.,;:]/.test(after)) break
+      } else {
+        parenDepth -= 1
+      }
+    }
+    valueEnd += 1
+  }
+  return valueEnd
+}
+const scanEncodedQueryValueEnd = (text, valueStart) => {
+  let valueEnd = valueStart
+  let parenDepth = 0
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd]
+    if (QUERY_VALUE_BREAK.test(ch)) break
+    if (ch === '%') {
+      const hex = hexPairAt(text, valueEnd + 1)
+      if (hex === undefined) break
+      if (hex === '26' || hex === '23' || hex === '20' || hex === '09' || hex === '0a' || hex === '0d') break
+      valueEnd += 3
+      continue
+    }
+    if (ch === '(') {
+      parenDepth += 1
+    } else if (ch === ')') {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1]
+        if (after === undefined || /[\s"'`<>{}.,;:]/.test(after)) break
       } else {
         parenDepth -= 1
       }
@@ -120,13 +235,89 @@ const scanQueryValueEnd = (text, valueStart) => {
 }
 const redactEncodedQueryCredentials = (text) => {
   if (!text.includes('%')) return text
-  return text.replace(ENCODED_QUERY_CREDENTIAL_RE, (match, prefix, rawKey) => {
+  let out = ''
+  let copied = 0
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== '%') {
+      i += 1
+      continue
+    }
+    const boundaryHex = hexPairAt(text, i + 1)
+    if (boundaryHex !== '3f' && boundaryHex !== '26' && boundaryHex !== '23') {
+      i += 1
+      continue
+    }
+    let keyEnd = i + 3
+    let keyUnits = 0
+    while (keyEnd < text.length && keyUnits < 64) {
+      const ch = text[keyEnd]
+      if (ch === '%') {
+        const hex = hexPairAt(text, keyEnd + 1)
+        if (
+          hex === undefined || hex === '3d' || hex === '3f' || hex === '26' || hex === '23'
+          || hex === '20' || hex === '09' || hex === '0a' || hex === '0d'
+        ) {
+          break
+        }
+        keyEnd += 3
+        keyUnits += 1
+        continue
+      }
+      if (/[A-Za-z0-9_.-]/.test(ch)) {
+        keyEnd += 1
+        keyUnits += 1
+        continue
+      }
+      break
+    }
+    if (keyUnits === 0) {
+      i += 3
+      continue
+    }
+    const eqPos = skipEncodedWhitespace(text, keyEnd)
+    if (text[eqPos] !== '%' || hexPairAt(text, eqPos + 1) !== '3d') {
+      i = keyEnd
+      continue
+    }
+    const rawKey = text.slice(i + 3, keyEnd)
+    const afterEq = eqPos + 3
     let key = rawKey
     try {
       key = decodeURIComponent(rawKey)
     } catch {}
-    return isSensitiveCredentialKey(key, 'query') ? `${prefix}[hidden]` : match
-  })
+    if (!isSensitiveCredentialKey(key, 'query')) {
+      i = afterEq
+      continue
+    }
+    const valueStart = skipEncodedWhitespace(text, afterEq)
+    let valueEnd = scanEncodedQueryValueEnd(text, valueStart)
+    const firstWord = text.slice(valueStart, valueEnd).toLowerCase()
+    if (firstWord === 'bearer' || firstWord === 'basic') {
+      let afterSep = valueEnd
+      while (afterSep < text.length) {
+        if (text[afterSep] === ' ' || text[afterSep] === '\t' || text[afterSep] === '+') {
+          afterSep += 1
+        } else if (text[afterSep] === '%' && hexPairAt(text, afterSep + 1) === '20') {
+          afterSep += 3
+        } else {
+          break
+        }
+      }
+      if (afterSep > valueEnd) {
+        const nextEnd = scanEncodedQueryValueEnd(text, afterSep)
+        if (nextEnd > afterSep) valueEnd = nextEnd
+      }
+    }
+    if (valueEnd > valueStart) {
+      out += text.slice(copied, valueStart) + '[hidden]'
+      copied = valueEnd
+      i = valueEnd
+    } else {
+      i = valueStart
+    }
+  }
+  return copied === 0 ? text : out + text.slice(copied)
 }
 const redactQueryCredentials = (text) => {
   let out = ''
@@ -142,21 +333,26 @@ const redactQueryCredentials = (text) => {
     }
     let keyEnd = i + 1
     while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd])) keyEnd += 1
-    if (keyEnd === i + 1 || text[keyEnd] !== '=') {
+    if (keyEnd === i + 1) {
       i += 1
       continue
     }
-    keySpans.push([outPos(i), outPos(keyEnd + 1)])
+    const eqPos = skipWhitespace(text, keyEnd)
+    if (text[eqPos] !== '=') {
+      i += 1
+      continue
+    }
+    keySpans.push([outPos(i), outPos(eqPos + 1)])
     const rawKey = text.slice(i + 1, keyEnd)
     let key = rawKey
     try {
       key = decodeURIComponent(rawKey)
     } catch {}
     if (!isSensitiveCredentialKey(key, 'query')) {
-      i = keyEnd + 1
+      i = eqPos + 1
       continue
     }
-    const valueStart = keyEnd + 1
+    const valueStart = skipWhitespace(text, eqPos + 1)
     let valueEnd = scanQueryValueEnd(text, valueStart)
     const firstWord = text.slice(valueStart, valueEnd).toLowerCase()
     if ((firstWord === 'bearer' || firstWord === 'basic') && (text[valueEnd] === ' ' || text[valueEnd] === '\t')) {
@@ -173,6 +369,54 @@ const redactQueryCredentials = (text) => {
   }
   return { text: copied === 0 ? text : out + text.slice(copied), keySpans }
 }
+const scanUnquotedKeyValueEnd = (text, valueStart, isCookie) => {
+  let valueEnd = valueStart
+  let parenDepth = 0
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd]
+    if (KEY_VALUE_BREAK.test(ch)) break
+    if (ch === '(') {
+      parenDepth += 1
+    } else if (ch === ')') {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1]
+        if (after === undefined || /[\s"'`<>{}.,;:]/.test(after)) break
+      } else {
+        parenDepth -= 1
+      }
+    } else if (ch === ';') {
+      const after = text[valueEnd + 1]
+      if (after === undefined || /[\s"'`<>{}]/.test(after)) {
+        if (isCookie) {
+          let next = valueEnd + 1
+          while (text[next] === ' ' || text[next] === '\t') next += 1
+          if (COOKIE_PAIR_START_RE.test(text.slice(next, next + 128))) {
+            valueEnd = next
+            continue
+          }
+        }
+        break
+      }
+    }
+    valueEnd += 1
+  }
+  return valueEnd
+}
+const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey) => {
+  if (openQuote === '"' || openQuote === "'") {
+    for (let j = valueStart; j < text.length; j += 1) {
+      const ch = text[j]
+      if (ch === '\r' || ch === '\n') break
+      if (ch === '\\' && j + 1 < text.length) {
+        j += 1
+        continue
+      }
+      if (ch === openQuote) return { valueEnd: j, quoted: true }
+    }
+  }
+  const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
+  return { valueEnd: scanUnquotedKeyValueEnd(text, valueStart, isCookie), quoted: false }
+}
 const redactKeyValueCredentials = (text, keySpans) => {
   KEY_VALUE_CANDIDATE_RE.lastIndex = 0
   let out = ''
@@ -181,36 +425,46 @@ const redactKeyValueCredentials = (text, keySpans) => {
   while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
     const keyStart = match.index + match[1].length
     const rawKey = match[2]
+    const openQuote = match[3] ?? ''
     if (!isSensitiveCredentialKey(rawKey, 'keyValue')) continue
     if (keySpans.length > 0 && containingSpan(keySpans, keyStart) !== undefined) continue
+    const normalizedKey = normalizeSensitiveKey(rawKey)
     const valueStart = match.index + match[0].length
-    let valueEnd = valueStart
-    while (valueEnd < text.length && !KEY_VALUE_BREAK.test(text[valueEnd])) valueEnd += 1
-    if (valueEnd === valueStart) continue
+    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey)
+    let valueEnd = scanned.valueEnd
+    const quoted = scanned.quoted
+    if (valueEnd === valueStart) {
+      if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd + 1
+      continue
+    }
     let authSchemePrefix = ''
-    const firstWord = text.slice(valueStart, valueEnd).toLowerCase()
-    if ((firstWord === 'bearer' || firstWord === 'basic') && (text[valueEnd] === ' ' || text[valueEnd] === '\t')) {
-      let afterSpace = valueEnd
-      while (text[afterSpace] === ' ' || text[afterSpace] === '\t') afterSpace += 1
-      let nextEnd = afterSpace
-      while (nextEnd < text.length && !KEY_VALUE_BREAK.test(text[nextEnd])) nextEnd += 1
-      if (nextEnd > afterSpace) {
-        authSchemePrefix = text.slice(valueStart, afterSpace)
-        valueEnd = nextEnd
+    if (quoted) {
+      const quotedRaw = text.slice(valueStart, valueEnd)
+      const schemeMatch = QUOTED_AUTH_SCHEME_RE.exec(quotedRaw)
+      if (schemeMatch !== null && schemeMatch[0].length < quotedRaw.length) {
+        authSchemePrefix = schemeMatch[0]
+      }
+    } else {
+      const firstWord = text.slice(valueStart, valueEnd).toLowerCase()
+      if ((firstWord === 'bearer' || firstWord === 'basic') && (text[valueEnd] === ' ' || text[valueEnd] === '\t')) {
+        let afterSpace = valueEnd
+        while (text[afterSpace] === ' ' || text[afterSpace] === '\t') afterSpace += 1
+        const nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false)
+        if (nextEnd > afterSpace) {
+          authSchemePrefix = text.slice(valueStart, afterSpace)
+          valueEnd = nextEnd
+        }
       }
     }
     const rawValue = text.slice(valueStart, valueEnd)
+    const nextIndex = quoted ? valueEnd + 1 : valueEnd
     if (ALREADY_REDACTED_VALUE_RE.test(rawValue)) {
-      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
-      continue
-    }
-    if (authSchemePrefix === '' && rawValue.length < 6) {
-      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+      KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex
       continue
     }
     out += text.slice(copied, valueStart) + authSchemePrefix + '[hidden]'
     copied = valueEnd
-    KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd
+    KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex
   }
   return copied === 0 ? text : out + text.slice(copied)
 }
@@ -224,7 +478,7 @@ const PATH_BREAK = (char) => char === undefined || /[\s"'`()<>{}]/.test(char)
 const PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\]\r\n]+|redacted:[^\]\r\n]+)\]/g
 const HTTP_ROUTE_RE = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ \t]+\/[^\s"'`()<>\]{}[]+/g
 const API_ROUTE_SPAN_RE = /(?<![A-Za-z0-9_])\/(?:api|v\d+)(?=\/|$|[\s"'`()<>\]{}[])(?:\/[^\s"'`()<>\]{}[]+)?/g
-const REDACTED_QUERY_RE = /[?&#][^\s=&?#"'`()<>\]{}[]+=\[hidden\]/g
+const REDACTED_QUERY_RE = /[?&#][^\s=&?#"'`()<>\]{}[]+[ \t\r\n]*=[ \t\r\n]*\[hidden\]/g
 
 const mergeSpans = (spans) => {
   const sorted = spans.filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0] || a[1] - b[1])
@@ -687,6 +941,7 @@ const replacePathRoot = (text, root, label) => {
 export function cleanText(text, { redact = value => value, home = homedir(), maxLength = TEXT_MAX, paths = [], replacements = [], strictNames = false, redactPaths = true } = {}) {
   let out = redactSecretsForLog(redact(String(text ?? '')))
   out = out.replace(URL_USERINFO, '$1[hidden]@')
+  out = redactEncodedUrlUserinfo(out)
   for (const [pattern, replacement] of CREDENTIALS) out = out.replace(pattern, replacement)
   out = redactEncodedQueryCredentials(out)
   const queryCleaned = redactQueryCredentials(out)

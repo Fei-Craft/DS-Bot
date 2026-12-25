@@ -114,9 +114,10 @@ test('phone relay socket onerror writes sanitized diagnostics to host report and
   assert.equal(view.diagnostic?.code, 'ECONNREFUSED')
   assert.equal(view.diagnostic?.accepted, false)
 
-  // Remote clients must never receive local transport diagnostic metadata.
+  // Remote clients must never receive local transport diagnostic metadata or its mirrored error text.
   const remoteView = remoteState({ phone: view })
   assert.equal(Object.hasOwn(remoteView.phone, 'diagnostic'), false)
+  assert.equal(Object.hasOwn(remoteView.phone, 'error'), false)
 
   const report = await rt.diagnostics.report()
   assert.equal(report.markdown.includes('No host errors recorded.'), false, report.markdown)
@@ -327,4 +328,120 @@ test('synchronous throw from createSocketFn surfaces sanitized diagnostics in ph
   assert.equal(report.markdown.includes('private-org'), false, report.markdown)
   assert.equal(report.markdown.includes('fake-p@ssword'), false, report.markdown)
   assert.equal(report.markdown.includes('fake-live-secret'), false, report.markdown)
+})
+
+test('custom relay hostname straddling 320-char truncation boundary never leaks a partial prefix into public diagnostics or remoteState', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt.phoneEndpoint('phone-set', { server: 'wss://relay.acme.internal:8443/v1/link', on: true })
+  await waitFor(() => sockets.length === 1)
+
+  const err = Object.assign(
+    new Error(`ECONNREFUSED 10.20.30.40 ${'a'.repeat(280)} relay.acme.internal:8443 failed`),
+    { code: 'ECONNREFUSED' },
+  )
+  sockets[0].onerror?.({ error: err })
+
+  // Remote state strips diagnostic, customServer, and mirrored error (so internal IPs/host error text do not leak).
+  const remote = remoteState({ phone: rt.phoneView() })
+  assert.equal(Object.hasOwn(remote.phone, 'diagnostic'), false)
+  assert.equal(Object.hasOwn(remote.phone, 'customServer'), false)
+  assert.equal(Object.hasOwn(remote.phone, 'error'), false)
+  assert.equal(JSON.stringify(remote).includes('10.20.30.40'), false)
+
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('[ECONNREFUSED]'), report.markdown)
+  assert.equal(report.markdown.includes('relay.acme'), false, report.markdown)
+  assert.equal(report.markdown.includes('relay.ac'), false, report.markdown)
+})
+
+test('loopback custom relay still redacts private custom path prefixes in target label and report text', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt.phoneEndpoint('phone-set', { server: 'ws://127.0.0.1:8787/private-org/v1/link', on: true })
+  await waitFor(() => sockets.length === 1)
+
+  const err = Object.assign(
+    new Error('connect ECONNREFUSED ws://127.0.0.1:8787/private-org/v1/link (GET /private-org/v1/auth-info)'),
+    { code: 'ECONNREFUSED' },
+  )
+  sockets[0].onerror?.({ error: err })
+
+  // Local view still shows full loopback URL with path for local troubleshooting.
+  assert.ok(rt.phoneView().error?.includes('private-org'), rt.phoneView().error)
+
+  // Public report keeps loopback origin but hides the private path prefix everywhere.
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('ws://127.0.0.1:8787/[custom-relay]'), report.markdown)
+  assert.equal(report.markdown.includes('private-org'), false, report.markdown)
+})
+
+test('capacity error detail enters public host diagnostics and participates in deduplication', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({ error: new Error('Unexpected server response: 503') })
+  const entries1 = await rt.diagnostics.entries()
+  assert.equal(entries1.length, 1)
+  assert.equal(entries1[0].code, 'SERVER_FULL')
+  assert.equal(entries1[0].detail, 'Unexpected server response: 503')
+  assert.ok(entries1[0].text.includes('Unexpected server response: 503'), entries1[0].text)
+
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('Unexpected server response: 503'), report.markdown)
+
+  // A subsequent capacity error with a different underlying detail is not suppressed by dedup.
+  await waitFor(() => sockets.length === 2)
+  sockets[1].onerror?.({ error: new Error('HTTP/1.1 503 Service Unavailable (edge-node-2)') })
+  const entries2 = await rt.diagnostics.entries()
+  assert.equal(entries2.length, 2, 'changed capacity detail must not be suppressed by cooldown dedup')
+  assert.equal(entries2[1].detail, 'HTTP/1.1 503 Service Unavailable (edge-node-2)')
+})
+
+test('expected ACCOUNT_AUTH_* states are not logged as public host errors and brief-online flaps stay deduplicated', async (t) => {
+  const { rt, sockets } = makeHarness(t, {
+    relayDiagCooldownMs: 60_000,
+    relayDiagStableOnlineMs: 30_000,
+  })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+
+  // 1. ACCOUNT_AUTH_REQUIRED and ACCOUNT_AUTH_EXPIRED must not write host diagnostic warnings.
+  await waitFor(() => sockets.length === 1)
+  sockets[0].readyState = 1
+  sockets[0].onopen?.()
+  sockets[0].onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'ACCOUNT_AUTH_REQUIRED',
+      message: 'Sign in with your DS Bot account to use this Relay Server.',
+    })),
+  })
+  assert.equal((await rt.diagnostics.entries()).length, 0, 'ACCOUNT_AUTH_REQUIRED must not pollute host error report')
+
+  rt.phoneOnCloudAuthChanged()
+  await waitFor(() => sockets.length === 2)
+  sockets[1].readyState = 1
+  sockets[1].onopen?.()
+  sockets[1].onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'ACCOUNT_AUTH_EXPIRED',
+      message: 'Session expired',
+    })),
+  })
+  assert.equal((await rt.diagnostics.entries()).length, 0, 'ACCOUNT_AUTH_EXPIRED must not pollute host error report')
+
+  // 2. Brief online followed immediately by abnormal 1006 must NOT reset cooldown dedup on every flap.
+  await waitFor(() => sockets.length === 3)
+  acceptHello(sockets[2])
+  sockets[2].onclose?.({ code: 1006, reason: '', wasClean: false })
+
+  await waitFor(() => sockets.length === 4)
+  acceptHello(sockets[3])
+  sockets[3].onclose?.({ code: 1006, reason: '', wasClean: false })
+
+  await waitFor(() => sockets.length === 5)
+  acceptHello(sockets[4])
+  sockets[4].onclose?.({ code: 1006, reason: '', wasClean: false })
+
+  const entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 1, 'repeated brief-online abnormal 1006 flaps must stay deduplicated within cooldown')
+  assert.equal(entries[0].code, 'WS_CLOSE_1006')
 })

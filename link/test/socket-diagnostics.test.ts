@@ -8,6 +8,7 @@ import {
   clearRelayCapacityProbeCache,
   createControlFrame,
   deviceIdFor,
+  extractHttpCapacityCode,
   extractSocketCloseDetails,
   extractSocketErrorDetails,
   formatSocketCloseMessage,
@@ -747,4 +748,380 @@ test('HostLink surfaces sanitized diagnostics when socket construction or binary
   assert.equal(binaryDiagnostics[0]!.accepted, false)
   assert.ok(binaryHost.error?.includes('binaryType unsupported: auth_token=[hidden]'), binaryHost.error)
   assert.equal(binaryHost.error?.includes('fake-binary-secret'), false)
+})
+
+test('sanitizeSocketDiagnosticText closes nested encoded query, encoded userinfo, query whitespace, and key-value boundary bypasses', () => {
+  // 1. Nested percent-encoded sensitive query parameter inside a non-sensitive encoded param value.
+  const nestedEncoded = sanitizeSocketDiagnosticText(
+    'https://proxy.example.test/err?u=https%3A%2F%2Fproxy.example.test%2Ferr%3Fnext%3D%3Fauth_token%3Dfake-secret',
+  )
+  assert.equal(nestedEncoded.includes('fake-secret'), false, nestedEncoded)
+  assert.ok(nestedEncoded.includes('%3Fnext%3D%3Fauth_token%3D[hidden]'), nestedEncoded)
+
+  const nestedEncodedAmp = sanitizeSocketDiagnosticText(
+    'https://proxy.example.test/err?u=https%3A%2F%2Fx.test%2F%3Fnext%3Dfoo%26auth_token%3Dfake-secret-2%26ok%3D1',
+  )
+  assert.equal(nestedEncodedAmp.includes('fake-secret-2'), false, nestedEncodedAmp)
+  assert.ok(nestedEncodedAmp.includes('%26auth_token%3D[hidden]%26ok%3D1'), nestedEncodedAmp)
+
+  const encodedSpaces = sanitizeSocketDiagnosticText(
+    'https://proxy.example.test/err?u=https%3A%2F%2Fx.test%2F%3Fauth_token%20%3D%0Afake-ws-enc%26ok%3D1',
+  )
+  assert.equal(encodedSpaces.includes('fake-ws-enc'), false, encodedSpaces)
+  assert.ok(encodedSpaces.includes('%3Fauth_token%20%3D%0A[hidden]%26ok%3D1'), encodedSpaces)
+
+  // 2. Percent-encoded URL userinfo (including multiple %40 in password) without corrupting path emails.
+  const encUserinfo = sanitizeSocketDiagnosticText(
+    'connect wss%3A%2F%2Fuser%3Afake-pass%40relay.example.test%2Fv1%2Flink%3Ftoken%3Dfake-query',
+  )
+  assert.equal(encUserinfo.includes('fake-pass'), false, encUserinfo)
+  assert.equal(encUserinfo.includes('fake-query'), false, encUserinfo)
+  assert.equal(encUserinfo, 'connect wss%3A%2F%2F[hidden]%40relay.example.test%2Fv1%2Flink%3Ftoken%3D[hidden]')
+
+  const encMultiAt = sanitizeSocketDiagnosticText(
+    'wss%3A%2F%2Falice%40example.com%3Ap%40ss%40relay.example.test%2Fusers%2Fbob%40example.com',
+  )
+  assert.equal(encMultiAt, 'wss%3A%2F%2F[hidden]%40relay.example.test%2Fusers%2Fbob%40example.com')
+
+  const encPathEmail = sanitizeSocketDiagnosticText(
+    'wss%3A%2F%2Frelay.example.test%2Fusers%2Fbob%40example.com',
+  )
+  assert.equal(encPathEmail, 'wss%3A%2F%2Frelay.example.test%2Fusers%2Fbob%40example.com')
+
+  // 3. Whitespace / control characters around `=` in query params.
+  const newlineAfterEq = sanitizeSocketDiagnosticText(
+    'relay failed at wss://relay.example.test/v1/link?auth_token=\nfake-secret&ok=1',
+  )
+  assert.equal(newlineAfterEq.includes('fake-secret'), false, newlineAfterEq)
+  assert.ok(newlineAfterEq.includes('?auth_token= [hidden]&ok=1'), newlineAfterEq)
+
+  const spaceBeforeEq = sanitizeSocketDiagnosticText(
+    'relay failed at wss://relay.example.test/v1/link?auth_token =fake-secret&ok=1',
+  )
+  assert.equal(spaceBeforeEq.includes('fake-secret'), false, spaceBeforeEq)
+  assert.ok(spaceBeforeEq.includes('?auth_token =[hidden]&ok=1'), spaceBeforeEq)
+
+  const emptyBeforeAmp = sanitizeSocketDiagnosticText(
+    'wss://relay.example.test/v1/link?auth_token=  &ok=1',
+  )
+  assert.ok(emptyBeforeAmp.includes('&ok=1'), emptyBeforeAmp)
+
+  // 4. Key-value redaction preserves full values across `;`, `)`, quotes, and multi-cookie headers.
+  const kvCases = sanitizeSocketDiagnosticText(
+    'secret=hunter2;admin999 password=abc;defgh password=ab)cd123 (password=outerParen123) token="abc123,def456" Cookie: sid=aaaaaa; sessionid=bbbbbb; tok=cccccc',
+    1024,
+  )
+  for (const leaked of ['hunter2', 'admin999', 'abc;defgh', 'ab)cd123', 'outerParen123', 'abc123', 'def456', 'aaaaaa', 'bbbbbb', 'cccccc']) {
+    assert.equal(kvCases.includes(leaked), false, `leaked ${leaked}: ${kvCases}`)
+  }
+  assert.equal(
+    kvCases,
+    'secret=[hidden] password=[hidden] password=[hidden] (password=[hidden]) token="[hidden]" Cookie: [hidden]',
+  )
+})
+
+test('extractSocketErrorDetails rejects credential-shaped error codes, bounds AggregateError scans, avoids JWT ReDoS, and guards throwing getters', () => {
+  // 1. Credential-shaped error.code is never leaked through `code` or `detail`.
+  const skErr = extractSocketErrorDetails({ error: { code: 'sk-live-abcdef123456', message: '' } })
+  assert.equal(skErr.code, undefined)
+  assert.equal(skErr.detail?.includes('sk-live-abcdef123456') ?? false, false)
+
+  const jwtCode = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'sig_12345678'].join('.')
+  const jwtErr = extractSocketErrorDetails({ error: { code: jwtCode, message: 'connect failed' } })
+  assert.equal(jwtErr.code, undefined)
+  assert.equal(jwtErr.detail, 'connect failed')
+
+  // 2. JWT ReDoS resistance on 64 KiB repeated `'eyJ-'` frames.
+  const redosStart = performance.now()
+  const redos1 = sanitizeSocketDiagnosticText('eyJ-'.repeat(16_000))
+  const redos2 = sanitizeSocketDiagnosticText(`${'eyJ-'.repeat(8_000)}.${'eyJ-'.repeat(8_000)}`)
+  const redosElapsed = performance.now() - redosStart
+  assert.ok(redosElapsed < 100, `JWT sanitization must run in linear time (<100ms), took ${redosElapsed.toFixed(1)}ms`)
+  assert.equal(redos1.length, 320)
+  assert.equal(redos2.length, 320)
+
+  // 3. Bounded AggregateError.errors traversal on huge duplicate/empty arrays.
+  const sharedErr = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8787'), { code: 'ECONNREFUSED' })
+  let emptyReads = 0
+  const emptyErrors = new Proxy(new Array(200_000), {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+        emptyReads += 1
+        return {}
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const dupErrors = new Array(200_000).fill(sharedErr)
+  const aggStart = performance.now()
+  const emptyAgg = extractSocketErrorDetails({ error: { errors: emptyErrors } })
+  const dupAgg = extractSocketErrorDetails({ error: { errors: dupErrors } })
+  const aggElapsed = performance.now() - aggStart
+  assert.ok(emptyReads <= 16, `AggregateError scan must stop at bounded limit (<=16 reads), got ${emptyReads}`)
+  assert.ok(aggElapsed < 50, `AggregateError traversal must be O(1)-bounded (<50ms), took ${aggElapsed.toFixed(1)}ms`)
+  assert.deepEqual(emptyAgg, {})
+  assert.equal(dupAgg.code, 'ECONNREFUSED')
+
+  // 4. Hostile objects with throwing getters never crash error/close/capacity extraction.
+  const hostileErrorEvent = {
+    get message() { throw new Error('boom message') },
+    get code() { throw new Error('boom code') },
+    get status() { throw new Error('boom status') },
+    get statusCode() { throw new Error('boom statusCode') },
+    get response() { throw new Error('boom response') },
+    get error() { throw new Error('boom error') },
+    get cause() { throw new Error('boom cause') },
+    get errors() { throw new Error('boom errors') },
+  }
+  assert.deepEqual(extractSocketErrorDetails(hostileErrorEvent), {})
+  assert.equal(extractHttpCapacityCode(hostileErrorEvent), undefined)
+
+  const throwingErrorsArray = new Proxy([null, null], {
+    get(target, prop, receiver) {
+      if (prop === '0') throw new Error('boom index')
+      if (prop === '1') return sharedErr
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  assert.equal(extractSocketErrorDetails({ error: { errors: throwingErrorsArray } }).code, 'ECONNREFUSED')
+
+  const hostileCloseEvent = {
+    get code() { throw new Error('boom close code') },
+    get reason() { throw new Error('boom close reason') },
+    get wasClean() { throw new Error('boom close wasClean') },
+  }
+  assert.deepEqual(extractSocketCloseDetails(hostileCloseEvent), {})
+})
+
+test('HostLink clears pending empty-error timer on hello.ack, ignores clean close 1000 after empty onerror, and survives throwing event getters', async (t) => {
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [20, 40],
+    probeCapacity: false,
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+
+  // 1. Empty onerror followed within 50ms by hello.ack must NOT fire the grace timer or disconnect.
+  const s1 = sockets[0]!
+  s1.onerror?.({ message: '', error: new TypeError('') })
+  sendHelloAck(s1)
+  assert.equal(host.status, 'online')
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(host.status, 'online', 'healthy online socket must not be closed by stale empty-error timer')
+  assert.equal(diagnostics.length, 0)
+  assert.equal(host.error, undefined)
+
+  // 2. Empty onerror while online followed by clean close 1000 must NOT be recorded as an error.
+  s1.onerror?.({ message: '', error: new TypeError('') })
+  s1.onclose?.({ code: 1000, reason: '', wasClean: true })
+  assert.equal(diagnostics.length, 0, 'clean close 1000 after empty onerror on online socket must not report an error')
+  assert.equal(host.error, undefined)
+  assert.equal(host.diagnostic, undefined)
+
+  // 3. Empty onerror with throwing getters must settle cleanly without crashing or hanging the attempt.
+  await waitFor(() => sockets.length === 2)
+  const s2 = sockets[1]!
+  const hostileEvent = {
+    get error() { throw new Error('getter crash') },
+    get message() { throw new Error('getter crash') },
+  }
+  s2.onerror?.(hostileEvent)
+  s2.onclose?.({ code: 1006, reason: '', wasClean: false })
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.code, 'WS_CLOSE_1006')
+})
+
+test('HostLink isolates synchronous throws in local callbacks (onStatus, onAuthError, admits) from relay protocol error reporting', async (t) => {
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  let throwOnStatus = true
+  let throwOnAuthError = true
+  let throwOnAdmits = true
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => {
+      if (throwOnAdmits) throw Object.assign(new Error('local admits crash'), { code: 'LOCAL_ADMITS_ERR' })
+      return false
+    },
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [20, 40],
+    probeCapacity: false,
+    onStatus: (status) => {
+      if (status === 'online' && throwOnStatus) {
+        throw Object.assign(new Error('local status UI crash'), { code: 'LOCAL_STATUS_ERR' })
+      }
+    },
+    onAuthError: () => {
+      if (throwOnAuthError) {
+        throw Object.assign(new Error('local auth UI crash'), { code: 'LOCAL_AUTH_UI_ERR' })
+      }
+    },
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+
+  // 1. onStatus throwing on 'online' must NOT report a protocol error or close the socket.
+  const s1 = sockets[0]!
+  sendHelloAck(s1)
+  assert.equal(host.status, 'online')
+  assert.equal(s1.readyState, 1)
+  assert.equal(diagnostics.length, 0)
+  assert.equal(host.error, undefined)
+
+  // 2. admits throwing on connect.incoming must fail closed with connect.rejected without tearing down control socket.
+  const phoneKeys = generateKeyPair()
+  s1.onmessage?.({
+    data: JSON.stringify(createControlFrame('connect.incoming', {
+      connectionId: '11111111-1111-4111-8111-111111111111',
+      clientDeviceId: deviceIdFor(phoneKeys.publicKey),
+      clientIdentityKey: phoneKeys.publicKey,
+    })),
+  })
+  assert.equal(s1.readyState, 1, 'throwing admits must not tear down the control connection')
+  assert.equal(diagnostics.length, 0, 'throwing admits must not be reported as a relay protocol error')
+  const rejectedFrame = s1.sent
+    .map(raw => typeof raw === 'string' ? JSON.parse(raw) as { type: string; payload?: { code?: string } } : null)
+    .find(frame => frame?.type === 'connect.rejected')
+  assert.equal(rejectedFrame?.payload?.code, 'NOT_PAIRED')
+
+  // 3. onAuthError throwing on ACCOUNT_AUTH_INVALID must NOT overwrite authError/diagnostic with LOCAL_AUTH_UI_ERR.
+  throwOnStatus = false
+  throwOnAdmits = false
+  host.reconnectNow()
+  await waitFor(() => sockets.length === 2)
+  const s2 = sockets[1]!
+  s2.readyState = 1
+  s2.onopen?.()
+  s2.onmessage?.({
+    data: JSON.stringify(createControlFrame('error', {
+      code: 'ACCOUNT_AUTH_INVALID',
+      message: 'Session invalid',
+    })),
+  })
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.code, 'ACCOUNT_AUTH_INVALID')
+  assert.equal(diagnostics[0]!.message, 'Session invalid')
+  assert.equal(host.authError, 'ACCOUNT_AUTH_INVALID')
+  assert.equal(host.error, 'Session invalid')
+  throwOnAuthError = false
+})
+
+test('HostLink watchdog tick during 50ms empty-error grace window preserves pending socket error', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const host = new HostLink({
+    url: 'wss://relay.example.test/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    probeCapacity: false,
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(async () => {
+    t.mock.timers.reset()
+    await host.stop()
+  })
+
+  host.start()
+  // Allow connectOnce() promise setup microtasks to run.
+  await Promise.resolve()
+  assert.equal(sockets.length, 1)
+  const s1 = sockets[0]!
+  sendHelloAck(s1)
+  assert.equal(host.status, 'online')
+
+  // Advance just short of the 40s watchdog tick (39_980 ms: > 35s probe silence threshold).
+  t.mock.timers.tick(39_980)
+  assert.equal(diagnostics.length, 0)
+
+  // Socket drops to CLOSED and fires an empty onerror 20 ms before the 40s watchdog tick.
+  s1.readyState = 3
+  s1.onerror?.({ message: '', error: new TypeError('') })
+
+  // Watchdog tick fires at 40_000 ms while pendingEmptyError is active: must NOT cancel grace timer.
+  t.mock.timers.tick(20)
+  assert.equal(diagnostics.length, 0, 'watchdog must wait for empty-error grace window rather than dropping it')
+
+  // Immediate CloseEvent arrives 10 ms later (still inside 50 ms grace window): error is captured with code 1006.
+  t.mock.timers.tick(10)
+  s1.onclose?.({ code: 1006, reason: '', wasClean: false })
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.kind, 'error')
+  assert.equal(diagnostics[0]!.code, 'WS_CLOSE_1006')
+  assert.equal(diagnostics[0]!.closeCode, 1006)
+})
+
+test('HostLink applies redactDiagnosticText before 320-char truncation for onError while preserving local error text', async (t) => {
+  const sockets: MockSocket[] = []
+  const diagnostics: HostLinkDiagnostic[] = []
+  const host = new HostLink({
+    url: 'wss://relay.acme.internal:8443/v1/link',
+    identity: identity(),
+    accessToken: randomToken(),
+    admits: () => false,
+    authorize: () => false,
+    handle: async () => null,
+    retryMs: [500, 1_000],
+    probeCapacity: false,
+    redactDiagnosticText: text => text.replace(/relay\.acme\.internal(?::8443)?/gi, '[custom-relay]'),
+    onError: diag => diagnostics.push(diag),
+    createSocket: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s as unknown as WebSocket
+    },
+  })
+  t.after(() => host.stop())
+
+  host.start()
+  await waitFor(() => sockets.length === 1)
+  // Place hostname right across the 320-char truncation boundary.
+  const longErr = Object.assign(
+    new Error(`ECONNREFUSED ${'a'.repeat(292)} relay.acme.internal:8443 failed`),
+    { code: 'ECONNREFUSED' },
+  )
+  sockets[0]!.onerror?.({ error: longErr })
+
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0]!.message.includes('relay.acme'), false, diagnostics[0]!.message)
+  assert.equal(diagnostics[0]!.message.includes('relay.ac'), false, diagnostics[0]!.message)
+  assert.equal(diagnostics[0]!.detail?.includes('relay.acme') ?? false, false, diagnostics[0]!.detail)
+  assert.equal(diagnostics[0]!.detail?.includes('relay.ac') ?? false, false, diagnostics[0]!.detail)
+  assert.ok(host.error?.includes('relay.acme.in'), 'local host.error remains available for local UI')
 })

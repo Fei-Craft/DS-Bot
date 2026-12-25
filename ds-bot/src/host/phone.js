@@ -446,9 +446,23 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
   if (next.phone && typeof next.phone === 'object') {
     let phoneChanged = false
     const phone = { ...next.phone }
+    const hadDiagnostic = Object.hasOwn(phone, 'diagnostic')
     for (const field of REMOTE_PHONE_LOCAL_FIELDS) {
       if (Object.hasOwn(phone, field)) {
         delete phone[field]
+        phoneChanged = true
+      }
+    }
+    // `phone.error` mirrors local transport diagnostics (which may include private custom relay
+    // hostnames, internal IPs, or close reasons), and non-enum `errorCode` values can carry
+    // custom relay hostnames; omit them from remote state whenever `diagnostic` was stripped.
+    if (hadDiagnostic) {
+      if (Object.hasOwn(phone, 'error')) {
+        delete phone.error
+        phoneChanged = true
+      }
+      if (typeof phone.errorCode === 'string' && !/^[A-Z][A-Z0-9_]*$/.test(phone.errorCode)) {
+        delete phone.errorCode
         phoneChanged = true
       }
     }
@@ -649,6 +663,7 @@ export function install(rt, {
   createSocketFn,
   relayRetryMs,
   relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
+  relayDiagStableOnlineMs = 30_000,
 } = {}) {
   const path = join(rt.home, FILE)
   let data
@@ -1540,17 +1555,43 @@ export function install(rt, {
   }
   const authInfoCache = new Map()
   const MAX_RELAY_DIAG_DEDUP_KEYS = 16
+  const RELAY_DIAG_SKIP_AUTH_CODES = new Set([
+    'ACCOUNT_AUTH_REQUIRED',
+    'ACCOUNT_AUTH_INVALID',
+    'ACCOUNT_AUTH_EXPIRED',
+  ])
   const relayDiagRecent = new Map()
+  let relayDiagStableTimer = null
+  let relayWasOnline = false
+  let relayHadErrorSinceOnline = false
+  const clearRelayDiagStableTimer = () => {
+    if (relayDiagStableTimer !== null) {
+      clearTimeout(relayDiagStableTimer)
+      relayDiagStableTimer = null
+    }
+  }
   const resetRelayDiagDedup = () => {
+    clearRelayDiagStableTimer()
     relayDiagRecent.clear()
   }
   const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const redactTruncatedCustomPrefix = (text, candidates) => {
+    if (!text.includes('…') || candidates.length === 0) return text
+    return text.replace(/([A-Za-z0-9_.:/\[\]-]{4,})…/g, (match, token) => {
+      const lower = token.toLowerCase()
+      for (const candidate of candidates) {
+        if (candidate.startsWith(lower)) return '[custom-relay]…'
+      }
+      return match
+    })
+  }
   const redactCustomRelayHost = (text, rawUrl) => {
     if (typeof text !== 'string' || text === '' || isOfficialRelayUrl(rawUrl)) return text
     try {
       const parsed = new URL(rawUrl)
       const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-      if (hostBare === '' || hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') return text
+      if (hostBare === '') return text
+      const isLoopback = hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1'
       const isIpv6 = hostBare.includes(':')
       const isMultiLabel = isIpv6 || hostBare.includes('.')
 
@@ -1585,6 +1626,22 @@ export function install(rt, {
       const pathEndBoundary = '(?=$|[/\\s?#"\'`<>),;:}]|\\.(?=$|[\\s"\'`<>),;:}]))'
 
       let out = text
+
+      if (isLoopback) {
+        if (orderedPaths.length === 0) return out
+        // Loopback exempts the local host itself, but private custom path prefixes
+        // (e.g. `ws://127.0.0.1:8787/private-org/v1/link`) must still be redacted.
+        for (const pathCandidate of orderedPaths) {
+          const hostPathRe = new RegExp(`((?:${hostAlt})(?::\\d{1,5})?)${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+          out = out.replace(hostPathRe, '$1/[custom-relay]')
+        }
+        for (const pathCandidate of orderedPaths) {
+          const pathRe = new RegExp(`(?<=^|[\\s"'\`([{:;,=\\]])${escapeRegExp(pathCandidate)}${pathEndBoundary}`, 'gi')
+          out = out.replace(pathRe, '[custom-relay]')
+        }
+        out = redactTruncatedCustomPrefix(out, orderedPaths.map(p => p.toLowerCase()))
+        return out
+      }
 
       // 1. Full custom relay URLs (`scheme://[userinfo@]host[:port][/path...]`).
       const urlRe = new RegExp(
@@ -1638,6 +1695,25 @@ export function install(rt, {
         out = out.replace(contextualRe, '[custom-relay]')
       }
 
+      // 5. Defense-in-depth for externally truncated strings ending in `…`.
+      const prefixCandidates = [
+        ...orderedPaths.map(p => p.toLowerCase()),
+        ...(isMultiLabel ? orderedHosts.map(h => h.toLowerCase()) : []),
+        ...(isMultiLabel ? [...hostPortTargets].map(h => h.toLowerCase()) : []),
+        `${parsed.protocol}//${parsed.host}${parsed.pathname}`.toLowerCase(),
+      ]
+      out = redactTruncatedCustomPrefix(out, prefixCandidates)
+      if (!isMultiLabel && hostPortTargets.size > 0 && out.includes('…')) {
+        const singleLabelHostPorts = [...hostPortTargets].map(h => h.toLowerCase())
+        out = out.replace(/([A-Za-z0-9_.-]+:[0-9]{0,5})…/g, (match, token) => {
+          const lower = token.toLowerCase()
+          for (const candidate of singleLabelHostPorts) {
+            if (candidate.startsWith(lower)) return '[custom-relay]…'
+          }
+          return match
+        })
+      }
+
       return out
     } catch {
       const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : ''
@@ -1658,7 +1734,12 @@ export function install(rt, {
       const parsed = new URL(candidate)
       const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
       if (hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') {
-        return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+        const rawPath = parsed.pathname.replace(/\/+$/, '')
+        const defaultLinkPath = LINK_PATH.replace(/\/+$/, '')
+        if (rawPath === '' || rawPath === '/' || rawPath === defaultLinkPath) {
+          return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+        }
+        return `${parsed.protocol}//${parsed.host}/[custom-relay]`
       }
       return `custom relay (${parsed.protocol.replace(/:$/, '')})`
     } catch {
@@ -1667,10 +1748,12 @@ export function install(rt, {
   }
   const recordRelayDiagnostic = (diagnostic, targetServer) => {
     if (!diagnostic || typeof diagnostic !== 'object') return
+    if (typeof diagnostic.code === 'string' && RELAY_DIAG_SKIP_AUTH_CODES.has(diagnostic.code)) return
     const now = Date.now()
     const key = [
       diagnostic.kind,
       diagnostic.code ?? '',
+      diagnostic.detail ?? '',
       diagnostic.closeCode ?? '',
       diagnostic.closeReason ?? '',
       diagnostic.accepted ? '1' : '0',
@@ -1695,11 +1778,17 @@ export function install(rt, {
     const stage = diagnostic.accepted ? 'connected' : 'handshake'
     const target = relayTargetLabel(targetServer, diagnostic.url)
     const message = redactCustomRelayHost(diagnostic.message, targetServer)
+    const detail = diagnostic.detail !== undefined
+      ? redactCustomRelayHost(diagnostic.detail, targetServer)
+      : undefined
+    const detailSuffix = detail && !message.toLowerCase().includes(detail.toLowerCase())
+      ? ` (${detail})`
+      : ''
     const meta = [target]
     if (diagnostic.closeCode !== undefined) meta.push(`code=${diagnostic.closeCode}`)
     if (diagnostic.wasClean !== undefined) meta.push(`clean=${diagnostic.wasClean}`)
     const action = diagnostic.kind === 'close' ? 'closed' : 'failed'
-    const text = `relay ${stage} ${action} (${meta.join(', ')}): ${message}${repeatSuffix}`
+    const text = `relay ${stage} ${action} (${meta.join(', ')}): ${message}${detailSuffix}${repeatSuffix}`
     const rawCode = diagnostic.code
       ?? (diagnostic.closeCode !== undefined ? `WS_CLOSE_${diagnostic.closeCode}` : 'RELAY_CONNECT_FAILED')
     const code = redactCustomRelayHost(rawCode, targetServer)
@@ -1713,6 +1802,7 @@ export function install(rt, {
       code,
       text,
       stage,
+      ...(detail !== undefined && detail !== '' ? { detail } : {}),
       ...(diagnostic.closeCode !== undefined ? { closeCode: diagnostic.closeCode } : {}),
       ...(closeReason !== undefined ? { closeReason } : {}),
       ...(diagnostic.wasClean !== undefined ? { wasClean: diagnostic.wasClean } : {}),
@@ -1721,6 +1811,8 @@ export function install(rt, {
   const stop = ({ resetRetry = true } = {}) => {
     runGen += 1
     clearDirectRetry()
+    relayWasOnline = false
+    relayHadErrorSinceOnline = false
     resetRelayDiagDedup()
     if (resetRetry) directRetryDelayMs = 5_000
     const running = link
@@ -1770,7 +1862,25 @@ export function install(rt, {
     },
     onStatus: (status) => {
       if (myGen !== runGen) return
-      if (status === 'online') resetRelayDiagDedup()
+      if (status === 'online') {
+        relayWasOnline = true
+        relayHadErrorSinceOnline = false
+        clearRelayDiagStableTimer()
+        if (relayDiagStableOnlineMs <= 0) {
+          resetRelayDiagDedup()
+        } else {
+          relayDiagStableTimer = setTimeout(() => {
+            relayDiagStableTimer = null
+            if (myGen !== runGen) return
+            resetRelayDiagDedup()
+          }, relayDiagStableOnlineMs)
+          relayDiagStableTimer.unref?.()
+        }
+      } else if (status === 'offline') {
+        clearRelayDiagStableTimer()
+        if (relayWasOnline && !relayHadErrorSinceOnline) resetRelayDiagDedup()
+        relayWasOnline = false
+      }
       rt.notifyLive?.()
     },
   })
@@ -1804,8 +1914,13 @@ export function install(rt, {
           return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
         },
       } : {}),
+      ...(!isOfficialRelayUrl(targetServer) ? {
+        redactDiagnosticText: (text) => redactCustomRelayHost(text, targetServer),
+      } : {}),
       onError: (diagnostic) => {
         if (myGen !== runGen) return
+        clearRelayDiagStableTimer()
+        relayHadErrorSinceOnline = true
         recordRelayDiagnostic(diagnostic, targetServer)
         rt.notifyLive?.()
       },

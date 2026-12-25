@@ -3787,15 +3787,28 @@ function isRelayBackoffCode(code) {
 }
 var HTTP_503_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+503\b|status(?:\s+code)?\s*[:=]?\s*503\b|unexpected server response:\s*503\b|was\s+['"]?503\b|503\s+service unavailable\b)/i;
 var HTTP_429_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|unexpected server response:\s*429\b|was\s+['"]?429\b|429\s+too many requests\b)/i;
+function safeRead(obj, key) {
+  if (obj === null || obj === void 0 || typeof obj !== "object") return void 0;
+  try {
+    return obj[key];
+  } catch {
+    return void 0;
+  }
+}
 function extractHttpCapacityCode(event) {
   if (event === null || event === void 0 || typeof event !== "object") return void 0;
-  const obj = event;
-  const numeric = [obj.status, obj.statusCode, obj.error?.status, obj.error?.statusCode];
+  const nestedError = safeRead(event, "error");
+  const numeric = [
+    safeRead(event, "status"),
+    safeRead(event, "statusCode"),
+    safeRead(nestedError, "status"),
+    safeRead(nestedError, "statusCode")
+  ];
   for (const status of numeric) {
     if (status === 503) return "SERVER_FULL";
     if (status === 429) return "RATE_LIMITED";
   }
-  const texts = [obj.message, obj.error?.message];
+  const texts = [safeRead(event, "message"), safeRead(nestedError, "message")];
   for (const text of texts) {
     if (typeof text !== "string" || text === "") continue;
     if (HTTP_503_CONTEXT_RE.test(text)) return "SERVER_FULL";
@@ -12100,10 +12113,13 @@ function closeSocketWithHardDeadline(socket, code, reason, timeoutMs) {
 var DEFAULT_MAX_DIAGNOSTIC_LENGTH = 320;
 var MAX_CAUSE_DEPTH = 6;
 var MAX_AGGREGATE_ERRORS = 3;
+var MAX_AGGREGATE_SCAN = 16;
+var MAX_VISIT_NODES = 64;
 var PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
 var URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/?#"'`<>]+@/gi;
+var ENCODED_SCHEME_SEP_RE = /%3[Aa]%2[Ff]%2[Ff]/g;
 var CREDENTIAL_PATTERNS = [
-  [/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "[hidden]"],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "[hidden]"],
   [/\bsk-[A-Za-z0-9_*.-]{6,}/g, "[hidden]"],
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}/g, "[hidden]"],
   [/\bgithub_pat_[A-Za-z0-9_]{16,}/g, "[hidden]"],
@@ -12168,10 +12184,45 @@ function isSensitiveCredentialKey(rawKey, mode) {
 }
 var QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/;
 var QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/;
-var ENCODED_QUERY_CREDENTIAL_RE = /((?:%3[Ff]|%26|%23)((?:%(?!3[DdFf]|26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9_.-]){1,64})%3[Dd])((?:(?:Bearer|Basic)(?:%20|\+))?(?:%(?!26|23|20|0[9AaDd])[0-9A-Fa-f]{2}|[^\s&#"'`<>{}%])+)/gi;
-var KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*["']?/g;
-var KEY_VALUE_BREAK = /[\s"',;})]/;
+var KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#[-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*(["']?)/g;
+var KEY_VALUE_BREAK = /[\s"',}]/;
+var COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/;
+var QUOTED_AUTH_SCHEME_RE = /^(Bearer|Basic)[ \t]+/i;
 var ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])$/i;
+function isHexCharCode(code) {
+  return code >= 48 && code <= 57 || code >= 65 && code <= 70 || code >= 97 && code <= 102;
+}
+function hexPairAt(text, pos) {
+  if (pos + 1 >= text.length) return void 0;
+  if (!isHexCharCode(text.charCodeAt(pos)) || !isHexCharCode(text.charCodeAt(pos + 1))) return void 0;
+  return text.slice(pos, pos + 2).toLowerCase();
+}
+function isWhitespaceChar(ch) {
+  return ch === " " || ch === "	" || ch === "\r" || ch === "\n" || ch === "\v" || ch === "\f";
+}
+function skipWhitespace(text, pos) {
+  let next = pos;
+  while (next < text.length && isWhitespaceChar(text[next])) next += 1;
+  return next;
+}
+function skipEncodedWhitespace(text, pos) {
+  let next = pos;
+  while (next < text.length) {
+    if (isWhitespaceChar(text[next])) {
+      next += 1;
+      continue;
+    }
+    if (text[next] === "%") {
+      const hex = hexPairAt(text, next + 1);
+      if (hex === "20" || hex === "09" || hex === "0a" || hex === "0d") {
+        next += 3;
+        continue;
+      }
+    }
+    break;
+  }
+  return next;
+}
 function stripControlChars(raw) {
   let out = "";
   for (let i = 0; i < raw.length; i += 1) {
@@ -12183,6 +12234,57 @@ function stripControlChars(raw) {
     }
   }
   return out.replace(/\s+/g, " ").trim();
+}
+function redactEncodedUrlUserinfo(text) {
+  if (!text.includes("%")) return text;
+  ENCODED_SCHEME_SEP_RE.lastIndex = 0;
+  let out = "";
+  let copied = 0;
+  let match;
+  while ((match = ENCODED_SCHEME_SEP_RE.exec(text)) !== null) {
+    const sepIdx = match.index;
+    let schemeStart = sepIdx;
+    while (schemeStart > 0 && sepIdx - schemeStart < 31 && /[A-Za-z0-9+.-]/.test(text[schemeStart - 1])) {
+      schemeStart -= 1;
+    }
+    const schemeLen = sepIdx - schemeStart;
+    if (schemeLen < 2 || !/[A-Za-z]/.test(text[schemeStart])) continue;
+    if (schemeStart > 0 && /[A-Za-z0-9_]/.test(text[schemeStart - 1])) continue;
+    const authStart = sepIdx + 9;
+    let lastAt = -1;
+    let j = authStart;
+    while (j < text.length) {
+      const ch = text[j];
+      if (/[\s/?#"'`<>]/.test(ch)) break;
+      if (ch === "@") {
+        lastAt = j;
+        j += 1;
+        continue;
+      }
+      if (ch === "%") {
+        const hex = hexPairAt(text, j + 1);
+        if (hex !== void 0) {
+          if (hex === "40") {
+            lastAt = j;
+            j += 3;
+            continue;
+          }
+          if (hex === "2f" || hex === "3f" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d" || hex === "22" || hex === "27" || hex === "3c" || hex === "3e") {
+            break;
+          }
+          j += 3;
+          continue;
+        }
+      }
+      j += 1;
+    }
+    if (lastAt > authStart) {
+      out += text.slice(copied, authStart) + "[hidden]";
+      copied = lastAt;
+    }
+    ENCODED_SCHEME_SEP_RE.lastIndex = j;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
 }
 function scanQueryValueEnd(text, valueStart) {
   let valueEnd = valueStart;
@@ -12204,16 +12306,116 @@ function scanQueryValueEnd(text, valueStart) {
   }
   return valueEnd;
 }
+function scanEncodedQueryValueEnd(text, valueStart) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (QUERY_VALUE_BREAK.test(ch)) break;
+    if (ch === "%") {
+      const hex = hexPairAt(text, valueEnd + 1);
+      if (hex === void 0) break;
+      if (hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d") break;
+      valueEnd += 3;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
 function redactEncodedQueryCredentials(text) {
   if (!text.includes("%")) return text;
-  return text.replace(ENCODED_QUERY_CREDENTIAL_RE, (match, prefix, rawKey) => {
+  let out = "";
+  let copied = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "%") {
+      i += 1;
+      continue;
+    }
+    const boundaryHex = hexPairAt(text, i + 1);
+    if (boundaryHex !== "3f" && boundaryHex !== "26" && boundaryHex !== "23") {
+      i += 1;
+      continue;
+    }
+    let keyEnd = i + 3;
+    let keyUnits = 0;
+    while (keyEnd < text.length && keyUnits < 64) {
+      const ch = text[keyEnd];
+      if (ch === "%") {
+        const hex = hexPairAt(text, keyEnd + 1);
+        if (hex === void 0 || hex === "3d" || hex === "3f" || hex === "26" || hex === "23" || hex === "20" || hex === "09" || hex === "0a" || hex === "0d") {
+          break;
+        }
+        keyEnd += 3;
+        keyUnits += 1;
+        continue;
+      }
+      if (/[A-Za-z0-9_.-]/.test(ch)) {
+        keyEnd += 1;
+        keyUnits += 1;
+        continue;
+      }
+      break;
+    }
+    if (keyUnits === 0) {
+      i += 3;
+      continue;
+    }
+    const eqPos = skipEncodedWhitespace(text, keyEnd);
+    if (text[eqPos] !== "%" || hexPairAt(text, eqPos + 1) !== "3d") {
+      i = keyEnd;
+      continue;
+    }
+    const rawKey = text.slice(i + 3, keyEnd);
+    const afterEq = eqPos + 3;
     let key = rawKey;
     try {
       key = decodeURIComponent(rawKey);
     } catch {
     }
-    return isSensitiveCredentialKey(key, "query") ? `${prefix}[hidden]` : match;
-  });
+    if (!isSensitiveCredentialKey(key, "query")) {
+      i = afterEq;
+      continue;
+    }
+    const valueStart = skipEncodedWhitespace(text, afterEq);
+    let valueEnd = scanEncodedQueryValueEnd(text, valueStart);
+    const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
+    if (firstWord === "bearer" || firstWord === "basic") {
+      let afterSep = valueEnd;
+      while (afterSep < text.length) {
+        if (text[afterSep] === " " || text[afterSep] === "	" || text[afterSep] === "+") {
+          afterSep += 1;
+        } else if (text[afterSep] === "%" && hexPairAt(text, afterSep + 1) === "20") {
+          afterSep += 3;
+        } else {
+          break;
+        }
+      }
+      if (afterSep > valueEnd) {
+        const nextEnd = scanEncodedQueryValueEnd(text, afterSep);
+        if (nextEnd > afterSep) valueEnd = nextEnd;
+      }
+    }
+    if (valueEnd > valueStart) {
+      out += text.slice(copied, valueStart) + "[hidden]";
+      copied = valueEnd;
+      i = valueEnd;
+    } else {
+      i = valueStart;
+    }
+  }
+  return copied === 0 ? text : out + text.slice(copied);
 }
 function redactQueryCredentials(text) {
   let out = "";
@@ -12229,11 +12431,16 @@ function redactQueryCredentials(text) {
     }
     let keyEnd = i + 1;
     while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd])) keyEnd += 1;
-    if (keyEnd === i + 1 || text[keyEnd] !== "=") {
+    if (keyEnd === i + 1) {
       i += 1;
       continue;
     }
-    keySpans.push([outPos(i), outPos(keyEnd + 1)]);
+    const eqPos = skipWhitespace(text, keyEnd);
+    if (text[eqPos] !== "=") {
+      i += 1;
+      continue;
+    }
+    keySpans.push([outPos(i), outPos(eqPos + 1)]);
     const rawKey = text.slice(i + 1, keyEnd);
     let key = rawKey;
     try {
@@ -12241,10 +12448,10 @@ function redactQueryCredentials(text) {
     } catch {
     }
     if (!isSensitiveCredentialKey(key, "query")) {
-      i = keyEnd + 1;
+      i = eqPos + 1;
       continue;
     }
-    const valueStart = keyEnd + 1;
+    const valueStart = skipWhitespace(text, eqPos + 1);
     let valueEnd = scanQueryValueEnd(text, valueStart);
     const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
     if ((firstWord === "bearer" || firstWord === "basic") && (text[valueEnd] === " " || text[valueEnd] === "	")) {
@@ -12267,6 +12474,54 @@ function insideAnySpan(spans, offset) {
   }
   return false;
 }
+function scanUnquotedKeyValueEnd(text, valueStart, isCookie) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (KEY_VALUE_BREAK.test(ch)) break;
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    } else if (ch === ";") {
+      const after = text[valueEnd + 1];
+      if (after === void 0 || /[\s"'`<>{}]/.test(after)) {
+        if (isCookie) {
+          let next = valueEnd + 1;
+          while (text[next] === " " || text[next] === "	") next += 1;
+          if (COOKIE_PAIR_START_RE.test(text.slice(next, next + 128))) {
+            valueEnd = next;
+            continue;
+          }
+        }
+        break;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function scanKeyValueEnd(text, valueStart, openQuote, normalizedKey) {
+  if (openQuote === '"' || openQuote === "'") {
+    for (let j = valueStart; j < text.length; j += 1) {
+      const ch = text[j];
+      if (ch === "\r" || ch === "\n") break;
+      if (ch === "\\" && j + 1 < text.length) {
+        j += 1;
+        continue;
+      }
+      if (ch === openQuote) return { valueEnd: j, quoted: true };
+    }
+  }
+  const isCookie = normalizedKey === "cookie" || normalizedKey === "setcookie";
+  return { valueEnd: scanUnquotedKeyValueEnd(text, valueStart, isCookie), quoted: false };
+}
 function redactKeyValueCredentials(text, keySpans) {
   KEY_VALUE_CANDIDATE_RE.lastIndex = 0;
   let out = "";
@@ -12275,49 +12530,83 @@ function redactKeyValueCredentials(text, keySpans) {
   while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
     const keyStart = match.index + match[1].length;
     const rawKey = match[2];
+    const openQuote = match[3] ?? "";
     if (!isSensitiveCredentialKey(rawKey, "keyValue")) continue;
     if (keySpans.length > 0 && insideAnySpan(keySpans, keyStart)) continue;
+    const normalizedKey = normalizeSensitiveKey(rawKey);
     const valueStart = match.index + match[0].length;
-    let valueEnd = valueStart;
-    while (valueEnd < text.length && !KEY_VALUE_BREAK.test(text[valueEnd])) valueEnd += 1;
-    if (valueEnd === valueStart) continue;
+    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey);
+    let valueEnd = scanned.valueEnd;
+    const quoted = scanned.quoted;
+    if (valueEnd === valueStart) {
+      if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd + 1;
+      continue;
+    }
     let authSchemePrefix = "";
-    const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
-    if ((firstWord === "bearer" || firstWord === "basic") && (text[valueEnd] === " " || text[valueEnd] === "	")) {
-      let afterSpace = valueEnd;
-      while (text[afterSpace] === " " || text[afterSpace] === "	") afterSpace += 1;
-      let nextEnd = afterSpace;
-      while (nextEnd < text.length && !KEY_VALUE_BREAK.test(text[nextEnd])) nextEnd += 1;
-      if (nextEnd > afterSpace) {
-        authSchemePrefix = text.slice(valueStart, afterSpace);
-        valueEnd = nextEnd;
+    if (quoted) {
+      const quotedRaw = text.slice(valueStart, valueEnd);
+      const schemeMatch = QUOTED_AUTH_SCHEME_RE.exec(quotedRaw);
+      if (schemeMatch !== null && schemeMatch[0].length < quotedRaw.length) {
+        authSchemePrefix = schemeMatch[0];
+      }
+    } else {
+      const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
+      if ((firstWord === "bearer" || firstWord === "basic") && (text[valueEnd] === " " || text[valueEnd] === "	")) {
+        let afterSpace = valueEnd;
+        while (text[afterSpace] === " " || text[afterSpace] === "	") afterSpace += 1;
+        const nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false);
+        if (nextEnd > afterSpace) {
+          authSchemePrefix = text.slice(valueStart, afterSpace);
+          valueEnd = nextEnd;
+        }
       }
     }
     const rawValue = text.slice(valueStart, valueEnd);
+    const nextIndex = quoted ? valueEnd + 1 : valueEnd;
     if (ALREADY_REDACTED_VALUE_RE.test(rawValue)) {
-      KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd;
+      KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex;
       continue;
     }
     out += text.slice(copied, valueStart) + authSchemePrefix + "[hidden]";
     copied = valueEnd;
-    KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd;
+    KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex;
   }
   return copied === 0 ? text : out + text.slice(copied);
 }
-function sanitizeSocketDiagnosticText(input, maxLength = DEFAULT_MAX_DIAGNOSTIC_LENGTH) {
+function truncateDiagnosticText(out, maxLength) {
+  const keep = Math.max(1, maxLength - 1);
+  let cut = keep;
+  const openBracket = out.lastIndexOf("[", cut - 1);
+  if (openBracket > 0) {
+    const closeBracket = out.indexOf("]", openBracket);
+    if (closeBracket >= cut && closeBracket - openBracket <= 24) {
+      cut = openBracket;
+    }
+  }
+  return `${out.slice(0, cut)}…`;
+}
+function sanitizeSocketDiagnosticText(input, maxLength = DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate) {
   if (typeof input !== "string") return "";
   let out = stripControlChars(input);
   if (out === "") return "";
   out = out.replace(PEM_BLOCK_RE, "[hidden]");
   out = out.replace(URL_USERINFO_RE, "$1[hidden]@");
+  out = redactEncodedUrlUserinfo(out);
   for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
   out = redactEncodedQueryCredentials(out);
   const queryCleaned = redactQueryCredentials(out);
   out = redactKeyValueCredentials(queryCleaned.text, queryCleaned.keySpans);
+  if (typeof beforeTruncate === "function") {
+    try {
+      const transformed = beforeTruncate(out);
+      if (typeof transformed === "string") out = transformed;
+    } catch {
+    }
+  }
   if (Number.isFinite(maxLength) && out.length > maxLength) {
-    return `${out.slice(0, Math.max(1, maxLength - 1))}…`;
+    return truncateDiagnosticText(out, maxLength);
   }
   return out;
 }
@@ -12331,11 +12620,27 @@ function sanitizeRelayUrl(rawUrl) {
     return sanitizeSocketDiagnosticText(trimmed);
   }
 }
+function safeGet(obj, key) {
+  if (obj === null || obj === void 0 || typeof obj !== "object" && typeof obj !== "function") return void 0;
+  try {
+    return obj[key];
+  } catch {
+    return void 0;
+  }
+}
+function safeIsArray(value) {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 function normalizeErrorCode(raw) {
   if (typeof raw !== "string") return void 0;
   const clean5 = stripControlChars(raw);
   if (clean5 === "" || clean5.length > 64) return void 0;
   if (!/^[A-Za-z0-9_.:-]+$/.test(clean5)) return void 0;
+  if (sanitizeSocketDiagnosticText(clean5, 64) !== clean5) return void 0;
   return clean5;
 }
 function normalizeHttpStatus(raw) {
@@ -12343,8 +12648,8 @@ function normalizeHttpStatus(raw) {
   if (raw < 100 || raw > 599) return void 0;
   return raw;
 }
-function addDistinctMessage(messages, raw) {
-  const clean5 = sanitizeSocketDiagnosticText(raw);
+function addDistinctMessage(messages, raw, beforeTruncate) {
+  const clean5 = sanitizeSocketDiagnosticText(raw, DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate);
   if (clean5 === "") return;
   const lower = clean5.toLowerCase();
   for (let i = 0; i < messages.length; i += 1) {
@@ -12357,10 +12662,11 @@ function addDistinctMessage(messages, raw) {
   }
   messages.push(clean5);
 }
-function extractSocketErrorDetails(event) {
+function extractSocketErrorDetails(event, options) {
   if (event === null || event === void 0) return {};
+  const beforeTruncate = options?.beforeTruncate;
   if (typeof event === "string") {
-    const detail2 = sanitizeSocketDiagnosticText(event);
+    const detail2 = sanitizeSocketDiagnosticText(event, DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate);
     return detail2 ? { detail: detail2 } : {};
   }
   if (typeof event !== "object") return {};
@@ -12369,47 +12675,67 @@ function extractSocketErrorDetails(event) {
   let statusCode;
   let fallbackSyscall;
   let fallbackErrno;
+  let visitedNodes = 0;
   const seen = /* @__PURE__ */ new WeakSet();
   const pushCode = (raw) => {
     const code2 = normalizeErrorCode(raw);
     if (code2 !== void 0 && !codes.includes(code2)) codes.push(code2);
   };
   const visit = (value, depth) => {
-    if (depth > MAX_CAUSE_DEPTH || value === null || value === void 0) return;
+    if (depth > MAX_CAUSE_DEPTH || visitedNodes >= MAX_VISIT_NODES || value === null || value === void 0) return;
     if (typeof value === "string") {
-      addDistinctMessage(messages, value);
+      addDistinctMessage(messages, value, beforeTruncate);
       return;
     }
     if (typeof value !== "object") return;
     if (seen.has(value)) return;
     seen.add(value);
-    const record = value;
-    if (typeof record.message === "string") addDistinctMessage(messages, record.message);
-    pushCode(record.code);
+    visitedNodes += 1;
+    const messageVal = safeGet(value, "message");
+    if (typeof messageVal === "string") addDistinctMessage(messages, messageVal, beforeTruncate);
+    pushCode(safeGet(value, "code"));
     if (statusCode === void 0) {
-      statusCode = normalizeHttpStatus(record.statusCode) ?? normalizeHttpStatus(record.status) ?? (record.response && typeof record.response === "object" ? normalizeHttpStatus(record.response.statusCode ?? record.response.status) : void 0);
+      statusCode = normalizeHttpStatus(safeGet(value, "statusCode")) ?? normalizeHttpStatus(safeGet(value, "status"));
+      if (statusCode === void 0) {
+        const responseVal = safeGet(value, "response");
+        if (responseVal !== null && responseVal !== void 0 && typeof responseVal === "object") {
+          statusCode = normalizeHttpStatus(safeGet(responseVal, "statusCode")) ?? normalizeHttpStatus(safeGet(responseVal, "status"));
+        }
+      }
     }
-    if (fallbackSyscall === void 0 && typeof record.syscall === "string") {
-      const syscall = normalizeErrorCode(record.syscall);
-      if (syscall !== void 0) fallbackSyscall = syscall;
+    if (fallbackSyscall === void 0) {
+      const syscallVal = safeGet(value, "syscall");
+      if (typeof syscallVal === "string") {
+        const syscall = normalizeErrorCode(syscallVal);
+        if (syscall !== void 0) fallbackSyscall = syscall;
+      }
     }
-    if (fallbackErrno === void 0 && (typeof record.errno === "number" || typeof record.errno === "string")) {
-      fallbackErrno = record.errno;
+    if (fallbackErrno === void 0) {
+      const errnoVal = safeGet(value, "errno");
+      if (typeof errnoVal === "number" || typeof errnoVal === "string") {
+        fallbackErrno = errnoVal;
+      }
     }
-    if (record.error !== void 0) visit(record.error, depth + 1);
-    if (record.cause !== void 0) visit(record.cause, depth + 1);
-    if (Array.isArray(record.errors)) {
+    const nestedError = safeGet(value, "error");
+    if (nestedError !== void 0) visit(nestedError, depth + 1);
+    const nestedCause = safeGet(value, "cause");
+    if (nestedCause !== void 0) visit(nestedCause, depth + 1);
+    const errorsVal = safeGet(value, "errors");
+    if (safeIsArray(errorsVal)) {
+      const rawLength = safeGet(errorsVal, "length");
+      const len = typeof rawLength === "number" && Number.isFinite(rawLength) && rawLength > 0 ? Math.min(Math.floor(rawLength), MAX_AGGREGATE_SCAN) : 0;
       let taken = 0;
-      for (const child of record.errors) {
-        if (taken >= MAX_AGGREGATE_ERRORS) break;
+      for (let idx = 0; idx < len; idx += 1) {
+        if (taken >= MAX_AGGREGATE_ERRORS || visitedNodes >= MAX_VISIT_NODES) break;
         const beforeCount = messages.length + codes.length;
-        visit(child, depth + 1);
+        visit(safeGet(errorsVal, idx), depth + 1);
         if (messages.length + codes.length > beforeCount) taken += 1;
       }
     }
   };
   visit(event, 0);
-  const code = codes.length > 0 ? codes[codes.length - 1] : void 0;
+  const rawCode = codes.length > 0 ? codes[codes.length - 1] : void 0;
+  const code = rawCode !== void 0 && typeof beforeTruncate === "function" ? sanitizeSocketDiagnosticText(rawCode, 64, beforeTruncate) || void 0 : rawCode;
   let detail = messages.join("; ");
   if (statusCode !== void 0 && !detail.includes(String(statusCode))) {
     detail = detail ? `${detail} (HTTP ${statusCode})` : `HTTP ${statusCode}`;
@@ -12423,19 +12749,21 @@ function extractSocketErrorDetails(event) {
   } else if (detail === "" && fallbackSyscall !== void 0) {
     detail = fallbackErrno !== void 0 ? `${fallbackSyscall} (errno ${fallbackErrno})` : fallbackSyscall;
   }
-  const sanitizedDetail = detail ? sanitizeSocketDiagnosticText(detail) : "";
+  const sanitizedDetail = detail ? sanitizeSocketDiagnosticText(detail, DEFAULT_MAX_DIAGNOSTIC_LENGTH, beforeTruncate) : "";
   return {
     ...code !== void 0 ? { code } : {},
     ...sanitizedDetail !== "" ? { detail: sanitizedDetail } : {}
   };
 }
-function extractSocketCloseDetails(event) {
+function extractSocketCloseDetails(event, options) {
   if (event === null || event === void 0 || typeof event !== "object") return {};
-  const record = event;
-  const closeCode = typeof record.code === "number" && Number.isInteger(record.code) && record.code >= 0 && record.code <= 65535 ? record.code : void 0;
-  const rawReason = typeof record.reason === "string" ? sanitizeSocketDiagnosticText(record.reason) : "";
+  const rawCode = safeGet(event, "code");
+  const closeCode = typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 65535 ? rawCode : void 0;
+  const rawReasonVal = safeGet(event, "reason");
+  const rawReason = typeof rawReasonVal === "string" ? sanitizeSocketDiagnosticText(rawReasonVal, DEFAULT_MAX_DIAGNOSTIC_LENGTH, options?.beforeTruncate) : "";
   const closeReason = rawReason !== "" ? rawReason : void 0;
-  const wasClean = typeof record.wasClean === "boolean" ? record.wasClean : void 0;
+  const rawWasClean = safeGet(event, "wasClean");
+  const wasClean = typeof rawWasClean === "boolean" ? rawWasClean : void 0;
   return {
     ...closeCode !== void 0 ? { closeCode } : {},
     ...closeReason !== void 0 ? { closeReason } : {},
@@ -12602,15 +12930,20 @@ var HostLink = class {
     this.tunnels.emit(event, data, forDevice);
   }
   setStatus(status) {
-    transitionHostStatus(this.currentStatus, status, (next) => {
-      this.currentStatus = next;
-    }, this.statusWaiters, this.options.onStatus);
-  }
-  reportDiagnostic(entry) {
-    const diagnostic = { ...entry, at: Date.now() };
-    this.lastDiagnostic = diagnostic;
     try {
-      this.options.onError?.(diagnostic);
+      transitionHostStatus(this.currentStatus, status, (next) => {
+        this.currentStatus = next;
+      }, this.statusWaiters, this.options.onStatus);
+    } catch {
+    }
+  }
+  reportDiagnostic(entry, reportEntry = entry) {
+    const at = Date.now();
+    const diagnostic = { ...entry, at };
+    this.lastDiagnostic = diagnostic;
+    const delivered = reportEntry === entry ? diagnostic : { ...reportEntry, at };
+    try {
+      this.options.onError?.(delivered);
     } catch {
     }
   }
@@ -12710,6 +13043,8 @@ var HostLink = class {
       let probeAt = 0;
       let suspendGraceUsed = false;
       const sanitizedUrl = sanitizeRelayUrl(this.options.url);
+      const redactPublic = this.options.redactDiagnosticText;
+      const reportOptions = redactPublic !== void 0 ? { beforeTruncate: redactPublic } : void 0;
       let socket;
       try {
         socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
@@ -12723,7 +13058,7 @@ var HostLink = class {
         }
         if (this.running && !this.immediateReconnect) {
           const info = extractSocketErrorDetails(error);
-          const rawFallback = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+          const rawFallback = safeErrorMessage(error);
           const fallbackDetail = sanitizeSocketDiagnosticText(rawFallback);
           const detail = info.detail ?? (fallbackDetail !== "" ? fallbackDetail : void 0);
           const message = formatSocketErrorMessage({
@@ -12733,14 +13068,33 @@ var HostLink = class {
           this.clearAuthError();
           this.lastErrorCode = void 0;
           this.lastError = message;
-          this.reportDiagnostic({
+          const localEntry = {
             kind: "error",
             message,
             ...info.code !== void 0 ? { code: info.code } : {},
             ...detail !== void 0 ? { detail } : {},
             accepted: false,
             url: sanitizedUrl
-          });
+          };
+          let reportEntry = localEntry;
+          if (reportOptions !== void 0) {
+            const pubInfo = extractSocketErrorDetails(error, reportOptions);
+            const pubFallback = sanitizeSocketDiagnosticText(rawFallback, void 0, redactPublic);
+            const pubDetail = pubInfo.detail ?? (pubFallback !== "" ? pubFallback : void 0);
+            const pubMessage = formatSocketErrorMessage({
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubDetail !== void 0 ? { detail: pubDetail } : {}
+            });
+            reportEntry = {
+              kind: "error",
+              message: pubMessage,
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubDetail !== void 0 ? { detail: pubDetail } : {},
+              accepted: false,
+              url: sanitizedUrl
+            };
+          }
+          this.reportDiagnostic(localEntry, reportEntry);
         }
         resolve({ reachedServer: false, upgradeFailed: false });
         return;
@@ -12750,14 +13104,19 @@ var HostLink = class {
       this.serverBinaryRelay = false;
       let watchdog;
       let errorCloseTimer;
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        if (watchdog !== void 0) clearInterval(watchdog);
+      let pendingEmptyError = false;
+      const clearPendingEmptyError = () => {
+        pendingEmptyError = false;
         if (errorCloseTimer !== void 0) {
           clearTimeout(errorCloseTimer);
           errorCloseTimer = void 0;
         }
+      };
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        if (watchdog !== void 0) clearInterval(watchdog);
+        clearPendingEmptyError();
         socket.onopen = null;
         socket.onmessage = null;
         socket.onerror = null;
@@ -12768,10 +13127,93 @@ var HostLink = class {
       };
       let closing = false;
       this.endAttempt = end;
+      const finishEmptyError = (closeInfo, closeEvent) => {
+        if (!pendingEmptyError || ended || attemptReported || !this.running || this.immediateReconnect) return;
+        clearPendingEmptyError();
+        const pubCloseInfo = closeEvent !== void 0 && reportOptions !== void 0 ? extractSocketCloseDetails(closeEvent, reportOptions) : closeInfo;
+        const reasonCode = relayErrorCodeFromText(closeInfo?.closeReason);
+        if (reasonCode !== void 0) {
+          attemptReported = true;
+          this.recordServerError(reasonCode, void 0, {
+            kind: "error",
+            ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+            ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+            ...pubCloseInfo?.closeReason !== void 0 ? { reportCloseReason: pubCloseInfo.closeReason } : {},
+            ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+            accepted,
+            url: sanitizedUrl
+          });
+        } else {
+          this.clearAuthError();
+          this.lastErrorCode = void 0;
+          const message = formatSocketErrorMessage({}, closeInfo);
+          this.lastError = message;
+          attemptReported = true;
+          const localEntry = {
+            kind: "error",
+            message,
+            ...closeInfo?.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
+            ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+            ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+            ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+          const reportEntry = pubCloseInfo === closeInfo ? localEntry : {
+            kind: "error",
+            message: formatSocketErrorMessage({}, pubCloseInfo),
+            ...pubCloseInfo?.closeCode !== void 0 ? { code: `WS_CLOSE_${pubCloseInfo.closeCode}` } : {},
+            ...pubCloseInfo?.closeCode !== void 0 ? { closeCode: pubCloseInfo.closeCode } : {},
+            ...pubCloseInfo?.closeReason !== void 0 ? { closeReason: pubCloseInfo.closeReason } : {},
+            ...pubCloseInfo?.wasClean !== void 0 ? { wasClean: pubCloseInfo.wasClean } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+          this.reportDiagnostic(localEntry, reportEntry);
+        }
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+      };
       const closeAndEnd = () => {
+        if (pendingEmptyError && !attemptReported) {
+          finishEmptyError();
+          return;
+        }
         closing = true;
         end();
         closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS);
+      };
+      const reportProtocolError = (error) => {
+        const info = extractSocketErrorDetails(error);
+        const rawMessage = safeErrorMessage(error);
+        const sanitized = sanitizeSocketDiagnosticText(rawMessage);
+        const message = sanitized || (info.code ? `The Server rejected the connection (${info.code}).` : "The Server rejected the connection.");
+        this.clearAuthError();
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        attemptReported = true;
+        const localEntry = {
+          kind: "protocol",
+          message,
+          ...info.code !== void 0 ? { code: info.code } : {},
+          accepted,
+          url: sanitizedUrl
+        };
+        let reportEntry = localEntry;
+        if (reportOptions !== void 0) {
+          const pubInfo = extractSocketErrorDetails(error, reportOptions);
+          const pubSanitized = sanitizeSocketDiagnosticText(rawMessage, void 0, redactPublic);
+          const pubMessage = pubSanitized || (pubInfo.code ? `The Server rejected the connection (${pubInfo.code}).` : "The Server rejected the connection.");
+          reportEntry = {
+            kind: "protocol",
+            message: pubMessage,
+            ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+        }
+        this.reportDiagnostic(localEntry, reportEntry);
+        closeAndEnd();
       };
       const probeServer = (now) => {
         if (this.socket !== socket || socket.readyState !== 1) {
@@ -12788,18 +13230,33 @@ var HostLink = class {
           this.lastErrorCode = void 0;
           this.lastError = message;
           attemptReported = true;
-          this.reportDiagnostic({
+          const localEntry = {
             kind: "error",
             message,
             ...info.code !== void 0 ? { code: info.code } : {},
             ...info.detail !== void 0 ? { detail: info.detail } : {},
             accepted,
             url: sanitizedUrl
-          });
+          };
+          let reportEntry = localEntry;
+          if (reportOptions !== void 0) {
+            const pubInfo = extractSocketErrorDetails(error, reportOptions);
+            const pubMessage = pubInfo.detail ? `The Server connection failed (${pubInfo.detail}).` : "The Server connection failed.";
+            reportEntry = {
+              kind: "error",
+              message: pubMessage,
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubInfo.detail !== void 0 ? { detail: pubInfo.detail } : {},
+              accepted,
+              url: sanitizedUrl
+            };
+          }
+          this.reportDiagnostic(localEntry, reportEntry);
           closeAndEnd();
         }
       };
       watchdog = setInterval(() => {
+        if (pendingEmptyError) return;
         const now = Date.now();
         const tickGap = now - lastTick;
         lastTick = now;
@@ -12855,14 +13312,27 @@ var HostLink = class {
           this.lastErrorCode = void 0;
           this.lastError = message;
           attemptReported = true;
-          this.reportDiagnostic({
+          const localEntry = {
             kind: "error",
             message,
             ...info.code !== void 0 ? { code: info.code } : {},
             ...info.detail !== void 0 ? { detail: info.detail } : {},
             accepted: false,
             url: sanitizedUrl
-          });
+          };
+          let reportEntry = localEntry;
+          if (reportOptions !== void 0) {
+            const pubInfo = extractSocketErrorDetails(error, reportOptions);
+            reportEntry = {
+              kind: "error",
+              message: pubInfo.detail || "Failed to send hello frame.",
+              ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+              ...pubInfo.detail !== void 0 ? { detail: pubInfo.detail } : {},
+              accepted: false,
+              url: sanitizedUrl
+            };
+          }
+          this.reportDiagnostic(localEntry, reportEntry);
           closeAndEnd();
         }
       };
@@ -12870,106 +13340,72 @@ var HostLink = class {
         lastHeard = Date.now();
         probeAt = 0;
         suspendGraceUsed = false;
-        try {
-          if (typeof event.data !== "string") {
+        if (typeof event.data !== "string") {
+          try {
             if (!accepted || !this.serverBinaryRelay) throw new Error("Control frames must be text.");
             const bytes = toUint8Array(event.data);
             if (bytes === void 0) throw new Error("Binary relay frame is invalid.");
             this.handleBinaryRelay(bytes);
-            return;
+          } catch (error) {
+            reportProtocolError(error);
           }
-          const frame = decodeControlFrame(event.data, this.limits);
-          if (frame.type === "hello.ack") {
+          return;
+        }
+        let frame;
+        try {
+          frame = decodeControlFrame(event.data, this.limits);
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (frame.type === "hello.ack") {
+          try {
             this.acceptHello(frame.payload);
-            accepted = true;
-            attemptReported = false;
-            clearRelayCapacityProbeCache(this.options.url);
-            this.lastError = void 0;
-            this.lastErrorCode = void 0;
-            this.lastDiagnostic = void 0;
-            this.lastAuthError = void 0;
-            this.forceRefreshNext = false;
-            this.setStatus("online");
+          } catch (error) {
+            reportProtocolError(error);
             return;
           }
-          if (!accepted) {
-            if (frame.type === "error") {
-              const payload = frame.payload;
-              const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "AUTH_INVALID";
-              const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
-              attemptReported = true;
-              this.recordServerError(code, rawMessage, {
-                kind: "protocol",
-                accepted: false,
-                url: sanitizedUrl
-              });
-              closeAndEnd();
-              return;
-            }
-            throw new Error("The Server did not answer hello first.");
-          }
-          if (this.handleFrame(frame, sanitizedUrl)) {
+          clearPendingEmptyError();
+          closing = false;
+          accepted = true;
+          attemptReported = false;
+          clearRelayCapacityProbeCache(this.options.url);
+          this.lastError = void 0;
+          this.lastErrorCode = void 0;
+          this.lastDiagnostic = void 0;
+          this.lastAuthError = void 0;
+          this.forceRefreshNext = false;
+          this.setStatus("online");
+          return;
+        }
+        if (!accepted) {
+          if (frame.type === "error") {
+            const payload = frame.payload;
+            const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "AUTH_INVALID";
+            const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
             attemptReported = true;
+            this.recordServerError(code, rawMessage, {
+              kind: "protocol",
+              accepted: false,
+              url: sanitizedUrl
+            });
             closeAndEnd();
             return;
           }
+          reportProtocolError(new Error("The Server did not answer hello first."));
+          return;
+        }
+        let shouldClose = false;
+        try {
+          shouldClose = this.handleFrame(frame, sanitizedUrl);
         } catch (error) {
-          const info = extractSocketErrorDetails(error);
-          const rawMessage = error instanceof Error ? error.message : String(error);
-          const sanitized = sanitizeSocketDiagnosticText(rawMessage);
-          const message = sanitized || (info.code ? `The Server rejected the connection (${info.code}).` : "The Server rejected the connection.");
-          this.clearAuthError();
-          this.lastErrorCode = void 0;
-          this.lastError = message;
+          reportProtocolError(error);
+          return;
+        }
+        if (shouldClose) {
           attemptReported = true;
-          this.reportDiagnostic({
-            kind: "protocol",
-            message,
-            ...info.code !== void 0 ? { code: info.code } : {},
-            accepted,
-            url: sanitizedUrl
-          });
           closeAndEnd();
         }
-      };
-      let pendingEmptyError = false;
-      const finishEmptyError = (closeInfo) => {
-        if (!pendingEmptyError || ended || !this.running || this.immediateReconnect) return;
-        pendingEmptyError = false;
-        if (errorCloseTimer !== void 0) {
-          clearTimeout(errorCloseTimer);
-          errorCloseTimer = void 0;
-        }
-        const reasonCode = relayErrorCodeFromText(closeInfo?.closeReason);
-        if (reasonCode !== void 0) {
-          attemptReported = true;
-          this.recordServerError(reasonCode, void 0, {
-            kind: "error",
-            ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
-            ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
-            ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
-            accepted,
-            url: sanitizedUrl
-          });
-        } else {
-          this.clearAuthError();
-          this.lastErrorCode = void 0;
-          const message = formatSocketErrorMessage({}, closeInfo);
-          this.lastError = message;
-          attemptReported = true;
-          this.reportDiagnostic({
-            kind: "error",
-            message,
-            ...closeInfo?.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
-            ...closeInfo?.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
-            ...closeInfo?.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
-            ...closeInfo?.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
-            accepted,
-            url: sanitizedUrl
-          });
-        }
-        end();
-        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
       };
       socket.onerror = (event) => {
         if (!this.running || this.immediateReconnect) {
@@ -12981,10 +13417,12 @@ var HostLink = class {
         const info = extractSocketErrorDetails(event);
         const httpCode = extractHttpCapacityCode(event);
         if (httpCode !== void 0) {
+          const pubInfo = reportOptions !== void 0 ? extractSocketErrorDetails(event, reportOptions) : info;
           attemptReported = true;
           this.recordServerError(httpCode, void 0, {
             kind: "error",
             ...info.detail !== void 0 ? { detail: info.detail } : {},
+            ...pubInfo.detail !== void 0 ? { reportDetail: pubInfo.detail } : {},
             accepted,
             url: sanitizedUrl
           });
@@ -13004,14 +13442,27 @@ var HostLink = class {
         const message = formatSocketErrorMessage(info);
         this.lastError = message;
         attemptReported = true;
-        this.reportDiagnostic({
+        const localEntry = {
           kind: "error",
           message,
           ...info.code !== void 0 ? { code: info.code } : {},
           ...info.detail !== void 0 ? { detail: info.detail } : {},
           accepted,
           url: sanitizedUrl
-        });
+        };
+        let reportEntry = localEntry;
+        if (reportOptions !== void 0) {
+          const pubInfo = extractSocketErrorDetails(event, reportOptions);
+          reportEntry = {
+            kind: "error",
+            message: formatSocketErrorMessage(pubInfo),
+            ...pubInfo.code !== void 0 ? { code: pubInfo.code } : {},
+            ...pubInfo.detail !== void 0 ? { detail: pubInfo.detail } : {},
+            accepted,
+            url: sanitizedUrl
+          };
+        }
+        this.reportDiagnostic(localEntry, reportEntry);
         end();
         closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
       };
@@ -13022,10 +13473,17 @@ var HostLink = class {
         }
         const closeInfo = extractSocketCloseDetails(event);
         if (pendingEmptyError) {
-          finishEmptyError(closeInfo);
+          if (accepted && relayErrorCodeFromText(closeInfo.closeReason) === void 0 && isNormalSocketClose(true, closeInfo)) {
+            clearPendingEmptyError();
+            this.lastError = void 0;
+            end();
+            return;
+          }
+          finishEmptyError(closeInfo, event);
           return;
         }
         if (!attemptReported) {
+          const pubCloseInfo = reportOptions !== void 0 ? extractSocketCloseDetails(event, reportOptions) : closeInfo;
           const reasonCode = relayErrorCodeFromText(closeInfo.closeReason);
           if (reasonCode !== void 0) {
             attemptReported = true;
@@ -13033,6 +13491,7 @@ var HostLink = class {
               kind: "close",
               ...closeInfo.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
               ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+              ...pubCloseInfo.closeReason !== void 0 ? { reportCloseReason: pubCloseInfo.closeReason } : {},
               ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
               accepted,
               url: sanitizedUrl
@@ -13043,7 +13502,7 @@ var HostLink = class {
             const message = formatSocketCloseMessage(closeInfo);
             this.lastError = message;
             attemptReported = true;
-            this.reportDiagnostic({
+            const localEntry = {
               kind: "close",
               message,
               ...closeInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
@@ -13052,7 +13511,18 @@ var HostLink = class {
               ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
               accepted,
               url: sanitizedUrl
-            });
+            };
+            const reportEntry = pubCloseInfo === closeInfo ? localEntry : {
+              kind: "close",
+              message: formatSocketCloseMessage(pubCloseInfo),
+              ...pubCloseInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${pubCloseInfo.closeCode}` } : {},
+              ...pubCloseInfo.closeCode !== void 0 ? { closeCode: pubCloseInfo.closeCode } : {},
+              ...pubCloseInfo.closeReason !== void 0 ? { closeReason: pubCloseInfo.closeReason } : {},
+              ...pubCloseInfo.wasClean !== void 0 ? { wasClean: pubCloseInfo.wasClean } : {},
+              accepted,
+              url: sanitizedUrl
+            };
+            this.reportDiagnostic(localEntry, reportEntry);
           }
         }
         end();
@@ -13105,7 +13575,7 @@ var HostLink = class {
       this.clearAuthError();
     }
     if (diag !== void 0) {
-      this.reportDiagnostic({
+      const localEntry = {
         kind: diag.kind,
         code: sanitizedCode,
         message,
@@ -13115,10 +13585,34 @@ var HostLink = class {
         ...diag.wasClean !== void 0 ? { wasClean: diag.wasClean } : {},
         accepted: diag.accepted,
         url: diag.url
-      });
+      };
+      let reportEntry = localEntry;
+      const redactPublic = this.options.redactDiagnosticText;
+      if (redactPublic !== void 0) {
+        const pubCode = sanitizeSocketDiagnosticText(code, 64, redactPublic) || "ERROR";
+        const pubRaw = typeof rawMessage === "string" ? sanitizeSocketDiagnosticText(rawMessage, void 0, redactPublic) : "";
+        const pubMessage = relayErrorMessage(pubCode, pubRaw !== "" ? pubRaw : void 0);
+        const pubDetail = diag.reportDetail ?? (diag.detail !== void 0 ? sanitizeSocketDiagnosticText(diag.detail, void 0, redactPublic) : void 0);
+        const pubCloseReason = diag.reportCloseReason ?? (diag.closeReason !== void 0 ? sanitizeSocketDiagnosticText(diag.closeReason, void 0, redactPublic) : void 0);
+        reportEntry = {
+          kind: diag.kind,
+          code: pubCode,
+          message: pubMessage,
+          ...pubDetail !== void 0 && pubDetail !== "" ? { detail: pubDetail } : {},
+          ...diag.closeCode !== void 0 ? { closeCode: diag.closeCode } : {},
+          ...pubCloseReason !== void 0 && pubCloseReason !== "" ? { closeReason: pubCloseReason } : {},
+          ...diag.wasClean !== void 0 ? { wasClean: diag.wasClean } : {},
+          accepted: diag.accepted,
+          url: diag.url
+        };
+      }
+      this.reportDiagnostic(localEntry, reportEntry);
     }
     if (sanitizedCode === "ACCOUNT_AUTH_EXPIRED" || sanitizedCode === "ACCOUNT_AUTH_REQUIRED" || sanitizedCode === "ACCOUNT_AUTH_INVALID") {
-      this.options.onAuthError?.(sanitizedCode, message);
+      try {
+        this.options.onAuthError?.(sanitizedCode, message);
+      } catch {
+      }
     }
   }
   handleFrame(frame, sanitizedUrl) {
@@ -13171,7 +13665,12 @@ var HostLink = class {
       reject("INVALID_MESSAGE");
       return;
     }
-    if (!this.options.admits(clientDeviceId, clientIdentityKey)) {
+    let admitted = false;
+    try {
+      admitted = this.options.admits(clientDeviceId, clientIdentityKey) === true;
+    } catch {
+    }
+    if (!admitted) {
       reject("NOT_PAIRED");
       return;
     }
@@ -13302,6 +13801,21 @@ var HostLink = class {
     this.socket.send(encodeControlFrame(createControlFrame(type, payload), this.limits));
   }
 };
+function safeErrorMessage(error) {
+  if (typeof error === "string") return error;
+  if (error !== null && error !== void 0 && typeof error === "object") {
+    try {
+      const msg = error.message;
+      if (typeof msg === "string") return msg;
+    } catch {
+    }
+  }
+  try {
+    return error instanceof Error ? "" : String(error);
+  } catch {
+    return "";
+  }
+}
 function toUint8Array(raw) {
   if (raw instanceof Uint8Array) return raw;
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
