@@ -13,10 +13,12 @@ import {
   normalizeMobileLangPref,
   resolvedLang,
   resolveTargetLocale,
+  selectLang,
   setLang,
   SUPPORTED_LOCALES,
   t,
   timeLabel,
+  weekdayList,
   weekdayShort,
   type LocaleId,
 } from './i18n.ts'
@@ -79,6 +81,27 @@ test('non-default locale packs load lazily and keep the last loaded language vis
   assert.equal(resolvedLang(), 'ko')
   assert.equal(t('Language'), '언어')
   assert.equal(t('Matches device language'), '기기 언어에 맞춤')
+})
+
+test('selectLang ignores stale async completions superseded by a newer selection across remounts', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  assert.equal(isLangLoaded('ja'), false)
+  setLang('en')
+  assert.equal(getLang(), 'en')
+
+  // Start an async selection for an unloaded pack ('ja'), then supersede it synchronously
+  // with 'zh' (as when LanguageSettings unmounts and a fresh mount picks another language).
+  const stalePick = selectLang('ja')
+  setLang('zh')
+  assert.equal(getLang(), 'zh')
+  assert.equal(resolvedLang(), 'zh')
+
+  const applied = await stalePick
+  assert.equal(applied, false, 'stale selectLang must report false when superseded')
+  assert.equal(getLang(), 'zh', 'stale selectLang must not overwrite newer lang preference')
+  assert.equal(resolvedLang(), 'zh', 'stale selectLang must not overwrite active display locale')
 })
 
 test('mobile-only packs cover all keys with matching placeholders and zero Simplified leaks in zh-TW', async () => {
@@ -186,6 +209,16 @@ test('Hermes-safe explicit date and weekday labels work across all 8 locales', a
     fr: 'lun.',
     de: 'Mo.',
   }
+  const expectedWeekly: Record<LocaleId, string> = {
+    en: 'Every Mon, Wed at 09:00',
+    zh: '每周一、周三 09:00',
+    'zh-TW': '每週一、週三 09:00',
+    ja: '毎週月、水 09:00',
+    ko: '매주 월, 수 09:00',
+    es: 'Cada lun, mié a las 09:00',
+    fr: 'Chaque lun., mer. à 09:00',
+    de: 'Jeden Mo., Mi. um 09:00',
+  }
 
   for (const locale of SUPPORTED_LOCALES as readonly LocaleId[]) {
     setLang(locale)
@@ -193,6 +226,11 @@ test('Hermes-safe explicit date and weekday labels work across all 8 locales', a
     assert.equal(dayLabel(earlier), expectedDay[locale], `${locale} dayLabel`)
     assert.equal(timeLabel(earlier), `${expectedDay[locale]} 14:05`, `${locale} timeLabel`)
     assert.equal(weekdayShort(1), expectedIsoMon[locale], `${locale} weekdayShort(1)`)
+    assert.equal(
+      t('Every {days} at {time}', { days: weekdayList([1, 3]), time: '09:00' }),
+      expectedWeekly[locale],
+      `${locale} weekly schedule copy`,
+    )
     assert.equal(messageClock(today, now), '9:30', `${locale} messageClock today`)
     const stamp = clockLabel(earlier, now)
     assert.ok(stamp.includes('14:05'), `${locale} clockLabel includes time: ${stamp}`)

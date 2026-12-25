@@ -798,12 +798,20 @@ test('hostText and localAgentHostText localize across all 7 non-English locales'
   const off = installLocale(mock)
   try {
     const sampleHost = 'name is required'
+    const sampleGroupFolder = '/tmp/work is in or around the folder of Alice, a private Bot, so a group cannot work there'
+    const sampleBotFolder = '/tmp/work is in or around the folder of Alice, a private Bot, so Bob cannot work there'
     const sampleLocal = 'the saved local agent session could not be resumed'
     const sampleSeam = 'Antigravity did not switch to the model gemini-4: Model not supported.'
     for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
       mock.setActive(locale)
       const h = hostText(sampleHost)
       assert.notEqual(h, sampleHost, `${locale} hostText did not translate`)
+      const groupMsg = hostText(sampleGroupFolder)
+      assert.notEqual(groupMsg, sampleGroupFolder, `${locale} group folder error did not translate`)
+      assert.ok(!groupMsg.includes('a group'), `${locale} group folder error leaked English "a group": ${groupMsg}`)
+      const botMsg = hostText(sampleBotFolder)
+      assert.notEqual(botMsg, sampleBotFolder, `${locale} bot folder error did not translate`)
+      assert.ok(botMsg.includes('Bob'), `${locale} bot folder error lost bot name: ${botMsg}`)
       const l = localAgentHostText(sampleLocal)
       assert.notEqual(l, sampleLocal, `${locale} localAgentHostText did not translate`)
       const s = localAgentHostText(sampleSeam)
@@ -917,6 +925,7 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     ['預設集集合', '預設集集合'],
     ['檢視帳號與權限，透過設定檔管理伺服器', '檢視帳號與權限，透過設定檔管理伺服器'],
     ['“测试”与‘引用’', '「測試」與『引用』'],
+    ['繁荣', '繁榮'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)

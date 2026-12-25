@@ -4077,8 +4077,8 @@ export const HOST_ERRORS_KO = [
   [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, '$1은(는) 비공개 Bot이므로 모든 멤버가 대화 내용을 읽는 그룹 채팅에 참여할 수 없습니다'],
   [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, '$1이(가) 팀 작업 공간과 겹치므로 $2을(를) 여기서 비공개 Bot으로 설정할 수 없습니다. 별도의 전용 폴더를 지정하세요'],
   [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, '$1이(가) "$2"의 폴더와 겹치므로 $3을(를) 여기서 비공개 Bot으로 설정할 수 없습니다. 별도의 전용 폴더를 지정하세요'],
-  [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
+  [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
   // Memory changes the memory panel asked for; the whole message is matched.
   [/^This looks like a key, token, or password[\s\S]*$/, '키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다'],

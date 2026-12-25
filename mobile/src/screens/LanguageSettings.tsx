@@ -2,12 +2,12 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { writePrefs } from '../store.ts'
 import {
-  ensureLang,
   getLang,
   isLangLoaded,
   MOBILE_LANGUAGE_OPTIONS,
   onLangChange,
   resolveTargetLocale,
+  selectLang,
   setLang,
   t,
   type LangPref,
@@ -21,16 +21,23 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
   const [selected, setSelected] = useState<LangPref>(() => getLang())
   const [loadingId, setLoadingId] = useState<LangPref | null>(null)
   const [failed, setFailed] = useState<{ id: LangPref; message: string } | null>(null)
-  const pickSeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
-  useEffect(() => onLangChange(() => {
-    setSelected(getLang())
-    setLoadingId(null)
-    setFailed(null)
-  }), [])
+  useEffect(() => {
+    mountedRef.current = true
+    const off = onLangChange(() => {
+      if (!mountedRef.current) return
+      setSelected(getLang())
+      setLoadingId(null)
+      setFailed(null)
+    })
+    return () => {
+      mountedRef.current = false
+      off()
+    }
+  }, [])
 
   const pick = (next: LangPref) => {
-    const seq = ++pickSeqRef.current
     setFailed(null)
     const target = resolveTargetLocale(next)
     const needsLoad = !isLangLoaded(target)
@@ -42,14 +49,14 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       return
     }
     setLoadingId(next)
-    void ensureLang(next).then(() => {
-      if (pickSeqRef.current !== seq) return
+    void selectLang(next).then((applied) => {
+      if (!applied) return
+      void writePrefs({ lang: next })
+      if (!mountedRef.current) return
       setLoadingId(null)
       setSelected(next)
-      setLang(next)
-      void writePrefs({ lang: next })
     }, (err: unknown) => {
-      if (pickSeqRef.current !== seq) return
+      if (!mountedRef.current) return
       setLoadingId(null)
       setSelected(getLang())
       const detail = err instanceof Error ? err.message.trim() : typeof err === 'string' ? err.trim() : ''

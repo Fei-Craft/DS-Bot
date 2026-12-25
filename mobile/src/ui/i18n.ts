@@ -611,6 +611,7 @@ export function resolveTargetLocale(pref: LangPref = langOverride, systemLocale?
 let langOverride: LangPref = 'system'
 let displayLocale: LocaleId | null = null
 let scopedLocale: LocaleId | null = null
+let langSelectionSeq = 0
 
 export function resolvedLang(): LocaleId {
   if (scopedLocale !== null) {
@@ -674,6 +675,7 @@ export async function ensureLang(pref: LangPref = langOverride, systemLocale?: s
 }
 
 export function setLang(lang: LangPref): void {
+  langSelectionSeq++
   const normalized = normalizeMobileLangPref(lang) as LangPref
   langOverride = normalized
   const target = resolveTargetLocale(normalized)
@@ -684,6 +686,28 @@ export function setLang(lang: LangPref): void {
   }
   // Keep the last loaded language visible while the newly selected pack loads.
   void ensureLang(normalized).catch(() => {})
+}
+
+// Loads and applies a user-selected language preference with a monotonic module-level
+// sequence token so stale async loads from unmounted screens or superseded taps never
+// overwrite a newer selection. Returns true only if this selection was committed.
+export async function selectLang(lang: LangPref): Promise<boolean> {
+  const normalized = normalizeMobileLangPref(lang) as LangPref
+  const seq = ++langSelectionSeq
+  const target = resolveTargetLocale(normalized)
+  if (isLangLoaded(target)) {
+    setLang(normalized)
+    return true
+  }
+  try {
+    await ensureLang(normalized)
+  } catch (err) {
+    if (langSelectionSeq !== seq) return false
+    throw err
+  }
+  if (langSelectionSeq !== seq) return false
+  setLang(normalized)
+  return true
 }
 
 export function getLang(): LangPref { return langOverride }
@@ -859,6 +883,14 @@ const clock = (time: number) => `${new Date(time).getHours()}:${pad(new Date(tim
 const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 const daysBefore = (time: number, now: number) => Math.round((midnight(new Date(now)) - midnight(new Date(time))) / 86400000)
 export const weekdayShort = (day: number): string => ISO_WEEK_BY_LOCALE[resolvedLang()][day] ?? String(day)
+// Formats ISO weekday numbers (1 = Mon … 7 = Sun) for schedule copy like
+// "Every {days} at {time}" without guessing locale from character scripts.
+export function weekdayList(days: readonly number[]): string {
+  const locale = resolvedLang()
+  const names = WEEK_BY_LOCALE[locale]
+  const sep = locale === 'zh' || locale === 'zh-TW' || locale === 'ja' ? '、' : ', '
+  return days.map(day => names[day === 7 ? 0 : day] ?? String(day)).join(sep)
+}
 export function clockLabel(time: number, now = Date.now()): string {
   const days = daysBefore(time, now)
   if (days === 0) return t('Today {time}', { time: clock(time) })

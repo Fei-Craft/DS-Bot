@@ -3607,8 +3607,8 @@ var init_zh = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 是隐私 Bot，不能加入群聊：群成员都能看到群里的内容"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 与总工作区重叠，$2 不能在这里设为隐私 Bot。请给它一个独立文件夹"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 与「$2」的文件夹重叠，$3 不能在这里设为隐私 Bot。请给它一个独立文件夹"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 在隐私 Bot「$2」的文件夹内或外层，$3 不能在这里工作"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 在隐私 Bot「$2」的文件夹内或外层，群聊不能在这里工作"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 在隐私 Bot「$2」的文件夹内或外层，$3 不能在这里工作"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 在隐私 Bot「$2」的文件夹内或外层，不能作为总工作区"],
       [/^A Bot or a group can have at most (\d+) extra folders$/, "一个 Bot 或群聊最多有 $1 个额外工作文件夹"],
       [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 运行在本地 Agent 上，文件权限由它自己管理，没有额外工作文件夹"],
@@ -4292,8 +4292,8 @@ var init_zh_tw = __esm({
     RUNTIME_RIGHT_YIELD = /* @__PURE__ */ new Set(["求签", "无干", "全局性", "粘贴板", "许可权", "默认预设集", "默认 Agent 预设集"]);
     RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES);
     RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0);
-    RUNTIME_HANS = "‘’“”与专业东丢两个丰临为么义习书争于云产亲仅从仓们优会传体余侧俩储儿关内册写冲决况净减凑几凭击划则刚创删别办务动劲势区协单却历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫墙声处备复够头夹学宝实审宽对导将尝尽层属岚岛师带帮干并广库应开异弃张弹强归当录彻征径忆态总恶悬愿户执扩扫扰抢护报拟拥拦择挂挡挤损换据敛数断无旧时显暂术机杀权杠条来极构标栏树样档桥检槛横欢欧残气汇没泄泼洁浅测浏涨渐溃滚满潜灯灵点烁热状独猫环现电画畅监盖盘着码础确离种积称稳竞笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缝缩网联肤胶脑脚脱节范荐荣获营蓝虚补装见观规视览觉触计订认让议记讲许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账质贴费资赖赞赠趋跃踪车轨转轮软轻载较辅辑输边达迁过运还这进远连迟迹适选递遥邮释里鉴针钉钟钥钮钴铁铺链销锁错锦键镜长门闪闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须顿预领频题颜额风飞饰馈马驱驻验骤鱼鲸麦黄齐";
-    RUNTIME_HANT = "『』「」與專業東丟兩個豐臨為麼義習書爭於雲產親僅從倉們優會傳體餘側倆儲兒關內冊寫衝決況淨減湊幾憑擊劃則剛創刪別辦務動勁勢區協單卻歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊牆聲處備復夠頭夾學寶實審寬對導將嘗盡層屬嵐島師帶幫幹並廣庫應開異棄張彈強歸當錄徹徵徑憶態總惡懸願戶執擴掃擾搶護報擬擁攔擇掛擋擠損換據斂數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔橋檢檻橫歡歐殘氣匯沒洩潑潔淺測瀏漲漸潰滾滿潛燈靈點爍熱狀獨貓環現電畫暢監蓋盤著碼礎確離種積稱穩競筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縫縮網聯膚膠腦腳脫節範薦榮獲營藍虛補裝見觀規視覽覺觸計訂認讓議記講許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗帳質貼費資賴贊贈趨躍蹤車軌轉輪軟輕載較輔輯輸邊達遷過運還這進遠連遲跡適選遞遙郵釋裡鑑針釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯錦鍵鏡長門閃閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須頓預領頻題顏額風飛飾饋馬驅駐驗驟魚鯨麥黃齊";
+    RUNTIME_HANS = "‘’“”与专业东丢两个丰临为么义习书争于云产亲仅从仓们优会传体余侧俩储儿关内册写冲决况净减凑几凭击划则刚创删别办务动劲势区协单却历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫墙声处备复够头夹学宝实审宽对导将尝尽层属岚岛师带帮干并广库应开异弃张弹强归当录彻征径忆态总恶悬愿户执扩扫扰抢护报拟拥拦择挂挡挤损换据敛数断无旧时显暂术机杀权杠条来极构标栏树样档桥检槛横欢欧残气汇没泄泼洁浅测浏涨渐溃滚满潜灯灵点烁热状独猫环现电画畅监盖盘着码础确离种积称稳竞笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缝缩网联肤胶脑脚脱节范荐荣获营蓝虚补装见观规视览觉触计订认让议记讲许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账质贴费资赖赞赠趋跃踪车轨转轮软轻载较辅辑输边达迁过运还这进远连迟迹适选递遥邮释里鉴针钉钟钥钮钴铁铺链销锁错锦键镜长门闪闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须顿预频题颜额风飞饰馈马驱驻验骤鱼鲸麦黄齐";
+    RUNTIME_HANT = "『』「」與專業東丟兩個豐臨為麼義習書爭於雲產親僅從倉們優會傳體餘側倆儲兒關內冊寫衝決況淨減湊幾憑擊劃則剛創刪別辦務動勁勢區協單卻歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊牆聲處備復夠頭夾學寶實審寬對導將嘗盡層屬嵐島師帶幫幹並廣庫應開異棄張彈強歸當錄徹徵徑憶態總惡懸願戶執擴掃擾搶護報擬擁攔擇掛擋擠損換據斂數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔橋檢檻橫歡歐殘氣匯沒洩潑潔淺測瀏漲漸潰滾滿潛燈靈點爍熱狀獨貓環現電畫暢監蓋盤著碼礎確離種積稱穩競筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縫縮網聯膚膠腦腳脫節範薦榮獲營藍虛補裝見觀規視覽覺觸計訂認讓議記講許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗帳質貼費資賴贊贈趨躍蹤車軌轉輪軟輕載較輔輯輸邊達遷過運還這進遠連遲跡適選遞遙郵釋裡鑑針釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯錦鍵鏡長門閃閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須頓預頻題顏額風飛飾饋馬驅駐驗驟魚鯨麥黃齊";
     RUNTIME_CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i]);
     DELTA_DICT = {
@@ -8702,8 +8702,8 @@ var init_ja = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 はプライベート Bot のため、発言がメンバー全員に共有されるグループチャットには参加できません"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 はチームワークスペースと重複しているため、$2 をそこでプライベートにはできません。専用のフォルダを指定してください"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 は「$2」のフォルダと重複しているため、$3 をそこでプライベートにはできません。専用のフォルダを指定してください"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、グループチャットはそこで作業できません"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、チームワークスペースには設定できません"],
       [/^This looks like a key, token, or password[\s\S]*$/, "シークレット、トークン、またはパスワードのように見えるため、メモリには保存されません"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "1 つのメモリ項目は最大 $1 文字までですが、$2 文字あります"],
@@ -13521,8 +13521,8 @@ var init_ko = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1은(는) 비공개 Bot이므로 모든 멤버가 대화 내용을 읽는 그룹 채팅에 참여할 수 없습니다"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1이(가) 팀 작업 공간과 겹치므로 $2을(를) 여기서 비공개 Bot으로 설정할 수 없습니다. 별도의 전용 폴더를 지정하세요"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, '$1이(가) "$2"의 폴더와 겹치므로 $3을(를) 여기서 비공개 Bot으로 설정할 수 없습니다. 별도의 전용 폴더를 지정하세요'],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다"],
@@ -18341,8 +18341,8 @@ var init_es = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 es un Bot privado y no puede estar en un chat grupal: todo miembro lee lo que se dice en un grupo"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 coincide o se solapa con el espacio de trabajo del equipo, por lo que $2 no puede ser privado ahí. Asígnale una carpeta propia"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 coincide o se solapa con la carpeta de $2, por lo que $3 no puede ser privado ahí. Asígnale una carpeta propia"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que un grupo no puede trabajar ahí"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que no puede ser el espacio de trabajo del equipo"],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Esto parece una clave, token o contraseña; la memoria no guarda este tipo de contenido"],
@@ -23117,8 +23117,8 @@ var init_fr = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 est un Bot privé et ne peut pas rejoindre une discussion de groupe : les messages d’un groupe sont lus par tous ses membres"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 chevauche l’espace de travail de l’équipe ; $2 ne peut pas y être privé. Donnez-lui un dossier dédié"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 chevauche le dossier de « $2 » ; $3 ne peut pas y être privé. Donnez-lui un dossier dédié"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; un groupe ne peut pas y travailler"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » et ne peut donc pas servir d’espace de travail de l’équipe"],
       [/^This looks like a key, token, or password[\s\S]*$/, "Cela ressemble à une clé, un jeton ou un mot de passe ; la mémoire n’enregistre pas ce type d’information"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Une entrée peut contenir au maximum $1 caractères ; celle-ci en compte $2."],
@@ -27936,8 +27936,8 @@ var init_de = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 ist ein privater Bot und kann keinem Gruppenchat beitreten: In einer Gruppe lesen alle Mitglieder mit"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 überschneidet sich mit dem Team-Arbeitsbereich, daher kann $2 dort nicht privat sein. Gib ihm einen eigenen Ordner"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 überschneidet sich mit dem Ordner von „$2“, daher kann $3 dort nicht privat sein. Gib ihm einen eigenen Ordner"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden"],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert"],

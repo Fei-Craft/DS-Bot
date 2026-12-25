@@ -492,12 +492,12 @@ export function buildZhTwHostErrors(pairs) {
 }
 
 // Runtime character map derived from OpenCC `s2twp` + Taiwan MOE standard overrides
-// for every Han character in `ZH`, host error tables, release notes, mobile strings,
-// and the legacy runtime character table.
+// for every Han character in `ZH`, host error tables, release notes, and the legacy
+// runtime character table (kept self-contained inside `ds-bot/` without reading `mobile/`).
 function buildRuntimeCharMap() {
   const chars = new Set(
     LEGACY_RUNTIME_HANS +
-      '打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线却劲',
+      '打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线却劲荣',
   )
   const addHan = (str) => {
     if (typeof str !== 'string') return
@@ -507,9 +507,6 @@ function buildRuntimeCharMap() {
   for (const [, tmpl] of [...HOST_ERRORS, ...LOCAL_AGENT_HOST_ERRORS]) addHan(tmpl)
   if (existsSync(RELEASE_NOTES_SOURCE)) {
     addHan(readFileSync(RELEASE_NOTES_SOURCE, 'utf8'))
-  }
-  if (existsSync(MOBILE_ZH_SOURCE)) {
-    for (const v of Object.values(loadMobileZhDict(MOBILE_ZH_SOURCE))) addHan(v)
   }
   for (const ch of Object.keys(RUNTIME_CHAR_OVERRIDES)) chars.add(ch)
   const hans = []
@@ -713,8 +710,11 @@ export function generateMobileZhTwModule(sourcePath = MOBILE_ZH_SOURCE) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const next = generateZhTwModule()
-  const hasMobile = existsSync(MOBILE_ZH_SOURCE)
-  const nextMobile = hasMobile ? generateMobileZhTwModule() : null
+  if (!existsSync(MOBILE_ZH_SOURCE)) {
+    console.error(`Missing mobile i18n source: ${MOBILE_ZH_SOURCE}`)
+    process.exit(1)
+  }
+  const nextMobile = generateMobileZhTwModule()
   if (process.argv.includes('--check')) {
     let current = null
     try { current = readFileSync(ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
@@ -722,22 +722,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error('src/shared/locales/zh-tw.js is stale: run `npm run build` in ds-bot and commit the result')
       process.exit(1)
     }
-    if (hasMobile) {
-      let currentMobile = null
-      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
-      if (currentMobile !== nextMobile) {
-        console.error('mobile/src/ui/locales/zh-tw.ts is stale: run `npm run build` in ds-bot and commit the result')
-        process.exit(1)
-      }
+    let currentMobile = null
+    try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
+    if (currentMobile !== nextMobile) {
+      console.error('mobile/src/ui/locales/zh-tw.ts is stale: run `npm run build` in ds-bot and commit the result')
+      process.exit(1)
     }
   } else {
     let current = null
     try { current = readFileSync(ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
     if (current !== next) writeFileSync(ZH_TW_OUTPUT, next)
-    if (hasMobile) {
-      let currentMobile = null
-      try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
-      if (currentMobile !== nextMobile) writeFileSync(MOBILE_ZH_TW_OUTPUT, nextMobile)
-    }
+    let currentMobile = null
+    try { currentMobile = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8') } catch { /* missing file will be created */ }
+    if (currentMobile !== nextMobile) writeFileSync(MOBILE_ZH_TW_OUTPUT, nextMobile)
   }
 }

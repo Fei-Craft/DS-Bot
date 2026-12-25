@@ -4077,8 +4077,8 @@ export const HOST_ERRORS_DE = [
   [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, '$1 ist ein privater Bot und kann keinem Gruppenchat beitreten: In einer Gruppe lesen alle Mitglieder mit'],
   [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, '$1 überschneidet sich mit dem Team-Arbeitsbereich, daher kann $2 dort nicht privat sein. Gib ihm einen eigenen Ordner'],
   [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, '$1 überschneidet sich mit dem Ordner von „$2“, daher kann $3 dort nicht privat sein. Gib ihm einen eigenen Ordner'],
-  [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten'],
+  [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden'],
   // Memory changes the memory panel asked for; the whole message is matched.
   [/^This looks like a key, token, or password[\s\S]*$/, 'Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert'],
