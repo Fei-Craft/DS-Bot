@@ -137,6 +137,11 @@ export const isSilentTurnText = text => {
 const PASS_SENTINEL_TEXT = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
 export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ?? '').trim())
 
+// What a Bot found in its own time and closed with `[PASS]` is not for the user: the word takes
+// back what stands above it. Elsewhere that text can be an answer somebody waits for.
+const PASS_LAST = /\n\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isTakenBack = (text, role) => role === 'own-time' && PASS_LAST.test(String(text ?? ''))
+
 // Hide the bracket sentinel on every own-chat Bot turn, and the wider silent vocabulary
 // only on Bot-triggered turns. `botTriggered` must already exclude human turns.
 export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(text)

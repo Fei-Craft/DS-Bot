@@ -160,7 +160,7 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
 test('a Bot goes from one result to the next, and stops when nothing is worth doing', async (t) => {
   const host = await start(t, { bot: CARES })
   const first = await host.look()
-  assert.match(first.content[0].text, /^\[Your own time · what you take care of\]\nLook at what you take care of and do the next thing\.$/)
+  assert.match(first.content[0].text, /^\[Your own time · what you take care of\]\nLook at what you take care of and do the next thing\.\n\nYou watch nothing yet, so nothing wakes you when something happens here\.\n\nIf nothing is worth their time now, your whole reply is \[PASS\], without a word on what you looked at\.$/)
   host.say('b', 'The login test was red. It is fixed in PR 12, checks are green.', 'bash')
   host.end('b')
   const second = await host.look()
@@ -177,6 +177,22 @@ test('a Bot goes from one result to the next, and stops when nothing is worth do
   const rest = host.bot().pace.look.at - Date.now()
   assert.ok(rest > INITIATIVE.restMs - 5_000 && rest <= INITIATIVE.restMs)
   assert.deepEqual(host.bot().pace.done.map(entry => entry.text), ['The login test was red. It is fixed in PR 12, checks are green.', 'Issue 7 is answered with a fix in PR 13.'])
+})
+
+test('what a look closes with [PASS] stays out of the chat and is no result', async (t) => {
+  const host = await start(t, { bot: CARES })
+  await host.look()
+  const { turn } = host.rt.live.get('b')
+  host.say('b', 'Everything is green, nothing to do.\n\n[PASS]', 'bash'); host.end('b')
+  assert.deepEqual(host.rt.state.exchangeTurns.b, [turn])
+  assert.deepEqual([host.bot().pace.look.idle, host.bot().pace.today, host.bot().pace.done], [1, undefined, undefined])
+  // What the user waits for is told, whatever stands below it.
+  host.open('b', host.userWrites('b', 'Tell me when the build is done'))
+  await host.comeBack({ in_minutes: 5, for: 'See the build' }); host.end('b')
+  host.bot().pace.next.at = Date.now()
+  const [{ message }] = await host.until(() => host.started('come-back').length === 1 && host.started('come-back'), 'the return')
+  host.open('b', message); host.say('b', 'The build is done.\n\n[PASS]', 'bash'); host.end('b')
+  assert.deepEqual(host.rt.state.exchangeTurns.b, [turn])
 })
 
 test('a Bot that takes care of nothing never starts by itself', async (t) => {
@@ -746,6 +762,37 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
   assert.deepEqual(left(), [['Chief', true], ['The checks', false]])
   await later.rt.updateBot('b', { duty: '' })
   assert.deepEqual(left(), [['Chief', true]])
+})
+
+test('a look says what wakes the Bot already, and what it does in a folder it watches does not', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-watched-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const host = await start(t, { bot: { ...CARES, workDir: folder }, times: { quietMs: 5 } })
+  await host.look()
+  const { watch } = await host.call('watch', { kind: 'folder', name: 'The project', config: { path: folder } })
+  const { events } = host.rt
+  // What the interval does.
+  const passes = async () => { await delay(5); return (await events.pollWatch(watch.id, { manual: true })).emitted }
+  assert.equal(await passes(), 0, 'the first look at the folder is what it starts from')
+  writeFileSync(join(folder, 'fixed.js'), 'by the Bot')
+  assert.equal(await passes(), 0, 'while it works')
+  writeFileSync(join(folder, 'coverage.json'), 'by its tests')
+  host.say('b', 'The login test is fixed.', 'bash'); host.end('b')
+  assert.equal(await passes(), 0, 'when it has ended')
+  assert.match((await host.look()).content[0].text, /What wakes you when something happens: The project \(folder\)\.\n/)
+  host.say('b', '[PASS]'); host.end('b')
+  assert.equal(await passes(), 0)
+  writeFileSync(join(folder, 'new.js'), 'by a colleague')
+  assert.equal(await passes(), 1)
+  const [{ message }] = await host.until(() => host.started('event').length === 1 && host.started('event'), 'the change')
+  assert.match(message.content[0].text, /new\.js/)
+  assert.doesNotMatch(message.content[0].text, /fixed\.js|coverage\.json/)
+  // One it was asked for tells of every change.
+  host.open('b', host.userWrites('b', 'Tell me when a file comes in'))
+  const { watch: asked } = await host.call('watch', { kind: 'folder', name: 'Files', config: { path: folder } })
+  await events.pollWatch(asked.id, { manual: true })
+  writeFileSync(join(folder, 'report.pdf'), 'by somebody')
+  assert.equal((await events.pollWatch(asked.id, { manual: true })).emitted, 1)
 })
 
 test('switched off in the middle of a turn of its own, the Bot leaves nothing behind that wakes it', async (t) => {
@@ -1380,8 +1427,8 @@ test('what is saved is read back, and what cannot be read is dropped', () => {
 test('the messages say what matters', () => {
   const rules = dutyRules(DUTY)
   assert.ok(rules.includes(`\n${DUTY}\n`))
-  for (const rule of [/how things stand now/, /matters most to the user/, /Do it to the end/, /never make up work/, /\[PASS\]/, /merging, releasing, publishing, sending, paying, deleting/, /uncommitted changes alone/]) assert.match(rules, rule)
-  assert.match(ownTimeText({ done: [{ when: '2026-12-24 10:00', text: 'Fixed' }] }), /- 2026-12-24 10:00 Fixed$/)
+  for (const rule of [/how things stand now/, /matters most to the user/, /Do it to the end/, /never make up work/, /\[PASS\]/, /sending, publishing, releasing, merging, approving or commenting on what others made, paying, deleting/, /An aim is no yes to it/, /Trying it out is doing it/, /look for an open pull request, a branch or an owner/, /uncommitted changes alone/]) assert.match(rules, rule)
+  assert.match(ownTimeText({ done: [{ when: '2026-12-24 10:00', text: 'Fixed' }] }), /- 2026-12-24 10:00 Fixed\n\n/)
   assert.match(comeBackText({ for: 'See the build', setAt: 0 }, 90 * MINUTE), /^1\.5 h ago/)
 })
 

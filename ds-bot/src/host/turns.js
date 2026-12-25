@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
-import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
+import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isTakenBack, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
@@ -4011,6 +4011,7 @@ export function install(rt) {
         // changes, and deliverables; individual `[PASS]` sentinel blocks are
         // stripped per-block by host projections and the desktop renderer.
         const silentReply = replyText()
+        const silent = isSilentTurnText(silentReply) || isTakenBack(silentReply, info?.role)
         const asks = state.questions?.[id] !== undefined || state.views?.[id] !== undefined
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
           && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'own-time', 'come-back'].includes(info.role)
@@ -4025,7 +4026,7 @@ export function install(rt) {
           // The user has to see that it changed something, also when it forgot to say so.
           && !(selfStarted && changedFiles)
           && !asks
-          && isSilentTurnText(silentReply)) {
+          && silent) {
           const quiet = selfStarted && info.retried === true && tried !== undefined ? [tried, turn] : [turn]
           for (const each of quiet) markExchangeTurn(id, each)
           entry.quiet = selfStarted ? quiet : undefined
@@ -4064,7 +4065,7 @@ export function install(rt) {
             userTurn,
             byItself,
             worked,
-            silent: isSilentTurnText(silentReply),
+            silent,
             seen: uiToolCount > 0 || changedFiles || asks,
             reply: silentReply,
             failed: failure !== undefined || cutOff || reasonKind === 'aborted',

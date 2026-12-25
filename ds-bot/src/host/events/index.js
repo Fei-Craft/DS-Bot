@@ -1285,9 +1285,13 @@ export function install(rt) {
     if (state === 'on') void rt.save().catch(() => {})
   }
 
+  // What wakes a Bot in its chat, by name.
+  const watchesFor = botId => router.listWatches({ status: 'active', targetKey: `bot:${botId}` }).map(watch => `${watch.name} (${watch.kind})`)
+
   Object.assign(rt, {
     eventsIngest,
     dutyWatches,
+    watchesFor,
     eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
     eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
     events: {

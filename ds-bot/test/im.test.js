@@ -2687,6 +2687,25 @@ test('QQ keeps silent-looking text when the Bot reply is addressed to the user (
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', 'Pass\n\n(done)']])
 })
 
+test('what a Bot closes with [PASS] in its own time goes to no messaging app', async (t) => {
+  for (const platform of ['telegram', 'qq']) {
+    const s = await start({ platform })
+    t.after(s.stop)
+    await pairedConn(s)
+    for (const [turn, role] of [[1, 'own-time'], [2, 'come-back']]) {
+      await dm(s, 'u1', 'status')
+      s.emitEvent('a', 'turn/start', { turn })
+      s.emitEvent('a', 'user/message', { source: { kind: 'bot', role, audience: 'user', rpcId: s.prompts.at(-1).requestId }, content: [{ type: 'text', text: 'go on' }] })
+      s.emitEvent('a', 'assistant/message', { turn, message: { content: [{ type: 'text', text: `All green after ${role}.\n\n[PASS]` }] } })
+      s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    await s.rt.imWhenIdle()
+    // What the user waits for is an answer, whatever stands below it.
+    assert.deepEqual(s.fake.sent.map(({ text }) => text.split('\n')[0]), ['All green after come-back.'], platform)
+    await s.close()
+  }
+})
+
 test('non-QQ platforms keep filtering bot-triggered silent text regardless of the audience hint (#2488)', async (t) => {
   // The audience relaxation is a QQ-only quota adaptation. On every other
   // platform a Bot-triggered turn keeps the exact pre-existing behavior: silent

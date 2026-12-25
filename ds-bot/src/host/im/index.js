@@ -12,7 +12,7 @@ import { viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
-import { isSilentTurnText, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
+import { isSilentTurnText, isTakenBack, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
@@ -5680,7 +5680,7 @@ export function install(rt) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
+      if (item.kind === 'bot' && (shouldHideSilentText(body, silentBotTurn) || (liveEntry?.userInput !== true && isTakenBack(body, liveInfo?.role)))) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })

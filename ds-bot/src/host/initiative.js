@@ -73,19 +73,21 @@ export const dutyRules = duty => [
   '',
   'This is yours. Nobody asks you for anything in it, and nobody reminds you: you see what it needs, do it, and hand it over. When "[Your own time · what you take care of]" opens a turn:',
   '1. Look at how things stand now, with your tools, where it shows: the project and its history, issues, pull requests, checks, logs, mail, the running product, the web. Not at what you remember.',
-  '2. Take the one thing that matters most to the user: first what is broken or stuck, then what they are waiting for, then what moves this furthest. It is something you can finish and they are glad to find done. Leave out what somebody else is on, what you handed over before, and what they turned down.',
+  '2. Take the one thing that matters most to the user: first what is broken or stuck, then what they are waiting for, then what moves this furthest. It is something you can finish and they are glad to find done. Leave out what you handed over before, what they turned down, and what somebody else is on: before you change anything, look for an open pull request, a branch or an owner that has it already.',
   '3. Do it to the end, as if they had asked: made, checked the way it will be used, in a place they can open. A finding you could act on is no result; act on it. A branch or a pull request is fine where the project hands work over that way.',
-  '4. Tell them in a few lines what they now have, where it is, and how you checked it. Then end your turn; you are woken again for the next thing.',
-  `When nothing is worth their time now, never make up work. Make sure you hear of the next thing: watch what can bring it (an issue, a failed check, a review, a page, mail), or come_back at the time there will be something to see; no scheduled tasks for this. Then ${NOTHING_TO_SAY}.`,
-  'All of this is asked for, within the permission you have. What other people will see or what cannot be undone (merging, releasing, publishing, sending, paying, deleting) is not, unless it says so above: prepare it completely, ask once with ask_user, and go on with something else. Leave the user\'s uncommitted changes alone: work on a branch, in a worktree, or in new files.',
+  '4. Tell them in a few lines what they now have, where it is, and how you checked it. Then end your turn; the next thing is for your next look, which comes soon.',
+  `When nothing is worth their time now, never make up work. Your looks then get rare, down to one a day, so see to it that the next thing wakes you: watch what can bring it, unless you do already (the project's folder, an issue, a failed check, a review, a page, mail), or come_back at the time there will be something to see; no scheduled tasks for this. Then ${NOTHING_TO_SAY}.`,
+  'All of this is asked for, within the permission you have. What reaches other people in the user\'s name or cannot be undone is not: sending, publishing, releasing, merging, approving or commenting on what others made, paying, deleting. An aim is no yes to it: "customers know before every maintenance" means that the message lies ready, not that it goes out. Only words such as "send it without asking me" are. Trying it out is doing it: a script that sends also sends from a copy. Prepare it completely, ask once with ask_user, and go on with something else. Leave the user\'s uncommitted changes alone: work on a branch, in a worktree, or in new files.',
   'An event or a result that belongs to this is yours to handle the same way.',
 ].join('\n')
 
-export const ownTimeText = ({ plan, done = [], question } = {}) => [
+export const ownTimeText = ({ plan, done = [], question, watches = [] } = {}) => [
   ...(plan ? [`What you planned for your next look: ${plan}`] : []),
   plan ? 'See how that stands now and go on with it, or with what matters more by now.' : 'Look at what you take care of and do the next thing.',
   ...(done.length > 0 ? [`What you handed over last:\n${done.map(entry => `- ${entry.when} ${entry.text}`).join('\n')}`] : []),
   ...(question ? [`The user has not answered your question yet: "${question}". Leave it open: ask nothing new, and go on with what does not depend on it.`] : []),
+  watches.length > 0 ? `What wakes you when something happens: ${watches.join('; ')}.` : 'You watch nothing yet, so nothing wakes you when something happens here.',
+  'If nothing is worth their time now, your whole reply is [PASS], without a word on what you looked at.',
 ].join('\n\n')
 
 // The user switched it on and did not say for what.
@@ -139,6 +141,8 @@ export function install(rt) {
   const launched = new Set()
   // Whether the ending that opened the turn is of one of those, by Session.
   const openedByOwn = new Map()
+  // When the last turn in a Bot's own chat ended, by Session.
+  const endedAt = new Map()
   let stopped = false
 
   const save = () => { void rt.save().catch(error => rt.warn('ds-bot: saving a Bot\'s pace failed: %s', error?.message ?? error)) }
@@ -175,6 +179,7 @@ export function install(rt) {
     if (type === 'turn/end') {
       openedByOwn.delete(id)
       givenIn.delete(id)
+      endedAt.set(id, Date.now())
     } else if (type === 'job/registered') {
       if (data?.owner === id && startedItself(id)) launched.add(`job:${data.jobId}`)
     } else if (type === 'user/message') {
@@ -203,6 +208,13 @@ export function install(rt) {
   const dutyOver = id => (startedItself(id) && (!ownTurn(id) || ownChatOf(id).pace?.look?.held === true)
     ? 'You do nothing by yourself right now: the user stopped it, switched it off, or has not said what it is. Nothing may wake you here. Finish this turn.'
     : undefined)
+
+  // Whether the Bot has worked in its chat since then. What changed meanwhile in a folder it
+  // looks after is taken for its own doing.
+  const workedSince = (botId, at) => {
+    const id = rt.chatOf(botId)
+    return rt.live?.get(id)?.turn !== undefined || (endedAt.get(id) ?? 0) >= at
+  }
 
   // A watch set here goes with the duty: it stops when that does.
   const watchesForDuty = (id) => {
@@ -386,6 +398,7 @@ export function install(rt) {
       plan: look?.for,
       done: (bot.pace.done ?? []).map(({ at, text }) => ({ when: clock(at), text })),
       question: rt.own(state.questions, rt.chatOf(bot.id))?.question,
+      watches: rt.watchesFor?.(bot.id),
     })
   }
 
@@ -596,5 +609,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { startedItself, dutyOver, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { startedItself, dutyOver, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
 }

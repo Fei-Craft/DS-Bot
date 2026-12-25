@@ -117,6 +117,7 @@ function defaultRuntimeState() {
     lastHash: null,
     seenRssIds: [],
     folderSnapshot: null,
+    folderAt: 0,
     seenMailUids: [],
     selfActor: null,
   }
@@ -1744,9 +1745,15 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
     const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
+    const walkedAt = Date.now()
     const walk = await walkFolderSafe(realRoot, cfg)
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
+    // A Bot that looks after a folder also works in it. Its own changes must not wake it: what
+    // it runs may write there each time, and it would never come to rest. What somebody else
+    // changed in the meantime it sees in that turn, or in its next look.
+    const own = watchObj.duty !== undefined && rt.workedSince?.(watchObj.duty, rtState.folderAt ?? 0) === true
+    rtState.folderAt = walkedAt
 
     rtState.folderSnapshot = walk.truncated && prev && typeof prev === 'object'
       ? { ...prev, ...current }
@@ -1757,7 +1764,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       truncated: walk.truncated,
       truncatedReason: walk.truncatedReason,
     }
-    if (!rtState.baselined || !prev || typeof prev !== 'object') {
+    if (!rtState.baselined || !prev || typeof prev !== 'object' || own) {
       rtState.baselined = true
       return { events: [], changed: false }
     }

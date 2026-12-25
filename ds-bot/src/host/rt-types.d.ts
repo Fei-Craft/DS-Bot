@@ -2034,6 +2034,8 @@ export interface HostRuntime {
   wasFallbackYielded: any
   /** @owner src/host/delivery.js */
   wasReplyDelivered: any
+  /** @owner src/host/events/index.js */
+  watchesFor: any
   /** @owner src/host/initiative.js */
   watchesForDuty: any
   /** @owner src/host/local-agents/index.js */
@@ -2054,6 +2056,8 @@ export interface HostRuntime {
   workAsker: any
   /** @owner src/host/folders.js */
   workDirOf: any
+  /** @owner src/host/initiative.js */
+  workedSince: any
   /** @owner src/host/folders.js */
   workFolder: any
   /** @owner src/host/handoffs.js */
