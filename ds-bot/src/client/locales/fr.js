@@ -3995,6 +3995,8 @@ export const HOST_ERRORS_FR = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Impossible de joindre le serveur de messagerie à l’adresse $1. Vérifiez l’adresse du serveur."],
   [/^Model (.+) is not available\. Available: (.*)$/, "Le modèle $1 n’est pas disponible. Disponibles : $2"],
   [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clé API de $1 est définie hors de DS Bot et ne peut pas être modifiée ici"],
+  [/^The API key for (.+) cannot be removed while settings are read-only$/, "Impossible de supprimer la clé API de $1 tant que les paramètres sont en lecture seule"],
+  [/^The API key for (.+) cannot be set while settings are read-only$/, "Impossible de définir la clé API de $1 tant que les paramètres sont en lecture seule"],
   [/^(.+) takes no API key here$/, "$1 n’utilise pas de clé API ici"],
   [/^(.+) is already set up$/, "$1 est déjà configuré"],
   [/^DSH offers no provider (.+)$/, "DSH ne propose pas le fournisseur $1"],

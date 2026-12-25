@@ -3559,6 +3559,8 @@ var init_zh = __esm({
       [/^Only the user can choose the agent preset of (.+)$/, "只有你能选择 $1 的 Agent 预设"],
       [/^Model (.+) is not available\. Available: (.*)$/, "模型 $1 不可用。可用的：$2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 的 API key 是在 DS Bot 之外设置的，这里改不了"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "设置为只读，无法移除 $1 的 API key"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "设置为只读，无法设置 $1 的 API key"],
       [/^(.+) takes no API key here$/, "$1 不能在这里填 API key"],
       [/^(.+) is already set up$/, "$1 已经设置过了"],
       [/^DSH offers no provider (.+)$/, "DSH 没有服务商 $1"],
@@ -8367,6 +8369,8 @@ var init_ja = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "メールサーバー $1 に接続できませんでした。サーバーアドレスを確認してください。"],
       [/^Model (.+) is not available\. Available: (.*)$/, "モデル $1 は利用できません。利用可能: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 の API キーは DS Bot の外部で設定されているため、ここでは変更できません"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを削除できません"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを設定できません"],
       [/^(.+) takes no API key here$/, "$1 にはここで API キーを設定できません"],
       [/^(.+) is already set up$/, "$1 はすでに設定されています"],
       [/^DSH offers no provider (.+)$/, "DSH にはプロバイダー $1 がありません"],
@@ -13137,6 +13141,8 @@ var init_ko = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "메일 서버 $1에 연결할 수 없습니다. 서버 주소를 확인하세요."],
       [/^Model (.+) is not available\. Available: (.*)$/, "모델 $1을(를) 사용할 수 없습니다. 사용 가능: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1의 API 키는 DS Bot 외부에서 설정되어 여기서 변경할 수 없습니다"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "설정이 읽기 전용이므로 $1의 API 키를 제거할 수 없습니다"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "설정이 읽기 전용이므로 $1의 API 키를 설정할 수 없습니다"],
       [/^(.+) takes no API key here$/, "$1에는 여기서 API 키를 입력할 수 없습니다"],
       [/^(.+) is already set up$/, "$1은(는) 이미 설정되어 있습니다"],
       [/^DSH offers no provider (.+)$/, "DSH에 $1 제공자가 없습니다"],
@@ -17908,6 +17914,8 @@ var init_es = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "No se pudo conectar con el servidor de correo en $1. Comprueba la dirección del servidor."],
       [/^Model (.+) is not available\. Available: (.*)$/, "El modelo $1 no está disponible. Disponibles: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clave API de $1 está configurada fuera de DS Bot y no se puede cambiar aquí"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "No se puede eliminar la clave API de $1 mientras la configuración es de solo lectura"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "No se puede establecer la clave API de $1 mientras la configuración es de solo lectura"],
       [/^(.+) takes no API key here$/, "$1 no admite clave API aquí"],
       [/^(.+) is already set up$/, "$1 ya está configurado"],
       [/^DSH offers no provider (.+)$/, "DSH no ofrece el proveedor $1"],
@@ -22635,6 +22643,8 @@ var init_fr = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Impossible de joindre le serveur de messagerie à l’adresse $1. Vérifiez l’adresse du serveur."],
       [/^Model (.+) is not available\. Available: (.*)$/, "Le modèle $1 n’est pas disponible. Disponibles : $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clé API de $1 est définie hors de DS Bot et ne peut pas être modifiée ici"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "Impossible de supprimer la clé API de $1 tant que les paramètres sont en lecture seule"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "Impossible de définir la clé API de $1 tant que les paramètres sont en lecture seule"],
       [/^(.+) takes no API key here$/, "$1 n’utilise pas de clé API ici"],
       [/^(.+) is already set up$/, "$1 est déjà configuré"],
       [/^DSH offers no provider (.+)$/, "DSH ne propose pas le fournisseur $1"],
@@ -27405,6 +27415,8 @@ var init_de = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Mailserver unter $1 nicht erreichbar. Bitte prüfe die Serveradresse."],
       [/^Model (.+) is not available\. Available: (.*)$/, "Modell $1 ist nicht verfügbar. Verfügbar: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "Der API-Schlüssel für $1 wurde außerhalb von DS Bot gesetzt und kann hier nicht geändert werden"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "Der API-Schlüssel für $1 kann nicht entfernt werden, solange die Einstellungen schreibgeschützt sind"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "Der API-Schlüssel für $1 kann nicht gesetzt werden, solange die Einstellungen schreibgeschützt sind"],
       [/^(.+) takes no API key here$/, "Für $1 kann hier kein API-Schlüssel hinterlegt werden"],
       [/^(.+) is already set up$/, "$1 ist bereits eingerichtet"],
       [/^DSH offers no provider (.+)$/, "DSH bietet keinen Anbieter $1 an"],
@@ -105259,7 +105271,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   };
   const testConnection = () => {
-    const firstModel = modelRows(detail, draft).rows[0]?.id ?? "";
+    const keyEdited = draft.key === null || typeof draft.key === "string" && draft.key.trim() !== "";
+    const firstModel = detail.family === null && keyEdited ? "" : modelRows(detail, draft).rows[0]?.id ?? "";
     void runTest(firstModel, { asConnection: true });
   };
   const remove = () => {
@@ -105294,14 +105307,15 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const connLatency = connTest?.status === "ok" ? formatLatency(connTest.latencyMs) : "";
   const connText = connTest?.status === "ok" ? connTest.mode === "models" ? connLatency ? t("Connected · {count} models · {latency}", { count: connTest.count ?? 0, latency: connLatency }) : t("Connected · {count} models", { count: connTest.count ?? 0 }) : connTest.model && connLatency ? t("Connected · {model} · {latency}", { model: connTest.model, latency: connLatency }) : connLatency ? t("Connected · {latency}", { latency: connLatency }) : t("Connected") : connTest?.status === "error" ? connTest.model ? `${connTest.model} · ${connTest.message}` : connTest.message : "";
   const safeKeyUrl = typeof detail.keyUrl === "string" && /^https:\/\//i.test(detail.keyUrl) ? detail.keyUrl : "";
+  const keyWritable = customFields ? writable : detail.key !== null && detail.key !== void 0 && detail.key.writable !== false && (kind === "provider" || writable);
   const keyField = !isPlan && (detail.key !== null || customFields) ? (0, import_react105.createElement)(KeyField, {
     key: "key",
     info: detail.key,
     env: detail.env ?? [],
     value: draft.key,
-    disabled: !writable && !customFields,
+    disabled: !keyWritable,
     autoFocus: kind === "new",
-    removable: kind === "provider",
+    removable: kind === "provider" && detail.key?.removable !== false,
     required: needsKey2,
     onChange: (value) => setDraft({ key: value }),
     onEnter: () => {
@@ -105524,13 +105538,14 @@ function Field2({ label, hint = "", error = "", children }) {
 }
 function KeyField({ info, env, value, disabled, autoFocus, required, removable = true, onChange, onEnter }) {
   const [shown, setShown] = (0, import_react105.useState)(false);
-  const outside = info !== null && info !== void 0 && info.configured && !info.writable;
+  const outside = info !== null && info !== void 0 && info.configured && !info.writable && info.source !== "file";
   const fromEnv = info?.configured === true && !outside && info.source !== void 0 && info.source !== "file";
   const saved = info?.configured === true && !outside && !fromEnv;
   const removing = value === null;
   const typed = typeof value === "string" ? value : "";
   const detected = env.find((entry) => entry.configured);
   const masked = !shown && typed !== "";
+  const locked = disabled || outside;
   const placeholder = outside ? info.masked ?? t("Set outside DS Bot") : removing ? t("Removed when you save") : saved ? info.masked ?? "••••••••••••" : fromEnv ? t("Using {name}", { name: info.ref }) : detected ? t("Using {name}", { name: detected.name }) : t("Paste the API key");
   const hint = outside ? t("This key comes from outside DS Bot, such as an environment variable, and cannot be changed here.") : typed !== "" && saved ? t("Replaces the saved key when you save") : required && typed === "" ? t("This protocol needs an API key") : fromEnv && typed === "" ? t("Found {name} in the environment", { name: info.ref }) : detected && !saved && typed === "" ? t("Found {name} in the environment", { name: detected.name }) : "";
   return (0, import_react105.createElement)(
@@ -105538,7 +105553,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
     { label: t("API key"), hint },
     (0, import_react105.createElement)(
       "div",
-      { className: "bt-pv-key", "data-saved": saved && typed === "" && !removing ? "" : void 0, "data-removing": removing || void 0 },
+      { className: "bt-pv-key", "data-saved": saved && typed === "" && !removing ? "" : void 0, "data-removing": removing || void 0, "data-disabled": locked ? "" : void 0 },
       (0, import_react105.createElement)(KeyIcon),
       (0, import_react105.createElement)("input", {
         className: "bt-secret-input bt-pv-key-input",
@@ -105547,7 +105562,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
         value: typed,
         placeholder,
         autoFocus,
-        disabled: disabled || outside || removing,
+        disabled: locked || removing,
         autoComplete: "new-password",
         autoCorrect: "off",
         autoCapitalize: "off",
@@ -105566,7 +105581,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
             event.preventDefault();
             onEnter?.();
           }
-          if ((event.key === "Backspace" || event.key === "Delete") && typed === "" && saved && removable) {
+          if ((event.key === "Backspace" || event.key === "Delete") && typed === "" && saved && removable && !locked) {
             event.preventDefault();
             onChange(null);
           }
@@ -105703,6 +105718,8 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-key-input{font-size:13px;line-height:18px}
 .bt-pv-key[data-saved] .bt-pv-key-input::placeholder{color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
 .bt-pv-key[data-removing] .bt-pv-key-input::placeholder{color:var(--bt-danger)}
+.bt-pv-key[data-disabled]{background:var(--bt-hover);cursor:not-allowed}
+.bt-pv-key[data-disabled] .bt-pv-key-input{color:var(--bt-ink-3);cursor:not-allowed}
 .bt-pv-key-eye{flex:none;width:28px;height:28px}
 .bt-pv-key-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--bt-green)}
 .bt-pv-key-tag svg{width:13px;height:13px}
