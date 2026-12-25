@@ -1379,51 +1379,60 @@ export function install(rt, {
     return { route, baseRoute: split.baseRoute, spec, isProfile: true }
   }
 
+  const routeQuotaInFlight = new Map()
   async function readRouteQuota(route, { refresh = false } = {}) {
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
-    await initialScan
-    const entry = found.get(target.baseRoute)
-    if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
-    await warmKeyringForRoute(route, { force: refresh })
-    const recycle = reconcileRouteQuotaAccount(route)?.recycle
-    if (recycle) await recycle
-    const signedIn = target.isProfile ? profileProbes.get(route)?.signedIn : entry.signedIn
-    if (signedIn === false) {
-      quotaProbes.invalidate(route, { dropLastGood: true })
-      return unsupportedQuota('not-signed-in')
-    }
-    const quota = target.spec.quota
-    const view = await quotaProbes.read(route, {
-      refresh,
-      async probe(signal) {
-        signal.throwIfAborted()
-        let detectedVersion = entry.version
-        if (quota.minVersion !== undefined) {
-          // An older CLI may treat an unknown slash command as a model prompt.
-          const version = await checkVersion(entry.path, target.spec.version ?? ['--version'], probeEnv(target.spec.env ?? {}), { signal })
+    const inFlight = routeQuotaInFlight.get(route)
+    if (inFlight !== undefined) return inFlight
+    const run = (async () => {
+      await initialScan
+      const entry = found.get(target.baseRoute)
+      if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
+      await warmKeyringForRoute(route, { force: refresh })
+      const recycle = reconcileRouteQuotaAccount(route)?.recycle
+      if (recycle) await recycle
+      const signedIn = target.isProfile ? profileProbes.get(route)?.signedIn : entry.signedIn
+      if (signedIn === false) {
+        quotaProbes.invalidate(route, { dropLastGood: true })
+        return unsupportedQuota('not-signed-in')
+      }
+      const quota = target.spec.quota
+      const view = await quotaProbes.read(route, {
+        refresh,
+        async probe(signal) {
           signal.throwIfAborted()
-          if (!version?.ok || !supportsQuota(quota, version.version)) {
-            return { status: 'unsupported', unsupportedReason: 'version' }
+          let detectedVersion = entry.version
+          if (quota.minVersion !== undefined) {
+            // An older CLI may treat an unknown slash command as a model prompt.
+            const version = await checkVersion(entry.path, target.spec.version ?? ['--version'], probeEnv(target.spec.env ?? {}), { signal })
+            signal.throwIfAborted()
+            if (!version?.ok || !supportsQuota(quota, version.version)) {
+              return { status: 'unsupported', unsupportedReason: 'version' }
+            }
+            detectedVersion = version.version
           }
-          detectedVersion = version.version
-        }
-        return quota.probe(entry.path, {
-          signal,
-          env: target.spec.env ?? {},
-          version: detectedVersion,
-          ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
-          readLive: target.spec.kind === 'codex'
-            ? (sig) => adapter.readLiveQuota(route, { signal: sig })
-            : undefined,
-        })
-      },
+          return quota.probe(entry.path, {
+            signal,
+            env: target.spec.env ?? {},
+            version: detectedVersion,
+            ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
+            readLive: target.spec.kind === 'codex'
+              ? (sig) => adapter.readLiveQuota(route, { signal: sig })
+              : undefined,
+          })
+        },
+      })
+      if (quotaFailover.observeQuota(route, view)) {
+        writeQuotaCooldownsToStore()
+        unblockSameEngineBots(route)
+      }
+      return view
+    })().finally(() => {
+      if (routeQuotaInFlight.get(route) === run) routeQuotaInFlight.delete(route)
     })
-    if (quotaFailover.observeQuota(route, view)) {
-      writeQuotaCooldownsToStore()
-      unblockSameEngineBots(route)
-    }
-    return view
+    routeQuotaInFlight.set(route, run)
+    return run
   }
 
   const quotaEligibleRoutes = () => {
