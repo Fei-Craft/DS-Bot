@@ -247,7 +247,7 @@ test('a failed turn with steered follow-ups pushes only one failure notice per r
   const { rt, agents, tool, stepGate, modes, deliveries } = await createLoopRig(t)
 
   // Chief sends an initial task to Writer; Writer starts working and pauses in wait_step.
-  await tool('delegate_work', { to: 'Writer', goal: 'Run task 1' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Run task 1', deliver_to: 'me' }, 'a')
   await settle(() => modes.callCount >= 1 && rt.live.get('b')?.tool === 'wait_step')
 
   // A pre-upgrade inbox may still contain a second request steered into this turn.
@@ -273,7 +273,7 @@ test('a failed turn with steered follow-ups pushes only one failure notice per r
   // A subsequent turn that fails with a new request_id still notifies Chief.
   modes.b = 'fail-once'
   modes.requestId = 'req-new-456'
-  await tool('delegate_work', { to: 'Writer', goal: 'Retry with clean args' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'Retry with clean args', deliver_to: 'me' }, 'a')
   await agents.get('b').whenIdle()
   await settle(() => deliveries.some(entry => entry.sessionId === 'a' && entry.source.role === 'reply' && entry.text.includes('req-new-456')))
   await agents.get('a').whenIdle()
