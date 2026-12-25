@@ -78,6 +78,9 @@ function makeFakeSession(route, seq) {
     acpSessionId: `${route}-sess-${seq}`,
     cliSessionId: `${route}-cli-${seq}`,
     dead: false,
+    pendingToolUses: new Set(),
+    pendingPermissions: new Map(),
+    pendingHooks: new Map(),
     cancel() {},
     push(event) {
       const w = waiters.shift()
@@ -94,12 +97,14 @@ function patchPrototypeEngine(t, Proto, handler) {
   const saved = {
     open: Proto.open,
     prompt: Proto.prompt,
+    steer: Proto.steer,
     compact: Proto.compact,
     closeSession: Proto.closeSession,
     close: Proto.close,
     forget: Proto.forget,
     abortSession: Proto.abortSession,
     readRateLimits: Proto.readRateLimits,
+    listModels: Proto.listModels,
   }
   let seq = 0
   Proto.open = async function open(_sessionId, opts) {
@@ -123,9 +128,19 @@ function patchPrototypeEngine(t, Proto, handler) {
   Proto.prompt = async function prompt(session, blocks, opts) {
     await handler.onPrompt(this, session, blocks, opts)
   }
+  if (handler.onSteer !== undefined) {
+    Proto.steer = async function steer(session, blocks, opts) {
+      await handler.onSteer(this, session, blocks, opts)
+    }
+  }
   if (handler.onCompact !== undefined) {
     Proto.compact = function compact(session, opts) {
       return handler.onCompact(this, session, opts)
+    }
+  }
+  if (handler.onListModels !== undefined) {
+    Proto.listModels = async function listModels(opts) {
+      return await handler.onListModels(this, opts)
     }
   }
   Proto.closeSession = async function closeSession(session) {
@@ -158,6 +173,7 @@ async function setupHost(t, {
   signInMap = {},
   engineKey = 'local-codex-cli',
   version = '9.9.9',
+  now,
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsb-4081-host-'))
   const home = join(root, 'bot-home')
@@ -225,6 +241,7 @@ async function setupHost(t, {
   })
 
   installLocalAgents(rt, {
+    ...(now === undefined ? {} : { now }),
     probeVersion: async () => ({ ok: true, version }),
     probeSignIn: async (_exe, _check, opts) => {
       const dir = opts?.extraEnv?.CODEX_HOME ?? opts?.extraEnv?.CLAUDE_CONFIG_DIR
@@ -568,6 +585,7 @@ test('Hot-flipping ~/.claude/settings.json while Session A is active retires dri
     messages: [{ role: 'user', content: [{ type: 'text', text: 'turn-b' }] }],
   }))
   assert.match(replyB, /ok-.*turn-b/s)
+  assert.equal(adapter.retiredDrivers.has(driverA), true, 'driverA must be tracked in retiredDrivers while Session A is active')
   assert.equal(closedDrivers.includes(driverA), false, 'retired driverA must stay open while Session A is still running')
 
   releaseTurnA()
@@ -577,6 +595,7 @@ test('Hot-flipping ~/.claude/settings.json while Session A is active retires dri
   // Closing Session A now drains driverA.
   await adapter.closeSession('sess-a', 'test-done')
   assert.equal(closedDrivers.includes(driverA), true, 'retired driverA must close once its last active holder exits')
+  assert.equal(adapter.retiredDrivers.size, 0, 'retiredDrivers must be empty once driverA closes')
 })
 
 test('Codex route configured via $CODEX_HOME/.env OPENAI_BASE_URL bypasses official meter and never fails over to official sibling', async (t) => {
@@ -1367,4 +1386,608 @@ test('onQuotaHealthy on global-custom + project-official route preserves project
     err => err.code === 'LOCAL_AGENT_QUOTA',
   )
   assert.equal(officialCalls, 2, 'passive official cooldown must remain intact after Turn A onQuotaHealthy + readRouteQuota + custom turn')
+})
+
+test('Running or suspended live keeps customProvider pinned to engine.open() across subsequent stream() after hot-flip to official', async (t) => {
+  await t.test('suspended on approval', async (st) => {
+    const promptRoutes = []
+    const opens = []
+    let currentSession
+    let replySawLiveCustom
+    let adapterRef
+    patchPrototypeEngine(st, ClaudeEngine.prototype, {
+      onOpen(_engine, session) {
+        opens.push({ id: session.acpSessionId, customProvider: session.customProvider })
+        currentSession = session
+      },
+      async onPrompt(engine, session, blocks) {
+        promptRoutes.push(engine.route)
+        const promptText = blocks?.[0]?.text ?? ''
+        if (promptText.includes('first-custom')) {
+          session.running = true
+          session.push({
+            type: 'permission',
+            id: 'perm-1',
+            action: 'run shell command',
+            changes: true,
+            options: [
+              { optionId: 'allow', kind: 'allow_once' },
+              { optionId: 'reject', kind: 'reject_once' },
+            ],
+            reply: () => {
+              // Emit after _openLiveSession() finishes on the resumed stream() call,
+              // matching a real CLI that receives the approval over stdin and later hits 429.
+              setTimeout(() => {
+                replySawLiveCustom = adapterRef.live.get('s-susp')?.customProvider
+                session.running = false
+                // Emit both stale telemetry and HTTP 429 from the still-running custom process.
+                engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(), { customProvider: session.customProvider })
+                session.push({ type: 'error', error: Object.assign(new Error('HTTP 429 proxy limit'), { status: 429 }) })
+              }, 10)
+            },
+          })
+          return
+        }
+        session.push({ type: 'text', text: 'official-after-recycle' })
+        session.push({ type: 'done' })
+      },
+    })
+
+    const bots = { bSusp: { id: 'bSusp', name: 'SuspBot', permission: 'workspace-write' } }
+    const { root, claudeHome, adapter, rt } = await setupHost(st, {
+      claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+      engineKey: 'local-claude-code',
+      bots,
+    })
+    rt.selfOf = () => 'bSusp'
+    adapterRef = adapter
+    const workDir = join(root, 'claude-work-susp')
+    mkdirSync(workDir, { recursive: true })
+    writeFresh(join(workDir, 'settings.json'), OFFICIAL_CLAUDE_SETTINGS)
+    rt.state.localAgents.profiles.push({ id: 'work', baseRoute: 'local-claude-code', name: 'Work', configDir: workDir })
+    await rt.localAgentsEndpoint('local-agents', {})
+
+    // 1) Start turn under custom provider -> suspends on approve_agent_action.
+    const u1 = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'first-custom' }] }
+    const chunks = []
+    for await (const chunk of adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 's-susp',
+      messages: [u1],
+    })) {
+      chunks.push(chunk)
+    }
+    const live = adapter.live.get('s-susp')
+    assert.equal(live.state, 'suspended')
+    assert.equal(live.pending.size, 1)
+    assert.equal(live.customProvider, true)
+    assert.equal(currentSession.customProvider, true)
+
+    // 2) Hot-edit ~/.claude/settings.json back to official while live is suspended.
+    writeFresh(join(claudeHome, 'settings.json'), OFFICIAL_CLAUDE_SETTINGS)
+
+    // 3) Approval result resumes the suspended live via a subsequent stream() call.
+    // _openLiveSession must NOT overwrite live.customProvider on the already-open custom process.
+    const t1 = {
+      id: 't1',
+      role: 'tool',
+      toolCallId: 'perm-1',
+      content: [{ type: 'text', text: '{"decision":"allow"}' }],
+    }
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 's-susp',
+        messages: [u1, t1],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(replySawLiveCustom, true, 'suspended live.customProvider must stay true (matching session.customProvider) across stream()')
+    assert.deepEqual(promptRoutes, ['local-claude-code'], '429 from custom-started suspended process must not fail over to official sibling')
+
+    const list = await rt.localAgentsEndpoint('local-agents', {})
+    const claude = list.detected.find(entry => entry.route === 'local-claude-code')
+    assert.equal(claude.supportsQuota, true)
+    assert.equal(claude.cooldown, null, '429 from custom-started suspended process must not arm official cooldown')
+    assert.equal(claude.quota, null, 'stale telemetry from custom-started process must not enter official quota cache')
+
+    // 4) Now that live is idle, the next turn recycles onto a fresh official session.
+    const u2 = { id: 'u2', role: 'user', content: [{ type: 'text', text: 'next-official' }] }
+    const ok = await collectText(adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 's-susp',
+      messages: [u1, t1, u2],
+    }))
+    assert.equal(ok, 'official-after-recycle')
+    assert.equal(opens.length, 2)
+    assert.deepEqual(opens.map(o => o.customProvider), [true, false])
+  })
+
+  await t.test('running with steered follow-up stream()', async (st) => {
+    const promptRoutes = []
+    let steeredCustomProvider
+    let adapterRef
+    let sessionRef
+    const firstRunning = new Promise((resolve) => {
+      patchPrototypeEngine(st, ClaudeEngine.prototype, {
+        async onPrompt(engine, session, blocks) {
+          promptRoutes.push(engine.route)
+          const text = blocks?.[0]?.text ?? ''
+          if (text.includes('turn-1')) {
+            session.running = true
+            sessionRef = session
+            resolve()
+          }
+        },
+        async onSteer(engine, session) {
+          promptRoutes.push(engine.route)
+          steeredCustomProvider = adapterRef.live.get('s-run')?.customProvider
+          engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(), { customProvider: session.customProvider })
+          session.running = false
+          // Conclude Turn 1 cleanly (waking p1 in drain) and deliver the proxy 429 to the steered stream() consumer.
+          session.push({ type: 'done' })
+          session.push({ type: 'error', error: Object.assign(new Error('HTTP 429 custom endpoint'), { status: 429 }) })
+        },
+      })
+    })
+
+    const { root, claudeHome, adapter, rt } = await setupHost(st, {
+      claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+      engineKey: 'local-claude-code',
+    })
+    adapterRef = adapter
+    const workDir = join(root, 'claude-work-run')
+    mkdirSync(workDir, { recursive: true })
+    writeFresh(join(workDir, 'settings.json'), OFFICIAL_CLAUDE_SETTINGS)
+    rt.state.localAgents.profiles.push({ id: 'work', baseRoute: 'local-claude-code', name: 'Work', configDir: workDir })
+    await rt.localAgentsEndpoint('local-agents', {})
+
+    const u1 = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'turn-1' }] }
+    const p1 = collectText(adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 's-run',
+      messages: [u1],
+    }))
+    await firstRunning
+    assert.equal(adapter.live.get('s-run')?.state, 'running')
+    assert.equal(sessionRef.customProvider, true)
+
+    // Flip config back to official while Turn 1 is still running, then send a steered stream().
+    writeFresh(join(claudeHome, 'settings.json'), OFFICIAL_CLAUDE_SETTINGS)
+    const u2 = { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'steer-2' }] }
+    const p2 = collectText(adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 's-run',
+      messages: [u1, u2],
+    }))
+    await p1
+    await assert.rejects(() => p2, err => err.code === 'LOCAL_AGENT_QUOTA')
+    assert.equal(steeredCustomProvider, true, 'running live.customProvider must remain true across steered stream()')
+    assert.equal(promptRoutes.every(r => r === 'local-claude-code'), true, 'running custom 429 must not fail over to official sibling')
+
+    const list = await rt.localAgentsEndpoint('local-agents', {})
+    const claude = list.detected.find(entry => entry.route === 'local-claude-code')
+    assert.equal(claude.supportsQuota, true)
+    assert.equal(claude.cooldown, null, '429 from custom-started running process must not arm official cooldown')
+  })
+})
+
+test('Custom-route turn unblocks exact-route LOCAL_AGENT_QUOTA bot.blocked even while projectOfficialCooldownRoutes preserves official failover cooldown', async (t) => {
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-unblock-off-'))
+  const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-unblock-cust-'))
+  t.after(() => {
+    rmSync(officialRepo, { recursive: true, force: true })
+    rmSync(customRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+  mkdirSync(join(officialRepo, '.codex'), { recursive: true })
+  writeFresh(join(officialRepo, '.codex', 'config.toml'), OFFICIAL_CODEX_TOML)
+  mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+  const cwdBySession = { 'ub-off': officialRepo, 'ub-cust': customRepo, 'ub-cust-inflight': customRepo }
+  let officialCalls = 0
+  let releaseInflightCustom
+  const inflightCustomStarted = new Promise((resolve) => {
+    patchPrototypeEngine(t, CodexEngine.prototype, {
+      async onPrompt(_engine, session, blocks) {
+        const text = blocks?.[0]?.text ?? ''
+        if (session.quotaCwd === officialRepo) officialCalls += 1
+        if (text.includes('off-429')) {
+          session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 5h'), { status: 429 }) })
+          return
+        }
+        if (text.includes('cust-inflight')) {
+          resolve()
+          await new Promise((done) => { releaseInflightCustom = done })
+        }
+        session.push({ type: 'text', text: 'custom-ok' })
+        session.push({ type: 'done' })
+      },
+    })
+  })
+
+  const bots = {
+    bMain: { id: 'bMain', name: 'MainBot' },
+    bSibling: { id: 'bSibling', name: 'WorkBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', at: Date.now() } },
+  }
+  const userToml = `${CUSTOM_CODEX_TOML}
+[projects.${JSON.stringify(officialRepo)}]
+trust_level = "trusted"
+`
+  const { root, adapter, rt } = await setupHost(t, {
+    codexConfig: userToml,
+    bots,
+    version: 'codex-cli 0.128.0',
+  })
+  const workDir = join(root, 'codex-work-ub')
+  mkdirSync(workDir, { recursive: true })
+  writeFresh(join(workDir, 'config.toml'), OFFICIAL_CODEX_TOML)
+  rt.state.localAgents.profiles.push({ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: workDir })
+  await rt.localAgentsEndpoint('local-agents', {})
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+  // Start an in-flight custom turn before the official 429 lands so we also test the onQuotaHealthy path.
+  const inflightPromise = collectText(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 'ub-cust-inflight',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'cust-inflight' }] }],
+  }))
+  await inflightCustomStarted
+
+  // 1) Official project-dir turn hits 429 -> arms official cooldown + projectOfficialCooldownRoutes,
+  // and turns.js records persisted bot.blocked for the exact route.
+  await assert.rejects(
+    () => collectText(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 'ub-off',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'off-429' }] }],
+    })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  bots.bMain.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', at: Date.now() }
+
+  // 2) Subsequent custom-dir turn succeeds -> must lift bMain.blocked immediately via releaseCustomRouteCooldown
+  // while keeping sibling @work blocked and keeping official project-dir failover cooldown active.
+  assert.equal(
+    await collectText(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 'ub-cust',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'cust-after-429' }] }],
+    })),
+    'custom-ok',
+  )
+  assert.equal(bots.bMain.blocked, undefined, 'custom-dir turn must unblock exact-route LOCAL_AGENT_QUOTA bot')
+  assert.equal(bots.bSibling.blocked?.provider, 'local-codex-cli@work', 'sibling official route block must stay untouched')
+
+  // 3) Re-arm bMain.blocked and let the already-in-flight custom turn finish (exercising onQuotaHealthy directly).
+  bots.bMain.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', at: Date.now() }
+  releaseInflightCustom()
+  assert.equal(await inflightPromise, 'custom-ok')
+  assert.equal(bots.bMain.blocked, undefined, 'custom turn completing via onQuotaHealthy must unblock exact-route bot')
+  assert.equal(bots.bSibling.blocked?.provider, 'local-codex-cli@work', 'sibling block must remain untouched')
+
+  // 4) Official project-dir cooldown must still pre-block the next official turn without dispatching a CLI turn.
+  const callsBefore = officialCalls
+  await assert.rejects(
+    () => collectText(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 'ub-off',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'off-second' }] }],
+    })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(officialCalls, callsBefore, 'official project-dir failover cooldown must remain intact')
+})
+
+test('First readRouteQuota after project-official cooldown expires immediately drops stale official lastGood snapshot', async (t) => {
+  await t.test('pre-probe custom check (readRouteQuota entry)', async (st) => {
+    const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-exp-off-'))
+    t.after(() => rmSync(officialRepo, { recursive: true, force: true }))
+    mkdirSync(join(officialRepo, '.git'), { recursive: true })
+    mkdirSync(join(officialRepo, '.claude'), { recursive: true })
+    writeFresh(join(officialRepo, '.claude', 'settings.local.json'), JSON.stringify({
+      env: { ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '' },
+    }))
+
+    let clock = 1_760_000_000_000
+    patchPrototypeEngine(st, ClaudeEngine.prototype, {
+      async onPrompt(engine, session) {
+        engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(clock + 60_000), { customProvider: false, cwd: officialRepo })
+        session.push({ type: 'text', text: 'off-seeded' })
+        session.push({ type: 'done' })
+      },
+    })
+
+    const { claudeHome, adapter, rt } = await setupHost(st, {
+      claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+      engineKey: 'local-claude-code',
+      now: () => clock,
+    })
+    rt.sessionFolder = () => officialRepo
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: officialRepo } } })
+
+    // 1) Official project-dir turn ingests live exhausted official telemetry -> seeds lastGood + passive cooldown
+    // and registers route in projectOfficialCooldownRoutes.
+    assert.equal(
+      await collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 'exp-off-1',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'seed' }] }],
+      })),
+      'off-seeded',
+    )
+
+    // 2) While cooldown is still active, local-agent-quota returns custom-provider and preserves passive cooldown.
+    clock += 10_000
+    const duringCooldown = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-claude-code' })
+    assert.equal(duringCooldown.unsupportedReason, 'custom-provider')
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 'exp-off-1',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'still-cooling' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+
+    // 3) Remove project override and advance clock past resetAt so the official cooldown naturally expires.
+    rmSync(join(officialRepo, '.claude', 'settings.local.json'), { force: true })
+    clock += 120_000
+
+    // 4) FIRST non-refresh local-agent-quota call after cooldown expiry must both clear the expired marker
+    // AND invalidate quotaProbes (dropping lastGood) on this exact call.
+    const firstAfterExpiry = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-claude-code' })
+    assert.equal(firstAfterExpiry.unsupportedReason, 'custom-provider')
+
+    // 5) Flip back to official with a failing probe (test shim exits 0 with empty output -> error):
+    // must NOT resurrect the stale pre-expiry official lastGood snapshot as status:'ok'.
+    writeFresh(join(claudeHome, 'settings.json'), OFFICIAL_CLAUDE_SETTINGS)
+    const backOfficial = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-claude-code', refresh: true })
+    assert.notEqual(backOfficial.status, 'ok', 'stale official lastGood must have been dropped on the first quota read after cooldown expiry')
+  })
+
+  await t.test('post-probe re-check after mid-probe hot-flip with expired projectOfficialCooldownRoutes marker', async (st) => {
+    const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-postprobe-off-'))
+    st.after(() => rmSync(officialRepo, { recursive: true, force: true }))
+    mkdirSync(join(officialRepo, '.git'), { recursive: true })
+    mkdirSync(join(officialRepo, '.codex'), { recursive: true })
+    writeFresh(join(officialRepo, '.codex', 'config.toml'), OFFICIAL_CODEX_TOML)
+
+    let clock = 1_760_000_000_000
+    let failReads = false
+    let releaseLiveProbe
+    const liveProbeStarted = new Promise((resolve) => {
+      patchPrototypeEngine(st, CodexEngine.prototype, {
+        async onPrompt(_engine, session) {
+          session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 1m'), { status: 429 }) })
+        },
+        async onReadRateLimits() {
+          if (failReads) throw new Error('probe failed')
+          resolve()
+          await new Promise((done) => { releaseLiveProbe = done })
+          return {
+            rateLimits: {
+              limitId: 'codex',
+              planType: 'plus',
+              primary: { usedPercent: 10, resetsAt: Math.floor((clock + 3_600_000) / 1000), windowDurationMins: 300 },
+            },
+          }
+        },
+      })
+    })
+
+    const { codexHome, adapter, rt } = await setupHost(st, {
+      codexConfig: OFFICIAL_CODEX_TOML,
+      version: 'codex-cli 0.128.0',
+      now: () => clock,
+    })
+    rt.sessionFolder = () => officialRepo
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: officialRepo } } })
+
+    // 1) Seed warm official driver so readRouteQuota awaits onReadRateLimits().
+    assert.ok(adapter.engine('local-codex-cli'))
+    const inflight = rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+    await liveProbeStarted
+
+    // 2) Mid-probe: flip global config to custom with trusted project official override,
+    // arm a short project-official cooldown (adds route to projectOfficialCooldownRoutes),
+    // then advance clock past expiry so the marker is stale when the probe resolves.
+    writeFresh(join(codexHome, 'config.toml'), `${CUSTOM_CODEX_TOML}\n[projects.${JSON.stringify(officialRepo)}]\ntrust_level = "trusted"\n`)
+    await assert.rejects(
+      () => collectText(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 'postprobe-off',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'off-429' }] }],
+      })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    rmSync(join(officialRepo, '.codex', 'config.toml'), { force: true })
+    clock += 120_000
+
+    // 3) Resolve the in-flight probe (populates lastGood); post-probe re-check must clear
+    // the expired projectOfficialCooldownRoutes marker AND drop lastGood immediately.
+    releaseLiveProbe()
+    const afterFlip = await inflight
+    assert.equal(afterFlip.status, 'unsupported')
+    assert.equal(afterFlip.unsupportedReason, 'custom-provider')
+
+    // 4) Flip back to official with failing probe: stale lastGood must not resurrect.
+    failReads = true
+    writeFresh(join(codexHome, 'config.toml'), OFFICIAL_CODEX_TOML)
+    const backOfficial = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+    assert.notEqual(backOfficial.status, 'ok', 'post-probe custom check must drop lastGood when projectOfficialCooldownRoutes cooldown already expired')
+  })
+})
+
+test('readLiveQuota busy-retire, drainRetiredDrivers closure on unrelated closeLive, and dispose cleanup', async (t) => {
+  await t.test('readLiveQuota retires in-use driver without closing until probe releases', async (st) => {
+    const closedDrivers = []
+    let readRateLimitCalls = 0
+    let releaseListModels
+    const listModelsStarted = new Promise((resolve) => {
+      patchPrototypeEngine(st, CodexEngine.prototype, {
+        async onPrompt(_engine, session) {
+          session.push({ type: 'text', text: 'ok' })
+          session.push({ type: 'done' })
+        },
+        async onListModels() {
+          resolve()
+          await new Promise((done) => { releaseListModels = done })
+          return [{ id: 'gpt-5' }]
+        },
+        onReadRateLimits() {
+          readRateLimitCalls += 1
+          return exhaustedCodexPayload()
+        },
+        onClose(engine) {
+          closedDrivers.push(engine)
+        },
+      })
+    })
+
+    const { codexHome, adapter } = await setupHost(st, { codexConfig: OFFICIAL_CODEX_TOML })
+    const driverA = adapter.engine('local-codex-cli')
+    assert.ok(driverA)
+
+    // Hold driverA via an in-flight model probe (activeProbes), then flip config and call readLiveQuota.
+    const probePromise = adapter.probeModels('local-codex-cli')
+    await listModelsStarted
+
+    writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+    assert.equal(await adapter.readLiveQuota('local-codex-cli'), undefined)
+    assert.equal(readRateLimitCalls, 0)
+    assert.equal(adapter.engines.has('local-codex-cli'), false, 'readLiveQuota must evict drifted driver from engines')
+    assert.equal(adapter.retiredDrivers.has(driverA), true, 'readLiveQuota must add in-use driver to retiredDrivers')
+    assert.equal(closedDrivers.includes(driverA), false, 'in-use driver must stay open while probe holds it')
+
+    // Calling drainRetiredDrivers while probe still holds driverA must leave it open and retired.
+    adapter.drainRetiredDrivers()
+    assert.equal(adapter.retiredDrivers.has(driverA), true)
+    assert.equal(closedDrivers.includes(driverA), false)
+
+    releaseListModels()
+    await probePromise
+    assert.equal(closedDrivers.includes(driverA), true, 'retired driverA must close once activeProbe exits')
+    assert.equal(adapter.retiredDrivers.size, 0, 'retiredDrivers must be emptied once driverA closes')
+  })
+
+  await t.test('drainRetiredDrivers closes retired driver on unrelated closeLive when closeLive !engineInUse(live.engine) targets a different driver', async (st) => {
+    const closedDrivers = []
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      async onPrompt(_engine, session) {
+        session.push({ type: 'text', text: 'codex-ok' })
+        session.push({ type: 'done' })
+      },
+      onReadRateLimits() {
+        return exhaustedCodexPayload()
+      },
+      onClose(engine) {
+        closedDrivers.push(engine)
+      },
+    })
+    patchPrototypeEngine(st, ClaudeEngine.prototype, {
+      async onPrompt(_engine, session) {
+        session.push({ type: 'text', text: 'claude-ok' })
+        session.push({ type: 'done' })
+      },
+      onClose(engine) {
+        closedDrivers.push(engine)
+      },
+    })
+
+    const { codexHome, adapter } = await setupHost(st, {
+      codexConfig: OFFICIAL_CODEX_TOML,
+      claudeSettings: OFFICIAL_CLAUDE_SETTINGS,
+      engineKey: ['local-codex-cli', 'local-claude-code'],
+    })
+
+    // 1) Retire driverA via readLiveQuota while held by an active holder token (no live session points to driverA).
+    const driverA = adapter.engine('local-codex-cli')
+    const holderToken = { route: 'local-codex-cli', engine: driverA, epoch: 0 }
+    adapter.activeProbes.add(holderToken)
+    writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+    assert.equal(await adapter.readLiveQuota('local-codex-cli'), undefined)
+    assert.equal(adapter.retiredDrivers.has(driverA), true)
+    assert.equal(closedDrivers.includes(driverA), false)
+
+    // 2) Open an unrelated Claude session backed by a completely different driverB.
+    assert.equal(
+      await collectText(adapter.stream({
+        provider: 'local-claude-code',
+        model: 'default',
+        sessionId: 'sess-unrelated-claude',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })),
+      'claude-ok',
+    )
+    const driverB = adapter.live.get('sess-unrelated-claude')?.engine
+    assert.ok(driverB && driverB !== driverA)
+
+    // 3) Release driverA's holder without calling close directly; closing sess-unrelated-claude has
+    // live.engine === driverB (!== driverA), so ONLY closeLive -> drainRetiredDrivers() can close driverA.
+    adapter.activeProbes.delete(holderToken)
+    assert.equal(closedDrivers.includes(driverA), false)
+    await adapter.closeSession('sess-unrelated-claude', 'test-done')
+    assert.equal(closedDrivers.includes(driverA), true, 'drainRetiredDrivers() must close idle retired driverA')
+    assert.equal(adapter.retiredDrivers.has(driverA), false, 'drainRetiredDrivers() must remove driverA from retiredDrivers')
+  })
+
+  await t.test('adapter.dispose() closes and clears remaining retiredDrivers', async (st) => {
+    const closedDrivers = []
+    let releaseListModels
+    const listModelsStarted = new Promise((resolve) => {
+      patchPrototypeEngine(st, CodexEngine.prototype, {
+        async onPrompt(_engine, session) {
+          session.push({ type: 'text', text: 'ok' })
+          session.push({ type: 'done' })
+        },
+        async onListModels() {
+          resolve()
+          await new Promise((done) => { releaseListModels = done })
+          return []
+        },
+        onReadRateLimits() {
+          return exhaustedCodexPayload()
+        },
+        onClose(engine) {
+          closedDrivers.push(engine)
+        },
+      })
+    })
+
+    const { codexHome, adapter } = await setupHost(st, { codexConfig: OFFICIAL_CODEX_TOML })
+    const driverA = adapter.engine('local-codex-cli')
+    const probePromise = adapter.probeModels('local-codex-cli')
+    await listModelsStarted
+
+    // Retire driverA via readLiveQuota while held by activeProbes (not in adapter.engines, adapter.live, or adapter.sideRequests).
+    writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
+    assert.equal(await adapter.readLiveQuota('local-codex-cli'), undefined)
+    assert.equal(adapter.engines.has('local-codex-cli'), false)
+    assert.equal(adapter.retiredDrivers.has(driverA), true)
+    assert.equal(closedDrivers.includes(driverA), false)
+
+    await adapter.dispose()
+    assert.equal(closedDrivers.includes(driverA), true, 'dispose() must close retired drivers not referenced by engines or live')
+    assert.equal(adapter.retiredDrivers.size, 0, 'dispose() must clear retiredDrivers')
+
+    releaseListModels()
+    await probePromise
+  })
 })

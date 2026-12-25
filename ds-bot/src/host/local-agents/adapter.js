@@ -613,7 +613,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       return []
     } finally {
       this.activeProbes.delete(token)
-      if (!this.engineInUse(engine, token)) await engine.close?.({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
+      if (!this.engineInUse(engine, token)) {
+        this.retiredDrivers.delete(engine)
+        await engine.close?.({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
+      }
+      this.drainRetiredDrivers()
       if (workspace === undefined) await cleanupProbeDir(cwd)
     }
   }
@@ -906,8 +910,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         pendingContext.push(entry)
       }
     }
+    const effectiveCwd = cwd ?? record?.cwd
     const customProvider = typeof this.deps.isCustomProviderRoute === 'function'
-      ? this.deps.isCustomProviderRoute(route, spec, cwd === undefined ? undefined : { cwd })
+      ? this.deps.isCustomProviderRoute(route, spec, effectiveCwd === undefined ? undefined : { cwd: effectiveCwd })
       : undefined
     if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const live = {
@@ -1500,6 +1505,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           let preClosePromise
           if (!stillUsed && (isSharedAcp || live.spec.kind === 'codex')) {
             preClosedEngine = true
+            this.retiredDrivers.delete(live.engine)
             preClosePromise = live.engine.close?.().catch(() => {})
           }
           for (const item of pendingOpens) {
@@ -2813,6 +2819,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const llmError = live !== undefined ? toLlmError(error, live) : error
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         const effectiveCwd = live?.cwd ?? quotaCwd
+        const customTurn = (live?.customProvider ?? quotaCustomProvider) === true
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
           this.deps.onQuotaExhausted?.(effectiveRoute, {
@@ -2822,7 +2829,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           })
         }
         if (
-          !yieldedFromDrain
+          !customTurn
+          && !yieldedFromDrain
           && (live?.pending?.size ?? 0) === 0
           && live?.closeFailure === undefined
           && !options.signal?.aborted
@@ -2865,7 +2873,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
             }
           }
-        } else if (yieldedFromDrain && typeof this.deps.resolveQuotaRoute === 'function') {
+        } else if (!customTurn && yieldedFromDrain && typeof this.deps.resolveQuotaRoute === 'function') {
           const standby = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: new Set([effectiveRoute]),
@@ -4334,11 +4342,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       record,
       effectivePreset,
       model,
+      cwd,
     })
     live.cwd = cwd
-    if (typeof this.deps.isCustomProviderRoute === 'function') {
-      live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, { cwd })
-    }
     const onAbort = () => {
       if (!live.dead) {
         live.dead = true
@@ -4441,9 +4447,6 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? await this.openCwdFor(live, sessionId, signal)
       : live.cwd ?? await this.openCwdFor(live, sessionId, signal)
     live.cwd = cwd
-    if (typeof this.deps.isCustomProviderRoute === 'function') {
-      live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, { cwd })
-    }
     signal?.throwIfAborted()
     const hadMcpBefore = live.mcp !== undefined || live.mcpInitPromise !== undefined
     const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
@@ -4678,6 +4681,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (supportsSecretEnv(live.spec) && live.spec.kind !== 'codex' && hasSecretEnv(live.secrets)) {
         openArgs.env = live.secrets
       }
+      // Pin customProvider to the engine.open() lifecycle so error attribution
+      // and engine session/thread telemetry stay bound to the same backend even
+      // when config files are edited while a live process is running or suspended.
+      if (typeof this.deps.isCustomProviderRoute === 'function') {
+        const openCwd = openArgs.cwd ?? live.cwd
+        live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, openCwd === undefined ? undefined : { cwd: openCwd })
+      }
       if ((live.spec.kind === 'claude' || live.spec.kind === 'codex') && live.customProvider !== undefined) {
         openArgs.customProvider = live.customProvider
       }
@@ -4828,9 +4838,6 @@ export class LocalAgentAdapter extends LlmAdapter {
       const cwd = await this.openCwdFor(live, sessionId, signal)
       signal?.throwIfAborted()
       live.cwd = cwd
-      if (typeof this.deps.isCustomProviderRoute === 'function') {
-        live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, { cwd })
-      }
       const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
       const extraDirsSig = JSON.stringify(extraDirs)
       await this.openEngineSession(live, sessionId, this.buildSessionOpenOptions(live, {
@@ -5116,7 +5123,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             ...(probeDir === undefined ? {} : { cwd: probeDir }),
           })
         }
-        if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
+        if (quotaCustomProvider !== true && !effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
           const next = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), exclude: nextTried })
           if (next?.route && !nextTried.has(next.route)) {

@@ -544,13 +544,17 @@ export function install(rt, {
   }
   const releaseCustomRouteCooldown = (route, { force = false } = {}) => {
     if (!isCustomRoute(route)) return false
+    // Protection in projectOfficialCooldownRoutes only preserves quotaFailover's
+    // official cooldown for project-override turns; exact-route bots on a custom
+    // route must still be unblocked immediately.
+    unblockSameEngineBots(route, { exactRoute: true })
     if (!force && projectOfficialCooldownRoutes.has(route)) {
       if (quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) return true
       projectOfficialCooldownRoutes.delete(route)
     }
     projectOfficialCooldownRoutes.delete(route)
     quotaFailover.clear(route)
-    unblockSameEngineBots(route, { exactRoute: true })
+    quotaProbes.invalidate(route, { dropLastGood: true })
     return true
   }
 
@@ -586,6 +590,8 @@ export function install(rt, {
         unblockSameEngineBots(route)
       } else if (routeLevelCustom && quotaFailover.statusOf(route, { quotaView: view }) !== null) {
         projectOfficialCooldownRoutes.add(route)
+      } else if (!routeLevelCustom) {
+        projectOfficialCooldownRoutes.delete(route)
       }
     }
   }
@@ -665,13 +671,17 @@ export function install(rt, {
         projectOfficialCooldownRoutes.add(route)
         return
       }
+      projectOfficialCooldownRoutes.delete(route)
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
     onQuotaHealthy: (route, { generation, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
-      if (customProvider === true || isCustomRoute(route, cwdOpts)) return
+      if (customProvider === true || isCustomRoute(route, cwdOpts)) {
+        if (isCustomRoute(route)) unblockSameEngineBots(route, { exactRoute: true })
+        return
+      }
       quotaFailover.markHealthy(route, { generation })
       if (!quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) projectOfficialCooldownRoutes.delete(route)
     },
@@ -1155,10 +1165,11 @@ export function install(rt, {
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
     if (isCustomRoute(target.spec)) {
-      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       releaseCustomRouteCooldown(route)
+      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       return unsupportedQuota('custom-provider')
     }
+    projectOfficialCooldownRoutes.delete(route)
     await initialScan
     const entry = found.get(target.baseRoute)
     if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
@@ -1195,8 +1206,8 @@ export function install(rt, {
     })
     // Re-check after awaiting the probe in case the route hot-flipped to custom mid-probe.
     if (isCustomRoute(target.spec)) {
-      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       releaseCustomRouteCooldown(route)
+      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
       return unsupportedQuota('custom-provider')
     }
     if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
