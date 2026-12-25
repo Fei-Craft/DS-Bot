@@ -360,3 +360,19 @@ test('findEnclosingPackageJson and workerReadAllowArgs skip dual-package dist/es
     `expected workerReadAllowArgs to skip dist/esm/package.json stub and include --allow-fs-read=${realFfiNodeModules}, got ${JSON.stringify(allowArgs)}`,
   )
 })
+
+test('oversized script answers and errors are deterministically bounded before crossing IPC', async () => {
+  const big = await runIsolatedScript('return "x".repeat(8_000_000)', {}, { timeout: 10_000 })
+  assert.equal(typeof big, 'string')
+  assert.ok(big.length <= 45_000, `expected bounded answer <= 45000 chars, got ${big.length}`)
+  assert.match(big, /\[truncated: browser_exec returned 8000000 chars; capped at 45000\./)
+
+  await assert.rejects(
+    runIsolatedScript('throw new Error("e".repeat(2_000_000))', {}, { timeout: 10_000 }),
+    error => {
+      assert.ok(error.message.length <= 8_000, `expected bounded error <= 8000 chars, got ${error.message.length}`)
+      assert.match(error.message, /\.\.\. \[truncated\]$/)
+      return true
+    },
+  )
+})
