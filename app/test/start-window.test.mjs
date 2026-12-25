@@ -191,6 +191,7 @@ test('what the hint row can prepare for: a new team, a reinstall or an import', 
 
 test('the copied details name the version and the reason before the log', () => {
   assert.equal(detailsText({ version: '0.2.2', platform: 'win32', arch: 'x64', reason: 'engine', lines: ['l1', 'l2'] }), 'DS Bot 0.2.2 (win32 x64)\nreason: engine\n\nl1\nl2')
+  assert.equal(detailsText({ version: '0.4.15', platform: 'win32', arch: 'x64', reason: 'other', cause: 'crashed', lines: ['l1'] }), 'DS Bot 0.4.15 (win32 x64)\nreason: other\ncause: crashed\n\nl1')
 })
 
 test('the start window remembers the theme, the motion tier and the effects tier in its own file', (t) => {
@@ -562,7 +563,7 @@ test('the team view has 20 s to call ready(); a late ready() hands over without 
   assert.equal('failure' in s.state(), false)
 })
 
-test('teamViewFailed enters viewFailed immediately without waiting TEAM_VIEW_MS', (t) => {
+test('teamViewFailed enters viewFailed immediately without waiting TEAM_VIEW_MS and preserves cause', (t) => {
   const s = startWindow(t)
   s.start.open('later')
   s.start.done('data')
@@ -570,20 +571,33 @@ test('teamViewFailed enters viewFailed immediately without waiting TEAM_VIEW_MS'
   s.start.teamLoading()
   s.start.teamViewFailed(new Error('ERR_CONNECTION_REFUSED'))
   assert.equal(s.state().view, 'viewFailed')
-  assert.deepEqual(s.state().failure, { reason: 'other', log: ['a log line'] })
+  assert.deepEqual(s.state().failure, { reason: 'other', cause: 'load', log: ['a log line'] })
+
+  s.act('reloadView')
+  s.start.teamViewFailed(new Error('The team window could not recover (another renderer exit).'), { cause: 'crashed' })
+  assert.equal(s.state().view, 'viewFailed')
+  assert.deepEqual(s.state().failure, { reason: 'other', cause: 'crashed', log: ['a log line'] })
+
+  s.act('reloadView')
+  s.start.ready()
+  assert.equal(s.state().view, 'handoff')
+  s.start.teamViewFailed(new Error('oom'), { cause: 'oom' })
+  assert.equal(s.state().view, 'viewFailed')
+  assert.deepEqual(s.state().failure, { reason: 'other', cause: 'oom', log: ['a log line'] })
 })
 
-test('teamViewFailed waits while a card is open and shows once the card clears', (t) => {
+test('teamViewFailed waits while a card is open and shows once the card clears with its cause', (t) => {
   const c = startWindow(t)
   c.start.open('first')
   c.start.done('data')
   c.start.done('engine')
   c.start.teamLoading()
   c.start.card({ kind: 'picked', path: '/tmp/x' })
-  c.start.teamViewFailed(new Error('ERR_FAILED'))
+  c.start.teamViewFailed(new Error('ERR_FAILED'), { cause: 'crashed' })
   assert.equal(c.state().view, 'card')
   c.start.card(undefined)
   assert.equal(c.state().view, 'viewFailed')
+  assert.deepEqual(c.state().failure, { reason: 'other', cause: 'crashed', log: ['a log line'] })
 })
 
 for (const [kind, wait] of [['first', 2500], ['later', 800]]) {

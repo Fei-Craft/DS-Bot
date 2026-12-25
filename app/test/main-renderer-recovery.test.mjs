@@ -48,8 +48,10 @@ test('a gone team renderer reloads automatically at most once without restarting
   assert.ok(trayBot, 'the recent Bot remains available from the tray')
 
   const reloads = contents.reloads
+  const crashAt = Date.now()
   gone('crashed', -1073741819)
-  await waitFor(() => contents.reloads > reloads, 'reload the crashed renderer', 1500)
+  await waitFor(() => contents.reloads > reloads, 'reload the crashed renderer', 3000)
+  assert.ok(Date.now() - crashAt >= 900, 'automatic reload waits for backoff instead of looping in a few ms')
   assert.equal(contents.reloads, reloads + 1)
   assert.equal(hostState.starts, before.hostStarts)
   assert.equal(hostState.stops, before.hostStops)
@@ -66,9 +68,10 @@ test('a gone team renderer reloads automatically at most once without restarting
 
   gone('oom', -1073741820)
   await waitFor(() => startState()?.view === 'viewFailed', 'show the recovery page after the repeat renderer exit', 1500)
+  assert.equal(startState()?.failure?.cause, 'oom', 'repeat oom exit reports oom cause instead of a 20 s timeout')
   assert.equal(contents.reloads, reloads + 1, 'another failure after only a moment of readiness does not cause a retry loop')
-  const firstExit = /reason=crashed[^\n]*exitCode=-1073741819/u
-  const repeatExit = /reason=oom[^\n]*exitCode=-1073741820/u
+  const firstExit = /reason=crashed[^\n]*exitCode=-1073741819[^\n]*hex=0xC0000005/u
+  const repeatExit = /reason=oom[^\n]*exitCode=-1073741820[^\n]*hex=0xC0000004/u
   await waitFor(() => {
     const diagnostics = log()
     return firstExit.test(diagnostics) && repeatExit.test(diagnostics)
@@ -207,6 +210,7 @@ test('manual reload second crash returns to viewFailed immediately and disposed 
   // another renderer exit goes straight to the recovery page.
   gone('oom', -1073741820)
   await waitFor(() => startState()?.view === 'viewFailed', 'recovery page opens on repeat exit', 1500)
+  assert.equal(startState()?.failure?.cause, 'oom')
   assert.equal(win.visible, false, 'team window hides while recovery page is shown')
 
   // Background IPC sends to a disposed main frame while startWindow is open must not throw or kill the Host.
@@ -226,6 +230,7 @@ test('manual reload second crash returns to viewFailed immediately and disposed 
   contents.emit('did-finish-load')
   gone('crashed', -1073741819)
   await waitFor(() => startState()?.view === 'viewFailed', 'second crash during manual reload shows viewFailed immediately', 500)
+  assert.equal(startState()?.failure?.cause, 'crashed')
   assert.equal(hostState.stops, beforeStops)
 
   // Crash during pre-reveal handoff after manual reload aborts handoff straight back to viewFailed without focusing dead window.
@@ -235,6 +240,7 @@ test('manual reload second crash returns to viewFailed immediately and disposed 
   const focusedBefore = win.focused
   gone('crashed', -1073741819)
   await waitFor(() => startState()?.view === 'viewFailed', 'mid-handoff crash aborts immediately to viewFailed', 500)
+  assert.equal(startState()?.failure?.cause, 'crashed')
   assert.equal(win.visible, false, 'aborted handoff keeps dead team window hidden')
   assert.equal(win.focused, focusedBefore, 'aborted handoff never focuses dead team window')
   assert.equal(hostState.stops, beforeStops)
@@ -265,6 +271,7 @@ test('hidden recovery failure opens startWindow on tray reveal without flashing 
     assert.ok(openItem, 'tray menu has Open DS Bot')
     openItem.click()
     await waitFor(() => startState()?.view === 'viewFailed', 'tray open switches directly to recovery page', 1500)
+    assert.equal(startState()?.failure?.cause, 'oom')
     assert.equal(shownDuringReveal, false, 'blank team window does not flash before recovery page opens')
   } finally {
     win.show = origShow

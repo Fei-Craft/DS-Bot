@@ -158,7 +158,7 @@ test('a hung team view is stopped first, then reloaded once from the tray', asyn
 test('stopping a hung view leaves the automatic recovery for a real crash', async () => {
   const reloads = contents.reloads
   contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -2147483645 })
-  await waitFor(() => contents.reloads === reloads + 1, 'recover the crashed renderer', 1500)
+  await waitFor(() => contents.reloads === reloads + 1, 'recover the crashed renderer', 3000)
   loaded()
 })
 
@@ -174,7 +174,7 @@ const showRecoveryCard = async () => {
   for (let crash = 0; crash < 3; crash += 1) {
     const reloads = contents.reloads
     contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: -2147483645 })
-    if (await settle(() => cardsShown() > cards, 1500)) return
+    if (await settle(() => cardsShown() > cards, 3000)) return
     if (contents.reloads > reloads) loaded()
   }
   assert.fail('the recovery card did not show')

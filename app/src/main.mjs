@@ -9,6 +9,12 @@ import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
 import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
+import {
+  MAIN_RENDERER_READY_MS,
+  MAIN_RENDERER_STABLE_MS,
+  createRendererRecovery,
+  formatExitCodeHex,
+} from './renderer-recovery.mjs'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
@@ -111,8 +117,6 @@ const CARD_SHOWN_MS = 2000
 const MENU_ACTION_TIMEOUT_MS = 400
 // A page that has not even taken the tray's question in this long is hung, however Electron sees it.
 const TRAY_RELOAD_ANSWER_MS = 5_000
-const MAIN_RENDERER_STABLE_MS = 60_000
-const MAIN_RENDERER_READY_MS = 20_000
 const UPDATE_CHECK_WAIT_MS = 15_000
 const UPDATE_DOWNLOAD_WAIT_MS = 15 * 60_000
 // Under this, the start page notes the drive's free space for the first 10 s (onboarding §3).
@@ -160,9 +164,9 @@ let watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE, createMacU
 
 let mainWindow
 let mainReady = false
-let mainReadySince
 let mainHadRenderer = false
 let mainRecoveryTimer
+let rendererRecovery
 let showPendingRecoveryFailure
 let clearRecoveryState
 let pendingMainAction
@@ -451,7 +455,7 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
     version: app.getVersion(), program: [dirname(process.execPath), process.resourcesPath, app.getAppPath()], log: logs, mainWindow: () => mainWindow,
     savedBounds: savedMainBounds,
     onRetry: () => { retry().catch(fail) },
-    onReload: () => reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error)),
+    onReload: () => reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error, { cause: 'load' })),
     // Closing the start window before the hand-off quits: there is no team window yet to stay in
     // the tray with.
     onClose: () => { app.quit() },
@@ -1400,7 +1404,7 @@ function handleIpc() {
   })
   ipcMain.on(IPC.ready, (event, report) => {
     if (!fromWindow(event)) return
-    if (!mainReady) mainReadySince = performance.now()
+    if (!mainReady) rendererRecovery?.markReady()
     mainReady = true
     mainHadRenderer = true
     clearRecoveryState?.()
@@ -2448,7 +2452,6 @@ function createWindow() {
   if (material === 'vibrancy') keepVibrancy(win, sidebarFill)
   mainWindow = win
   mainReady = false
-  mainReadySince = undefined
   mainHadRenderer = false
   clearTimeout(mainRecoveryTimer)
   if (!rebuilt) startWindow.placeMain(win)
@@ -2481,9 +2484,9 @@ function createWindow() {
     if (mainWindow !== win) return
     mainWindow = undefined
     mainReady = false
-    mainReadySince = undefined
     mainHadRenderer = false
     clearTimeout(mainRecoveryTimer)
+    rendererRecovery = undefined
     showPendingRecoveryFailure = undefined
     clearRecoveryState = undefined
     stopReloadWatch?.()
@@ -2498,27 +2501,34 @@ function createWindow() {
   const contents = win.webContents
   let mainFrameLoaded = false
   let mainNavigation = 0
-  let triedRendererRecovery = false
+  const recovery = createRendererRecovery({ stableMs: MAIN_RENDERER_STABLE_MS })
+  rendererRecovery = recovery
   let recoveryFailure
+  let recoveryCause
   let recoveringInStart = false
+  let trayHungReload = false
   // The first load of the Host's page counts too: a page can hang before it comes through.
   const canRecover = () => mainWindow === win && !win.isDestroyed() && !contents.isDestroyed()
     && (hostReady || bootstrap !== undefined) && !failed && !stopping && !relaunching && copying === undefined && !shell.isQuitting() && !shell.isSessionEnding()
-  const stableRenderer = () => mainReadySince !== undefined && performance.now() - mainReadySince >= MAIN_RENDERER_STABLE_MS
   const showRecoveryFailure = ({ force = false } = {}) => {
     if (recoveryFailure === undefined || mainReady || !canRecover()) return false
     if (recoveringInStart) {
       const error = recoveryFailure
+      const cause = recoveryCause
       recoveryFailure = undefined
-      startWindow.teamViewFailed(error)
+      recoveryCause = undefined
+      trayHungReload = false
+      startWindow.teamViewFailed(error, { cause })
       return true
     }
     if (!startWindow.revealed) {
-      if (!mainHadRenderer) return false
+      if (!mainHadRenderer && !trayHungReload) return false
       // If a recovery hand-off is still pre-reveal (even while minimized), abort it
       // directly into viewFailed instead of revealing a dead blank window.
-      if (startWindow.teamViewFailed(recoveryFailure)) {
+      if (startWindow.teamViewFailed(recoveryFailure, { cause: recoveryCause })) {
         recoveryFailure = undefined
+        recoveryCause = undefined
+        trayHungReload = false
         recoveringInStart = true
         if (force && process.platform === 'darwin') app.show()
         return true
@@ -2531,6 +2541,7 @@ function createWindow() {
     }
     if (!force && !windowShown()) return false
     const error = recoveryFailure
+    const cause = recoveryCause
     startWindow.open('later')
     // The original start window may still be fading out after the first hand-off.
     if (startWindow.revealed) {
@@ -2540,10 +2551,12 @@ function createWindow() {
       return true
     }
     recoveryFailure = undefined
+    recoveryCause = undefined
+    trayHungReload = false
     recoveringInStart = true
     startWindow.done('data')
     startWindow.done('engine')
-    startWindow.teamViewFailed(error)
+    startWindow.teamViewFailed(error, { cause })
     hideWindowSafely(win, () => mainWindow === win && !mainReady)
     if (force && process.platform === 'darwin') app.show()
     return true
@@ -2552,13 +2565,16 @@ function createWindow() {
   clearRecoveryState = () => {
     clearTimeout(mainRecoveryTimer)
     recoveryFailure = undefined
+    recoveryCause = undefined
     recoveringInStart = false
+    trayHungReload = false
   }
-  const recoveryFailed = (reason) => {
+  const recoveryFailed = (reason, { cause = 'load' } = {}) => {
     clearTimeout(mainRecoveryTimer)
     if (!canRecover() || mainReady) return
     console.warn(`DS Bot: main renderer recovery stopped (${reason})`)
     recoveryFailure = new Error(`The team window could not recover (${reason}).`)
+    recoveryCause = cause
     showRecoveryFailure()
   }
   attachContextMenu(win, {
@@ -2570,12 +2586,11 @@ function createWindow() {
   })
   contents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
     if (mainWindow !== win || !(event.isMainFrame ?? isMainFrame) || (event.isSameDocument ?? isInPlace)) return
-    if (mainReady) recoveryFailure = undefined
-    if (stableRenderer()) triedRendererRecovery = false
+    if (mainReady) { recoveryFailure = undefined; recoveryCause = undefined }
+    recovery.onMainNavigation()
     mainNavigation += 1
     mainFrameLoaded = false
     mainReady = false
-    mainReadySince = undefined
     clearPendingMenuActions(win)
     dropTrayReloadAsk()
     if (mainHadRenderer) {
@@ -2609,24 +2624,27 @@ function createWindow() {
     if (mainWindow !== win || stoppedHung || !canRecover()) return
     console.log('DS Bot: reloading the team view from the tray')
     recoveryFailure = undefined
-    triedRendererRecovery = false
+    recoveryCause = undefined
+    recovery.reset()
     clearTimeout(mainRecoveryTimer)
     const reload = () => {
       if (mainWindow !== win || !canRecover()) return
-      mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready'), MAIN_RENDERER_READY_MS)
+      mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready', { cause: 'timeout' }), MAIN_RENDERER_READY_MS)
       mainRecoveryTimer.unref?.()
-      reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
+      reloadTeamView(win, () => recoveryFailed('the team view failed to reload', { cause: 'load' }))
     }
     // A hung page never finishes a reload; its renderer goes and the exit below reloads it
     // (through the recovery card when that is up).
     const stopHung = () => {
       if (contents.isCrashed()) return false
       stoppedHung = true
+      if (!mainHadRenderer) trayHungReload = true
       try {
         contents.forcefullyCrashRenderer()
         return true
       } catch (error) {
         stoppedHung = false
+        trayHungReload = false
         console.warn(`DS Bot: the hung renderer was not stopped (${error instanceof Error ? error.message : String(error)})`)
         return false
       }
@@ -2644,11 +2662,10 @@ function createWindow() {
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
     const wasReady = mainReady
-    const stable = stableRenderer()
-    if (mainReady) recoveryFailure = undefined
+    const uptimeMs = recovery.uptimeMs(wasReady)
+    if (mainReady) { recoveryFailure = undefined; recoveryCause = undefined }
     mainFrameLoaded = false
     mainReady = false
-    mainReadySince = undefined
     clearTimeout(mainRecoveryTimer)
     clearPendingMenuActions(win)
     stopReloadWatch?.()
@@ -2659,7 +2676,12 @@ function createWindow() {
     const { reason, exitCode } = details ?? {}
     if (reason === 'clean-exit') return
     botViews?.setWindowHidden(true)
-    console.warn(`DS Bot: main renderer gone (reason=${reason ?? 'unknown'} exitCode=${exitCode ?? 'unknown'} ready=${String(wasReady)} path=${safeUrlPath(contents.getURL())})`)
+    const eligible = (mainHadRenderer || asked) && canRecover()
+    const decision = eligible ? recovery.decideCrash({ reason, asked, recoveringInStart }) : null
+    if (!eligible) recovery.clearReady()
+    const hex = formatExitCodeHex(exitCode)
+    const crashes = decision ? decision.crashesInWindow : recovery.crashesInWindow()
+    console.warn(`DS Bot: main renderer gone (reason=${reason ?? 'unknown'} exitCode=${exitCode ?? 'unknown'}${hex ? ` hex=${hex}` : ''} pid=${String(rendererPid)} ready=${String(wasReady)}${uptimeMs !== undefined ? ` uptimeMs=${String(uptimeMs)}` : ''} path=${safeUrlPath(contents.getURL())} crashesInWindow=${String(crashes)})`)
     if (reason !== 'killed' && rendererPid === 0 && crashDumps.dir !== undefined) {
       console.warn(`DS Bot: main renderer went before its process was known; its crash dump, if any, is in ${crashDumps.dir}`)
     } else if (reason !== 'killed') {
@@ -2670,19 +2692,26 @@ function createWindow() {
       })
     }
     rendererPid = 0
-    // A page that hung on its first load never became ready, yet the tray stopped it to reload it.
-    if ((!mainHadRenderer && !asked) || !canRecover()) return
-    if (!asked && (recoveringInStart || (triedRendererRecovery && !stable))) { recoveryFailed('another renderer exit'); return }
-    if (!asked) triedRendererRecovery = true
+    if (!decision) return
+    if (decision.action === 'stop') { recoveryFailed(decision.stopReason, { cause: decision.cause }); return }
     const navigation = mainNavigation
-    queueMicrotask(() => {
+    const startReload = () => {
       if (!canRecover() || mainNavigation !== navigation || recoveryFailure !== undefined) return
       if (asked && startWindow.reloadView()) return
-      console.log('DS Bot: reloading the main renderer')
-      mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready'), MAIN_RENDERER_READY_MS)
+      console.log(asked
+        ? 'DS Bot: reloading the main renderer'
+        : `DS Bot: reloading the main renderer in ${String(decision.delayMs)} ms (attempt=${String(decision.attempt)} crashesInWindow=${String(decision.crashesInWindow)})`)
+      mainRecoveryTimer = setTimeout(() => recoveryFailed('the team view did not become ready', { cause: 'timeout' }), MAIN_RENDERER_READY_MS)
       mainRecoveryTimer.unref?.()
-      reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
-    })
+      reloadTeamView(win, () => recoveryFailed('the team view failed to reload', { cause: 'load' }))
+    }
+    if (decision.immediate) {
+      queueMicrotask(startReload)
+    } else {
+      console.log(`DS Bot: scheduling main renderer reload in ${String(decision.delayMs)} ms (attempt=${String(decision.attempt)} crashesInWindow=${String(decision.crashesInWindow)})`)
+      mainRecoveryTimer = setTimeout(startReload, decision.delayMs)
+      mainRecoveryTimer.unref?.()
+    }
   })
   // The session is the same for every window of the app, so the handlers are bound once.
   if (!cookieIsolationBound) {
