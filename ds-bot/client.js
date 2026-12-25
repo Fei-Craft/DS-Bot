@@ -30824,6 +30824,30 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
 }
 
 // src/client/sources.js
+var batchDepth = 0;
+var batchedListeners = /* @__PURE__ */ new Map();
+function batchSources(fn2) {
+  batchDepth += 1;
+  try {
+    return fn2();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchedListeners.size > 0) {
+      const pending = Array.from(batchedListeners);
+      batchedListeners.clear();
+      for (const [listener, buckets] of pending) {
+        let active = false;
+        for (const bucket of buckets) {
+          if (bucket.has(listener)) {
+            active = true;
+            break;
+          }
+        }
+        if (active) listener();
+      }
+    }
+  }
+}
 function createSource(initial) {
   let value = initial;
   const listeners6 = /* @__PURE__ */ new Set();
@@ -30848,6 +30872,17 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
+      if (batchDepth > 0) {
+        for (const listener of listeners6) {
+          let buckets = batchedListeners.get(listener);
+          if (buckets === void 0) {
+            buckets = /* @__PURE__ */ new Set();
+            batchedListeners.set(listener, buckets);
+          }
+          buckets.add(listeners6);
+        }
+        return;
+      }
       for (const listener of Array.from(listeners6)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
@@ -34286,17 +34321,17 @@ function createTeamPull({
     });
     if (order < applied) return false;
     applied = order;
-    const prevLiveKey = appliedRosterLiveKey;
-    const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
-    if (value.liveKey !== void 0) liveKey = value.liveKey;
-    let nonTailLiveChanged = false;
-    if (!liveSame) {
+    const applyLive = () => {
+      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      if (value.liveKey !== void 0) liveKey = value.liveKey;
+      if (liveSame) return false;
+      let changed = false;
       if (value.activity !== void 0) {
         const prevActivity = activity.getSnapshot();
         const nextActivity = shareMap(value.activity, prevActivity);
         if (nextActivity !== prevActivity) {
           activity.set(nextActivity);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.work !== void 0) {
@@ -34304,7 +34339,7 @@ function createTeamPull({
         const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
         if (nextWork !== prevWork) {
           work.set(nextWork);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.computerLive !== void 0) {
@@ -34312,39 +34347,48 @@ function createTeamPull({
         const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
         if (nextComputer !== prevComputer) {
           computer.set(nextComputer);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
-        nonTailLiveChanged = true;
+        changed = true;
       }
       let nextLiveValue = value;
       if (value.sessionQueues !== void 0) {
         const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
         if (nextQueues !== lastSessionQueues) {
           lastSessionQueues = nextQueues;
-          nonTailLiveChanged = true;
+          changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
       } else {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
-    }
-    const current2 = roster.getSnapshot();
-    const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return changed;
+    };
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey;
+      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      let nonTailLiveChanged = false;
       let rosterUrgent = false;
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) {
-          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
-          roster.set({ ...current2, ...changed });
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = diffLiveRosterFields(value, baseRoster);
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
+            roster.set({ ...baseRoster, ...changed });
+          }
+          if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
-        if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
-      }
+        nonTailLiveChanged = applyLive();
+      });
       return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+    };
+    const current2 = roster.getSnapshot();
+    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return applyLiveOnly(current2);
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34353,17 +34397,7 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      let rosterUrgent = false;
-      const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) {
-          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
-          roster.set({ ...latest, ...changed });
-        }
-        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-      }
-      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+      return applyLiveOnly(latest);
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34372,8 +34406,11 @@ function createTeamPull({
     const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
-    roster.set(indexed);
-    if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+    batchSources(() => {
+      roster.set(indexed);
+      if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      applyLive();
+    });
     persistPrefs(indexed.prefs, storage);
     onHydrated?.(indexed, latest);
     return true;
@@ -38004,20 +38041,20 @@ var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
 var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set(["done", "completed", "cancelled", "failed", "interrupted", "stopped"]);
-var collectTaskSessionIds = (task, out) => {
+var addSessionId = (sid, out) => {
+  if (typeof sid !== "string" || sid === "") return out;
+  const target = out ?? /* @__PURE__ */ new Set();
+  target.add(sid);
+  return target;
+};
+var collectArchivedTaskSessionIds = (task, out) => {
   if (!task || typeof task !== "object") return out;
   let target = out;
-  const add = (sid) => {
-    if (typeof sid !== "string" || sid === "") return;
-    if (target === null) target = /* @__PURE__ */ new Set();
-    target.add(sid);
-  };
-  add(task.sessionId);
   if (Array.isArray(task.parts)) {
-    for (const part of task.parts) add(part);
+    for (const part of task.parts) target = addSessionId(part, target);
   }
   if (Array.isArray(task.segments)) {
-    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+    for (const seg of task.segments) target = addSessionId(typeof seg === "string" ? seg : seg?.sessionId, target);
   }
   return target;
 };
@@ -38518,13 +38555,16 @@ ${text}`, seq });
     for (const bot of r.bots ?? []) {
       const part = currentPart(bot);
       let taskSids = null;
-      let settledTaskSids = null;
+      let retiredTaskSids = null;
       if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
         for (const task of bot.tasks) {
-          if (TERMINAL_TASK_STATUSES.has(task?.status)) {
-            settledTaskSids = collectTaskSessionIds(task, settledTaskSids);
+          if (!task || typeof task !== "object") continue;
+          if (TERMINAL_TASK_STATUSES.has(task.status)) {
+            retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
           } else {
-            taskSids = collectTaskSessionIds(task, taskSids);
+            taskSids = addSessionId(task.sessionId, taskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
           }
         }
         if (taskSids !== null) {
@@ -38536,8 +38576,8 @@ ${text}`, seq });
       if (Array.isArray(bot.parts)) {
         for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
       }
-      if (settledTaskSids !== null) {
-        for (const oldTaskSid of settledTaskSids) noteRetired(oldTaskSid, part, taskSids);
+      if (retiredTaskSids !== null) {
+        for (const oldTaskSid of retiredTaskSids) noteRetired(oldTaskSid, part, taskSids);
       }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
       const running = doing !== void 0;
@@ -110758,6 +110798,7 @@ function notificationRows({ statuses, roster }) {
 init_i18n();
 init_text();
 var STATE_PRIORITY = { waiting: 3, working: 2, unread: 1, idle: 0 };
+var TERMINAL_TASK_STATUSES2 = /* @__PURE__ */ new Set(["done", "completed", "cancelled", "failed", "interrupted", "stopped"]);
 var ICON_CACHE_MAX = 64;
 var ICON_PNG_MAX = 16384;
 var iconCache = /* @__PURE__ */ new Map();
@@ -110767,7 +110808,7 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
-function addTaskSessionIds(bot, add) {
+function addAllTaskSessionIds(bot, add) {
   if (!Array.isArray(bot?.tasks)) return;
   for (const task of bot.tasks) {
     if (!task || typeof task !== "object") continue;
@@ -110790,7 +110831,7 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
-  addTaskSessionIds(bot, add);
+  addAllTaskSessionIds(bot, add);
   return [...ids];
 }
 function botLiveSessionIds(bot) {
@@ -110800,7 +110841,13 @@ function botLiveSessionIds(bot) {
     if (typeof value === "string" && value !== "") ids.add(value);
   };
   add(currentPart(bot));
-  addTaskSessionIds(bot, add);
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== "object") continue;
+      if (TERMINAL_TASK_STATUSES2.has(task.status)) continue;
+      add(task.sessionId);
+    }
+  }
   return [...ids];
 }
 function botRecentOrderKey(roster, sessionsById) {

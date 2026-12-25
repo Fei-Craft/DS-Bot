@@ -93,7 +93,7 @@ describe('tray status selection', () => {
           id: 'bg-runner',
           name: 'Scheduler',
           sessionId: 's-fg-idle',
-          tasks: [{ id: 't1', sessionId: 's-task-run', segments: [{ sessionId: 's-task-run-p2' }] }],
+          tasks: [{ id: 't1', sessionId: 's-task-run-p2', parts: ['s-task-run'], segments: [{ sessionId: 's-task-run' }] }],
         },
         {
           id: 'bg-done',
@@ -194,6 +194,93 @@ describe('tray status selection', () => {
         ['b-older', 'idle'],
       ],
     )
+  })
+
+  test('ignores stale flags on archived task parts/segments and terminal tasks while preserving recency order', () => {
+    const bot = {
+      id: 'b-task-rotated',
+      name: 'RotatedTask',
+      sessionId: 'b-fg-p2',
+      parts: ['b-fg-p1'],
+      tasks: [
+        {
+          id: 't-active',
+          sessionId: 't-active-p3',
+          status: 'running',
+          parts: ['t-active-p1', 't-active-p2'],
+          segments: [{ sessionId: 't-active-p0' }],
+        },
+        {
+          id: 't-finished',
+          sessionId: 't-finished-p2',
+          status: 'completed',
+          parts: ['t-finished-p1'],
+        },
+      ],
+    }
+
+    assert.deepEqual(botLiveSessionIds(bot), ['b-fg-p2', 't-active-p3'])
+    assert.deepEqual(botSessionIds(bot), [
+      'b-fg-p2',
+      'b-fg-p1',
+      't-active-p3',
+      't-active-p1',
+      't-active-p2',
+      't-active-p0',
+      't-finished-p2',
+      't-finished-p1',
+    ])
+
+    const roster = {
+      mainBotId: 'main',
+      bots: [
+        { id: 'main', name: 'Main', sessionId: 's-main' },
+        bot,
+        { id: 'b-older', name: 'Older', sessionId: 's-older' },
+      ],
+    }
+    // Stale running/waiting/unread flags on historical task parts/segments and terminal task
+    // sessions must NOT pin the tray when current foreground & current active task part are idle.
+    const statuses = new Map([
+      ['b-fg-p2', { running: false }],
+      ['t-active-p3', { running: false }],
+      ['t-active-p2', { running: true }],
+      ['t-active-p1', { pendingInteraction: { id: 'stale-task-ask' } }],
+      ['t-active-p0', { completionUnread: true }],
+      ['t-finished-p2', { running: true, completionUnread: true }],
+      ['t-finished-p1', { pendingInteraction: { id: 'stale-done-ask' } }],
+    ])
+    const rows = selectTrayBots({
+      roster,
+      statuses,
+      completions: { 't-active-p2': true, 't-finished-p2': true },
+      updatedAtBySession: {
+        't-active-p2': 6000,
+        's-main': 2000,
+        's-older': 1000,
+      },
+    })
+    assert.deepEqual(
+      rows.map(row => [row.id, row.state]),
+      [
+        ['b-task-rotated', 'idle'],
+        ['main', 'idle'],
+        ['b-older', 'idle'],
+      ],
+    )
+    assert.equal(
+      botRecentOrderKey(roster, {
+        't-active-p2': { updatedAt: 6000 },
+        's-main': { updatedAt: 2000 },
+        's-older': { updatedAt: 1000 },
+      }),
+      'b-task-rotated,main,b-older',
+    )
+
+    // Live activity on the active task's CURRENT sessionId still reports working.
+    statuses.set('t-active-p3', { running: true })
+    const liveRows = selectTrayBots({ roster, statuses })
+    assert.equal(liveRows.find(row => row.id === 'b-task-rotated')?.state, 'working')
   })
 })
 

@@ -8,6 +8,7 @@ import { lruGet, lruSet } from '../shared/lru.js'
 import { currentPart } from './text.js'
 
 const STATE_PRIORITY = { waiting: 3, working: 2, unread: 1, idle: 0 }
+const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
 const ICON_CACHE_MAX = 64
 const ICON_PNG_MAX = 16384
 const iconCache = new Map()
@@ -19,7 +20,7 @@ function isMainBot(roster, id) {
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id)
 }
 
-function addTaskSessionIds(bot, add) {
+function addAllTaskSessionIds(bot, add) {
   if (!Array.isArray(bot?.tasks)) return
   for (const task of bot.tasks) {
     if (!task || typeof task !== 'object') continue
@@ -42,21 +43,28 @@ export function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part)
   }
-  addTaskSessionIds(bot, add)
+  addAllTaskSessionIds(bot, add)
   return [...ids]
 }
 
 /**
  * Collect Session ids that carry live foreground/task status for a Bot.
- * Archived foreground parts (`bot.parts` other than `currentPart(bot)`) are excluded so
- * stale status flags on earlier segments cannot pin the tray on working/waiting/unread.
+ * Archived foreground parts (`bot.parts` other than `currentPart(bot)`), archived task
+ * parts (`task.parts` / `task.segments`), and terminal tasks are excluded so stale
+ * status flags on earlier or settled segments cannot pin the tray on working/waiting/unread.
  */
 export function botLiveSessionIds(bot) {
   if (!bot || typeof bot !== 'object') return []
   const ids = new Set()
   const add = (value) => { if (typeof value === 'string' && value !== '') ids.add(value) }
   add(currentPart(bot))
-  addTaskSessionIds(bot, add)
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== 'object') continue
+      if (TERMINAL_TASK_STATUSES.has(task.status)) continue
+      add(task.sessionId)
+    }
+  }
   return [...ids]
 }
 
