@@ -820,4 +820,107 @@ test('isPiAiProvider stays fail-closed for dormant catalog entries without setti
   installChatGPT(disposedRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
   assert.equal(disposedRt.isPiAiProvider('openai'), false)
   assert.equal(isPiAiProviderForContext(disposedCtx, 'openai'), false)
+
+  // Duplicate-provider conflict: third-party adapter owns `openai` with its own
+  // displayName while llm-pi-ai settings also contain a conflicting `openai` profile.
+  const conflictCtx = {
+    on() {},
+    get: name => (name === 'settings'
+      ? { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: { displayName: 'OpenAI', api: 'openai-responses' } } } }] }
+      : undefined),
+    llm: {
+      listProviders: () => [{ id: 'openai', name: 'ThirdParty OpenAI' }],
+      listConfigurableProviders: () => [
+        { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+      ],
+    },
+  }
+  const conflictRt = { ctx: conflictCtx, isLocalAgentRoute: () => false }
+  installChatGPT(conflictRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(conflictRt.isPiAiProvider('openai'), false, 'conflicting third-party adapter displayName must not be classified as llm-pi-ai')
+})
+
+test('full host llm/stream middleware chain preserves real sessionId and auxiliary tagging on non-pi-ai adapters', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-non-piai-chain-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: {
+      b1: { id: 'b1', name: 'Chief', sessionId: 'sess-promo', createdAt: 1, tasks: [] },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Ops', named: true, members: ['b1'], admin: 'b1', mode: 'everyone', notice: '', sessions: { b1: 'g1' }, sessionId: 'g1', seq: 0, log: [] },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const delivered = []
+  const llmService = {
+    listProviders: () => [{ id: 'neartoken', name: 'NearToken' }],
+    listConfigurableProviders: () => [{ provider: 'neartoken', settingsNs: 'ui-neartoken-provider', settingsPath: [] }],
+    resolveModelInfo: async () => ({ defaultMaxTokens: 4000 }),
+    stream: options => {
+      const chain = ctx.listeners.get('llm/stream') ?? []
+      const run = index => {
+        if (index >= chain.length) {
+          delivered.push({ options, own: rt.ownRequest(options) })
+          return (async function* () {
+            yield { type: 'text-delta', index: 0, text: 'ok' }
+            yield { type: 'usage', usage: { inputTokens: 12, outputTokens: 4 } }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        }
+        return chain[index](options, () => run(index + 1))
+      }
+      return run(0)
+    },
+  }
+  ctx = fakeContext({ services: { llm: llmService } })
+  ctx.llm = { ...ctx.llm, ...llmService }
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  await rt.load()
+
+  // Simulate an approval-review auxiliary call on a group session through the full
+  // host middleware chain (groups, parts, images, secrets, chatgpt, providerGate, usage).
+  const approvalMessages = rt.tagUsage(
+    [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '{"action":"run"}' }] }],
+    { sessionId: 'g1', kind: 'approval' },
+  )
+  for await (const chunk of ctx.llm.stream({
+    provider: 'neartoken',
+    model: 'gpt-5',
+    sessionId: 'g1',
+    system: 'Review action.',
+    messages: approvalMessages,
+    tools: [],
+  })) void chunk
+
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].options.sessionId, 'g1', 'non-pi-ai auxiliary approval call keeps real sessionId')
+  assert.equal(delivered[0].own, true, 'tagged approval call is recognized as ownRequest across the full chain')
+  assert.equal(rt.isCacheAffinityRewritten(delivered[0].options), false)
+  assert.equal(rt.originalSessionId(delivered[0].options), undefined)
+
+  // Verify usage metered under `approval` rather than hijacked as a primary conversation turn.
+  const { DatabaseSync } = await import('node:sqlite')
+  const deadline = Date.now() + 2000
+  let row
+  while (Date.now() < deadline) {
+    try {
+      const db = new DatabaseSync(join(home, 'usage.sqlite'))
+      try {
+        row = db.prepare('SELECT session, kind, input, output FROM calls WHERE kind = ?').get('approval')
+      } finally { db.close() }
+      if (row !== undefined) break
+    } catch { /* ledger still opening */ }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.deepEqual({ ...row }, { session: 'g1', kind: 'approval', input: 12, output: 4 })
 })

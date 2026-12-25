@@ -75,7 +75,12 @@ function computePiAiProvidersForContext(ctx) {
     try {
       const listed = llm.listProviders()
       if (Array.isArray(listed)) {
-        registeredProviders = new Set(listed.map(item => item?.id).filter(id => typeof id === 'string'))
+        registeredProviders = new Map()
+        for (const item of listed) {
+          if (typeof item?.id === 'string') {
+            registeredProviders.set(item.id, typeof item.name === 'string' && item.name !== '' ? item.name : undefined)
+          }
+        }
       }
     } catch {
       registeredProviders = undefined
@@ -88,16 +93,24 @@ function computePiAiProvidersForContext(ctx) {
     if (sec !== undefined) {
       // `value.providers` is the exact set of routes `dsh-llm-pi-ai` actively
       // registers; dormant catalog entries stay excluded so a third-party
-      // adapter claiming a catalog name is never rewritten.
+      // adapter claiming a catalog name is never rewritten. When `listProviders`
+      // exposes a live display name that contradicts `profile.displayName ?? provider`,
+      // another adapter won a duplicate-provider race and owns the route.
       const providersMap = sec.value?.providers
       if (providersMap !== null && typeof providersMap === 'object') {
         for (const entry of list) {
           if (!Object.hasOwn(providersMap, entry.provider)) continue
           const profile = providersMap[entry.provider]
-          if (profile !== null && typeof profile === 'object'
-            && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
-            active.add(entry.provider)
+          if (profile === null || typeof profile !== 'object') continue
+          if (registeredProviders !== undefined) {
+            if (!registeredProviders.has(entry.provider)) continue
+            const registeredName = registeredProviders.get(entry.provider)
+            const expectedName = typeof profile.displayName === 'string' && profile.displayName !== ''
+              ? profile.displayName
+              : entry.provider
+            if (registeredName !== undefined && registeredName !== expectedName) continue
           }
+          active.add(entry.provider)
         }
       }
     } else {

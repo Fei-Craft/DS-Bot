@@ -1260,11 +1260,11 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   for (;;) {
     rounds += 1
     if (rounds > INSPECT_MAX_CALLS + 1) throw reviewError('input-limit', 'The review used up its inspection budget')
-    rt.tagUsage?.(messages, { sessionId: owner.sessionId, kind: 'approval' })
+    const taggedMessages = rt.tagUsage?.(messages, { sessionId: owner.sessionId, kind: 'approval' }) ?? messages
     const assembler = new BlockAssembler()
     try {
       for await (const chunk of rt.ctx.llm.stream({
-        ...route, system: REVIEW_SYSTEM, messages, tools: [],
+        ...route, system: REVIEW_SYSTEM, messages: taggedMessages, tools: [],
         ...(reviewSessionId === undefined ? {} : { sessionId: reviewSessionId }),
         maxTokens: Math.min(info?.defaultMaxTokens ?? 8000, 8000), signal,
       })) assembler.push(chunk)
