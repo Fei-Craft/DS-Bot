@@ -8,7 +8,8 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
-import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
+import { sideAppFrame } from '../../../ds-bot/src/client/frame-layout.js'
+import { drawnMode, sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
 import { requestPreparation } from '../../../ds-bot/src/client/speech.js'
@@ -45,6 +46,7 @@ import { createClassicAdapter } from './classic-adapter.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 import { pruneFailedSends } from './failed-send-bar.js'
+import { sideAppWindowOpen, subscribeSideAppWindow } from './side-app-window-state.js'
 import { slots } from './slots.js'
 
 export { publishDesktopAccountState, subscribeDesktopAccountState }
@@ -347,15 +349,22 @@ export function createTeam({ onPluginsChange } = {}) {
     return { viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: effectiveSidebarPref.getSnapshot() }
   }
 
-  const panelFolded = (view) => {
+  const panelFolded = (view, id) => {
     const state = ui.getSnapshot()
     const metrics = currentFrameMetrics()
-    return frameLayout({
+    const team = roster.getSnapshot()
+    const subjectId = id ?? state.details
+    const mode = sideAppModeOf(team.prefs, subjectId ? (team.byId[subjectId] ?? team.roomsById[subjectId]) : undefined)
+    // A panel that stands in the separate window is never a folded inline sidebar here,
+    // so its opener's close branch can close it instead of yielding space to it.
+    if (mode === 'window' && sideAppWindowOpen()) return false
+    return sideAppFrame({
       viewport: metrics.viewport,
       sidebarWidth: metrics.sidebarWidth,
       pref: metrics.pref,
       drawer: state.leftDrawer === true,
       panel: { view: view ?? state.view, yielded: state.panelYield === true },
+      mode,
     }).panel === 'folded'
   }
 
@@ -364,25 +373,45 @@ export function createTeam({ onPluginsChange } = {}) {
   // closed, and a drawer that no longer applies drop their flags.
   const installFrameSync = () => {
     let lastDetails = ui.getSnapshot().details
+    const modeFor = (id) => {
+      const team = roster.getSnapshot()
+      return sideAppModeOf(team.prefs, id === null ? undefined : (team.byId[id] ?? team.roomsById[id]))
+    }
+    let lastMode = modeFor(lastDetails)
+    let lastSeparateOpen = lastMode === 'window' && sideAppWindowOpen()
     const sync = () => {
       const s = ui.getSnapshot()
       const metrics = currentFrameMetrics()
-      const opened = s.details !== null && lastDetails === null
+      // Choosing the sidebar for the current subject should reveal it just like a fresh open.
+      // Following another conversation alone must leave a folded panel folded. A window-mode
+      // panel only takes the left column when its separate window is not standing (fallback).
+      const mode = modeFor(s.details)
+      const separateOpen = mode === 'window' && sideAppWindowOpen()
+      const inlineSidebar = drawnMode(mode) === 'sidebar' && !separateOpen
+      const opened = s.details !== null && inlineSidebar && (
+        lastDetails === null
+        || (lastDetails === s.details && mode !== lastMode && mode !== 'window')
+        || (lastSeparateOpen && !separateOpen)
+      )
       lastDetails = s.details
-      const computed = frameLayout({
+      lastMode = mode
+      lastSeparateOpen = separateOpen
+      const computed = sideAppFrame({
         viewport: metrics.viewport,
         sidebarWidth: metrics.sidebarWidth,
         pref: metrics.pref,
         drawer: s.leftDrawer === true,
         panel: s.details === null ? null : { view: s.view, yielded: false },
+        mode,
       })
-      if (s.details === null) {
+      if (s.details === null || !inlineSidebar) {
+        // Only an inline sidebar takes room from the left column.
         if (s.panelYield) actions.setPanelYield(false)
       } else if (!s.panelYield && opened && computed.panel === 'folded') actions.setPanelYield(true)
       else if (s.panelYield && computed.panel === 'shown') actions.setPanelYield(false)
       if (s.leftDrawer === true && computed.left !== 'drawer') actions.setLeftDrawer(false)
     }
-    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync)]
+    const offs = [ui.subscribe(sync), layout.subscribe(sync), sidebarPref.subscribe(sync), roster.subscribe(sync), subscribeSideAppWindow(sync)]
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', sync)
       offs.push(() => window.removeEventListener('resize', sync))

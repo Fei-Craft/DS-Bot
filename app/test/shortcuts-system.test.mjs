@@ -636,6 +636,102 @@ test('useCloseLayer closes Lightbox -> Child Modal -> Shortcuts -> Palette -> Se
   }
 })
 
+test('a detached close never dismisses team layers or settings', () => {
+  const { closeActiveSurface } = loadUi().exports
+  const calls = []
+  const uiSnap = { details: 'bot-1', view: 'workspace', rightPanel: { tab: 'files' } }
+  const request = {
+    fromSideApp: true, uiSnap,
+    actions: { closeSettings: () => calls.push('settings'), closeWorkspaceTab: tab => calls.push(tab) },
+    closeTopOverlay: () => { calls.push('drawer'); return true },
+  }
+  assert.equal(closeActiveSurface({ ...request, uiSnap: { ...uiSnap, settings: {} } }), true)
+  assert.equal(closeActiveSurface({ ...request, hasTeamLayer: true }), true)
+  assert.deepEqual(calls, ['files', 'files'], 'the separate window still closes its own tab while the team window keeps its overlay')
+  assert.equal(closeActiveSurface({
+    ...request,
+    uiSnap: { settings: {} },
+    hasTeamLayer: true,
+    isRecording: () => true,
+  }), false, 'with no inner layer, Cmd+W falls back to closing the separate window')
+  assert.deepEqual(calls, ['files', 'files'], 'settings, team layers and recording stay with the team window')
+  assert.equal(closeActiveSurface(request), true)
+  assert.deepEqual(calls, ['files', 'files', 'files'])
+})
+
+test('a detached workspace close targets the Side App window visible built-in tab, not a hidden plugin tab', () => {
+  const { closeActiveSurface, reloadActiveSurface } = loadUi().exports
+  const closed = []
+  const actions = {
+    closeWorkspaceTab: tab => closed.push(tab),
+    closePanel: () => closed.push('panel'),
+    browserCommand: (tab, cmd) => closed.push([tab, cmd]),
+  }
+  const uiSnap = {
+    details: 'bot-1', view: 'workspace',
+    rightPanel: {
+      tab: 'plugin:notes',
+      tabs: ['files', 'preview:notes', 'plugin:notes'],
+      previews: { 'preview:notes': { path: 'notes.md' } },
+    },
+  }
+  // Main window has Settings open and is recording a shortcut; neither belongs to the Side App window.
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { ...uiSnap, settings: { page: 'general' } },
+    actions,
+    isRecording: () => true,
+  }), true)
+  assert.deepEqual(closed, ['files'], 'the tab the Side App window actually shows is closed, not plugin:notes')
+
+  // Fallback skips tabs buildWorkspaceTabs omits (changes with no changes snapshot) and
+  // plugin tabs, matching the first tab shown in the Side App window.
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { ...uiSnap, rightPanel: { ...uiSnap.rightPanel, tab: 'plugin:notes', tabs: ['changes', 'preview:notes', 'plugin:notes'], changes: false } },
+    actions,
+  }), true)
+  assert.deepEqual(closed, ['preview:notes'])
+
+  // Only a plugin tab open: nothing visible to close as a workspace tab -> close the panel.
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { ...uiSnap, rightPanel: { tab: 'plugin:notes', tabs: ['plugin:notes'] } },
+    actions,
+  }), true)
+  assert.deepEqual(closed, ['panel'])
+
+  // Non-Side-App close keeps using the shared rightPanel.tab directly.
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: false,
+    uiSnap: { ...uiSnap, settings: null },
+    actions,
+  }), true)
+  assert.deepEqual(closed, ['plugin:notes'])
+
+  // Reload from a Side App browser view ignores main-window shortcut recording.
+  closed.length = 0
+  const browserSnap = { 'bot-1': { active: 'tab-1' } }
+  assert.equal(reloadActiveSurface({
+    fromBrowserView: true, fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'browser' },
+    rosterSnap: { byId: { 'bot-1': { id: 'bot-1' } } },
+    browserTabsSnap: browserSnap, actions, isRecording: () => true,
+  }), true)
+  assert.deepEqual(closed, [['tab-1', 'reload']])
+  closed.length = 0
+  assert.equal(reloadActiveSurface({
+    fromBrowserView: true, fromSideApp: false,
+    uiSnap: { details: 'bot-1', view: 'browser' },
+    rosterSnap: { byId: { 'bot-1': { id: 'bot-1' } } },
+    browserTabsSnap: browserSnap, actions, isRecording: () => true,
+  }), true)
+  assert.deepEqual(closed, [])
+})
+
 test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, browser tabs, side chat, and details before allowing window close', () => {
   const { exports } = loadUi()
   const { closeActiveSurface, reloadActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent } = exports

@@ -942,7 +942,6 @@ test('sidebar toggles cleanly between shown and 0px hidden, persists width, and 
   assert.doesNotMatch(appSrc, /\bdsb-side-host\b/)
   assert.doesNotMatch(appSrc, /\bdata-mac-titlebar\b/)
   assert.match(teamSrc, /sidebarWidth:\s*effectiveSideW,\s*collapsedWidth:\s*0/)
-  assert.match(appSrc, /document\.body\.dataset\.btOs\s*=\s*'macos'/)
   assert.match(appCss, /\.dsb-frame\[data-surface=bot\],\.dsb-frame\[data-surface=agent\]\[data-collapsed\]\{grid-template-columns:minmax\(0,1fr\)\}/)
   assert.match(appCss, /@media \(min-width:769px\)\{html\[data-windows-titlebar\] \.dsb-classic-collapse\{display:none\}\}/)
   assert.match(appCss, /body\[data-bt-os=macos\] \.bt-title-toggle\[data-left=rail\]\{display:none!important\}/)
@@ -1008,8 +1007,9 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'overlays.js': 'export const Overlays = () => null; export const coversConversation = () => false',
     'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false',
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
-    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
+    'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const hasCloseLayer = () => false; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
     'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
+    'side-app-window-state.js': 'export const useSideAppWindow = () => false; export const sideAppWindowOpen = () => false; export const setSideAppWindowOpen = () => {}',
     'styles.js': 'export const installStyles = () => {}',
     'style-install.js': 'export const installStyles = () => {}',
     'text.js': 'export const MENTION_ORIGIN = "https://bot.mention.invalid/"; export const currentPart = x => x?.sessionId ?? x?.id ?? ""',

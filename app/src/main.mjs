@@ -49,6 +49,7 @@ import { langOf } from './start/text.mjs'
 import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, frameOptions, framelessOn, keepVibrancy, materialOf, nativeThemeSource } from './window-frame.mjs'
 import { deferMaximizeOnShow, isAllowedWindowTitle, readWindowBounds, resolveRestoredBounds, watchWindowBounds, WINDOW_BOUNDS_FILE } from './window-bounds.mjs'
+import { SIDE_APP_BOUNDS_FILE, SIDE_APP_PAGE, createSideAppWindow } from './side-app-window.mjs'
 import { pickPreferredLanguageTag } from './locale-match.mjs'
 import {
   createSubframeNavigationGuard,
@@ -99,6 +100,12 @@ const IPC = {
   startDrag: 'ds-bot:start-drag', copyText: 'ds-bot:copy-text', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
+  // The Side App window: the team window opens it and pushes what it shows; the window
+  // itself only says it is ready, hands an action back and asks to close.
+  sideAppOpen: 'ds-bot:side-app-open', sideAppClose: 'ds-bot:side-app-close', sideAppState: 'ds-bot:side-app-state',
+  sideAppSnapshot: 'ds-bot:side-app-snapshot', sideAppReady: 'ds-bot:side-app-ready',
+  sideAppAction: 'ds-bot:side-app-action', sideAppAnswer: 'ds-bot:side-app-action-result',
+  sideAppClosed: 'ds-bot:side-app-closed',
 }
 // A cookie export larger than this is not a cookie export.
 const IMPORT_FILE_MAX = 32 * 1024 * 1024
@@ -159,6 +166,10 @@ let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, u
 let watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
 
 let mainWindow
+// The Side App window and the actions its page handed to the team window.
+let sideApp
+let sideAppActionId = 0
+const sideAppActions = new Map()
 let mainReady = false
 let mainReadySince
 let mainHadRenderer = false
@@ -166,6 +177,8 @@ let mainRecoveryTimer
 let showPendingRecoveryFailure
 let clearRecoveryState
 let pendingMainAction
+// Side App close notices must not replace a pending tray/notification action.
+let pendingSideAppClosed
 // Settles once the hidden team window exists.
 let mainCreated
 let startWindow
@@ -419,6 +432,7 @@ app.once('will-quit', () => {
   clearPendingMenuActions()
   chatgptGates.get(host)?.cancel()
   shell.dispose()
+  sideApp?.close()
   botViews?.dispose()
   updates?.stop()
   webFetch?.close()
@@ -835,21 +849,31 @@ async function loadModules() {
     statePath: join(app.getPath('userData'), 'bot-views.json'),
     onChange: state => { sendToMainFrame(mainWindow?.webContents, IPC.browserViewChanged, state) },
     onProxyLogin: resolveProxyLogin,
-    onInputShortcut: (input) => {
+    onInputShortcut: (input, owner) => {
+      const fromSideApp = owner === 'side'
       const id = matchForwardedShortcut(input, activeShortcuts, process.platform)
       if (id) {
         // Return keyboard focus from the child Bot WebContentsView to the app window so
-        // opened palettes, settings, or the composer accept typing immediately.
-        if (sendToMainFrame(mainWindow?.webContents, IPC.shortcut, id)) mainWindow?.webContents.focus?.()
+        // opened palettes, settings, or the composer accept typing immediately. A view in
+        // the separate Side App window keeps its own window's focus.
+        if (sendToMainFrame(mainWindow?.webContents, IPC.shortcut, id) && !fromSideApp) mainWindow?.webContents.focus?.()
         return true
       }
       const surfaceAction = matchBrowserViewSurfaceAction(input, process.platform)
-      if (surfaceAction === 'close-active') {
-        sendToMainFrame(mainWindow?.webContents, IPC.closeActive, { id: 0, fromBrowserView: true })
-        return true
-      }
-      if (surfaceAction === 'reload-active') {
-        sendToMainFrame(mainWindow?.webContents, IPC.reloadActive, { id: 0, fromBrowserView: true })
+      if (surfaceAction === 'close-active' || surfaceAction === 'reload-active') {
+        if (fromSideApp) {
+          // Route through the menu dispatcher with the Side App window as target: it tags
+          // fromSideApp and falls back on that window only, never on the team window.
+          const sideWin = sideApp?.window()
+          if (sideWin && !sideWin.isDestroyed?.()) {
+            if (surfaceAction === 'close-active') handleMenuClose(sideWin)
+            else handleMenuReload(sideWin)
+          }
+        } else if (surfaceAction === 'close-active') {
+          sendToMainFrame(mainWindow?.webContents, IPC.closeActive, { id: 0, fromBrowserView: true })
+        } else {
+          sendToMainFrame(mainWindow?.webContents, IPC.reloadActive, { id: 0, fromBrowserView: true })
+        }
         return true
       }
       return false
@@ -1342,6 +1366,43 @@ function handleIpc() {
     shell.setComputer(list)
   })
   ipcMain.handle(IPC.idleSeconds, (event) => (fromWindow(event) ? powerMonitor.getSystemIdleTime() : 0))
+  // The Side App window: the team window opens it and pushes what it shows; its own page
+  // says it is ready, hands actions back by name and asks to close.
+  ipcMain.handle(IPC.sideAppOpen, (event) => {
+    assertWindow(event)
+    const opened = sideAppWindow().open()
+    if (opened) botViews?.setSideWindow(() => sideApp.window())
+    return opened?.generation ?? null
+  })
+  ipcMain.handle(IPC.sideAppClose, (event) => {
+    if (!fromWindow(event) && !fromSideWindow(event)) throw new Error('DS Bot: rejected IPC from an unknown page')
+    sideApp?.close()
+    return true
+  })
+  ipcMain.handle(IPC.sideAppState, (event) => {
+    assertWindow(event)
+    return { open: sideApp?.isOpen() === true, generation: sideApp?.generation() ?? 0 }
+  })
+  ipcMain.on(IPC.sideAppSnapshot, (event, snapshot) => {
+    if (fromWindow(event) && sideApp && snapshot?.generation === sideApp.generation()) sideApp.send(IPC.sideAppSnapshot, snapshot.payload)
+  })
+  ipcMain.handle(IPC.sideAppReady, (event) => {
+    assertSideWindow(event)
+    const generation = sideApp.generation()
+    sendToMainFrame(mainWindow?.webContents, IPC.sideAppReady, { generation })
+    return { generation }
+  })
+  ipcMain.handle(IPC.sideAppAction, (event, request) => {
+    assertSideWindow(event)
+    if (!Number.isSafeInteger(request?.generation) || request.generation !== sideApp.generation()) {
+      throw new Error('DS Bot: rejected an action from a closed Side App window')
+    }
+    return forwardSideAppAction(request)
+  })
+  ipcMain.handle(IPC.sideAppAnswer, (event, answer) => {
+    assertWindow(event)
+    return settleSideAppAction(answer ?? {})
+  })
   // The renderer knows which conversation is visible; focusing the window alone
   // does not mean a reply in another conversation has been seen.
   const notifications = createNotifications({ Notification, systemPreferences, platform: process.platform, log: logs })
@@ -1387,6 +1448,7 @@ function handleIpc() {
   powerMonitor.on('unlock-screen', onUnlockScreen)
   app.on('before-quit', () => {
     pendingMainAction = undefined
+    pendingSideAppClosed = undefined
     powerMonitor.off?.('suspend', onSuspend)
     powerMonitor.off?.('lock-screen', onLockScreen)
     powerMonitor.off?.('resume', onResume)
@@ -1485,7 +1547,11 @@ function handleIpc() {
     assertWindow(event)
     return botViews.sync(String(botId))
   })
-  ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => { assertWindow(event); return botViews.place(String(tabId), rect, visible === true) })
+  ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => {
+    // The Side App window holds its own views; it says where in its own frame they go.
+    const host = fromSideWindow(event) ? 'side' : (assertWindow(event), 'main')
+    return botViews.place(String(tabId), rect, visible === true, host)
+  })
   ipcMain.handle(IPC.browserViewNavigate, (event, botId, tabId, url) => { assertWindow(event); return botViews.operate(String(botId), 'navigate', { tabId: String(tabId), url }) })
   ipcMain.handle(IPC.browserViewCommand, (event, botId, tabId, command) => { assertWindow(event); return botViews.operate(String(botId), 'command', { tabId: String(tabId), command }) })
   ipcMain.handle(IPC.browserViewFocus, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'focus', { tabId: String(tabId) }) })
@@ -2488,7 +2554,9 @@ function createWindow() {
     showPendingRecoveryFailure = undefined
     clearRecoveryState = undefined
     stopReloadWatch?.()
-    // The Bot browsers' tabs belonged to this window; they wait for the next one.
+    // The Side App window was coordinated by this window; it goes with it.
+    sideApp?.close()
+    // The Bot browsers' tabs wait for the next team window.
     botViews.release()
   })
   // The window hides instead of closing; the shell decides when it really goes.
@@ -2578,6 +2646,7 @@ function createWindow() {
     mainReady = false
     mainReadySince = undefined
     clearPendingMenuActions(win)
+    rejectSideAppActions('DS Bot: the team window is reloading')
     dropTrayReloadAsk()
     if (mainHadRenderer) {
       botViews?.setWindowHidden(true)
@@ -2652,6 +2721,7 @@ function createWindow() {
     mainReadySince = undefined
     clearTimeout(mainRecoveryTimer)
     clearPendingMenuActions(win)
+    rejectSideAppActions('DS Bot: the team window renderer is gone')
     stopReloadWatch?.()
     dropTrayReloadAsk()
     unresponsive = false
@@ -2853,17 +2923,19 @@ function createWindow() {
     sendToMainFrame(contents, IPC.navigateHistory, direction)
   })
   // Hidden or minimized windows pause Bot browser views so off-screen pages stay silent and idle.
-  win.on('hide', () => { clearPendingMenuActions(win); botViews?.setWindowHidden(true) })
+  win.on('hide', () => { clearPendingMenuActions(win); botViews?.setWindowHidden(true); sideApp?.follow(false) })
   win.on('minimize', () => { botViews?.setWindowHidden(true) })
   // The window that is shown again asks for the update that waited for it. A window that was
   // minimized asks for it when it comes back.
   win.on('show', () => {
     if (mainReady) botViews?.setWindowHidden(false)
+    sideApp?.follow(true)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })
   })
   win.on('restore', () => {
     if (mainReady) botViews?.setWindowHidden(false)
+    sideApp?.follow(true)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })
   })
@@ -2985,6 +3057,10 @@ function sendToMainFrame(contents, channel, ...args) {
 }
 
 function deliverToMain(channel, arg) {
+  if (channel === IPC.sideAppClosed) {
+    deliverSideAppClosed(arg)
+    return
+  }
   const args = arg === undefined ? [] : [arg]
   // The team page reports readiness itself. Child-frame loads do not reset that handshake.
   if (mainWindow && !mainWindow.isDestroyed() && mainReady
@@ -2995,10 +3071,25 @@ function deliverToMain(channel, arg) {
   pendingMainAction = { channel, arg }
 }
 
+function deliverSideAppClosed(payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainReady
+    && sendToMainFrame(mainWindow.webContents, IPC.sideAppClosed, payload)) {
+    pendingSideAppClosed = undefined
+    return
+  }
+  pendingSideAppClosed = payload
+}
+
 function flushPendingMainAction() {
-  if (pendingMainAction === undefined || !mainWindow || mainWindow.isDestroyed()) return
-  const { channel, arg } = pendingMainAction
-  if (sendToMainFrame(mainWindow.webContents, channel, ...(arg === undefined ? [] : [arg]))) pendingMainAction = undefined
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (pendingMainAction !== undefined) {
+    const { channel, arg } = pendingMainAction
+    if (sendToMainFrame(mainWindow.webContents, channel, ...(arg === undefined ? [] : [arg]))) pendingMainAction = undefined
+  }
+  if (pendingSideAppClosed !== undefined
+    && sendToMainFrame(mainWindow.webContents, IPC.sideAppClosed, pendingSideAppClosed)) {
+    pendingSideAppClosed = undefined
+  }
 }
 
 function trayBotIcon(dataUrl) {
@@ -3052,33 +3143,28 @@ function settleMenuAction(map, payload) {
   if (!entry) return
   map.delete(id)
   clearTimeout(entry.timer)
-  if (payload?.handled === true) return
-  if (entry.target === mainWindow && !entry.target.isDestroyed()) entry.fallback(entry.target)
+  if (payload?.handled === true || entry.target.isDestroyed()) return
+  if (entry.target === mainWindow || sideApp?.window() === entry.target) entry.fallback(entry.target)
 }
 
 function dispatchMenuAction(channel, map, focusedWindow, fallback) {
   const target = focusedWindow ?? BrowserWindow.getFocusedWindow?.()
   if (!target || target.isDestroyed()) return
-  if (target !== mainWindow) { fallback(target); return }
-  if (!mainReady || target.webContents.isDestroyed() || target.webContents.isLoading?.()) {
+  const side = target === sideApp?.window()
+  if (side && !sideApp.isOpen()) return
+  const contents = mainWindow?.webContents
+  if ((!side && target !== mainWindow) || !mainReady || !contents || contents.isDestroyed() || contents.isLoading?.()) {
     fallback(target)
     return
   }
   const id = (menuActionSeq += 1)
-  const fromBrowserView = botViews?.hasFocusedView?.() === true
+  const fromBrowserView = side || botViews?.hasFocusedView?.() === true
   const timer = setTimeout(() => {
-    const entry = map.get(id)
-    if (!entry) return
-    map.delete(id)
-    if (entry.target === mainWindow && !entry.target.isDestroyed()) entry.fallback(entry.target)
+    settleMenuAction(map, { id })
   }, MENU_ACTION_TIMEOUT_MS)
   timer.unref?.()
   map.set(id, { timer, target, fallback })
-  if (!sendToMainFrame(target.webContents, channel, { id, fromBrowserView })) {
-    clearTimeout(timer)
-    map.delete(id)
-    if (target === mainWindow && !target.isDestroyed()) fallback(target)
-  }
+  if (!sendToMainFrame(contents, channel, { id, fromBrowserView, fromSideApp: side })) settleMenuAction(map, { id })
 }
 
 function handleMenuClose(focusedWindow) {
@@ -3162,6 +3248,78 @@ function assertWindow(event) {
 
 function fromWindow(event) {
   try { assertWindow(event); return true } catch { return false }
+}
+
+// The Side App window's own pages: its web contents, on the one page it may show.
+function assertSideWindow(event) {
+  const contents = sideApp?.owns(event.sender) === true ? event.sender : undefined
+  if (contents === undefined || event.senderFrame !== contents.mainFrame
+    || event.senderFrame.url.split(/[?#]/u)[0] !== `${origin}/${SIDE_APP_PAGE}`) {
+    throw new Error('DS Bot: rejected IPC from an unknown Side App page')
+  }
+}
+
+function fromSideWindow(event) {
+  try { assertSideWindow(event); return true } catch { return false }
+}
+
+function sideAppWindow() {
+  sideApp ??= createSideAppWindow({
+    BrowserWindow, screen,
+    boundsFile: join(app.getPath('userData'), SIDE_APP_BOUNDS_FILE),
+    getOrigin: () => origin,
+    preloadPath: join(here, 'side-app-preload.cjs'),
+    onBeforeClose: () => {
+      clearPendingMenuActions(sideApp.window())
+      botViews?.recall('side')
+      botViews?.setSideWindow(null)
+    },
+    onClosed: (reason) => {
+      rejectSideAppActions('DS Bot: the Side App window closed')
+      deliverToMain(IPC.sideAppClosed, { reason, generation: sideApp.generation() })
+    },
+    onAway: (away) => { botViews?.setWindowHidden(away, 'side') },
+    onNavigate: (direction, point) => botViews?.navigateActiveView(direction, point, 'side'),
+    openExternal: openOutside,
+  })
+  return sideApp
+}
+
+// One action from the Side App page runs in the team window, which owns the team.
+function rejectSideAppActions(message) {
+  for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error(message)) }
+  sideAppActions.clear()
+}
+
+function forwardSideAppAction({ generation, name, args }) {
+  const contents = mainWindow?.webContents
+  if (!mainReady || contents === undefined || mainWindow?.isDestroyed() || contents.isDestroyed()) {
+    return Promise.reject(new Error('DS Bot: the team window is not ready'))
+  }
+  const id = ++sideAppActionId
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      sideAppActions.delete(id)
+      reject(new Error('DS Bot: the team window did not answer'))
+    }, 30_000)
+    timer.unref?.()
+    sideAppActions.set(id, { resolve, reject, timer })
+    if (!sendToMainFrame(contents, IPC.sideAppAction, { id, generation, name, args })) {
+      clearTimeout(timer)
+      sideAppActions.delete(id)
+      reject(new Error('DS Bot: the team window is not answering'))
+    }
+  })
+}
+
+function settleSideAppAction({ id, ok, value, error }) {
+  const pending = sideAppActions.get(id)
+  if (pending === undefined) return false
+  sideAppActions.delete(id)
+  clearTimeout(pending.timer)
+  if (ok === true) pending.resolve(value)
+  else pending.reject(new Error(typeof error === 'string' && error !== '' ? error : 'DS Bot: the action failed'))
+  return true
 }
 
 function openOutside(url) {

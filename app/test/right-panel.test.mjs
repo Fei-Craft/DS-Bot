@@ -2653,6 +2653,12 @@ test('Active preview renews workspace-watch and detects edits on unresumed hello
       const watchesBeforeHello = watchCalls.length
       assert.ok(watchesBeforeHello >= 1)
 
+      // A menu reload must read the active preview even with auto-refresh off.
+      version = 10
+      body.render({ sessionId: 'b1', panel: rp, team, visible: true, refreshNonce: 1 })
+      await tick()
+      assert.match(textOf(body.render()), /\/\/ version-10/)
+
       // Host restarts (unresumed hello) while file changed on disk to version 2 -> watch re-registered & Updated · Reload appears!
       version = 2
       team.chat.emit('hello', { resumed: false })

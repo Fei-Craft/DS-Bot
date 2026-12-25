@@ -24,7 +24,7 @@ const appStubs = {
   'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false',
   'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
   'reload-action.js': 'export const requestWindowReload = () => {}',
-  'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = () => {}; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
+  'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = () => {}; export const useCloseLayer = () => {}; export const hasCloseLayer = () => false; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
   'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = () => null',
   'styles.js': 'export const installStyles = () => {}',
   'style-install.js': 'export const installStyles = () => {}',
@@ -108,6 +108,7 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [] } = {}) {
       return slots[i].value
     },
     useCallback: (fn, deps) => react.useMemo(() => fn, deps),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useEffect: (fn, deps) => {
       const i = idx++
       const cell = slots[i] ?? (slots[i] = {})

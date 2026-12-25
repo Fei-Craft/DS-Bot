@@ -19,7 +19,7 @@ import { BotComputerCard } from './computer.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
-import { ChatBackgroundSection } from './appearance-page.js'
+import { ChatBackgroundSection, SideAppLayoutSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
@@ -332,6 +332,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         })),
     // The Main Bot tile is always first and always shown, like in the context menu.
     h(ChatBackgroundSection, { owner: bot, ownerKind: 'bot', actions, run, Section: Card, disabled: readOnly }),
+    h(SideAppLayoutSection, { owner: bot, ownerKind: 'bot', actions, run, Section: Card, prefs: roster.prefs, disabled: readOnly }),
     isTile ? null : h(Card, { title: t('Sidebar') },
       h(SwitchRow, { label: t('Pin'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned })) }),
       isMainBot ? null : h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: bot.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(bot.id, { hidden })) })),

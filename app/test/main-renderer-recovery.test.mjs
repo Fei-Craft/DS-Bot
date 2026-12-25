@@ -180,6 +180,44 @@ test('notification clicks open immediately after the team page is ready, even wh
   }
 })
 
+test('a Side App close does not replace a pending open-session', () => {
+  loaded()
+  const team = mainFrameEvent()
+  state.ipc.get('ds-bot:side-app-open')(team)
+  const side = state.windows.at(-1)
+  assert.ok(side, 'the Side App window opened')
+  const conversation = 'keep-pending-session'
+  const notification = showNotification(conversation)
+  const firstOpen = openedSessions().length
+  const closed = () => contents.sent.filter(([channel]) => channel === 'ds-bot:side-app-closed')
+  const firstClosed = closed().length
+  const send = contents.send
+  const frame = contents.mainFrame
+  let disposed = true
+  contents.send = (channel, ...args) => {
+    if (disposed && (channel === 'ds-bot:open-session' || channel === 'ds-bot:side-app-closed')) {
+      throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+    }
+    send(channel, ...args)
+  }
+  try {
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    notification.emit('click')
+    assert.deepEqual(openedSessions().slice(firstOpen), [], 'the conversation waits for the page')
+    state.ipc.get('ds-bot:side-app-close')(team)
+    assert.equal(closed().length, firstClosed, 'the close notice also waits rather than replacing the conversation')
+    disposed = false
+    contents.mainFrame = { ...frame }
+    loaded()
+    assert.deepEqual(openedSessions().slice(firstOpen), [conversation], 'the pending conversation is still delivered')
+    assert.equal(closed().length, firstClosed + 1, 'the Side App close is delivered on its own')
+    assert.equal(closed().at(-1)[1].reason, 'closed')
+  } finally {
+    contents.send = send
+    contents.mainFrame = frame
+  }
+})
+
 test('a delivered notification click supersedes a pending click from a disposed frame', () => {
   loaded()
   const older = showNotification('notification-older')

@@ -20,6 +20,8 @@
 - **克制图标微动**：默认静止；严禁在菜单、导航栏或紧排工具栏（`.bt-tools`）里做孤立微动，仅对无邻居干扰的独立主动作按钮按纯 CSS 零过冲微动启用并门控 `hover: hover`、`prefers-reduced-motion`、`data-bt-effects` 与 `:not([data-spinning])`。
 - **视觉克制**：一屏大面积强调色不超过两处；浮起表面用 `.5px var(--bt-line-2)` 发丝边，平面卡片用 `1px var(--bt-line)`（设置窗内由 `settings-look.js` 统一去卡片边框，新页面沿用 `.bt-set-card` / `.bt-set-row` 不自画框）；危险操作用 `--bt-danger`，放菜单末尾加分隔线，不可逆操作须经 `Dialog` 二次确认。
 
+- **Side App 布局**：由团队默认值与 Bot／群聊覆盖共同决定。同一 `BotPanel` 支持侧边栏、抽屉、工作台、全屏和桌面独立小窗；抽屉点击面板外收起，工作台把面板宽度并入对话列左留白，全屏把对话与左栏设为 `inert`。宽度、窄屏回退与交互规则见 [Side App 布局模式](../plans/2026-11-25-side-app-workbench.md#5-布局模式单一宿主五种布局)。
+
 ## 3. Bot 形象与状态动画
 
 - 3D 模型在 `avatar/models.js`，由 `ds-bot/dev/characters.mjs` 烘焙平面图，不手改烘焙数据，不含第三方原型。

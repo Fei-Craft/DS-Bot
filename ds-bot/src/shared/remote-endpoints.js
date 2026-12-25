@@ -45,7 +45,7 @@ export const TEAM_ENDPOINTS = new Set([
   'secret-allow', 'secret-cancel', 'secret-decrypt', 'secret-delete',
   'secret-encrypt', 'secret-refresh-external', 'secret-set', 'secret-store',
   'secret-unlock', 'secret-update', 'section-delete', 'section-order',
-  'section-save', 'send', 'set-chat-background', 'set-flags',
+  'section-save', 'send', 'set-chat-background', 'set-chat-side-app-layout', 'set-flags',
   'set-main', 'set-prefs', 'side-ask', 'side-cancel',
   'side-close', 'side-new', 'stage-file', 'stage-image',
   'stage-upload-abort', 'stage-upload-chunk', 'stage-upload-finish', 'stage-upload-start',

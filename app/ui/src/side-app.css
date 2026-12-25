@@ -1,0 +1,5 @@
+/* The Side App window shows one panel and nothing else: it fills the window, and it
+   has no conversation beside it to make room for. */
+.dsb-side-window{position:fixed;inset:0;overflow:hidden;background:var(--bt-main)}
+.dsb-side-window .bt-panel[data-mode=window]{position:absolute;top:0;right:0;bottom:0;left:0;width:auto;border-left:0}
+.dsb-side-window .bt-panel[data-mode=window]>.bt-panel-grip{display:none}

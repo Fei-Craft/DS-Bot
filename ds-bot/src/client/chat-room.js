@@ -46,12 +46,22 @@ const roomRule = () => {
   return room.rule
 }
 
+// The workbench's panel sits between the left column and the conversation. Its width
+// adds to every left margin the column writes, however that margin is written; the
+// column's own width is remembered so a change to the panel's share rewrites the
+// margins already in place.
+let workbenchLeft = null
+let ruleLeftBase = null
+const columnLeftBases = new Map()
+const withWorkbench = (side, width) => (side !== 'left' || workbenchLeft === null ? width : Math.round((width ?? 0) + workbenchLeft))
+
 const writeMargin = (side, width, style) => {
-  if (width === null) style.removeProperty(`margin-${side}`)
-  else style.setProperty(`margin-${side}`, `${width}px`, 'important')
+  const value = withWorkbench(side, width)
+  if (value === null) style.removeProperty(`margin-${side}`)
+  else style.setProperty(`margin-${side}`, `${value}px`, 'important')
   if (side === 'left') {
-    if (width === null) style.removeProperty('--bt-chat-left')
-    else style.setProperty('--bt-chat-left', `${width}px`)
+    if (value === null) style.removeProperty('--bt-chat-left')
+    else style.setProperty('--bt-chat-left', `${value}px`)
   }
 }
 
@@ -89,10 +99,17 @@ const pickLeftEntry = () => {
 }
 const canWriteLeft = owner => owner === undefined || (owner !== null && leftOwner === owner)
 
+const setRuleLeft = (width) => {
+  ruleLeftBase = width
+  margin('left', width, roomRule().style)
+}
+
 const clearColumnLeft = (clearTransition = false) => {
+  columnLeftBases.clear()
   if (typeof document === 'undefined') return
   for (const col of document.querySelectorAll('[data-bt-center]')) {
-    writeMargin('left', null, col.style)
+    col.style.removeProperty('margin-left')
+    col.style.removeProperty('--bt-chat-left')
     if (clearTransition && inlineTransitionOwners.size === 0) col.style.removeProperty('transition')
   }
 }
@@ -171,7 +188,7 @@ export const chatRoom = {
         clearColumnLeft(hadInlineTransition)
         restoreTrackedPanes()
         if (hadRuleHold) clearRuleHoldIfIdle()
-        margin('left', null, roomRule().style)
+        setRuleLeft(null)
         document.documentElement?.style?.setProperty('--bt-left-inset', '0px')
       }
       return true
@@ -197,7 +214,7 @@ export const chatRoom = {
       clearColumnLeft(hadInlineTransition)
       restoreTrackedPanes()
       if (hadRuleHold) clearRuleHoldIfIdle()
-      margin('left', null, roomRule().style)
+      setRuleLeft(null)
       document.documentElement?.style?.setProperty('--bt-left-inset', '0px')
     }
     return true
@@ -206,8 +223,23 @@ export const chatRoom = {
   setLeft(width, owner) {
     if (!canWriteLeft(owner)) return
     if (owner === undefined && width === null) leftOwner = null
-    margin('left', width, roomRule().style)
+    setRuleLeft(width)
   },
+  /** The width the workbench's panel adds to the left margin; null when it sits elsewhere. */
+  setWorkbenchLeft(width) {
+    const next = Number.isFinite(width) && width > 0 ? Math.round(width) : null
+    if (next === workbenchLeft) return
+    workbenchLeft = next
+    if (typeof document === 'undefined') return
+    // The margins already in place keep the column's own width and take the new share.
+    margin('left', ruleLeftBase, roomRule().style)
+    for (const [column, base] of columnLeftBases) {
+      if (!column.isConnected) { columnLeftBases.delete(column); continue }
+      writeMargin('left', base, column.style)
+    }
+  },
+  /** What the workbench adds, for a reader of the composed left margin. */
+  workbenchLeft() { return workbenchLeft },
   /** The width full-width host rows must leave clear for our docked left column. */
   setLeftInset(width, owner) {
     if (!canWriteLeft(owner)) return
@@ -216,6 +248,15 @@ export const chatRoom = {
   },
   setColumnLeft(column, width, owner) {
     if (!canWriteLeft(owner)) return
+    if (width === null) {
+      // Releasing a temporary inline margin takes the property away, so the shared
+      // rule shows through; a frozen inline value would shadow every later change.
+      columnLeftBases.delete(column)
+      column.style.removeProperty('margin-left')
+      column.style.removeProperty('--bt-chat-left')
+      return
+    }
+    columnLeftBases.set(column, width)
     writeMargin('left', width, column.style)
   },
   /** Write an inline transition on a center column, tracked separately from rule-level holds. */

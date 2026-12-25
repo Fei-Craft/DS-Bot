@@ -677,6 +677,16 @@ test('the column\'s top row hides it, on the rail too, and its edge is a drag gr
     assert.equal(typeof column.props.onGrip, 'function')
   }
   assert.deepEqual(calls, ['toggle', 'toggle'])
+  const withWindowPanel = sideAppWindow => TeamSidebar({
+    ...props('open'),
+    useRoster: pick => pick({ ...roster, prefs: { sideAppLayout: 'window' } }),
+    useUi: pick => pick({ unread: {}, details: 'b1', view: 'browser', panelYield: true }),
+    useFrame: pick => pick({ viewport: 1000, sidebarWidth: 280, collapsedWidth: 0 }),
+    sideAppWindow,
+  })
+  const columnMode = tree => find(tree, node => node.type?.name === 'LeftColumn').props.mode
+  assert.equal(columnMode(withWindowPanel(false)), 'rail', 'the in-window fallback may yield the column')
+  assert.equal(columnMode(withWindowPanel(true)), 'open', 'a detached panel takes no room in the main window')
   // Hidden, there is no column at all; the floating switch brings it back.
   const hidden = TeamSidebar(props('hidden'))
   assert.equal(find(hidden, node => node.type?.name === 'LeftColumn'), undefined)

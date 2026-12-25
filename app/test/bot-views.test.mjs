@@ -78,6 +78,216 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
   return { manager, handlers, views, changes, added, removed, setWindow: (next) => { window = next }, setZoom: (value) => { zoom = value } }
 }
 
+// A second window for the Side App: its own contentView and its own page zoom.
+function sideWindow(zoom = 1) {
+  const added = []
+  const removed = []
+  const failAdd = { value: false }
+  return {
+    zoom,
+    added,
+    removed,
+    failAdd,
+    window: {
+      isDestroyed: () => false,
+      webContents: { getZoomFactor: () => zoom },
+      contentView: {
+        addChildView(view) { if (failAdd.value) throw new Error('window is gone'); added.push(view) },
+        removeChildView(view) { removed.push(view) },
+      },
+    },
+  }
+}
+
+test('a tab handed to the Side App window keeps its page and is shown only by the window that holds it', t => {
+  const { manager, views, setWindow, added, removed } = fixture()
+  t.after(() => manager.dispose())
+  setWindow({ webContents: { getZoomFactor: () => 1 }, contentView: { addChildView(view) { added.push(view) }, removeChildView(view) { removed.push(view) } } })
+  const side = sideWindow(2)
+  manager.setSideWindow(() => side.window)
+  manager.create('a', { tabId: 'T1' })
+  manager.place('T1', { left: 10, top: 20, width: 300, height: 200 }, true)
+  assert.equal(views[0].visible, true)
+  const loadedBefore = views[0].webContents.loadedUrls.length
+
+  assert.equal(manager.migrate('T1', 'side'), true)
+  assert.deepEqual(removed, [views[0]], 'the view leaves the team window')
+  assert.deepEqual(side.added, [views[0]], 'and joins the Side App window')
+  assert.equal(views[0].visible, false, 'it stays hidden until the target window places it')
+  assert.deepEqual(manager.ownedBy('side'), ['T1'])
+
+  // The window that still holds the old rectangle cannot hide a view it no longer owns.
+  assert.equal(manager.place('T1', null, false, 'main'), false)
+
+  // The target window places it at its own zoom; the page was never loaded again.
+  assert.equal(manager.place('T1', { left: 10, top: 20, width: 300, height: 200 }, true, 'side'), true)
+  assert.deepEqual(views[0].bounds, { x: 20, y: 40, width: 600, height: 400 })
+  assert.equal(views[0].visible, true)
+  assert.equal(views[0].webContents.loadedUrls.length, loadedBefore, 'handing a tab over never reloads its page')
+
+  // The team window shows the tab again: it comes back, hidden there until its panel places it.
+  assert.equal(manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true, 'main'), true)
+  assert.deepEqual(manager.ownedBy('main'), ['T1'])
+  assert.equal(views[0].visible, true)
+  assert.deepEqual(views[0].bounds, { x: 0, y: 0, width: 100, height: 100 })
+  assert.equal(views[0].webContents.loadedUrls.length, loadedBefore)
+})
+
+test('migrating a detached view never removes from or rolls back into the team window by accident', t => {
+  const { manager, views, added, removed } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'T1' })
+  // Detach with detachOnFailure and no Side App window: the view belongs to neither window.
+  assert.equal(manager.migrate('T1', 'side', true), false)
+  assert.deepEqual(manager.ownedBy('main'), [])
+  assert.deepEqual(manager.ownedBy('side'), [])
+  assert.deepEqual(removed, [views[0]])
+
+  const side = sideWindow()
+  side.failAdd.value = true
+  manager.setSideWindow(() => side.window)
+  // A failed migration from a detached owner must not touch or roll back into mainWindow.
+  assert.equal(manager.migrate('T1', 'side'), false)
+  assert.deepEqual(removed, [views[0]], 'no spurious removeChildView on the team window for a detached view')
+  assert.deepEqual(added, [views[0]], 'no rollback addChildView onto the team window')
+  assert.deepEqual(manager.ownedBy('main'), [])
+
+  side.failAdd.value = false
+  assert.equal(manager.migrate('T1', 'main'), true)
+  assert.deepEqual(added, [views[0], views[0]], 'adopted by the team window directly without a detach')
+  assert.deepEqual(removed, [views[0]])
+  assert.deepEqual(manager.ownedBy('main'), ['T1'])
+})
+
+test('before-input-event passes the view owning host to onInputShortcut', t => {
+  const owners = []
+  const { manager, views } = fixture({
+    onInputShortcut: (_input, owner) => { owners.push(owner); return true },
+  })
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'T1' })
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  const press = () => {
+    let prevented = 0
+    views[0].webContents.emit('before-input-event', { preventDefault() { prevented += 1 } }, { type: 'keyDown', key: 'w', control: true })
+    return prevented
+  }
+  assert.equal(press(), 1)
+  assert.equal(manager.migrate('T1', 'side'), true)
+  assert.equal(press(), 1)
+  assert.equal(manager.migrate('T1', 'side', true), true)
+  assert.deepEqual(owners, ['main', 'side'])
+})
+
+test('a failed hand-over puts the view back in the window it came from, still hidden', t => {
+  const { manager, views, added, removed } = fixture()
+  t.after(() => manager.dispose())
+  const side = sideWindow()
+  side.failAdd.value = true
+  manager.setSideWindow(() => side.window)
+  manager.create('a', { tabId: 'T1' })
+  manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true)
+
+  assert.equal(manager.migrate('T1', 'side'), false)
+  assert.deepEqual(manager.ownedBy('main'), ['T1'], 'the tab is still the team window\'s')
+  assert.equal(added.length, 2, 'the view was put back where it was')
+  assert.deepEqual(removed, [views[0]])
+  assert.equal(views[0].visible, false, 'nothing is shown twice')
+  // The window that owns it can show it again.
+  assert.equal(manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true), true)
+  assert.equal(views[0].visible, true)
+})
+
+test('a hand-over to a window that is not there is refused, and closing the Side App window takes its tabs back', t => {
+  const { manager, views, setWindow, added, removed } = fixture()
+  t.after(() => manager.dispose())
+  setWindow({ webContents: { getZoomFactor: () => 1 }, contentView: { addChildView(view) { added.push(view) }, removeChildView(view) { removed.push(view) } } })
+  let side = null
+  manager.setSideWindow(() => side?.window)
+  manager.create('a', { tabId: 'T1' })
+  assert.equal(manager.migrate('T1', 'side'), false, 'no Side App window, no hand-over')
+  assert.equal(views[0].visible, false)
+
+  side = sideWindow()
+  assert.equal(manager.migrate('T1', 'side'), true)
+  // The Side App window goes: its tab comes back to the team window, alive and hidden.
+  assert.deepEqual(manager.recall('side'), ['T1'])
+  assert.deepEqual(manager.ownedBy('main'), ['T1'])
+  assert.equal(side.removed.length, 1)
+  assert.equal(views[0].webContents.closedCount, 0, 'the tab is kept, not closed')
+  assert.equal(manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true), true)
+  assert.equal(views[0].visible, true)
+})
+
+test('recall detaches the Side App view even when its team window has already closed', t => {
+  const { manager, views, setWindow } = fixture()
+  t.after(() => manager.dispose())
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  manager.create('a', { tabId: 'T1' })
+  assert.equal(manager.migrate('T1', 'side'), true)
+  setWindow(undefined)
+
+  assert.deepEqual(manager.recall('side'), [], 'no views could join the team window')
+  assert.deepEqual(side.removed, [views[0]])
+  assert.deepEqual(manager.ownedBy('side'), [])
+  const next = sideWindow()
+  setWindow(next.window)
+  manager.attach(next.window)
+  assert.deepEqual(next.added, [views[0]], 'the new window adopts the same live view')
+})
+
+test('migration drops destroyed contents and the next placement restores the dormant tab', t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  const url = 'https://example.com/'
+  manager.create('a', { tabId: 'T1', url })
+  assert.equal(manager.migrate('T1', 'side'), true)
+  manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true, 'side')
+  views[0].webContents.isDestroyed = () => true
+
+  assert.equal(manager.migrate('T1', 'side'), false, 'the current host cannot keep a dead view')
+  assert.deepEqual(side.removed, [views[0]])
+  assert.deepEqual(manager.ownedBy('side'), [])
+  assert.equal(manager.place('T1', null, false), true)
+  assert.equal(views.length, 1, 'a hidden tab stays dormant')
+  assert.equal(manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true), true)
+  assert.equal(views.length, 2)
+  assert.deepEqual(views[1].webContents.loadedUrls, [url])
+  assert.deepEqual(manager.ownedBy('main'), ['T1'])
+})
+
+test('each window hides its own views, and a suspended machine hides both', t => {
+  const { manager, views, setWindow, added, removed } = fixture()
+  t.after(() => manager.dispose())
+  setWindow({ webContents: { getZoomFactor: () => 1 }, contentView: { addChildView(view) { added.push(view) }, removeChildView(view) { removed.push(view) } } })
+  const side = sideWindow()
+  manager.setSideWindow(() => side.window)
+  manager.create('a', { tabId: 'T1' })
+  manager.create('a', { tabId: 'T2' })
+  manager.place('T1', { left: 0, top: 0, width: 100, height: 100 }, true)
+  manager.migrate('T2', 'side')
+  manager.place('T2', { left: 0, top: 0, width: 100, height: 100 }, true, 'side')
+  assert.deepEqual([views[0].visible, views[1].visible], [true, true])
+
+  manager.setWindowHidden(true)
+  assert.deepEqual([views[0].visible, views[1].visible], [false, true], 'only the team window went away')
+  manager.setWindowHidden(false)
+  assert.deepEqual([views[0].visible, views[1].visible], [true, true])
+
+  manager.setWindowHidden(true, 'side')
+  assert.deepEqual([views[0].visible, views[1].visible], [true, false], 'only the Side App window went away')
+  manager.setWindowHidden(false, 'side')
+
+  manager.setSystemPaused(true)
+  assert.deepEqual([views[0].visible, views[1].visible], [false, false], 'a suspended machine hides every window')
+  manager.setSystemPaused(false)
+  assert.deepEqual([views[0].visible, views[1].visible], [true, true])
+})
+
 test('pane placement converts CSS pixels to window DIPs at the current page zoom', t => {
   const { manager, views, setZoom } = fixture({ zoom: 2 })
   t.after(() => manager.dispose())
