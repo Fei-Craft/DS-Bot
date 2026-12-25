@@ -31409,6 +31409,11 @@ __export(sidebar_rail_preview_exports, {
   SIDEBAR_RAIL_PREVIEW_CSS: () => SIDEBAR_RAIL_PREVIEW_CSS,
   SidebarRailPreview: () => SidebarRailPreview
 });
+function previewText(text) {
+  if (!text || text.length <= PREVIEW_CHARS) return text;
+  const chars = Array.from(text);
+  return chars.length <= PREVIEW_CHARS ? text : chars.slice(0, PREVIEW_CHARS).join("").trimEnd() + "…";
+}
 function SidebarRailPreview({ columnRef }) {
   const [active, setActive] = React2.useState(null);
   const [shown, leaving] = useLinger(active, FADE_MS);
@@ -31451,6 +31456,7 @@ function SidebarRailPreview({ columnRef }) {
     };
     const hide = () => {
       restoreTitle();
+      modalObserver.disconnect();
       anchor = null;
       input = null;
       if (visible) setActive(null);
@@ -31460,6 +31466,10 @@ function SidebarRailPreview({ columnRef }) {
       hover.closeNow("dismiss");
       hide();
     };
+    const modalOpen = () => !settingsOwnsKeyboard(null, column.ownerDocument);
+    const modalObserver = new view.MutationObserver(() => {
+      if (modalOpen()) close();
+    });
     const refresh = () => {
       const row2 = anchor;
       const data = row2?.getAttribute("data-rail-preview");
@@ -31473,7 +31483,7 @@ function SidebarRailPreview({ columnRef }) {
     };
     const observer2 = new view.MutationObserver(refresh);
     const open = () => {
-      if (!anchor || !column.contains(anchor)) {
+      if (!anchor || !column.contains(anchor) || modalOpen()) {
         close();
         return;
       }
@@ -31485,6 +31495,10 @@ function SidebarRailPreview({ columnRef }) {
     };
     handlers.current = { open, hide };
     const choose = (row2, source) => {
+      if (modalOpen()) {
+        close();
+        return;
+      }
       if (row2 === anchor && (source === input || source === "pointer")) {
         hover.cancelClose();
         return;
@@ -31492,6 +31506,12 @@ function SidebarRailPreview({ columnRef }) {
       hover.closeNow("switch");
       anchor = row2;
       input = source;
+      modalObserver.observe(column.ownerDocument.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["aria-modal", "role", "data-leaving"]
+      });
       if (source === "keyboard") hover.openNow("pin");
       else hover.scheduleOpen();
     };
@@ -31506,6 +31526,10 @@ function SidebarRailPreview({ columnRef }) {
       } else close();
     };
     const focus = (event) => {
+      if (modalOpen()) {
+        close();
+        return;
+      }
       const row2 = rowAt(event.target);
       if (row2?.matches(":focus-visible")) choose(row2, "keyboard");
       else if (input === "keyboard") close();
@@ -31553,6 +31577,7 @@ function SidebarRailPreview({ columnRef }) {
       controller.abort();
       hover.closeNow("unmount");
       restoreTitle();
+      modalObserver.disconnect();
       handlers.current = null;
       group.reset();
       dismiss.current = null;
@@ -31599,10 +31624,10 @@ function SidebarRailPreview({ columnRef }) {
       engine ? h133(AgentBadge, { engine }) : null
     ),
     detail ? h133("div", { className: "bt-rail-preview-detail" }, detail) : null,
-    text ? h133("div", { className: "bt-rail-preview-text", "aria-hidden": labelled || void 0 }, text) : null
+    text ? h133("div", { className: "bt-rail-preview-text", "aria-hidden": labelled || void 0 }, previewText(text)) : null
   ), document.body);
 }
-var React2, ReactDOM, FADE_MS, EDGE, CARD_WIDTH, SIDEBAR_RAIL_PREVIEW_CSS;
+var React2, ReactDOM, FADE_MS, EDGE, CARD_WIDTH, PREVIEW_CHARS, SIDEBAR_RAIL_PREVIEW_CSS;
 var init_sidebar_rail_preview = __esm({
   "src/client/sidebar-rail-preview.js"() {
     React2 = __toESM(require("react"), 1);
@@ -31614,9 +31639,10 @@ var init_sidebar_rail_preview = __esm({
     FADE_MS = TIP_EXIT_MS;
     EDGE = 8;
     CARD_WIDTH = 250;
+    PREVIEW_CHARS = 100;
     SIDEBAR_RAIL_PREVIEW_CSS = `
 .bt-rail-preview{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;box-sizing:border-box;max-height:calc(100dvh - ${EDGE * 2}px);overflow:hidden;padding:10px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-glass-shadow);font-family:var(--bt-font);animation:bt-rail-preview-in ${FADE_MS}ms ease-out}
-.bt-rail-preview[data-leaving]{animation:bt-rail-preview-out ${FADE_MS}ms ease-in forwards}
+.bt-rail-preview[data-leaving]{z-index:var(--bt-z-float);animation:bt-rail-preview-out ${FADE_MS}ms ease-in forwards}
 .bt-rail-preview-heading{display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px}
 .bt-rail-preview-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .bt-rail-preview-dot{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
@@ -80275,7 +80301,7 @@ var FOLD_AT = { chars: 1500, lines: 25 };
 var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
-var PREVIEW_CHARS = 600;
+var PREVIEW_CHARS2 = 600;
 var FENCE = /^ {0,3}(`{3,}|~{3,})/;
 var UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i;
 var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
@@ -80349,16 +80375,16 @@ function foldView(text, limit = FOLD_AT, markdown = true) {
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
   let head = body.split("\n", PREVIEW_LINES).join("\n");
-  if (head.length > PREVIEW_CHARS) {
-    const cut = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS);
+  if (head.length > PREVIEW_CHARS2) {
+    const cut = head.lastIndexOf("\n", PREVIEW_CHARS2);
+    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS2);
   }
-  if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
+  if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS2);
   const start = text.length - body.length;
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    head = cutAt(body, PREVIEW_CHARS2);
     opened = openedFence(head.split("\n"));
   }
   if (opened === null) return { head, start };

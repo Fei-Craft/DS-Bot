@@ -8,11 +8,12 @@ const { outputFiles } = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
     contents: `
-      import { createElement as h, useState } from 'react'
+      import { createElement as h, useEffect, useState } from 'react'
       import { createRoot } from 'react-dom/client'
       import { TeamSidebar, SIDEBAR_CSS } from './src/client/sidebar.js'
       import { SHELL_CSS, botOwnCss } from './src/client/styles.js'
       import { LAYER_CSS } from './src/client/ui/layers.js'
+      import { Dialog, DIALOG_CSS } from './src/client/ui/dialog.js'
       import { allThemes, themeCss } from './src/client/themes.js'
 
       const chief = { id: 'chief', name: 'Chief', role: 'Team lead' }
@@ -37,20 +38,39 @@ const { outputFiles } = await build({
         const [approved, setApproved] = useState(false)
         const [roomData, setRoomData] = useState(room)
         const [work, setWork] = useState({ rooms: {} })
+        const [dialog, setDialog] = useState(null)
+        const [longReply, setLongReply] = useState(false)
+        useEffect(() => {
+          const onKeyDown = event => {
+            if (!event.ctrlKey && !event.metaKey) return
+            if (event.key === ',') setDialog('console')
+            if (event.key.toLowerCase() === 'k') setDialog('palette')
+          }
+          document.addEventListener('keydown', onKeyDown)
+          return () => document.removeEventListener('keydown', onKeyDown)
+        }, [])
+        window.longRailReplyFixture = () => setLongReply(true)
         window.expandRailFixture = () => setPref('open')
         window.approveRailFixture = () => setApproved(true)
         window.renameRailFixture = () => setRoomData({ ...room, name: 'Project Sync (renamed)' })
         window.startGroupWorkFixture = () => setWork({ rooms: { project: [{ botId: 'alpha', said: 'Checking the group' }] } })
-        const snapshot = { ...roster, rooms: [roomData], roomsById: { project: roomData }, inbox: approved ? { items: [] } : inbox }
-        return h(TeamSidebar, {
+        const snapshot = { ...roster, rooms: [roomData], roomsById: { project: roomData }, inbox: approved ? { items: [] } : inbox,
+          botTails: longReply ? { beta: { preview: 'Beginning of reply ' + '🚀Long synthetic text '.repeat(200) + 'END OF REPLY' } } : roster.botTails,
+        }
+        return h('div', null, h(TeamSidebar, {
           actions, hideTitleToggle: true, useRoster: pick => pick(snapshot), useUi: pick => pick(ui),
           useSessions: pick => pick(sessions), useRegistry: pick => pick({}), useSidebarPref: pick => pick(pref),
           useSessionStatus: pick => pick(running), useActivity: pick => pick(activity), useWork: pick => pick(work),
           useSessionRetainInfo: (_id, pick) => pick(undefined), useUpdate: () => ({}),
-        })
+        }), dialog ? h(Dialog, { variant: dialog, label: dialog === 'console' ? 'Settings' : 'Command palette', onClose: () => setDialog(null), portal: true,
+          // Keep the pointer on its rail target to exercise focus-driven dismissal,
+          // rather than relying on a scrim causing pointerout.
+          scrimStyle: { pointerEvents: 'none' }, style: { pointerEvents: 'auto' },
+          autoFocus: dialog === 'console' },
+          h('input', { 'aria-label': 'Inside dialog', autoFocus: dialog === 'console' })) : null)
       }
       const sheet = document.createElement('style')
-      sheet.textContent = botOwnCss(LAYER_CSS + SHELL_CSS) + SIDEBAR_CSS + themeCss(allThemes().deepseek)
+      sheet.textContent = botOwnCss(LAYER_CSS + SHELL_CSS + DIALOG_CSS) + SIDEBAR_CSS + themeCss(allThemes().deepseek)
       document.head.append(sheet)
       createRoot(document.getElementById('root')).render(h(Fixture))
     `,
@@ -199,6 +219,67 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     await page.keyboard.press('Enter')
     await card.waitFor({ state: 'hidden' })
     assert.deepEqual(await page.evaluate(() => window.opened), ['beta'])
+  })
+
+  await t.test('a shortcut dialog dismisses a visible pointer preview before Escape', async () => {
+    const page = await openRail()
+    const alpha = page.getByRole('button', { name: /Alpha Bot/ })
+    const card = page.getByRole('tooltip')
+    await alpha.hover()
+    await card.waitFor()
+    await page.keyboard.press('Control+,')
+    const settings = page.getByRole('dialog', { name: 'Settings' })
+    await settings.waitFor()
+    await card.waitFor({ state: 'hidden', timeout: 600 })
+    assert.equal(await alpha.getAttribute('aria-describedby'), null)
+    assert.equal(await alpha.getAttribute('title'), 'Alpha Bot\nReviewing the notes…')
+    await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'hidden' })
+
+    // A modal that mounts without moving focus must also dismiss an active card.
+    await page.mouse.move(400, 400)
+    await alpha.hover()
+    await card.waitFor()
+    await page.keyboard.press('Control+k')
+    const palette = page.getByRole('dialog', { name: 'Command palette' })
+    await palette.waitFor()
+    await card.waitFor({ state: 'hidden' })
+    await page.keyboard.press('Escape')
+    await palette.waitFor({ state: 'hidden' })
+  })
+
+  await t.test('a pending hover cannot open a preview over an existing dialog', async () => {
+    const cold = await openRail()
+    const coldCard = cold.getByRole('tooltip')
+    await cold.getByRole('button', { name: /Alpha Bot/ }).hover()
+    await cold.keyboard.press('Control+k')
+    const palette = cold.getByRole('dialog', { name: 'Command palette' })
+    await palette.waitFor()
+    // Stay inside the open dialog past the 450 ms first-hover delay.
+    await cold.waitForTimeout(550)
+    assert.equal(await coldCard.count(), 0)
+    await cold.keyboard.press('Escape')
+    await palette.waitFor({ state: 'hidden' })
+  })
+
+  await t.test('keyboard preview exposes a bounded recent-message description', async () => {
+    const page = await openRail()
+    await page.evaluate(() => window.longRailReplyFixture())
+    const beta = page.getByRole('button', { name: /Beta Bot/ })
+    await tabTo(page, beta)
+    const card = page.getByRole('tooltip')
+    await card.waitFor()
+    assert.equal(await beta.getAttribute('aria-describedby'), await card.getAttribute('id'))
+    const client = await page.context().newCDPSession(page)
+    const { root } = await client.send('DOM.getDocument')
+    const { nodeId } = await client.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-bot-id="beta"]' })
+    const { nodes } = await client.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false })
+    const description = nodes[0].description?.value ?? ''
+    assert.match(description, /Beginning of reply/)
+    assert.ok(description.length <= 150, 'accessibility description should be short, not the entire reply')
+    assert.match(description, /…$/)
+    assert.doesNotMatch(description, /END OF REPLY/)
+    assert.doesNotMatch(description, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u)
   })
 
   await t.test('the preview fits a narrow viewport and closes on scroll or expanding the sidebar', async () => {

@@ -2,12 +2,19 @@ import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import { AgentBadge } from './agent-badge.js'
 import { noHover, useLinger, viewBottom } from './motion.js'
-import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, settingsOwnsKeyboard, useEscape } from './overlay-hooks.js'
 import { createHoverGroup, HOVER_TIMING, TIP_EXIT_MS, useHoverIntent } from './ui/hover.js'
 
 const FADE_MS = TIP_EXIT_MS
 const EDGE = 8
 const CARD_WIDTH = 250
+const PREVIEW_CHARS = 100
+
+function previewText(text) {
+  if (!text || text.length <= PREVIEW_CHARS) return text
+  const chars = Array.from(text)
+  return chars.length <= PREVIEW_CHARS ? text : chars.slice(0, PREVIEW_CHARS).join('').trimEnd() + '…'
+}
 
 export function SidebarRailPreview({ columnRef }) {
   const [active, setActive] = React.useState(null)
@@ -51,6 +58,7 @@ export function SidebarRailPreview({ columnRef }) {
     }
     const hide = () => {
       restoreTitle()
+      modalObserver.disconnect()
       anchor = null
       input = null
       if (visible) setActive(null)
@@ -60,6 +68,12 @@ export function SidebarRailPreview({ columnRef }) {
       hover.closeNow('dismiss')
       hide()
     }
+    const modalOpen = () => !settingsOwnsKeyboard(null, column.ownerDocument)
+    // A dialog can mount without moving focus. Observe only while a rail hover
+    // or focus preview is pending or visible, and cancel any delayed open.
+    const modalObserver = new view.MutationObserver(() => {
+      if (modalOpen()) close()
+    })
     const refresh = () => {
       const row = anchor
       const data = row?.getAttribute('data-rail-preview')
@@ -71,7 +85,7 @@ export function SidebarRailPreview({ columnRef }) {
     }
     const observer = new view.MutationObserver(refresh)
     const open = () => {
-      if (!anchor || !column.contains(anchor)) { close(); return }
+      if (!anchor || !column.contains(anchor) || modalOpen()) { close(); return }
       restoreTitle()
       visible = anchor
       // Only the displayed row needs live updates; the column observation detects its removal.
@@ -81,6 +95,7 @@ export function SidebarRailPreview({ columnRef }) {
     }
     handlers.current = { open, hide }
     const choose = (row, source) => {
+      if (modalOpen()) { close(); return }
       if (row === anchor && (source === input || source === 'pointer')) {
         hover.cancelClose()
         return
@@ -88,6 +103,10 @@ export function SidebarRailPreview({ columnRef }) {
       hover.closeNow('switch')
       anchor = row
       input = source
+      modalObserver.observe(column.ownerDocument.body, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ['aria-modal', 'role', 'data-leaving'],
+      })
       if (source === 'keyboard') hover.openNow('pin')
       else hover.scheduleOpen()
     }
@@ -103,6 +122,7 @@ export function SidebarRailPreview({ columnRef }) {
       } else close()
     }
     const focus = (event) => {
+      if (modalOpen()) { close(); return }
       const row = rowAt(event.target)
       if (row?.matches(':focus-visible')) choose(row, 'keyboard')
       else if (input === 'keyboard') close()
@@ -151,6 +171,7 @@ export function SidebarRailPreview({ columnRef }) {
       controller.abort()
       hover.closeNow('unmount')
       restoreTitle()
+      modalObserver.disconnect()
       handlers.current = null
       group.reset()
       dismiss.current = null
@@ -190,12 +211,12 @@ export function SidebarRailPreview({ columnRef }) {
     h('strong', { 'aria-hidden': true }, name),
     engine ? h(AgentBadge, { engine }) : null),
   detail ? h('div', { className: 'bt-rail-preview-detail' }, detail) : null,
-  text ? h('div', { className: 'bt-rail-preview-text', 'aria-hidden': labelled || undefined }, text) : null), document.body)
+  text ? h('div', { className: 'bt-rail-preview-text', 'aria-hidden': labelled || undefined }, previewText(text)) : null), document.body)
 }
 
 export const SIDEBAR_RAIL_PREVIEW_CSS = `
 .bt-rail-preview{position:fixed;z-index:var(--bt-z-palette);pointer-events:none;box-sizing:border-box;max-height:calc(100dvh - ${EDGE * 2}px);overflow:hidden;padding:10px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-glass-shadow);font-family:var(--bt-font);animation:bt-rail-preview-in ${FADE_MS}ms ease-out}
-.bt-rail-preview[data-leaving]{animation:bt-rail-preview-out ${FADE_MS}ms ease-in forwards}
+.bt-rail-preview[data-leaving]{z-index:var(--bt-z-float);animation:bt-rail-preview-out ${FADE_MS}ms ease-in forwards}
 .bt-rail-preview-heading{display:flex;align-items:center;gap:6px;font-size:13px;line-height:18px}
 .bt-rail-preview-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .bt-rail-preview-dot{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
