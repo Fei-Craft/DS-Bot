@@ -2,10 +2,10 @@
 // login-shell PATH plus the usual install folders, and an environment that
 // keeps their own sign-in but leaks nothing of ours.
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, posix, win32 } from 'node:path'
+import { delimiter, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { StringDecoder } from 'node:string_decoder'
 import { compareSemver, parseSemver } from '../../shared/semver.js'
@@ -1625,14 +1625,75 @@ function resolveSimpleFile(check, home, platform, env, { isolated = false } = {}
 const ANTIGRAVITY_PROFILE_TOKENS = {
   stringGroups: [[['refresh_token']], [['token', 'refresh_token']], [['access_token']], [['token', 'access_token']]],
 }
+const ANTIGRAVITY_PROFILE_TOKEN_MAX_BYTES = 64 * 1024
+const isMissingFsError = error => error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
 
-function probeAntigravityProfileAuth(profileDir) {
-  if (typeof profileDir !== 'string' || profileDir.trim() === '') return false
-  const appDir = join(profileDir, 'antigravity-acp')
-  for (const name of ['antigravity-oauth-token', 'acp_token.json']) {
-    if (probeFile(join(appDir, name), ANTIGRAVITY_PROFILE_TOKENS) === true) return true
+// Classifies an isolated Antigravity profile's credential files into:
+// - true:  a valid regular token file carrying a refresh/access token
+// - false: confirmed missing (ENOENT/ENOTDIR), non-regular/oversized entry, or
+//          readable valid JSON with no tokens
+// - null:  transient filesystem error (EACCES/EPERM/EBUSY/EIO) or unparseable/
+//          mid-write JSON so callers preserve lastGood instead of treating a
+//          token rotation or transient lock as signed out.
+function probeAntigravityProfileAuth(profileDir, { statFile = lstatSync, readFile = readFileSync } = {}) {
+  if (typeof profileDir !== 'string' || profileDir.trim() === '' || profileDir.includes('\0')) return false
+  const resolvedProfileDir = resolve(profileDir)
+  let profileStat
+  try {
+    profileStat = statFile(resolvedProfileDir)
+  } catch (error) {
+    return isMissingFsError(error) ? false : null
   }
-  return false
+  if (profileStat.isSymbolicLink() || !profileStat.isDirectory()) return false
+  const appDir = join(resolvedProfileDir, 'antigravity-acp')
+  let appStat
+  try {
+    appStat = statFile(appDir)
+  } catch (error) {
+    return isMissingFsError(error) ? false : null
+  }
+  if (appStat.isSymbolicLink() || !appStat.isDirectory()) return false
+  let sawTransientError = false
+  for (const name of ['antigravity-oauth-token', 'acp_token.json']) {
+    const file = join(appDir, name)
+    let stat
+    try {
+      stat = statFile(file)
+    } catch (error) {
+      if (isMissingFsError(error)) continue
+      sawTransientError = true
+      continue
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) return false
+    if (typeof stat.size === 'number' && stat.size > ANTIGRAVITY_PROFILE_TOKEN_MAX_BYTES) return false
+    let text
+    try {
+      text = readFile(file, 'utf8')
+    } catch (error) {
+      if (isMissingFsError(error)) {
+        try {
+          const recheck = statFile(file)
+          if (!recheck.isSymbolicLink() && recheck.isFile()) sawTransientError = true
+        } catch (recheckError) {
+          if (!isMissingFsError(recheckError)) sawTransientError = true
+        }
+        continue
+      }
+      sawTransientError = true
+      continue
+    }
+    let data
+    try {
+      data = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text)
+    } catch {
+      sawTransientError = true
+      continue
+    }
+    if (ANTIGRAVITY_PROFILE_TOKENS.stringGroups.some(group => group.every(path => isNonEmptyString(pathValue(data, path))))) {
+      return true
+    }
+  }
+  return sawTransientError ? null : false
 }
 
 function hasIsolatedProfileEnv(env, extraEnv, isolated) {
@@ -1653,7 +1714,7 @@ function mergeExtraEnv(base, extra) {
   return merged
 }
 
-function probeOne(executable, check, { home, platform, env, extraEnv, isolated, spawnKeychain, spawnWinCred, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline }) {
+function probeOne(executable, check, { home, platform, env, extraEnv, isolated, spawnKeychain, spawnWinCred, statFile, readFile, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline }) {
   if (signal?.aborted) return Promise.resolve(null)
   const isIsolated = hasIsolatedProfileEnv(env, extraEnv, isolated)
   // Isolated profiles must read file-probe roots only from their own `extraEnv`,
@@ -1676,7 +1737,7 @@ function probeOne(executable, check, { home, platform, env, extraEnv, isolated, 
   if (check.grokAuth === true) return Promise.resolve(probeGrokAuth(home, platform, fileEnv, isIsolated))
   if (check.kimiAuth === true) return Promise.resolve(probeKimiAuth(home, platform, fileEnv, isIsolated))
   if (check.openCodeAuth === true) return Promise.resolve(probeOpenCodeAuth(home, platform, fileEnv, isIsolated))
-  if (typeof check.antigravityProfileDir === 'string') return Promise.resolve(probeAntigravityProfileAuth(check.antigravityProfileDir))
+  if (typeof check.antigravityProfileDir === 'string') return Promise.resolve(probeAntigravityProfileAuth(check.antigravityProfileDir, { statFile, readFile }))
   if (check.file !== undefined) {
     const file = resolveSimpleFile(check, home, platform, fileEnv, { isolated: isIsolated })
     return Promise.resolve(file === undefined ? null : probeFile(file, check))
@@ -1715,11 +1776,11 @@ function probeOne(executable, check, { home, platform, env, extraEnv, isolated, 
 
 // true, false, or null when the check cannot tell. Only a CLI's status command
 // can say false; a missing credential in one store proves nothing.
-export async function probeSignIn(executable, check, { home = homedir(), platform = process.platform, env = process.env, extraEnv, isolated = false, spawnKeychain = spawn, spawnWinCred = spawn, timeoutMs = SIGN_IN_TIMEOUT_MS, forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS, maxOutputBytes = MAX_PROBE_OUTPUT_BYTES, signal } = {}) {
+export async function probeSignIn(executable, check, { home = homedir(), platform = process.platform, env = process.env, extraEnv, isolated = false, spawnKeychain = spawn, spawnWinCred = spawn, statFile, readFile, timeoutMs = SIGN_IN_TIMEOUT_MS, forceKillAfterMs = PROBE_FORCE_KILL_AFTER_MS, maxOutputBytes = MAX_PROBE_OUTPUT_BYTES, signal } = {}) {
   const deadline = Date.now() + timeoutMs
   for (let current = check; current !== undefined; current = current.fallback) {
     if (signal?.aborted) return null
-    const result = await probeOne(executable, current, { home, platform, env, extraEnv, isolated, spawnKeychain, spawnWinCred, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline })
+    const result = await probeOne(executable, current, { home, platform, env, extraEnv, isolated, spawnKeychain, spawnWinCred, statFile, readFile, timeoutMs, forceKillAfterMs, maxOutputBytes, signal, deadline })
     if (signal?.aborted) return null
     if (result !== null) return result
   }

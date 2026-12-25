@@ -196,11 +196,24 @@ test('profile route parsing, validation, env isolation, and sign-in hints', asyn
   assert.equal(signInFor(agySpec, '/usr/bin/agy'), undefined)
   assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false)
   mkdirSync(join(agyDir, 'antigravity-acp'), { recursive: true })
-  writeFileSync(join(agyDir, 'antigravity-acp', 'antigravity-oauth-token'), JSON.stringify({
+  const agyTokenPath = join(agyDir, 'antigravity-acp', 'antigravity-oauth-token')
+  writeFileSync(agyTokenPath, '{}')
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), false, 'valid empty JSON with no token still reports signed out')
+  writeFileSync(agyTokenPath, '{"token":')
+  assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), null, 'mid-write truncated JSON reports unknown instead of signed out')
+  writeFileSync(agyTokenPath, JSON.stringify({
     token: { access_token: 'at-1', refresh_token: 'rt-1', token_type: 'Bearer' },
     auth_method: 'oauth-personal',
     id_token_email: 'agy@example.invalid',
   }))
+  assert.equal(
+    await probeSignIn('/usr/bin/agy', agySpec.signedIn, {
+      isolated: true,
+      readFile: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) },
+    }),
+    null,
+    'transient EBUSY read error reports unknown instead of signed out',
+  )
   assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), true)
   assert.throws(() => validateProfile({ baseRoute: 'local-antigravity', name: 'GlobalAgy', configDir: join(homedir(), '.gemini') }), /default global directory/)
   assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevin', configDir: '/srv/u/.local/share/devin' }, { platform: 'darwin', userHome: '/srv/u', env: {} }), /default global directory/)

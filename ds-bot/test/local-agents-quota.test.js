@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import {
   ANTIGRAVITY_STAGED_MARKER,
@@ -23,6 +23,7 @@ import {
   probeStagedProcessStart,
   resetQuotaLatches,
   sweepOrphanStagedAntigravityHomes,
+  tryCleanupStagedHomeOnce,
 } from '../src/host/local-agents/quota.js'
 
 function fakeCli(t, name, body) {
@@ -2021,4 +2022,273 @@ test('Antigravity staged HOME continues retrying with exponential backoff after 
     assert.ok(lstatSync(swapHome).isSymbolicLink())
     rmSync(swapHome, { force: true })
   }
+})
+
+test('Antigravity staged-home cleanup classifies lstatSync errors without throwing in finally or setTimeout(retryAttempt)', async t => {
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-lstat-err-'))
+  t.after(() => {
+    flushStagedHomesOnExit()
+    rmSync(stagingBaseDir, { recursive: true, force: true })
+  })
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+
+  // Direct tryCleanupStagedHomeOnce classification: missing/ENOTDIR -> 'missing',
+  // EACCES/EPERM/EBUSY/EIO -> 'failed' (never throws).
+  const directDir = mkdtempSync(join(stagingBaseDir, 'dsb-agy-quota-direct-'))
+  for (const code of ['ENOENT', 'ENOTDIR']) {
+    const missingOutcome = tryCleanupStagedHomeOnce(directDir, {
+      lstat: () => { throw Object.assign(new Error(code), { code }) },
+    })
+    assert.equal(missingOutcome, 'missing', `${code} must classify as missing`)
+  }
+  for (const code of ['EACCES', 'EPERM', 'EBUSY', 'EIO']) {
+    const errOutcome = tryCleanupStagedHomeOnce(directDir, {
+      lstat: () => { throw Object.assign(new Error(code), { code }) },
+    })
+    assert.equal(errOutcome, 'failed', `${code} on initial lstat must classify as failed without throwing`)
+  }
+  // Post-removal lstat error must also return 'failed' instead of throwing.
+  let postCalls = 0
+  const postErrOutcome = tryCleanupStagedHomeOnce(directDir, {
+    rm: () => {},
+    lstat: (target, options) => {
+      postCalls += 1
+      if (postCalls === 1) return lstatSync(target, options)
+      throw Object.assign(new Error('i/o error'), { code: 'EIO' })
+    },
+  })
+  assert.equal(postErrOutcome, 'failed', 'post-removal EIO lstat must classify as failed without throwing')
+  assert.equal(existsSync(directDir), true)
+  rmSync(directDir, { recursive: true, force: true })
+
+  // End-to-end: initial cleanup in finally + setTimeout(retryAttempt) callbacks
+  // survive EACCES/EPERM/EIO without crashing Node or masking the probe result,
+  // and finish cleaning up automatically once the transient lstat error clears.
+  const uncaught = []
+  const onUncaught = (error) => { uncaught.push(error) }
+  process.on('uncaughtException', onUncaught)
+  t.after(() => process.off('uncaughtException', onUncaught))
+
+  const errorSequence = ['EACCES', 'EPERM', 'EIO']
+  let lstatBlocked = true
+  let lstatErrors = 0
+  const flakyLstat = (target, options) => {
+    if (lstatBlocked) {
+      const code = errorSequence[lstatErrors % errorSequence.length]
+      lstatErrors += 1
+      throw Object.assign(new Error(`transient ${code}`), { code })
+    }
+    return lstatSync(target, options)
+  }
+
+  const view = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir,
+    cleanupLstat: flakyLstat,
+    cleanupRetryDelayMs: 15,
+    cleanupBackoffBaseMs: 30,
+    cleanupBackoffMaxMs: 60,
+  })
+  assert.equal(view.status, 'ok', 'initial lstat EACCES/EPERM/EIO in finally must never mask the probe result')
+  assert.equal(view.groups[0].windows[0].remainingFraction, 0.8)
+  const stagedHome = readCapture(cli).home
+  assert.equal(existsSync(stagedHome), true)
+
+  // Let several setTimeout(retryAttempt) ticks execute under EACCES/EPERM/EIO.
+  await t.waitFor(() => {
+    assert.ok(lstatErrors >= 6, `expected multiple retryAttempt ticks under lstat errors, saw ${lstatErrors}`)
+  }, { timeout: 5_000, interval: 15 })
+  assert.deepEqual(uncaught, [], 'setTimeout(retryAttempt) must never emit uncaught exceptions')
+  assert.ok(pendingStagedHomeCount() >= 1, 'entry must remain tracked while lstat errors persist')
+
+  // Clear the transient lstat error: retryAttempt must clean up automatically.
+  lstatBlocked = false
+  await t.waitFor(() => {
+    assert.equal(existsSync(stagedHome), false, 'staged HOME must be cleaned once EACCES/EPERM/EIO clears')
+    assert.equal(pendingStagedHomeCount(), 0, 'pending cleanup set must drain once cleaned')
+  }, { timeout: 5_000, interval: 15 })
+  assert.deepEqual(uncaught, [], 'no uncaught exceptions during recovery')
+})
+
+test('flushStagedHomesOnExit continues cleaning remaining entries when one entry throws on lstat', async t => {
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-flush-lstat-'))
+  t.after(() => {
+    flushStagedHomesOnExit()
+    rmSync(stagingBaseDir, { recursive: true, force: true })
+  })
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+
+  const alwaysBusy = () => {
+    throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+  }
+  const v1 = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir,
+    cleanupRm: alwaysBusy,
+    cleanupRetryDelayMs: 60_000,
+  })
+  assert.equal(v1.status, 'ok')
+  const home1 = readCapture(cli).home
+
+  rmSync(cli.capture, { force: true })
+  const v2 = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir,
+    cleanupRm: alwaysBusy,
+    cleanupRetryDelayMs: 60_000,
+  })
+  assert.equal(v2.status, 'ok')
+  const home2 = readCapture(cli).home
+  assert.notEqual(home1, home2)
+  assert.equal(existsSync(home1), true)
+  assert.equal(existsSync(home2), true)
+
+  // Flush with lstat throwing EACCES on home1: home2 must still be cleaned,
+  // and home1 must stay tracked so a subsequent flush removes it once EACCES clears.
+  const partialRemoved = flushStagedHomesOnExit({
+    lstat: (target, options) => {
+      if (resolve(target) === resolve(home1)) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+      }
+      return lstatSync(target, options)
+    },
+  })
+  assert.equal(partialRemoved, 1, 'flush must continue past failing lstat and clean remaining staged homes')
+  assert.equal(existsSync(home2), false, 'healthy staged home must be cleaned')
+  assert.equal(existsSync(home1), true, 'failing staged home remains untouched while lstat throws')
+
+  const remainingRemoved = flushStagedHomesOnExit()
+  assert.equal(remainingRemoved, 1, 'failing staged home must be cleaned once lstat succeeds')
+  assert.equal(existsSync(home1), false)
+  assert.equal(pendingStagedHomeCount(), 0)
+})
+
+test('Antigravity default staging root prefers verified private XDG_RUNTIME_DIR and falls back cleanly when /tmp root is squatted', async t => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX UID/mode staging root semantics')
+    return
+  }
+  const sandbox = mkdtempSync(join(tmpdir(), 'dsbot-agy-squat-'))
+  t.after(() => {
+    flushStagedHomesOnExit()
+    rmSync(sandbox, { recursive: true, force: true })
+  })
+  const uid = typeof process.geteuid === 'function' ? process.geteuid() : process.getuid()
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+
+  // 1. Verified private XDG_RUNTIME_DIR (non-symlink, owned by uid, 0o700) is preferred.
+  const privateXdg = join(sandbox, 'xdg-private')
+  mkdirSync(privateXdg, { mode: 0o700 })
+  chmodSync(privateXdg, 0o700)
+  const fakeTmp = join(sandbox, 'tmp')
+  mkdirSync(fakeTmp, { mode: 0o755 })
+
+  assert.equal(
+    defaultAntigravityStagingRoot({ env: { XDG_RUNTIME_DIR: privateXdg }, uid }),
+    join(resolve(privateXdg), `dsb-agy-quota-staged-${uid}`),
+  )
+  const xdgView = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingTmpDir: fakeTmp,
+    stagingEnv: { XDG_RUNTIME_DIR: privateXdg },
+  })
+  assert.equal(xdgView.status, 'ok')
+  const xdgCapture = readCapture(cli)
+  assert.equal(resolve(dirname(xdgCapture.home)), join(resolve(privateXdg), `dsb-agy-quota-staged-${uid}`))
+  assert.equal(existsSync(xdgCapture.home), false)
+
+  // 2. Unsafe XDG_RUNTIME_DIR (group/world-accessible, symlink, relative, missing, or wrong UID)
+  // is ignored in favor of the uncontested <tmp>/dsb-agy-quota-staged-<uid> default.
+  const wideXdg = join(sandbox, 'xdg-wide')
+  mkdirSync(wideXdg, { mode: 0o755 })
+  chmodSync(wideXdg, 0o755)
+  const linkXdg = join(sandbox, 'xdg-link')
+  symlinkSync(privateXdg, linkXdg)
+
+  for (const [label, badEnv, customLstat] of [
+    ['0o755 mode', { XDG_RUNTIME_DIR: wideXdg }, undefined],
+    ['symlink', { XDG_RUNTIME_DIR: linkXdg }, undefined],
+    ['relative path', { XDG_RUNTIME_DIR: './relative-xdg' }, undefined],
+    ['missing dir', { XDG_RUNTIME_DIR: join(sandbox, 'does-not-exist') }, undefined],
+    ['wrong UID', { XDG_RUNTIME_DIR: privateXdg }, (target, options) => {
+      const st = lstatSync(target, options)
+      if (st !== undefined && resolve(target) === resolve(privateXdg)) {
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { uid: uid + 1 })
+      }
+      return st
+    }],
+  ]) {
+    assert.equal(
+      defaultAntigravityStagingRoot({ env: badEnv, uid, lstat: customLstat }),
+      join(resolve(tmpdir()), `dsb-agy-quota-staged-${uid}`),
+      `unsafe XDG_RUNTIME_DIR (${label}) must be ignored`,
+    )
+  }
+
+  // 3. Multi-user /tmp squatting DoS: primary <tmp>/dsb-agy-quota-staged-<uid> is owned
+  // by another UID. Default staging falls back to a process-private 0o700 mkdtempSync
+  // root (reused across probes) and cleans the empty fallback root on exit flush.
+  const squattedRoot = join(fakeTmp, `dsb-agy-quota-staged-${uid}`)
+  mkdirSync(squattedRoot, { mode: 0o700 })
+  writeFileSync(join(squattedRoot, 'attacker-marker.txt'), 'do-not-touch')
+  const squatLstat = (target, options) => {
+    const st = lstatSync(target, options)
+    if (st !== undefined && resolve(target) === resolve(squattedRoot)) {
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { uid: uid + 1 })
+    }
+    return st
+  }
+
+  rmSync(cli.capture, { force: true })
+  const fallbackView1 = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingTmpDir: fakeTmp,
+    stagingEnv: {},
+    stagingLstat: squatLstat,
+  })
+  assert.equal(fallbackView1.status, 'ok', 'squatted fixed staging root must fall back cleanly instead of failing every probe')
+  const fallbackCapture1 = readCapture(cli)
+  const fallbackRoot1 = resolve(dirname(fallbackCapture1.home))
+  assert.notEqual(fallbackRoot1, resolve(squattedRoot), 'fallback root must not be the squatted fixed path')
+  assert.equal(resolve(dirname(fallbackRoot1)), resolve(fakeTmp), 'fallback root lives under tmp base')
+  assert.match(basename(fallbackRoot1), new RegExp(`^dsb-agy-quota-staged-${process.pid}-`))
+  assert.equal(lstatSync(fallbackRoot1).mode & 0o777, 0o700, 'private fallback root must enforce 0o700')
+  assert.equal(existsSync(fallbackCapture1.home), false, 'staged HOME inside fallback root must be cleaned')
+  assert.equal(readFileSync(join(squattedRoot, 'attacker-marker.txt'), 'utf8'), 'do-not-touch', 'squatted directory must never be touched')
+
+  // Second probe reuses the verified private fallback root rather than spamming new temp roots.
+  rmSync(cli.capture, { force: true })
+  const fallbackView2 = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingTmpDir: fakeTmp,
+    stagingEnv: {},
+    stagingLstat: squatLstat,
+  })
+  assert.equal(fallbackView2.status, 'ok')
+  const fallbackRoot2 = resolve(dirname(readCapture(cli).home))
+  assert.equal(fallbackRoot2, fallbackRoot1, 'subsequent probes should reuse the verified process-private fallback root')
+
+  // Exit flush removes the empty process-private fallback root cleanly.
+  flushStagedHomesOnExit()
+  assert.equal(existsSync(fallbackRoot1), false, 'flushStagedHomesOnExit must remove empty private fallback root')
+
+  // Explicit stagingBaseDir failing ownership check MUST still fail closed without falling back.
+  rmSync(cli.capture, { force: true })
+  const explicitDenied = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir: squattedRoot,
+    stagingLstat: squatLstat,
+  })
+  assert.deepEqual(explicitDenied, { status: 'error', error: 'probe-failed' }, 'explicit stagingBaseDir owned by another user must fail closed')
+  assert.equal(existsSync(cli.capture), false)
 })

@@ -414,3 +414,144 @@ test('persisted Antigravity profile with empty or blank configDir fails closed i
   assert.equal(seen.length, 1, 'only the real global route may run in the batch warm')
   assert.equal(seen[0].options.profileDir, undefined)
 })
+
+test('named Antigravity profile preserves lastGood quota on transient token read or mid-write JSON errors (P2)', async (t) => {
+  const { rt } = await localHost(t)
+  const { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join, resolve } = await import('node:path')
+  const { probeAntigravityQuota } = await import('../src/host/local-agents/quota.js')
+
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-agy-transient-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  rt.home = home
+
+  const cliDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-transient-cli-'))
+  t.after(() => rmSync(cliDir, { recursive: true, force: true }))
+  const agyScript = join(cliDir, 'agy.mjs')
+  const spawnCountPath = join(cliDir, 'spawns.txt')
+  const okPayload = {
+    status: 'SUCCESS',
+    command: { name: 'usage', data: { groups: [{ name: 'Gemini', buckets: [{ window: '5h', remaining_fraction: 0.8 }] }] } },
+  }
+  writeFileSync(agyScript, `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(spawnCountPath)}, '1\\n')
+console.log(${JSON.stringify(JSON.stringify(okPayload))})
+`, { mode: 0o755 })
+  let cliPath = agyScript
+  if (process.platform === 'win32') {
+    cliPath = `${agyScript}.cmd`
+    writeFileSync(cliPath, `@ECHO off\r\n"${process.execPath}" "${agyScript}" %*\r\n`)
+  }
+  const spawnCount = () => (existsSync(spawnCountPath) ? readFileSync(spawnCountPath, 'utf8').trim().split('\n').filter(Boolean).length : 0)
+
+  const route = 'local-antigravity'
+  const profileRouteName = 'local-antigravity@work'
+  const validToken = JSON.stringify({
+    token: { access_token: 'at-work', refresh_token: 'rt-work', token_type: 'Bearer' },
+    auth_method: 'oauth-personal',
+    id_token_email: 'work@example.invalid',
+  })
+
+  let injectedReadError = null
+  ENGINES[route] = {
+    ...ENGINES[route],
+    command: cliPath,
+    commands: [cliPath],
+    quota: {
+      ...ENGINES[route].quota,
+      probe: (path, options) => probeAntigravityQuota(path, {
+        ...options,
+        ...(injectedReadError !== null ? { readTokenFile: async () => { throw injectedReadError } } : {}),
+      }),
+    },
+  }
+
+  let now = 1_000_000
+  install(rt, {
+    now: () => now,
+    probeVersion: async () => ({ ok: true, version: 'agy 1.6.4' }),
+    probeSignIn: async (path, check, options) => {
+      if (check?.antigravityProfileDir === undefined) return null
+      return realProbeSignIn(path, check, {
+        ...options,
+        statFile: (target) => lstatSync(target),
+        readFile: (target, enc) => {
+          if (injectedReadError !== null && resolve(target) === resolve(tokenPath)) throw injectedReadError
+          return readFileSync(target, enc)
+        },
+      })
+    },
+  })
+
+  await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: route, id: 'work', name: 'Work' })
+  const profileDir = join(home, 'cli-profiles', 'antigravity-work')
+  const tokenPath = join(profileDir, 'antigravity-acp', 'antigravity-oauth-token')
+  mkdirSync(join(profileDir, 'antigravity-acp'), { recursive: true })
+  writeFileSync(tokenPath, validToken)
+
+  // 1. Seed a good quota reading.
+  const initialList = await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(initialList.profiles.find(p => p.route === profileRouteName)?.signedIn, true)
+  const seeded = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName })
+  assert.equal(seeded.status, 'ok')
+  assert.equal(seeded.groups[0].windows[0].remainingFraction, 0.8)
+  assert.equal(spawnCount(), 1)
+
+  // 2. Transient EBUSY/EACCES during refresh + quota read must NOT short-circuit to
+  // signedIn === false or drop lastGood; it must keep lastGood stale without spawning agy.
+  for (const code of ['EBUSY', 'EACCES']) {
+    now += 70_000
+    injectedReadError = Object.assign(new Error(`transient ${code}`), { code })
+    const refreshed = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(refreshed.profiles.find(p => p.route === profileRouteName)?.signedIn, null, `${code} must report signedIn=null, not false`)
+    const batch = await rt.localAgentsEndpoint('local-agent-quotas', { routes: [profileRouteName], refresh: true })
+    const view = batch.quotas[profileRouteName]
+    assert.equal(view.status, 'ok', `${code} must preserve lastGood instead of dropping to not-signed-in`)
+    assert.equal(view.stale, true)
+    assert.equal(view.staleError, 'probe-failed')
+    assert.equal(view.groups[0].windows[0].remainingFraction, 0.8)
+    assert.equal(spawnCount(), 1, `${code} must not spawn agy`)
+  }
+  injectedReadError = null
+
+  // 3. Real filesystem chmod 0o000 EACCES on non-root POSIX also preserves lastGood.
+  if (process.platform !== 'win32' && typeof process.geteuid === 'function' && process.geteuid() !== 0) {
+    now += 70_000
+    chmodSync(tokenPath, 0o000)
+    t.after(() => { try { chmodSync(tokenPath, 0o600) } catch {} })
+    const refreshed = await rt.localAgentsEndpoint('local-agent-refresh', {})
+    assert.equal(refreshed.profiles.find(p => p.route === profileRouteName)?.signedIn, null)
+    const view = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName, refresh: true })
+    assert.equal(view.status, 'ok', 'real EACCES must preserve lastGood')
+    assert.equal(view.stale, true)
+    assert.equal(view.staleError, 'probe-failed')
+    assert.equal(spawnCount(), 1)
+    chmodSync(tokenPath, 0o600)
+  }
+
+  // 4. Mid-write truncated JSON during refresh reports signedIn=null (preserving lastGood);
+  // once the file finishes writing, readRouteQuota probes cleanly instead of short-circuiting.
+  now += 70_000
+  writeFileSync(tokenPath, '{"token":')
+  const midWriteRefresh = await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(midWriteRefresh.profiles.find(p => p.route === profileRouteName)?.signedIn, null, 'mid-write truncated JSON must report signedIn=null')
+  writeFileSync(tokenPath, validToken)
+  const recovered = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName, refresh: true })
+  assert.equal(recovered.status, 'ok')
+  assert.equal(recovered.stale, undefined)
+  assert.equal(recovered.groups[0].windows[0].remainingFraction, 0.8)
+  assert.equal(spawnCount(), 2)
+
+  // 5. Contrast: genuine deletion (ENOENT) still reports signedIn=false, drops lastGood,
+  // and returns not-signed-in without spawning agy.
+  now += 70_000
+  rmSync(tokenPath)
+  const signedOutRefresh = await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(signedOutRefresh.profiles.find(p => p.route === profileRouteName)?.signedIn, false)
+  const signedOut = await rt.localAgentsEndpoint('local-agent-quota', { route: profileRouteName, refresh: true })
+  assert.equal(signedOut.status, 'unsupported')
+  assert.equal(signedOut.unsupportedReason, 'not-signed-in')
+  assert.equal(spawnCount(), 2, 'genuinely missing token must skip spawning agy')
+})
