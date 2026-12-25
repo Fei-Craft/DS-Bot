@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { WebSocket as WsClient } from 'ws'
-import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, extractHttpCapacityCode, generateKeyPair, probeRelayCapacity, randomToken, relayErrorMessage } from '../src/index.ts'
+import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, extractHttpCapacityCode, generateKeyPair, probeRelayCapacity, randomToken, relayCapacityCode, relayErrorMessage } from '../src/index.ts'
 import { startRelayServer, type RelayServerOptions } from '../server/server.ts'
 import { DeviceStore } from '../server/store.ts'
 
@@ -503,4 +503,34 @@ test('relayErrorMessage guards against prototype keys like __proto__, toString, 
   }
   assert.equal(relayErrorMessage('RATE_LIMITED', 'RATE_LIMITED'), RELAY_ERROR_MESSAGES.RATE_LIMITED)
   assert.equal(relayErrorMessage('ACCOUNT_AUTH_REQUIRED'), 'Sign in with your DS Bot account to use this Relay Server.')
+})
+
+test('probeRelayCapacity uses short cooldown on network errors, supports per-URL cache clearing, and ignores RPC-layer RATE_LIMITED', async () => {
+  const url = 'ws://127.0.0.1:10/v1/link'
+  clearRelayCapacityProbeCache(url)
+  let calls = 0
+  let failNetwork = true
+  const fetchFn: typeof fetch = async () => {
+    calls += 1
+    if (failNetwork) throw new Error('network down')
+    return new Response('busy', { status: 503 })
+  }
+  assert.equal(await probeRelayCapacity(url, { fetchFn, cooldownMs: 15_000, now: () => 1_000 }), undefined)
+  // Within the 2s network-error cooldown, do not re-fetch.
+  assert.equal(await probeRelayCapacity(url, { fetchFn, cooldownMs: 15_000, now: () => 2_500 }), undefined)
+  assert.equal(calls, 1)
+  // Once the 2s network-error cooldown expires, recover SERVER_FULL immediately without waiting 15s.
+  failNetwork = false
+  assert.equal(await probeRelayCapacity(url, { fetchFn, cooldownMs: 15_000, now: () => 3_500 }), 'SERVER_FULL')
+  assert.equal(calls, 2)
+  // Clearing the URL cache (as hello.ack does on reconnect) allows immediate re-probe.
+  clearRelayCapacityProbeCache(url)
+  assert.equal(await probeRelayCapacity(url, { fetchFn, cooldownMs: 15_000, now: () => 3_600 }), 'SERVER_FULL')
+  assert.equal(calls, 3)
+
+  // Host RPC concurrency errors carry source='rpc' and must not be classified as relay server capacity errors.
+  assert.equal(
+    relayCapacityCode(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })),
+    undefined,
+  )
 })

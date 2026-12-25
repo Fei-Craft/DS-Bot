@@ -2065,6 +2065,7 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   assert.equal(errorTextFn(Object.assign(new Error('SERVER_FULL'), { code: 'SERVER_FULL' })), 'The relay server is currently at capacity. Please try again later.')
   assert.equal(errorTextFn(Object.assign(new Error('HOST_BUSY'), { code: 'HOST_BUSY' })), 'The computer has too many remote connections right now. Please try again shortly.')
   assert.equal(errorTextFn(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' })), 'The relay connection was interrupted by heavy traffic. Please try again shortly.')
+  assert.equal(errorTextFn(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })), 'Too many calls at once.')
   assert.equal(reconnectDelayMsFn(true, 0, false, true), rateLimitRetryMs)
   assert.equal(reconnectDelayMsFn(false, 0, false, true), rateLimitRetryMs)
 

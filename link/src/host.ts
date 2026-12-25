@@ -1,4 +1,4 @@
-import { extractHttpCapacityCode, isRelayBackoffCode, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
+import { clearRelayCapacityProbeCache, extractHttpCapacityCode, isRelayBackoffCode, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
 import {
   PROTOCOL_VERSION,
   RELAY_BINARY_CAPABILITY,
@@ -405,6 +405,7 @@ export class HostLink {
             this.acceptHello(frame.payload as Partial<HelloAckPayload>)
             accepted = true
             attemptErrored = false
+            clearRelayCapacityProbeCache(this.options.url)
             this.lastError = undefined
             this.lastErrorCode = undefined
             this.lastAuthError = undefined

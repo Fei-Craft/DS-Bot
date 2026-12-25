@@ -35,14 +35,20 @@ const ACCOUNT_AUTH_FALLBACK_MESSAGES: Readonly<Record<string, string>> = {
 export type RelayCapacityProbeCode = 'RATE_LIMITED' | 'SERVER_FULL'
 
 const DEFAULT_PROBE_COOLDOWN_MS = 15_000
+const DEFAULT_PROBE_ERROR_COOLDOWN_MS = 2_000
 const DEFAULT_PROBE_TIMEOUT_MS = 1_500
 const MAX_PROBE_BODY_BYTES = 4_096
 const MAX_PROBE_CACHE_ENTRIES = 64
 
-const probeCache = new Map<string, { at: number; code: RelayCapacityProbeCode | undefined }>()
+const probeCache = new Map<string, { at: number; ttlMs: number; code: RelayCapacityProbeCode | undefined }>()
 
-export function clearRelayCapacityProbeCache(): void {
-  probeCache.clear()
+export function clearRelayCapacityProbeCache(wsUrl?: string): void {
+  if (wsUrl === undefined) {
+    probeCache.clear()
+    return
+  }
+  const probeUrl = relayAuthInfoProbeUrl(wsUrl)
+  if (probeUrl !== undefined) probeCache.delete(probeUrl)
 }
 
 export function relayErrorMessage(code: string, fallback?: string): string {
@@ -59,6 +65,7 @@ export function relayErrorCodeFromText(value: unknown): string | undefined {
 }
 
 export function relayCapacityCode(error: unknown): string | undefined {
+  if ((error as { source?: unknown } | null | undefined)?.source === 'rpc') return undefined
   const code = (error as { code?: unknown } | null | undefined)?.code
   if (typeof code === 'string' && RELAY_CAPACITY_CODES.has(code)) return code
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined
@@ -116,9 +123,10 @@ function relayAuthInfoProbeUrl(wsUrl: string): string | undefined {
   }
 }
 
-function cacheProbeResult(key: string, code: RelayCapacityProbeCode | undefined, now: number): void {
+function cacheProbeResult(key: string, code: RelayCapacityProbeCode | undefined, now: number, ttlMs: number): void {
+  if (ttlMs <= 0) return
   if (probeCache.has(key)) probeCache.delete(key)
-  probeCache.set(key, { at: now, code })
+  probeCache.set(key, { at: now, ttlMs, code })
   while (probeCache.size > MAX_PROBE_CACHE_ENTRIES) {
     const oldest = probeCache.keys().next().value
     if (oldest === undefined) break
@@ -184,7 +192,7 @@ export async function probeRelayCapacity(
   const now = nowFn()
   const cooldownMs = options.cooldownMs ?? DEFAULT_PROBE_COOLDOWN_MS
   const cached = probeCache.get(probeUrl)
-  if (cached !== undefined && cooldownMs > 0 && now - cached.at < cooldownMs) {
+  if (cached !== undefined && cooldownMs > 0 && now - cached.at < Math.min(cooldownMs, cached.ttlMs)) {
     return cached.code
   }
 
@@ -220,10 +228,12 @@ export async function probeRelayCapacity(
     } else {
       await res.body?.cancel?.().catch(() => {})
     }
-    cacheProbeResult(probeUrl, code, nowFn())
+    cacheProbeResult(probeUrl, code, nowFn(), cooldownMs)
     return code
   } catch {
-    if (!options.signal?.aborted) cacheProbeResult(probeUrl, undefined, nowFn())
+    if (!options.signal?.aborted) {
+      cacheProbeResult(probeUrl, undefined, nowFn(), Math.min(cooldownMs, DEFAULT_PROBE_ERROR_COOLDOWN_MS))
+    }
     return undefined
   } finally {
     clearTimeout(timer)

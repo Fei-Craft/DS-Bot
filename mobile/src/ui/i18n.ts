@@ -75,6 +75,7 @@ const MOBILE_ZH: Record<string, string> = {
   'The relay server is currently at capacity. Please try again later.': '中转服务器当前负载已满，请稍后再试。',
   'The computer has too many remote connections right now. Please try again shortly.': '电脑当前远控连接过多，请稍后再试。',
   'The relay connection was interrupted by heavy traffic. Please try again shortly.': '中转服务器流量紧张或网络拥塞，连接已中断，请稍后再试。',
+  'Too many calls at once.': '同时请求过多，请稍后再试。',
   'Update DS Bot on the computer to use this phone.': '请先更新电脑上的 DS Bot，再用这台手机。',
   'Open team list': '打开团队列表', 'Close team list': '关闭团队列表', 'Pairing link': '配对链接',
   'Forget this computer': '忘记这台电脑',

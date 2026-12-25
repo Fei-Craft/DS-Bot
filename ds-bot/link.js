@@ -3744,12 +3744,18 @@ var ACCOUNT_AUTH_FALLBACK_MESSAGES = {
   ACCOUNT_AUTH_INVALID: "Your DS Bot session is no longer valid. Sign in again."
 };
 var DEFAULT_PROBE_COOLDOWN_MS = 15e3;
+var DEFAULT_PROBE_ERROR_COOLDOWN_MS = 2e3;
 var DEFAULT_PROBE_TIMEOUT_MS = 1500;
 var MAX_PROBE_BODY_BYTES = 4096;
 var MAX_PROBE_CACHE_ENTRIES = 64;
 var probeCache = /* @__PURE__ */ new Map();
-function clearRelayCapacityProbeCache() {
-  probeCache.clear();
+function clearRelayCapacityProbeCache(wsUrl) {
+  if (wsUrl === void 0) {
+    probeCache.clear();
+    return;
+  }
+  const probeUrl = relayAuthInfoProbeUrl(wsUrl);
+  if (probeUrl !== void 0) probeCache.delete(probeUrl);
 }
 function relayErrorMessage(code, fallback) {
   if (Object.hasOwn(RELAY_ERROR_MESSAGES, code)) return RELAY_ERROR_MESSAGES[code];
@@ -3763,6 +3769,7 @@ function relayErrorCodeFromText(value) {
   return KNOWN_CLOSE_REASON_CODES.has(trimmed) ? trimmed : void 0;
 }
 function relayCapacityCode(error) {
+  if (error?.source === "rpc") return void 0;
   const code = error?.code;
   if (typeof code === "string" && RELAY_CAPACITY_CODES.has(code)) return code;
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : void 0;
@@ -3810,9 +3817,10 @@ function relayAuthInfoProbeUrl(wsUrl) {
     return void 0;
   }
 }
-function cacheProbeResult(key, code, now) {
+function cacheProbeResult(key, code, now, ttlMs) {
+  if (ttlMs <= 0) return;
   if (probeCache.has(key)) probeCache.delete(key);
-  probeCache.set(key, { at: now, code });
+  probeCache.set(key, { at: now, ttlMs, code });
   while (probeCache.size > MAX_PROBE_CACHE_ENTRIES) {
     const oldest = probeCache.keys().next().value;
     if (oldest === void 0) break;
@@ -3861,7 +3869,7 @@ async function probeRelayCapacity(wsUrl, options = {}) {
   const now = nowFn();
   const cooldownMs = options.cooldownMs ?? DEFAULT_PROBE_COOLDOWN_MS;
   const cached = probeCache.get(probeUrl);
-  if (cached !== void 0 && cooldownMs > 0 && now - cached.at < cooldownMs) {
+  if (cached !== void 0 && cooldownMs > 0 && now - cached.at < Math.min(cooldownMs, cached.ttlMs)) {
     return cached.code;
   }
   const controller = new AbortController();
@@ -3900,10 +3908,12 @@ async function probeRelayCapacity(wsUrl, options = {}) {
       await res.body?.cancel?.().catch(() => {
       });
     }
-    cacheProbeResult(probeUrl, code, nowFn());
+    cacheProbeResult(probeUrl, code, nowFn(), cooldownMs);
     return code;
   } catch {
-    if (!options.signal?.aborted) cacheProbeResult(probeUrl, void 0, nowFn());
+    if (!options.signal?.aborted) {
+      cacheProbeResult(probeUrl, void 0, nowFn(), Math.min(cooldownMs, DEFAULT_PROBE_ERROR_COOLDOWN_MS));
+    }
     return void 0;
   } finally {
     clearTimeout(timer);
@@ -12401,6 +12411,7 @@ var HostLink = class {
             this.acceptHello(frame.payload);
             accepted = true;
             attemptErrored = false;
+            clearRelayCapacityProbeCache(this.options.url);
             this.lastError = void 0;
             this.lastErrorCode = void 0;
             this.lastAuthError = void 0;
@@ -14028,6 +14039,7 @@ var RelayTransport = class extends BaseTransport {
       if (frame.type === "hello.ack") {
         const payload = frame.payload;
         if (payload.protocol !== PROTOCOL_VERSION) throw new Error("Server selected an unsupported protocol version");
+        clearRelayCapacityProbeCache(this.url);
         const negotiated = acceptNegotiatedCapabilities(this.offeredCapabilities(), payload.capabilities);
         this.controlFrameLimits = {
           maxControlFrameBytes: payload.maxControlFrameBytes,
@@ -14251,7 +14263,7 @@ var RpcClient = class {
       }
     } else if (message.type === "rpc.error") {
       const payload = message.payload;
-      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code }));
+      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: "rpc" }));
     } else if (message.type === "event") {
       for (const handler of this.eventHandlers) handler(message.payload);
     }

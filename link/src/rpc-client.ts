@@ -170,7 +170,7 @@ export class RpcClient {
       }
     } else if (message.type === 'rpc.error') {
       const payload = message.payload as RpcErrorPayload
-      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code }))
+      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: 'rpc' }))
     } else if (message.type === 'event') {
       for (const handler of this.eventHandlers) handler(message.payload as EventPayload)
     }

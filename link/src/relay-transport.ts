@@ -1,4 +1,4 @@
-import { extractHttpCapacityCode, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
+import { clearRelayCapacityProbeCache, extractHttpCapacityCode, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
 import {
   PROTOCOL_VERSION,
   RELAY_BINARY_CAPABILITY,
@@ -444,6 +444,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
       if (frame.type === 'hello.ack') {
         const payload = frame.payload as Partial<HelloAckPayload>
         if (payload.protocol !== PROTOCOL_VERSION) throw new Error('Server selected an unsupported protocol version')
+        clearRelayCapacityProbeCache(this.url)
         const negotiated = acceptNegotiatedCapabilities(this.offeredCapabilities(), payload.capabilities)
         this.controlFrameLimits = {
           maxControlFrameBytes: payload.maxControlFrameBytes,
