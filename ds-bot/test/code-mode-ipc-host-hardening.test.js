@@ -833,4 +833,67 @@ describe('code-mode sandbox-host dispose and tool_result hardening', () => {
       pool.dispose()
     }
   })
+
+  it('oversized tool error (> heapBytes), oversized error.toolUseId (> MAX_HEADER_BYTES), and oversized dry-run input slots fail cleanly without crashing worker', async () => {
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 500 })
+    try {
+      // 1. Tool rejects with a 10 MiB error string while script heapBytes is 8 MiB:
+      // must fail cleanly with origin='memory' instead of passing JS_EXCEPTION to makeError.
+      const bigToolErrRun = pool.run({
+        code: 'return await tools.failBig({})',
+        bindings: [{ path: ['failBig'], toolName: 'failBig' }],
+        limits: { heapBytes: 8 * 1024 * 1024 },
+        onToolCall: async () => ({
+          value: 'E'.repeat(10 * 1024 * 1024),
+          isError: true,
+          isExecuteResult: false,
+        }),
+      })
+      const bigErrOutcome = await Promise.race([
+        bigToolErrRun.result,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('run hung on oversized tool error')), 10_000)),
+      ])
+      assert.equal(bigErrOutcome.status, 'failed')
+      assert.equal(bigErrOutcome.error?.origin, 'memory')
+      assert.doesNotMatch(bigErrOutcome.error?.message ?? '', /Sandbox worker crashed/i)
+
+      // 2. Guest throws an Error with a >32 MiB toolUseId: writeErrorFrame compact fallback must
+      // omit/bound toolUseId so the program error is delivered instead of crashing the worker.
+      const bigToolUseIdRun = pool.run({
+        code: `
+          const e = new Error('boom')
+          e.toolUseId = 'u'.repeat(${MAX_HEADER_BYTES + 1024})
+          throw e
+        `,
+      })
+      const toolUseIdOutcome = await Promise.race([
+        bigToolUseIdRun.result,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('run hung on oversized error.toolUseId')), 10_000)),
+      ])
+      assert.equal(toolUseIdOutcome.status, 'failed')
+      assert.equal(toolUseIdOutcome.error?.origin, 'program')
+      assert.equal(toolUseIdOutcome.error?.message, 'boom')
+      assert.equal(toolUseIdOutcome.error?.toolUseId, undefined)
+
+      // 3. runDryRun with >MAX_SLOTS_BYTES input slots fails fast on the host and recycles the warm worker.
+      const warm = await pool.runDryRun({ code: 'const x = 1', bindings: [], timeoutMs: 500 })
+      assert.equal(warm.ok, true)
+      const warmWorker = pool._idle?.worker
+      assert.ok(warmWorker, 'expected warm idle worker before oversized dry-run')
+
+      const oversizedDry = await pool.runDryRun({
+        code: 'const x = 1',
+        inputs: { huge: 'd'.repeat(MAX_SLOTS_BYTES + 1024) },
+        bindings: [],
+        timeoutMs: 500,
+      })
+      assert.equal(oversizedDry.ok, false)
+      assert.equal(oversizedDry.truncated, true)
+      assert.equal(oversizedDry.reason, 'error')
+      assert.match(oversizedDry.error ?? '', /IPC slot limit/i)
+      assert.equal(pool._idle?.worker, warmWorker, 'oversized dry-run input pre-check should recycle the warm worker')
+    } finally {
+      pool.dispose()
+    }
+  })
 })

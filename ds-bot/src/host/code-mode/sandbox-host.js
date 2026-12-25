@@ -1105,6 +1105,19 @@ export class ScriptWorkerPool {
           return
         }
 
+        const inputSlotBytes = measureSlotBuffersBytes(liftedInputs.buffers)
+        if (inputSlotBytes > MAX_SLOTS_BYTES) {
+          finish({
+            ok: false,
+            truncated: true,
+            reason: 'error',
+            error: `Inputs payload (${formatBytes(inputSlotBytes)}) exceeds IPC slot limit (${formatBytes(MAX_SLOTS_BYTES)}).`,
+            recordedCalls: [],
+            unboundCalls: [],
+          }, true)
+          return
+        }
+
         const dryLimits = {
           heapBytes: DEFAULT_DRY_RUN_HEAP_BYTES,
           maxRecordedCalls: DEFAULT_DRY_RUN_MAX_CALLS,

@@ -80,9 +80,18 @@ function writeErrorFrame(error) {
       origin: typeof error?.origin === 'string' ? error.origin : 'runtime',
       message: rawMsg.length > 65536 ? `${rawMsg.slice(0, 65536)}…` : rawMsg,
     }
-    if (error?.position) compact.position = error.position
-    if (error?.settled) compact.settled = error.settled
-    if (typeof error?.toolUseId === 'string') compact.toolUseId = error.toolUseId
+    if (error?.position && Number.isFinite(error.position.line) && Number.isFinite(error.position.column)) {
+      compact.position = { line: error.position.line, column: error.position.column }
+    }
+    if (error?.settled && typeof error.settled === 'object') {
+      const label = typeof error.settled.label === 'string' ? error.settled.label.slice(0, 256) : ''
+      if (label && Number.isInteger(error.settled.ordinal)) {
+        compact.settled = { label, ordinal: error.settled.ordinal }
+      }
+    }
+    if (typeof error?.toolUseId === 'string' && error.toolUseId.length > 0 && error.toolUseId.length <= 256) {
+      compact.toolUseId = error.toolUseId
+    }
     if (Number.isFinite(error?.heldElsewhere) && error.heldElsewhere > 0) compact.heldElsewhere = error.heldElsewhere
     writeFrame({ type: 'error', error: compact })
   }
@@ -2500,14 +2509,30 @@ function runEvaluation(quickjs, frame, onDone) {
         let idH
         let transferErr = null
         try {
-          kindH = ctx.newString('Error')
-          msgH = ctx.newString(fullMsg)
-          stackH = ctx.newString(entry.callSiteStack || '')
-          idH = ctx.newString(msg.id)
+          const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+          const budget = Number.isFinite(remaining) ? { remaining } : null
+          kindH = toGuestHandle(ctx, 'Error', budget)
+          msgH = toGuestHandle(ctx, fullMsg, budget)
+          stackH = toGuestHandle(ctx, entry.callSiteStack || '', budget)
+          idH = toGuestHandle(ctx, msg.id, budget)
+          if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+            throw new RangeError('out of memory')
+          }
           const errRes = withStepCpuBudget(() => ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH))
           if (errRes.error) {
             errRes.error.dispose()
-            const fallbackErr = ctx.newError(fullMsg)
+            if (oomTriggered || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)) {
+              throw new RangeError('out of memory')
+            }
+            if (cpuTimedOut) {
+              throw new Error(`Script CPU step limit exceeded (${stepCpuMs} ms)`)
+            }
+            const safeFallbackMsg = fullMsg.length > 4096 ? `${fullMsg.slice(0, 4096)}…` : fullMsg
+            const fallbackErr = ctx.newError(safeFallbackMsg)
+            if (ctx.typeof(fallbackErr) !== 'object') {
+              fallbackErr.dispose()
+              throw new RangeError('out of memory')
+            }
             try {
               entry.deferred.reject(fallbackErr)
             } finally {
@@ -2530,9 +2555,15 @@ function runEvaluation(quickjs, frame, onDone) {
           entry.deferred.dispose()
         }
         if (transferErr) {
-          const errMsg = transferErr?.message || 'Failed to transfer tool error'
-          const isOom = /out of memory/i.test(errMsg)
-          finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          if (oomTriggered) {
+            finishWithHostError('memory', 'out of memory')
+          } else if (cpuTimedOut) {
+            finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+          } else {
+            const errMsg = transferErr?.message || 'Failed to transfer tool error'
+            const isOom = /out of memory/i.test(errMsg)
+            finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          }
           return
         }
       } else {
