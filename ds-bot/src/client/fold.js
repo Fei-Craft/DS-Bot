@@ -231,6 +231,12 @@ export function foldView(text, limit = FOLD_AT, markdown = true, { cut = false }
   const start = text.length - body.length
   if (!markdown) return { head, start }
   let opened = openedFence(head.split('\n'))
+  if (opened !== null && !opened.isUi && head.split('\n').slice(opened.line + 1).join('').trim() === '') {
+    // Expand an empty non-UI fence preview before UI-fence handling so if pulling up to
+    // PREVIEW_CHARS crosses into a subsequent UI fence, the UI guard below still catches it.
+    head = cutAt(body, PREVIEW_CHARS)
+    opened = openedFence(head.split('\n'))
+  }
   if (opened !== null && opened.isUi) {
     const headLines = head.split('\n')
     const prose = headLines.slice(0, opened.line).join('\n').replace(/[ \t\r\n]+$/, '')

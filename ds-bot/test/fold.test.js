@@ -489,3 +489,20 @@ test('oversized (>20k) and attachment-truncated GenUI messages never leak raw HT
   assert.equal(cutDsl.code, undefined)
   assert.equal(cutDsl.uiPlaceholder?.title, 'Release Readiness')
 })
+
+test('expanding an empty non-UI fence on line 10 that crosses into a subsequent GenUI fence still stops before the UI fence', () => {
+  const lead = Array.from({ length: 9 }, (_, i) => `p${i + 1}`).join('\n')
+  const shortCode = '```js\nconst a = 1\n```'
+  const card = `\`\`\`deepui-html\n<style>.x{}</style>\n<div>${'raw html '.repeat(80)}</div>\n\`\`\``
+  const trailing = Array.from({ length: 25 }, (_, i) => `after ${i + 1}`).join('\n')
+  const message = `${lead}\n${shortCode}\n${card}\n${trailing}`
+
+  fresh()
+  const folded = render(message, { limit: FOLD_AT, markdown: true })
+  assert.equal(folded.folded, true)
+  assert.equal(folded.fade, false)
+  assert.equal(folded.shown, `${lead}\n${shortCode}`)
+  assert.equal(folded.code, undefined)
+  assert.equal(folded.codeHead, undefined)
+  assert.doesNotMatch(folded.shown, /<style>|raw html|deepui-html/)
+})
