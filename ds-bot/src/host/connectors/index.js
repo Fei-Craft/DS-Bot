@@ -910,11 +910,14 @@ export function install(rt) {
       rt.secretValue(refreshSecretOf(id)) ?? null,
       rt.secretValue(clientSecretOf(id)) ?? null,
       state.connectors?.[id]?.oauth !== undefined,
+      state.connectors?.[id]?.client?.via ?? null,
+      state.connectors?.[id]?.client?.clientId ?? null,
     ]))
     .digest('hex')
-  function refreshBlocked(id) {
+  function refreshBlocked(id, { direct = false } = {}) {
     const status = statuses.get(id)
     if (status?.state !== 'needs-sign-in') return false
+    if (direct && status.oauthLock === true) return false
     if (status.refreshBlockedEpoch !== epochOf(id) || status.refreshBlockedRetry !== retryOf(id)) return false
     return status.digest === credentialDigest(id)
   }
@@ -935,23 +938,31 @@ export function install(rt) {
         await credentialCommits.get(id)
       }
       const saved = state.connectors?.[id]
-      if (taintedCredentials.has(id) || saved?.credentialsTainted === true) {
-        statuses.set(id, { state: 'needs-sign-in', error: reason(oauth.lockError()), owner: 'refresh' })
-        return false
-      }
-      const refresh = rt.secretValue(refreshSecretOf(id))
-      const storedClientSecret = rt.secretValue(clientSecretOf(id))
       const epoch = epochOf(id)
       const retry = retryOf(id)
       const isOauth = entryFor(id)?.auth.kind === 'oauth'
-      // A late 401 for a previous sign-in, pre-retry request, or replaced token cannot invalidate its replacement.
+      // A late 401 from a previous sign-in or pre-retry request cannot mutate its replacement.
       if (sent && (sent.epoch !== epoch || (sent.retry !== undefined && sent.retry !== retry))) return false
-      if (sent && isOauth && sent.headers?.Authorization !== credentialOf(id)?.Authorization) return false
-      if (isOauth && refreshBlocked(id)) return false
       const digest = isOauth ? credentialDigest(id) : undefined
       const terminalFields = () => (isOauth
         ? { refreshBlockedEpoch: epoch, refreshBlockedRetry: retry, digest }
         : {})
+      if (taintedCredentials.has(id) || saved?.credentialsTainted === true) {
+        statuses.set(id, { state: 'needs-sign-in', error: reason(oauth.lockError()), owner: 'refresh', ...terminalFields() })
+        return false
+      }
+      if (sent && isOauth) {
+        const currentAuth = credentialOf(id)?.Authorization
+        if (sent.headers?.Authorization !== currentAuth) {
+          // Another concurrent request already refreshed the token (or the user
+          // replaced it in Secrets): let the gateway retry once with the newer
+          // credential instead of failing with -32001.
+          return currentAuth !== undefined && !refreshBlocked(id)
+        }
+      }
+      if (isOauth && refreshBlocked(id, { direct: sent === undefined })) return false
+      const refresh = rt.secretValue(refreshSecretOf(id))
+      const storedClientSecret = rt.secretValue(clientSecretOf(id))
       let path = saved?.client?.via ?? 'inferred'
       if (refresh === undefined || saved?.oauth === undefined) {
         statuses.set(id, { state: 'needs-sign-in', owner: 'refresh', ...terminalFields() })
@@ -975,7 +986,8 @@ export function install(rt) {
         const clientVia = via ?? (saved.client?.clientId ? 'manual' : 'cimd')
         if (via === undefined && clientId !== undefined) path = `inferred/${clientVia}`
         if (clientId === undefined) {
-          statuses.set(id, { state: 'needs-sign-in', owner: 'refresh' })
+          if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          statuses.set(id, { state: 'needs-sign-in', owner: 'refresh', ...terminalFields() })
           rt.warn('ds-bot: connector %s token refresh failed (client: %s; no OAuth client)', id, path)
           return false
         }
@@ -1051,7 +1063,8 @@ export function install(rt) {
           return false
         }
         if (error?.code === 'oauth-lock') {
-          statuses.set(id, { state: 'needs-sign-in', error: reason(error), owner: 'refresh' })
+          if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          statuses.set(id, { state: 'needs-sign-in', error: reason(error), owner: 'refresh', ...terminalFields(), oauthLock: true })
         } else if (oauth.invalidGrant(error)) {
           if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
           statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh', ...terminalFields() })

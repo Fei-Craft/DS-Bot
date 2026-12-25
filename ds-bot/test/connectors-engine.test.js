@@ -651,6 +651,157 @@ test('#3819: invalid_grant and missing OAuth metadata arm credential-scoped 401 
   assert.equal(hits, hitsBeforeNoMeta + 2)
 })
 
+test('#3819: legacy no-client, oauth-lock, and tainted terminal failures suppress 401 loops, and staggered concurrent 401s retry with refreshed token', async (t) => {
+  let hits = 0
+  let rediscovers = 0
+  let tokenGrants = 0
+  let releaseSecond401
+  const second401Held = new Promise(resolve => { releaseSecond401 = resolve })
+  let holdSecond401 = false
+  const upstream = createServer((req, res) => {
+    hits++
+    req.resume()
+    const auth = req.headers.authorization
+    if (auth === 'Bearer fresh-at') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 9, result: { ok: true } }))
+      return
+    }
+    if (holdSecond401 && hits === 2) {
+      second401Held.then(() => { res.writeHead(401); res.end() })
+      return
+    }
+    res.writeHead(401)
+    res.end()
+  })
+  const url = `http://127.0.0.1:${await listen(upstream)}/mcp`
+  t.after(() => upstream.close())
+  const home = teamHome({ connectors: {
+    noclient: {
+      custom: { name: 'NoClient', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-noclient.test', resource: url },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+    locked: {
+      custom: { name: 'Locked', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-lock.test', issuer: 'https://as-lock.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+    tainted: {
+      custom: { name: 'Tainted', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-tainted.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+      credentialsTainted: true,
+    },
+    concurrent: {
+      custom: { name: 'Concurrent', url, oauth: true },
+      oauth: { authorizationServerUrl: 'https://as-ok.test', resource: url },
+      client: { via: 'dcr', clientId: 'dcr-1' },
+      tokenExpiresAt: Date.now() - 1000,
+    },
+  } })
+  const ctx = fakeContext()
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: {} }) } : undefined
+  mounts(ctx)
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load(); await rt.loadSecrets()
+  for (const [id, name] of [
+    ['noclient', 'NOCLIENT'],
+    ['locked', 'LOCKED'],
+    ['tainted', 'TAINTED'],
+    ['concurrent', 'CONCURRENT'],
+  ]) {
+    await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${name}_TOKEN`, value: 'expired-at', scope: [] })
+    await rt.secretEndpoint('secret-set', { name: `CONNECTOR_${name}_REFRESH`, value: 'rt-1', scope: [] })
+    await rt.connectorEndpoint('connector-retry', { id })
+  }
+
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (target, init) => {
+    const href = String(target?.url ?? target)
+    if (href.includes('as-noclient.test') && href.includes('oauth-authorization-server')) {
+      rediscovers++
+      return json({ ...AS, issuer: 'https://as-noclient.test', token_endpoint: 'https://as-noclient.test/token', client_id_metadata_document_supported: false })
+    }
+    if (href.includes('as-lock.test') && href.includes('oauth-authorization-server')) {
+      rediscovers++
+      return json({ ...AS, issuer: 'https://rogue.test', token_endpoint: 'https://rogue.test/token' })
+    }
+    if (href.includes('as-ok.test') && href.includes('oauth-authorization-server')) {
+      return json({ ...AS, issuer: 'https://as-ok.test', token_endpoint: 'https://as-ok.test/token' })
+    }
+    if (href === 'https://as-ok.test/token') {
+      tokenGrants++
+      return json({ access_token: 'fresh-at', refresh_token: 'rt-2', token_type: 'Bearer', expires_in: 3600 })
+    }
+    return realFetch(target, init)
+  }
+  t.after(() => { globalThis.fetch = realFetch })
+
+  const { gateways, statuses, refreshConnector } = rt.connectorsInternals
+  const probe = async (connectorId, rpcId) => {
+    const response = await fetch(gateways.gw.urlFor(connectorId), {
+      method: 'POST', headers: { ...gateways.gw.headers(), 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: rpcId, method: rpcId === 1 ? 'server/discover' : 'initialize', params: {} }),
+    })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+
+  // 1. Staggered concurrent 401s: first request refreshes token, second request's
+  // late 401 with the old Authorization header must retry with the new token instead of -32001.
+  holdSecond401 = true
+  const first = probe('concurrent', 1)
+  const second = probe('concurrent', 2)
+  assert.deepEqual((await first).result, { ok: true })
+  assert.equal(tokenGrants, 1)
+  assert.equal(rt.secretValue('CONNECTOR_CONCURRENT_TOKEN'), 'fresh-at')
+  releaseSecond401()
+  assert.deepEqual((await second).result, { ok: true }, 'second concurrent request must retry with refreshed token')
+  assert.equal(tokenGrants, 1, 'second concurrent request must reuse refreshed token without a second AS grant')
+  holdSecond401 = false
+
+  // 2. Legacy no-OAuth-client arms 401 suppression (no repeat upstream 401 or AS rediscover).
+  const hitsBeforeNoClient = hits
+  const rediscoversBeforeNoClient = rediscovers
+  assert.equal((await probe('noclient', 1)).error.code, -32001)
+  assert.equal(statuses.get('noclient')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeNoClient + 1)
+  assert.equal(rediscovers, rediscoversBeforeNoClient + 1)
+  assert.equal((await probe('noclient', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeNoClient + 1, 'second probe after no-OAuth-client must not hit upstream')
+  assert.equal(rediscovers, rediscoversBeforeNoClient + 1, 'second probe after no-OAuth-client must not rediscover AS')
+  assert.equal(await refreshConnector('noclient'), false)
+  assert.equal(rediscovers, rediscoversBeforeNoClient + 1)
+
+  // 3. oauth-lock arms gateway 401 suppression without blocking explicit retry.
+  const hitsBeforeLock = hits
+  const rediscoversBeforeLock = rediscovers
+  assert.equal((await probe('locked', 1)).error.code, -32001)
+  assert.equal(statuses.get('locked')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeLock + 1)
+  const rediscoversAfterLock1 = rediscovers
+  assert.ok(rediscoversAfterLock1 > rediscoversBeforeLock)
+  assert.equal((await probe('locked', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeLock + 1, 'second probe after oauth-lock must not hit upstream')
+  assert.equal(rediscovers, rediscoversAfterLock1, 'second probe after oauth-lock must not rediscover AS')
+  await rt.connectorEndpoint('connector-retry', { id: 'locked' })
+  assert.equal((await probe('locked', 3)).error.code, -32001)
+  assert.equal(hits, hitsBeforeLock + 2, 'explicit retry after oauth-lock probes again')
+  assert.ok(rediscovers > rediscoversAfterLock1)
+
+  // 4. Tainted credentials arm 401 suppression on subsequent expired-token POSTs.
+  const hitsBeforeTainted = hits
+  assert.equal((await probe('tainted', 1)).error.code, -32001)
+  assert.equal(statuses.get('tainted')?.state, 'needs-sign-in')
+  assert.equal(hits, hitsBeforeTainted + 1)
+  assert.equal((await probe('tainted', 2)).error.code, -32001)
+  assert.equal(hits, hitsBeforeTainted + 1, 'second probe on tainted credentials must not hit upstream')
+})
+
 test('#3819: the missing refresh warning is scoped to the current OAuth credentials', async (t) => {
   const home = teamHome({ connectors: { notion: { oauth: { authorizationServerUrl: 'https://as.test' }, client: { via: 'cimd' } } } })
   const ctx = fakeContext()
