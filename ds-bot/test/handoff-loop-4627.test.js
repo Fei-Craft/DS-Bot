@@ -268,9 +268,10 @@ test('Issue #4627: idle handoff onto a fresh part with heavy resident memory sto
   assert.equal(calls.filter(c => c.kind === 'steward').length, 1)
 
   // Sending a plain user message to the high-pressure fresh part must NOT be hijacked into another empty switch;
-  // the Bot must answer it directly.
+  // the Bot must answer it directly and stay on part-1 after idle context checks settle.
   await runTurn('Can you still hear me?', part1)
   await waitFor(() => calls.filter(c => c.kind === 'turn' && c.sessionId === 'part-1').length === 1, 'user turn runs on part-1')
+  await new Promise(resolve => setTimeout(resolve, 250))
   assert.equal(currentSessionId(), 'part-1', 'first user message on high-overhead fresh part must not bounce into empty switches')
   const replies = part1.session.deriveMessages()
     .filter(m => m.role === 'assistant')
@@ -713,4 +714,140 @@ test('Issue #4627: empty-part context switch preserves emptyContextSwitches acro
     err => err?.code === 'TURN_PAUSED_SWITCH_LIMIT',
     'consecutive empty-part switches carrying the same forwarded group prompt must pause at AUTO_SWITCH_RESUME_LIMIT',
   )
+})
+
+test('Issue #4627: loaded skill-invocation (form: instructions) is reclaimable and resume:true Turn-1 overflow still recovers', async () => {
+  // 1. A large invoked skill body (`kind: 'skill-invocation', form: 'instructions'`) is NOT
+  //    re-injected on Part N+1 Turn 1 and must remain reclaimable so overflow recovery succeeds.
+  // 2. A `resume: true` handoff part that overflows on Turn 1 before any assistant reply
+  //    (`work.length === 0`, `carry = []`, `held = []`) must still be allowed to shrink and switch.
+  const runOverflow = async ({ derived, eventsBySeq, measure }) => {
+    let created = 0
+    const ctx = fakeContext({
+      services: {
+        tokenMeter: {
+          estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
+          measure,
+        },
+      },
+    })
+    ctx.logger = { warn: () => {}, info: () => {} }
+    ctx.sessions = { flush: async () => {} }
+    ctx.workspaceRegistry = { archiveSession: async () => {} }
+    ctx.llm = {
+      resolveModelInfo: async () => ({ context: { contextWindow: 32_000 }, defaultMaxTokens: 2_000 }), // usable = 30,000
+    }
+    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'mock/m', segments: [{ sessionId: 's0', endedAt: 1, note: VALID_NOTE, number: 1 }] }
+    const session = {
+      id: 's1',
+      seq: eventsBySeq.size + 1,
+      header: { cwd: '/tmp/team' },
+      requestHeader: () => ({ config: { provider: 'mock', model: 'm' } }),
+      deriveMessages: () => derived,
+      eventAt: seq => eventsBySeq.get(seq),
+      toolHistory: () => [],
+    }
+    const agent = {
+      id: 's1', status: 'idle', session,
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: () => {},
+      send: async () => {},
+    }
+    const fresh = {
+      id: 's2',
+      session: { id: 's2', header: { cwd: '/tmp/team' }, requestHeader: () => ({ config: {} }), deriveMessages: () => [], toolHistory: () => [] },
+      status: 'idle',
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: () => {},
+      send: async () => {},
+    }
+    const live = new Map()
+    const rt = {
+      ctx, home: '/unused', config: {},
+      state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+      warn: () => {}, load: async () => {}, save: async () => {}, readOnly: () => undefined,
+      botOf: id => rt.state.bots[id], roomOf: () => undefined, selfOf: () => 'b1',
+      chatOf: () => bot.sessionId, sessionOfRoom: () => undefined,
+      isBotSession: id => id === 's1' || id === 's2', isLocalAgentRef: () => false, isLocalAgentRoute: () => false,
+      chatOwners: new Map([['s1', 'b1']]), groupOwners: new Map(), pastOwners: new Map(), roomOwners: new Map(),
+      live, liveOf: id => { if (!live.has(id)) live.set(id, { joined: [] }); return live.get(id) },
+      teamTools: [], groupSessionsOf: () => [], unreadOf: () => [],
+      eventsBackwards: (_sid, _sig, _pages, scan) => {
+        if (scan) scan.complete = true
+        return { [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }
+      },
+      resolveAgent: async id => (id === 's2' ? fresh : agent),
+      createSession: async () => { created += 1; return 's2' },
+      desiredModel: async () => 'mock/m', desiredEffort: async () => undefined,
+      selectSessionModel: async () => {}, applyPermission: async () => {}, ensureCapabilities: async () => {},
+      renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
+      teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
+      roomProgress: new Map(),
+    }
+    partsInstall(rt)
+    const errorListener = ctx.listeners.get('agent/request-error').at(-1)
+    await errorListener(
+      { agent, failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long' }, signal: AbortSignal.timeout(5_000) },
+      async () => 'next-called',
+    )
+    await waitFor(() => created === 1 || live.get('s1')?.overflowFailure === true, 'overflow decision settled')
+    return { created, overflowFailure: live.get('s1')?.overflowFailure === true }
+  }
+
+  // Case 1: 6,000-token skill-invocation body (`form: 'instructions'`) after 1,000-token workspace instructions.
+  const wsInstr = { role: 'user', content: [{ type: 'text', text: 'W'.repeat(4_000) }], source: { kind: 'agent-instructions', form: 'instructions' } }
+  const skillBody = { role: 'user', content: [{ type: 'text', text: 'S'.repeat(24_000) }], source: { kind: 'skill-invocation', form: 'instructions' } }
+  const handoff = { role: 'user', content: [{ type: 'text', text: '[Handoff · part 2]\n## Handoff note\n- ok' }], source: { kind: SOURCE_KIND, handoff: true } }
+  const userTurn = { role: 'user', content: [{ type: 'text', text: 'do work' }], source: { kind: 'user' } }
+  const res1 = await runOverflow({
+    derived: [{ role: 'system', content: [{ type: 'text', text: 'sys' }] }, handoff, wsInstr, userTurn, skillBody],
+    eventsBySeq: new Map([
+      [1, { type: 'system/message' }],
+      [2, { type: 'user/message', data: { source: handoff.source } }],
+      [3, { type: 'user/message', data: { source: wsInstr.source } }],
+      [4, { type: 'user/message', data: { source: userTurn.source } }],
+      [5, { type: 'user/message', data: { source: skillBody.source } }],
+    ]),
+    // Total 32,000 > usable 30,000; reclaimable = 2,000 (handoff+user) + 6,000 (skill) = 8,000 -> projected ~24,500 <= 30,000.
+    // If skillBody were misclassified as resident, projected would stay > 30,000 and block recovery.
+    measure: () => ({
+      totalTokens: 32_000,
+      nodes: [
+        { seq: 1, tokens: 23_000 },
+        { seq: 2, tokens: 1_000 },
+        { seq: 3, tokens: 1_000 },
+        { seq: 4, tokens: 1_000 },
+        { seq: 5, tokens: 6_000 },
+      ],
+    }),
+  })
+  assert.equal(res1.created, 1, 'loaded skill-invocation body must be reclaimable so overflow switch succeeds')
+  assert.equal(res1.overflowFailure, false)
+
+  // Case 2: `resume: true` handoff part overflowing on Turn 1 (`work.length === 0`, `carry = []`, `held = []`).
+  const hugeResumeHandoff = {
+    role: 'user',
+    content: [{ type: 'text', text: `[Handoff · part 2]\n## Handoff note\n- ok\n\n## Latest messages\n${'R'.repeat(60_000)}` }],
+    source: { kind: SOURCE_KIND, handoff: true, resume: true },
+  }
+  const res2 = await runOverflow({
+    derived: [{ role: 'system', content: [{ type: 'text', text: 'sys' }] }, hugeResumeHandoff],
+    eventsBySeq: new Map([
+      [1, { type: 'system/message' }],
+      [2, { type: 'user/message', data: { source: hugeResumeHandoff.source } }],
+    ]),
+    measure: () => ({
+      totalTokens: 35_000,
+      nodes: [
+        { seq: 1, tokens: 20_000 },
+        { seq: 2, tokens: 15_000 },
+      ],
+    }),
+  })
+  assert.equal(res2.created, 1, 'resume:true handoff overflowing on Turn 1 must still shrink and switch when replacement fits usable')
+  assert.equal(res2.overflowFailure, false)
 })

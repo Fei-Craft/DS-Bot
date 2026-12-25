@@ -26,7 +26,7 @@ import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPAT
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
-import { DEFAULT_BYTES_PER_TOKEN, DEFAULT_WORK_RESERVE_RATIO, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
+import { DEFAULT_BYTES_PER_TOKEN, DEFAULT_MIN_WORK_RESERVE_BYTES, DEFAULT_WORK_RESERVE_RATIO, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource, isSnapshotContextSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
@@ -608,7 +608,7 @@ export function install(rt) {
   }
   const snapshotResidentKeyOf = (source) => {
     if (isSnapshotContextSource(source)) return source.kind ?? source.form ?? 'snapshot'
-    if (source?.kind === 'agent-instructions' || source?.form === 'instructions') return 'agent-instructions'
+    if (source?.kind === 'agent-instructions') return 'agent-instructions'
     if (source?.kind === 'skill-catalog' && source?.update !== true && source?.archived !== true) return 'skill-catalog'
     return undefined
   }
@@ -618,7 +618,7 @@ export function install(rt) {
     const messages = session.deriveMessages()
     const { lastHandoffIdx, work } = workAfterLastHandoff(messages)
     if (lastHandoffIdx === -1) return true
-    const held = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
+    const lastHandoff = messages[lastHandoffIdx]
     const place = placeOf(agent.id)
     const taskEntry = rt.taskBySession?.(agent.id)?.task
     const room = rt.roomOf(place.roomId ?? taskEntry?.roomId)
@@ -630,6 +630,7 @@ export function install(rt) {
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
     const rawCarried = await handoffLines(agent.id, { budget, group: room !== undefined, number: parts.length, activeTurn })
     const targetWindow = await targetWindowTokensOf(rt.botOf(place.botId), session, lines)
+    const held = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]
     const carried = applyHandoffBudget(rawCarried, {
       session,
       targetWindowTokens: targetWindow,
@@ -708,13 +709,20 @@ export function install(rt) {
     }
     const tokens = measured?.totalTokens
     const projectedTokens = tokens === undefined ? undefined : tokens - replaceableHistory + replacement
-    // An unworked handoff part with no pending input has zero real work to compress;
-    // when fresh input just arrived (`carry`/`held`), only allow a one-shot shrink if
-    // the replacement handoff package itself is strictly smaller than the existing one
-    // AND (for non-mid-turn starts) brings the session below the hard line.
-    if (work.length === 0 && ((carry.length === 0 && held.length === 0)
-      || handoffOnly >= size(messages[lastHandoffIdx])
+    // An unworked non-resume handoff part with no pending input has zero real work to
+    // compress; when fresh input just arrived (`carry`/`held`), only allow a one-shot
+    // shrink if the replacement handoff package itself is strictly smaller than the
+    // existing one AND (for non-mid-turn starts) brings the session below the hard line.
+    // A `resume: true` handoff embeds its unfinished turn inside the handoff body itself,
+    // so an activeTurn overflow recovery before any assistant reply is still allowed when
+    // the re-packed handoff strictly shrinks within `lines.usable`.
+    const resumeHandoffOverflow = activeTurn && lastHandoff?.source?.resume === true
+    if (work.length === 0 && !resumeHandoffOverflow && ((carry.length === 0 && held.length === 0)
+      || handoffOnly >= size(lastHandoff)
       || (!activeTurn && lines !== undefined && projectedTokens !== undefined && projectedTokens >= lines.hard))) {
+      return false
+    }
+    if (work.length === 0 && resumeHandoffOverflow && handoffOnly >= size(lastHandoff)) {
       return false
     }
     // The system prompt, tool definitions, and resident context snapshots stay; pending input is forwarded whole.
@@ -738,13 +746,17 @@ export function install(rt) {
 
   // Converts resolved target lines (usable + check) into the effective token ceiling
   // for `applyHandoffBudget`, aligning with `steward.js` so fresh parts open below
-  // `lines.check` rather than budgeting against the unreserved raw context window.
+  // `lines.check` without double-penalizing small `checkTokens` with the 16 KiB reserve floor.
   const budgetWindowFromLines = (targetLines) => {
     if (!targetLines || !Number.isInteger(targetLines.usable) || targetLines.usable <= 0) return undefined
     const checkShare = 1 - DEFAULT_WORK_RESERVE_RATIO
-    const checkAligned = Number.isInteger(targetLines.check) && targetLines.check > 0
-      ? Math.max(1, Math.floor(targetLines.check / checkShare))
-      : targetLines.usable
+    if (!Number.isInteger(targetLines.check) || targetLines.check <= 0) return targetLines.usable
+    const checkBytes = targetLines.check * DEFAULT_BYTES_PER_TOKEN
+    const neededBytes = Math.max(
+      Math.floor(checkBytes / checkShare),
+      checkBytes + DEFAULT_MIN_WORK_RESERVE_BYTES,
+    )
+    const checkAligned = Math.max(1, Math.floor(neededBytes / DEFAULT_BYTES_PER_TOKEN))
     return Math.min(targetLines.usable, checkAligned)
   }
 
@@ -3331,9 +3343,19 @@ export function install(rt) {
     && !isContextOnlySource(source)
     && (WAKING_KINDS.has(source.kind) || source.kind === SOURCE_KIND)
   const isSilentRelay = message => isSilentSource(message?.source)
-  const isBareHandoffStepMessages = (messages) => {
+  const isBareHandoffStepMessages = (session, messages) => {
     const waking = (messages ?? []).filter(message => message?.role === 'user' && isWakingSource(message.source))
-    return waking.length > 0 && waking.every(message => message.source?.kind === SOURCE_KIND && message.source?.handoff === true && message.source?.resume !== true)
+    if (waking.length === 0 || !waking.every(message => message.source?.kind === SOURCE_KIND && message.source?.handoff === true && message.source?.resume !== true)) {
+      return false
+    }
+    // Match `llm/stream`'s bare predicate: if an earlier failed/aborted turn already
+    // committed an unanswered waking user message with no subsequent assistant/tool reply,
+    // `llm/stream` will call the model instead of synthesizing HANDOFF_ACK.
+    let committed = []
+    try { committed = session?.deriveMessages?.() ?? [] } catch { committed = [] }
+    const since = committed.findLastIndex(message => message?.role === 'assistant' || message?.role === 'tool') + 1
+    const priorWaking = committed.slice(since).filter(message => message?.role === 'user' && isWakingSource(message.source))
+    return priorWaking.every(message => message.source?.kind === SOURCE_KIND && message.source?.handoff === true && message.source?.resume !== true)
   }
   const isContextSwitchJob = job => !job?.folder && !job?.engine && !job?.preset && !job?.manualClean && !job?.contentBlocked && !job?.runtimeLost && !job?.toolHistoryRepair
   const isAgentIdle = agent => agent.status === 'idle' && rt.live?.get(agent.id)?.turn === undefined
@@ -5215,10 +5237,14 @@ export function install(rt) {
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false, source, messageId } = {}) => {
     if (typeof id !== 'string' || id === '') return
     const entry = autoSwitchChains.get(id)
     if (entry === undefined) return
+    if ((source !== undefined || messageId !== undefined) && entry.forwardedKeys instanceof Set) {
+      const keys = messageFailureKeysOf({ id: messageId, source })
+      if (keys.some(key => entry.forwardedKeys.has(key))) return
+    }
     if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
     autoSwitchChains.delete(id)
   }
@@ -6544,7 +6570,7 @@ export function install(rt) {
     adoptCompaction(agent)
     const job = switches.get(agent.id)
     if (job !== undefined) return joinSwitch(agent, job, payload)
-    const bareHandoffStep = isBareHandoffStepMessages(payload.messages)
+    const bareHandoffStep = isBareHandoffStepMessages(agent.session, payload.messages)
     const fresh = freshParts.get(agent.id)
     if (fresh !== undefined && !bareHandoffStep) {
       freshParts.delete(agent.id)
@@ -7301,8 +7327,18 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
+        return
       }
-      return
+      // If the handoff has already been logged and substantive work happened on the same
+      // turn (e.g. an earlier unanswered prompt ran alongside the handoff), drop stale
+      // `freshParts` and proceed to normal context evaluation; otherwise keep `freshParts`
+      // until Turn 1 HANDOFF_ACK commits.
+      let hasCommittedHandoff = false
+      try {
+        hasCommittedHandoff = (agent.session?.deriveMessages?.() ?? []).some(message => message?.source?.handoff === true)
+      } catch {}
+      if (!hasCommittedHandoff) return
+      freshParts.delete(agent.id)
     }
     const existingChain = autoSwitchChains.get(agent.id)
     if (existingChain !== undefined && (existingChain.emptyContextSwitches ?? 0) > 0) {

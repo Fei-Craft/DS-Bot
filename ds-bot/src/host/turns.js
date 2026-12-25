@@ -3249,7 +3249,7 @@ export function install(rt) {
         }
         if (source?.handoff !== true && source?.resume !== true && (source?.kind === 'user' || (source?.kind === SOURCE_KIND && source.role === 'continue'))) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id)
+          rt.clearAutoSwitchChain?.(id, { source, messageId: event.data?.id ?? event.data?.message?.id })
         }
         if (source !== undefined) {
           rt.clearToolHistoryRecovery?.(id, { source, messageId: event.data?.id ?? event.data?.message?.id })
