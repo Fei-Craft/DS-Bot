@@ -2346,3 +2346,261 @@ test('PR4697-R2-2: rapid lease takeover N->N+1 while gen N recovery is mid-fligh
   await rt.events.waitForRecovery()
   assert.equal(extraRecoveries, 0, 'gen N+2 must be pinned as recovered once chained recovery completes')
 })
+
+// =============================================================================
+// PR #4697 R3-1 (P1): Coalesced mid-flush race never evicts flushing entry or
+// copies prior targetAccepted/attemptedSessionIds onto a newer event
+// =============================================================================
+test('PR4697-R3-1: coalesced mid-flush race (before/after targetAccepted and during bookkeeping retry) keeps both pending entries isolated and delivers both events', async (t) => {
+  const h = createHost(t, { eventsConfig: { statusRetryMs: 5_000 } })
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesced mid-flush isolation watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r3-coal-race' }, fastPath: { coalesceMs: 60_000, maxPerHour: 50 } },
+    },
+  })).value.watch
+
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  const origDeliver = h.rt.deliver
+
+  // --- Subcase A: E2 arrives AFTER targetAccepted is stamped on E1 while E1 awaits recordDecision ---
+  const r1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    eventType: 'build.step',
+    entityKey: 'ent-race-a',
+    summary: 'Batch 1 event E1',
+    dedupeKey: 'pr4697-r3-e1',
+  })
+  const k1 = h.rt.events.router.deliveryKeyOf(r1.event.id, w.id, 'bot:b1')
+
+  let e1DecisionEntered = null
+  const e1DecisionGateReady = new Promise((resolve) => { e1DecisionEntered = resolve })
+  let releaseE1Decision = null
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (rec?.deliveryKey === k1 && rec?.outcome === 'delivered') {
+      e1DecisionEntered()
+      await new Promise((resolve) => { releaseE1Decision = resolve })
+    }
+    return await origRecordDecision(rec, opts)
+  }
+
+  const flush1Promise = h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-race-a`)
+  await e1DecisionGateReady
+  assert.equal(h.followups.length, 1, 'E1 must have been delivered to target before suspending on recordDecision')
+
+  // Ingest E2 for the SAME (watchId, entityKey) while E1 is mid-flush with targetAccepted stamped!
+  const r2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    eventType: 'build.step',
+    entityKey: 'ent-race-a',
+    summary: 'Batch 2 event E2',
+    dedupeKey: 'pr4697-r3-e2',
+  })
+  const k2 = h.rt.events.router.deliveryKeyOf(r2.event.id, w.id, 'bot:b1')
+  assert.notEqual(k2, k1)
+
+  const pendingDuringRaceA = h.rt.events.router.listPendingDeliveries()
+  const pK1 = pendingDuringRaceA.find(p => p.deliveryKey === k1)
+  const pK2 = pendingDuringRaceA.find(p => p.deliveryKey === k2)
+  assert.ok(pK1, 'E1 pending entry must NOT be evicted by arriving E2')
+  assert.equal(pK1.kind, 'immediate', 'flushing E1 pending entry must be detached as immediate')
+  assert.equal(pK1.coalesceKey, undefined)
+  assert.equal(pK1.targetAccepted?.deliveryKey, k1, 'E1 targetAccepted must be bound to k1')
+  assert.equal(pK1.targetAccepted?.outcome, 'delivered')
+  assert.ok(pK2, 'E2 must create its own separate coalescing pending entry')
+  assert.equal(pK2.kind, 'coalescing')
+  assert.equal(pK2.targetAccepted, undefined, 'E2 must NEVER inherit E1 targetAccepted receipt')
+  assert.equal(pK2.attemptedSessionIds, undefined, 'E2 must NEVER inherit E1 attemptedSessionIds')
+  const diskPendingA = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  assert.ok(diskPendingA.some(p => p.deliveryKey === k1), 'E1 write-ahead entry must stay persisted on disk')
+  assert.ok(diskPendingA.some(p => p.deliveryKey === k2 && !p.targetAccepted), 'E2 must be persisted cleanly without targetAccepted')
+
+  // Let E1 finish, then flush E2 -> BOTH E1 and E2 must deliver cleanly!
+  releaseE1Decision()
+  await flush1Promise
+  h.rt.events.ledger.recordDecision = origRecordDecision
+
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === k1), false)
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === k2), true)
+
+  const flush2Res = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-race-a`)
+  assert.equal(flush2Res?.outcome, 'delivered')
+  assert.notEqual(flush2Res?.deduplicated, true, 'E2 must be genuinely delivered, NOT silently deduplicated')
+  assert.equal(h.followups.length, 2, 'BOTH E1 and E2 must be delivered to target')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+
+  // --- Subcase B: E4 arrives BEFORE targetAccepted is stamped while E3 awaits deliverToTarget ---
+  const r3 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    eventType: 'build.step',
+    entityKey: 'ent-race-b',
+    summary: 'Batch 1 event E3',
+    dedupeKey: 'pr4697-r3-e3',
+  })
+  const k3 = h.rt.events.router.deliveryKeyOf(r3.event.id, w.id, 'bot:b1')
+
+  let e3DeliverEntered = null
+  const e3DeliverReady = new Promise((resolve) => { e3DeliverEntered = resolve })
+  let releaseE3Deliver = null
+  h.rt.deliver = async (opts) => {
+    if (opts?.idempotencyKey === k3) {
+      e3DeliverEntered()
+      await new Promise((resolve) => { releaseE3Deliver = resolve })
+    }
+    return await origDeliver(opts)
+  }
+
+  const flush3Promise = h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-race-b`)
+  await e3DeliverReady
+
+  const r4 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    eventType: 'build.step',
+    entityKey: 'ent-race-b',
+    summary: 'Batch 2 event E4',
+    dedupeKey: 'pr4697-r3-e4',
+  })
+  const k4 = h.rt.events.router.deliveryKeyOf(r4.event.id, w.id, 'bot:b1')
+  const pendingDuringRaceB = h.rt.events.router.listPendingDeliveries()
+  assert.ok(pendingDuringRaceB.some(p => p.deliveryKey === k3 && p.kind === 'immediate'), 'E3 must stay in pendingDeliveries while mid-deliver')
+  assert.ok(pendingDuringRaceB.some(p => p.deliveryKey === k4 && p.kind === 'coalescing' && !p.targetAccepted && !p.attemptedSessionIds), 'E4 must not inherit E3 attemptedSessionIds')
+
+  releaseE3Deliver()
+  await flush3Promise
+  h.rt.deliver = origDeliver
+
+  const flush4Res = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-race-b`)
+  assert.equal(flush4Res?.outcome, 'delivered')
+  assert.equal(h.followups.length, 4, 'BOTH E3 and E4 must deliver cleanly')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+
+  // --- Subcase C: E5 hits bookkeepingComplete === false (enters coalesceRetryMap), then E6 arrives ---
+  const r5 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    eventType: 'build.step',
+    entityKey: 'ent-race-c',
+    summary: 'Batch 1 event E5',
+    dedupeKey: 'pr4697-r3-e5',
+  })
+  const k5 = h.rt.events.router.deliveryKeyOf(r5.event.id, w.id, 'bot:b1')
+
+  let failK5Decision = true
+  h.rt.events.ledger.recordDecision = async (rec, opts) => {
+    if (failK5Decision && rec?.deliveryKey === k5 && rec?.outcome === 'delivered') {
+      throw new Error('EIO: transient ledger write failure for E5')
+    }
+    return await origRecordDecision(rec, opts)
+  }
+
+  const flush5Res = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-race-c`)
+  assert.equal(flush5Res?.bookkeepingComplete, false)
+  assert.equal(h.followups.length, 5)
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 1, 'E5 retry must be tracked in coalesceRetryMap')
+
+  // E6 arrives for the SAME (watchId, entityKey) while E5 is waiting in coalesceRetryMap!
+  const r6 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    eventType: 'build.step',
+    entityKey: 'ent-race-c',
+    summary: 'Batch 2 event E6',
+    dedupeKey: 'pr4697-r3-e6',
+  })
+  const k6 = h.rt.events.router.deliveryKeyOf(r6.event.id, w.id, 'bot:b1')
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 2, 'E5 retry and E6 new coalesce window must stay separate')
+  const pendingC = h.rt.events.router.listPendingDeliveries()
+  assert.ok(pendingC.some(p => p.deliveryKey === k5 && p.targetAccepted?.deliveryKey === k5), 'E5 targetAccepted must stay intact when E6 arrives')
+  assert.ok(pendingC.some(p => p.deliveryKey === k6 && !p.targetAccepted), 'E6 must NOT fold E5 or inherit E5 targetAccepted')
+
+  // Clear ledger error, flush E6 and recover E5 -> E5 reconciles without double-delivering, E6 delivers once!
+  failK5Decision = false
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  const flush6Res = await h.rt.events.router.flushCoalesced(`${w.id}\u0000ent-race-c`)
+  assert.equal(flush6Res?.outcome, 'delivered')
+  assert.notEqual(flush6Res?.deduplicated, true)
+  assert.equal(h.followups.length, 6, 'E6 must be delivered freshly while E5 waits to reconcile')
+
+  const rec5 = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(rec5.deferred, 0)
+  assert.equal(h.followups.length, 6, 'E5 bookkeeping reconciliation must NOT double-deliver')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+  assert.equal(h.rt.events.router.bufferStats().coalesceSize, 0, 'coalesceRetryMap must clear once E5 settles')
+  assert.ok(h.rt.events.ledger.readEvent(r5.event.id).decisions.some(d => d.deliveryKey === k5 && d.outcome === 'delivered' && d.deduplicated === true))
+  assert.ok(h.rt.events.ledger.readEvent(r6.event.id).decisions.some(d => d.deliveryKey === k6 && d.outcome === 'delivered' && d.deduplicated !== true))
+
+  // --- Subcase D: Defense-in-depth — targetAccepted with mismatched deliveryKey is rejected ---
+  const ev7 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r3-coal-race', name: 'R3CoalRace' },
+    trust: 'external_untrusted',
+    eventType: 'build.step',
+    entityKey: 'ent-race-d',
+    summary: 'Mismatched targetAccepted guard E7',
+    dedupeKey: 'pr4697-r3-e7',
+  })
+  const k7 = h.rt.events.router.deliveryKeyOf(ev7.id, w.id, 'bot:b1')
+  writeFileSync(pendingPath, JSON.stringify([{
+    deliveryKey: k7,
+    kind: 'immediate',
+    eventId: ev7.id,
+    event: ev7,
+    watchId: w.id,
+    watchVersion: w.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    targetAccepted: { deliveryKey: k1, outcome: 'delivered', sessionId: 'b1', at: Date.now() },
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+  const rec7 = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(rec7.deferred, 0)
+  assert.equal(h.followups.length, 7, 'mismatched targetAccepted.deliveryKey must NOT suppress genuine delivery of E7')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+})
+
+// =============================================================================
+// PR #4697 R3-2 (P2): agent/disposed falls back to agent?.session?.id
+// =============================================================================
+test('PR4697-R3-2: agent/disposed cleans up session causal chain and watchdog tracking when only agent.session.id is present', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const wd = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Disposed fallback watchdog',
+      kind: 'watchdog',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { staleAfterSec: 30, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Seed activeSessionCausal / activeBotCausal AND activeSessions / sessionStatus on b2
+  await h.runPreStep('b2', [{
+    role: 'user',
+    content: [{ type: 'text', text: '[Internal Event] active turn' }],
+    source: {
+      kind: 'bot',
+      role: 'event',
+      watchId: 'w_disp_fallback',
+      causalChain: { hopCount: 1, watchIds: ['w_disp_fallback'], botIds: ['b1', 'b2'], roomIds: [] },
+    },
+  }])
+  const t0 = Date.now()
+  h.rt.events.internal.onSessionEvent({ session: { id: 'b2' }, event: { type: 'turn/start' }, nowMs: t0 })
+  h.rt.events.internal.onAgentStatus({ agent: { id: 'b2' }, status: 'running', nowMs: t0 })
+  assert.ok(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }))
+
+  // Emit agent/disposed with ONLY agent.session.id (no top-level agent.id)
+  h.ctx.emit('agent/disposed', { agent: { session: { id: 'b2' } } })
+
+  assert.equal(h.rt.events.getActiveCausalChain({ sessionId: 'b2', botId: 'b2' }), null, 'agent/disposed with agent.session.id must clear causal chain')
+  const wdRes = await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 120_000 })
+  assert.equal(wdRes.emitted, 0, 'agent/disposed with agent.session.id must clear internal activeSessions so watchdog does not alert')
+})

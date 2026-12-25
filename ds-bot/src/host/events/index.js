@@ -1139,7 +1139,7 @@ export function install(rt) {
     internal.onAssistantStream({ agent })
   })
   ctx.on('agent/disposed', ({ agent } = {}) => {
-    const sid = agent?.id
+    const sid = agent?.id ?? agent?.session?.id
     if (!sid) return
     clearSessionCausal(sid)
     internal.onSessionReleased(sid)
