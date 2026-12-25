@@ -1903,12 +1903,14 @@ export function install(rt) {
     }
   }
   const invalidateExternal = (providerId, { notify = true } = {}) => {
-    let hadCachedValues = false
+    let hadCachedResolutions = false
     for (const secret of secrets.values()) {
       if (secret.kind !== 'external') continue
       if (typeof providerId === 'string' && providerId !== '' && secret.providerId !== providerId) continue
-      if (resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)?.ok === true) {
-        hadCachedValues = true
+      // Cached failures block re-resolution just like cached values; clearing them
+      // (for example on unlock) must notify capabilities so they reconcile again.
+      if (resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference) !== undefined) {
+        hadCachedResolutions = true
         break
       }
     }
@@ -1923,7 +1925,7 @@ export function install(rt) {
     pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
-    if (notify && (hadCachedValues || hadTransientValues)) rt.secretsChanged?.()
+    if (notify && (hadCachedResolutions || hadTransientValues)) rt.secretsChanged?.()
   }
   const isPlainConfigObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   const isEmptyProviderConfig = value => isPlainConfigObject(value)

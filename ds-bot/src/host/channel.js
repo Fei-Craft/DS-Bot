@@ -7,7 +7,7 @@ import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
-import { secretProviderRoutes } from './secret-provider-routes.js'
+import { httpSecretProviderMeta, secretProviderConnectionListener, secretProviderRoutes } from './secret-provider-routes.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
@@ -3624,6 +3624,7 @@ export function install(rt) {
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
+    const offPeerContext = ctx.on('connection/request', secretProviderConnectionListener, { global: true })
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
     timer.unref?.()
     const stopUploadRoute = ctx.connection.fetch.register({
@@ -3647,11 +3648,9 @@ export function install(rt) {
       fetch: async (request) => {
         let body
         try { body = await request.json() } catch { body = {} }
-        const requestHost = request.headers?.get?.('host') ?? undefined
-        let requestOrigin
-        try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
+        const meta = httpSecretProviderMeta(request)
         const endpoint = String(body?.endpoint ?? '')
-        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost })
+        const result = await handle(endpoint, body?.payload, request.signal, meta)
         const headers = { 'content-type': 'application/json' }
         if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
@@ -3659,6 +3658,7 @@ export function install(rt) {
     })
     return () => {
       clearInterval(timer)
+      offPeerContext?.()
       void stagedUploads.dispose()
       staged.clear()
       stagedFiles.clear()

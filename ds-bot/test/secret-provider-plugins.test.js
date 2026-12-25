@@ -108,11 +108,26 @@ function makeRuntime(t, { state = makeTeam(), secrets, config = {} } = {}) {
   let route
   ctx.connection.fetch.register = (options) => { route = options; return () => {} }
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, ...config })
-  const call = async (endpoint, payload, url = 'http://localhost/api/bot') => {
-    const response = await route.fetch(new Request(url, { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
+  const call = async (endpoint, payload, url = 'http://localhost/api/bot', { remoteAddress = '127.0.0.1', headers = {} } = {}) => {
+    const parsedUrl = new URL(url)
+    const requestHeaders = { host: parsedUrl.host, 'content-type': 'application/json', ...headers }
+    const req = {
+      url: `${parsedUrl.pathname}${parsedUrl.search}`,
+      method: 'POST',
+      headers: requestHeaders,
+      socket: remoteAddress === undefined ? {} : { remoteAddress },
+    }
+    const invoke = () => route.fetch(new Request(url, { method: 'POST', headers: requestHeaders, body: JSON.stringify({ endpoint, payload }) }))
+    const listeners = [...(ctx.listeners.get('connection/request') ?? [])]
+    const dispatch = index => index >= listeners.length ? invoke() : listeners[index](req, {}, () => dispatch(index + 1))
+    const response = await dispatch(0)
     return response.json()
   }
-  return { dir, home, ctx, rt, call }
+  const callRawFetch = async (endpoint, payload, url = 'http://localhost/api/bot', headers = {}) => {
+    const response = await route.fetch(new Request(url, { method: 'POST', headers, body: JSON.stringify({ endpoint, payload }) }))
+    return response.json()
+  }
+  return { dir, home, ctx, rt, call, callRawFetch }
 }
 
 async function waitFor(predicate, timeoutMs = 5000) {
@@ -722,7 +737,7 @@ test('secret-provider endpoints are computer-only, loopback-only, and cannot be 
     assert.equal(isComputerOnlyEndpoint(endpoint), true)
     assert.equal(isTeamEndpoint(endpoint), false)
   }
-  const { rt, call } = makeRuntime(t)
+  const { rt, call, callRawFetch } = makeRuntime(t)
   await rt.load()
   const { driver } = makeDriver('fakevault', { label: 'Fake Vault' })
   const dispose = rt.secrets.registerProvider(driver)
@@ -744,9 +759,38 @@ test('secret-provider endpoints are computer-only, loopback-only, and cannot be 
   assert.equal(status.ok, true, JSON.stringify(status.error))
   assert.equal(status.value.state, 'locked')
 
-  const badHost = await call('secret-provider-unlock', { providerId: 'fakevault', secret: 'good-secret' }, 'http://evil.example/api/bot')
-  assert.equal(badHost.ok, false)
-  assert.equal(badHost.error.code, 'bot/refused')
+  const spoofedHostRemoteSocket = await call('secret-provider-unlock', { providerId: 'fakevault', secret: 'good-secret' }, 'http://localhost/api/bot', {
+    remoteAddress: '192.168.1.50',
+    headers: { host: 'localhost' },
+  })
+  assert.equal(spoofedHostRemoteSocket.ok, false)
+  assert.equal(spoofedHostRemoteSocket.error.code, 'bot/refused')
+  const ipv4MappedRemote = await call('secret-provider-lock', { providerId: 'fakevault' }, 'http://localhost/api/bot', {
+    remoteAddress: '::ffff:192.168.1.50',
+    headers: { host: '127.0.0.1' },
+  })
+  assert.equal(ipv4MappedRemote.ok, false)
+  assert.equal(ipv4MappedRemote.error.code, 'bot/refused')
+  const noPeerContext = await callRawFetch('secret-provider-status', { providerId: 'fakevault' }, 'http://localhost/api/bot', { host: 'localhost' })
+  assert.equal(noPeerContext.ok, false, 'an HTTP fetch without trusted socket metadata must fail closed')
+  assert.equal(noPeerContext.error.code, 'bot/refused')
+  const reverseProxyForwarded = await call('secret-provider-status', { providerId: 'fakevault' }, 'http://localhost/api/bot', {
+    headers: { host: '127.0.0.1', 'x-forwarded-for': '203.0.113.9' },
+  })
+  assert.equal(reverseProxyForwarded.ok, false)
+  assert.equal(reverseProxyForwarded.error.code, 'bot/refused')
+  const reverseProxyOrigin = await call('secret-provider-status', { providerId: 'fakevault' }, 'http://localhost/api/bot', {
+    headers: { host: '127.0.0.1', origin: 'https://remote.example' },
+  })
+  assert.equal(reverseProxyOrigin.ok, false)
+  assert.equal(reverseProxyOrigin.error.code, 'bot/refused')
+  for (const peer of ['::1', '::ffff:127.0.0.1']) {
+    const loopbackStatus = await call('secret-provider-status', { providerId: 'fakevault' }, 'http://localhost/api/bot', {
+      remoteAddress: peer,
+      headers: { host: 'localhost:3096', origin: 'http://localhost:3096' },
+    })
+    assert.equal(loopbackStatus.ok, true, JSON.stringify(loopbackStatus.error))
+  }
   const remote = await rt.channelCall('secret-provider-unlock', { providerId: 'fakevault', secret: 'good-secret' }, undefined, true)
   assert.equal(remote.ok, false)
   assert.equal(remote.error.code, 'bot/refused')
@@ -1512,42 +1556,79 @@ test('cleanReference enforces declared referencePrefix even when providerId is e
   assert.deepEqual(checked, ['bw://item/field'])
 })
 
-test('isTrustedSecretProviderWindow rejects userinfo, path, query, hash, and whitespace smuggling in Host/Origin', () => {
+test('isTrustedSecretProviderWindow requires loopback socket peer, never Host or requestOrigin headers', () => {
   for (const allowed of [
     undefined,
     null,
-    { requestHost: '127.0.0.1' },
-    { requestHost: '127.0.0.1:3096' },
-    { requestHost: 'localhost' },
-    { requestHost: 'localhost:3096' },
-    { requestHost: '[::1]' },
-    { requestHost: '[::1]:3096' },
-    { requestOrigin: 'http://127.0.0.1:3096' },
-    { requestOrigin: 'https://localhost:3096' },
-    { requestOrigin: 'http://[::1]:3096' },
+    { remoteAddress: '127.0.0.1' },
+    { remoteAddress: '127.0.0.42', requestHost: 'evil.example' },
+    { remoteAddress: '::1', httpOrigin: 'http://localhost:3096' },
+    { remoteAddress: '::ffff:127.0.0.1' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'null' },
   ]) {
     assert.equal(isTrustedSecretProviderWindow(allowed), true, `expected allow for ${JSON.stringify(allowed)}`)
   }
 
   for (const rejected of [
-    { remote: true, requestHost: '127.0.0.1:3096' },
-    { requestHost: '' },
-    { requestHost: 'evil.com@127.0.0.1' },
-    { requestHost: 'user:pass@localhost:3096' },
-    { requestHost: '127.0.0.1/evil' },
-    { requestHost: '127.0.0.1\\evil' },
-    { requestHost: '127.0.0.1?foo=bar' },
-    { requestHost: '127.0.0.1#frag' },
-    { requestHost: '127.0.0.1 evil.com' },
-    { requestHost: ' 127.0.0.1' },
-    { requestHost: '127.0.0.1 ' },
-    { requestHost: 'evil.example:3096' },
-    { requestOrigin: 'http://evil.com@127.0.0.1' },
-    { requestOrigin: 'ftp://127.0.0.1' },
-    { requestOrigin: 'http://evil.example:3096' },
+    { remote: true, remoteAddress: '127.0.0.1' },
+    { requestHost: '127.0.0.1' },
+    { requestHost: '127.0.0.1:3096' },
+    { requestHost: 'localhost' },
+    { requestHost: '[::1]:3096' },
+    { requestOrigin: 'http://127.0.0.1:3096' },
+    { requestOrigin: 'https://localhost:3096' },
+    { http: true, requestHost: 'localhost', requestOrigin: 'http://localhost' },
+    { remoteAddress: undefined, requestHost: 'localhost' },
+    { remoteAddress: '' },
+    { remoteAddress: 'localhost' },
+    { remoteAddress: 'evil.example' },
+    { remoteAddress: '192.168.1.10' },
+    { remoteAddress: '10.0.0.5', requestHost: 'localhost' },
+    { remoteAddress: '::ffff:192.168.1.10' },
+    { remoteAddress: '::2' },
+    { remoteAddress: '127.0.0.1', forwarded: true },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'https://evil.example' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'http://user:pass@localhost' },
   ]) {
     assert.equal(isTrustedSecretProviderWindow(rejected), false, `expected reject for ${JSON.stringify(rejected)}`)
   }
+})
+
+test('unlocking a provider after cached resolution errors notifies secretsChanged and recovers', async (t) => {
+  const { rt, call } = makeRuntime(t, {
+    secrets: [
+      { name: 'FV_LOCKED_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  let locked = true
+  const tokenValue = 'recovered-secret-value-123'
+  const { driver, calls } = makeDriver('fakevault', {
+    readBatch: async (_config, refs) => {
+      if (locked) throw Object.assign(new Error('Vault is locked.'), { code: 'VAULT_LOCKED' })
+      return new Map(refs.map(ref => [ref, tokenValue]))
+    },
+  })
+  t.after(rt.secrets.registerProvider(driver))
+
+  const first = await rt.resolveExternalForBot('m1')
+  assert.equal(first.failed, 1)
+  assert.equal(rt.secretsView().find(entry => entry.name === 'FV_LOCKED_TOKEN').externalStatus, 'error')
+  assert.equal(rt.secretValue('FV_LOCKED_TOKEN'), undefined)
+
+  let notifications = 0
+  const off = rt.onSecretsChanged(() => { notifications += 1 })
+  t.after(off)
+  locked = false
+  const unlocked = await call('secret-provider-unlock', { providerId: 'fakevault', secret: 'good-secret' })
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
+  assert.equal(notifications, 1, 'clearing cached provider errors on unlock must notify secretsChanged listeners')
+
+  const readsBefore = calls.read.length
+  const second = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(second, { resolved: 1, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('FV_LOCKED_TOKEN'), tokenValue)
+  assert.equal(calls.read.length, readsBefore + 1, 'unlock invalidation must allow a fresh driver read')
 })
 
 test('in-flight transient resolution does not overwrite an updated secret or revive a deleted secret', async (t) => {
