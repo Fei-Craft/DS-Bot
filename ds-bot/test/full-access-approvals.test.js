@@ -505,6 +505,20 @@ test('isFullAccessSession fails closed on broken presets and handles no-preset d
     },
   })
   assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }), false)
+  idleEnv.rt.chatOwners.set('s-idle', 's-idle')
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }, { requireTurn: false }), true,
+    'Standing Full-access policy holds outside an open turn')
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }), false,
+    'Default isFullAccessSession still requires an open turn')
+  idleEnv.rt.state.bots['s-idle'].permission = 'workspace-write'
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }, { requireTurn: false }), false,
+    'Standing Full-access policy fails closed immediately on live Bot downgrade')
+  idleEnv.rt.state.bots['s-idle'].permission = 'danger-full-access'
+  const previousScheduledCheck = idleEnv.rt.inScheduledCheck
+  idleEnv.rt.inScheduledCheck = () => true
+  assert.equal(idleEnv.rt.isFullAccessSession({ id: 's-idle', session: idleSession }, { requireTurn: false }), false,
+    'Standing Full-access policy never applies inside a scheduled check')
+  idleEnv.rt.inScheduledCheck = previousScheduledCheck
 
   // Mid-turn fork inheriting an unclosed parent turn/start must NOT be treated
   // as having an open turn of its own.

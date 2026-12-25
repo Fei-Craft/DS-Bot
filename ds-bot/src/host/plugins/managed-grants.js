@@ -312,6 +312,12 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
       const writing = granting.get(sourceId)
       const latest = writing ? await writing.promise : (records.find(r => r.sourceId === sourceId) ?? record)
       if (!latest || latest.fingerprint !== denial.revision) {
+        // This denial cannot commit against its revision. If nothing newer superseded
+        // it, leaving it in `pending` without `retry` would permanently lock the package.
+        if (pending.get(sourceId) === denial) {
+          pending.delete(sourceId)
+          await notify(sourceId).catch(() => {})
+        }
         denial.finishWrite()
         refuse('Stale or pending managed plugin change')
       }

@@ -76,7 +76,7 @@ function managedSession(rt, agent, botId, kind) {
 export function managedMountPolicy(rt, agent, botId, item) {
   const session = managedSession(rt, agent, botId, item.kind)
   const eligible = session.hardAllowed && session.privacy === 'allowed'
-  const fullAccess = item.kind === 'skill' && rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
+  const fullAccess = item.kind === 'skill' && rt.isFullAccessSession?.(agent, { requireTurn: false }) === true && !rt.isLocalAgentSession?.(agent.session.id)
   return { eligible, readOnly: session.readOnly, privacy: session.privacy, fullAccess }
 }
 
@@ -94,7 +94,9 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
   const { signal } = controller
   const removers = new Set()
   let handle, binding
-  const executorAllowed = () => rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
+  // Standing Full-access policy rather than an open-turn check: idle mounts (startup
+  // prewarm, post-turn reconcile) must not latch scripts off and tear down at turn/end.
+  const executorAllowed = () => rt.isFullAccessSession?.(agent, { requireTurn: false }) === true && !rt.isLocalAgentSession?.(agent.session.id)
   const scripts = skill && executorAllowed()
   function facts() {
     signal.throwIfAborted()
@@ -152,7 +154,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
       if (!cwd) throw unavailable()
       const resourceTool = 'managed_skill__' + item.name.replaceAll('-', '_') + '__read_resource'
       handle = await mountManagedSkill({ store, ctx: agent.ctx, cwd, request, facts, signal,
-        restricted: true, scriptExecutionAllowed: scripts, resourceTool })
+        restricted: true, scriptExecutionAllowed: executorAllowed, resourceTool })
       register(resourceTool, 'Read a bundled resource for the ' + item.name + ' skill.',
         { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
         async ({ path }) => {

@@ -415,6 +415,50 @@ test('pending single-Bot revocation widens for sibling Bots and retries with a f
   assert.deepEqual(disk.grants, [])
 })
 
+test('widening denial racing a plugin update releases pending instead of orphaning it', { timeout: 15000 }, async t => {
+  const original = { sourceId: 'kit', generation: 2, fingerprint: 'rev-1',
+    components: [{ key: 'notes', type: 'skill', id: 'notes', shortName: 'notes' }],
+    grants: ['reader', 'other'].map(id => ({ component: 'notes', subject: { kind: 'bot', id }, operation: 'skill.read', generation: 2 })) }
+  let disk = structuredClone(original)
+  const writeStarted = Promise.withResolvers()
+  const firstWrite = Promise.withResolvers()
+  const store = {
+    list: async () => [disk],
+    async setGrants(input) {
+      if (input.expectedGeneration === original.generation) {
+        writeStarted.resolve()
+        return firstWrite.promise
+      }
+      disk = { ...disk, generation: input.expectedGeneration + 1, grants: input.grants, fingerprint: 'rev-3' }
+      return disk
+    },
+  }
+  const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  const grants = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(grants.dispose)
+  await grants.managed.refresh()
+
+  const body = { sourceId: 'kit', expectedGeneration: original.generation, component: 'notes' }
+  const first = assert.rejects(grants.endpoint('revoke-managed', { ...body, botId: 'reader' }))
+  await writeStarted.promise
+  const widened = grants.endpoint('revoke-managed', { ...body, botId: 'other' })
+  const widenedOutcome = widened.then(() => 'committed', error => error.message)
+
+  // Plugin update installs fingerprint rev-2 with fresh grants while both revokes overlap.
+  disk = { ...structuredClone(original), generation: 3, fingerprint: 'rev-2', grants: [] }
+  await grants.installed([disk], original)
+  firstWrite.reject(Object.assign(new Error('stale generation'), { code: 'ESTALE' }))
+  await first
+
+  assert.equal(await widenedOutcome, 'Stale or pending managed plugin change')
+  assert.equal(grants.managed.pending('kit'), false)
+  assert.equal(grants.view()[0].components[0].reason, undefined)
+
+  // Subsequent management calls are no longer locked out by the orphaned denial.
+  const disabled = await grants.endpoint('disable-managed', { sourceId: 'kit', expectedGeneration: 3 })
+  assert.equal(disabled.managed[0].components[0].reason, undefined)
+})
+
 test('failed grant-managed removes newly created managed plugin data directory', async t => {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-grant-orphan-'))
   const ctx = fakeContext()

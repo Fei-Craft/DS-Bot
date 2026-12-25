@@ -202,7 +202,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, beforeForward, onUnauthorized = () => false, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, beforeForward, onUnauthorized = () => false, rewriteUnauthorized = true, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -542,7 +542,7 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
           upstream = await sendWithRefresh(entry)
           if (upstream === undefined) return
           if (upstream.errored) throw upstream.errored
-          if (upstream.statusCode === 401 && signInAgain(id, body, upstream, res)) return
+          if (rewriteUnauthorized && upstream.statusCode === 401 && signInAgain(id, body, upstream, res)) return
           raw = await readAll(upstream, maxToolsListBytes)
           // Reading and decoding are the same failure domain as the stream
           // itself: an answer that cannot decode never reaches the client.
@@ -582,7 +582,7 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
       failUpstream(error, upstream)
       return
     }
-    if (upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
+    if (rewriteUnauthorized && upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
     if (rpc?.method === 'initialize' && req.headers['mcp-session-id'] === undefined && upstream.statusCode === 200) {
       const idHeader = upstream.headers['mcp-session-id']
       const prev = sessions.get(id)

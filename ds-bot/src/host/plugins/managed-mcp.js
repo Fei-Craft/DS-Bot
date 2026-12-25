@@ -168,6 +168,8 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (initial.transport === 'streamable-http') {
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           readOnly: () => facts().session.readOnly,
+          // Managed MCP has no `managed` connector entry or OAuth sign-in flow.
+          rewriteUnauthorized: false,
           beforeForward: async (url, path) => {
             if (path !== '/' || url !== initial.url) throw denied()
             await check('connect')

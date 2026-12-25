@@ -91,7 +91,7 @@ test('unsafe and unknown servers are skipped individually', () => {
     ...['../tool', './bin/../tool', 'bin/tool', 'node -e private', 'C:\\tool', './missing', '${PLUGIN_ROOT}/tool'].map(command => ({ ...local, command })),
     ...['bin', '/bin', './missing', '${PLUGIN_DATA}/../bin', './..\\bin'].map(cwd => ({ ...local, cwd })),
     ...['PLUGIN_ROOT', 'PLUGIN_DATA'].map(key => ({ ...local, env: { [key]: 'private' } })),
-    ...['http://127.example.org', 'http://example.org', 'https://private@host', 'https://host/#', 'file:///private'].map(url => ({ ...http, url })),
+    ...['http://127.example.org', 'http://127.0.0.256/mcp', 'http://127.0.0.256:8000/mcp', 'http://example.org', 'https://private@host', 'https://host/#', 'file:///private'].map(url => ({ ...http, url })),
     ...['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token'].map(key => ({ ...http, headers: { [key]: 'test' } })),
     ...['access_token', 'api%5Fkey', 'password', 'client_secret', 'X-Amz-Signature'].map(key => ({ ...http, url: http.url + '?' + key + '=private' })),
     { ...local, type: 'unknown' }, { ...local, args: [1] }, { ...local, extra: 1 },

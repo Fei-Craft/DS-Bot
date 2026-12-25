@@ -1,4 +1,5 @@
 import { validateHeaderName, validateHeaderValue } from 'node:http'
+import { isIP } from 'node:net'
 
 const schema = (version, kind) => 'https://agent-plugins.org/schemas/' + version + '/' + kind + '.schema.json'
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -124,7 +125,8 @@ function httpTarget({ url, headers = {} }) {
   try {
     const { hostname, protocol, origin, searchParams } = new URL(url)
     for (const key of searchParams.keys()) if (credentialKey(key)) return null
-    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !/^127(?:\.\d+){3}$/u.test(hostname)) return null
+    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && hostname !== '::1' &&
+      !(isIP(hostname) === 4 && hostname.startsWith('127.'))) return null
     const names = new Set()
     for (const [key, value] of Object.entries(headers)) {
       if (credentialKey(key) || !string(value) || names.has(key.toLowerCase())) return null

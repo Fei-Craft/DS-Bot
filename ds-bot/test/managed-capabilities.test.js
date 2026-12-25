@@ -58,6 +58,10 @@ async function setup(t, hooks = {}) {
   await mkdir(join(dir, 'references'))
   await writeFile(join(dir, 'references', 'guide.md'), 'Bundled guide')
   await writeFile(join(dir, 'references', 'raw.bin'), Buffer.from([255, 0, 128, 65]))
+  if (hooks.scripts) {
+    await mkdir(join(dir, 'scripts'), { recursive: true })
+    await writeFile(join(dir, 'scripts', 'run.js'), 'throw new Error("unused")')
+  }
   await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
     mcpServers: { demo: { type: 'stdio', command: 'node', args: [] } } }))
   const store = createManagedInstallStore({ root: join(home, 'store'), assertWritable() {} })
@@ -611,4 +615,37 @@ test('live managed MCP subprocess is torn down on Bot privacy escalation or read
   assert.equal(alice.tools.has(echo), false)
   assert.deepEqual(closed, [data('alice'), data('alice')])
   await assert.rejects(remounted.execute({ message: 'blocked' }, { agent: alice }))
+})
+
+test('scripted managed Skill mounts on idle Full-access Bot and follows live standing policy', async t => {
+  let openTurn = false
+  let localAgent = false
+  const { rt, alice, bots, notes } = await setup(t, { scripts: true })
+  bots.alice.permission = 'danger-full-access'
+  // Mirror DSH: default isFullAccessSession requires an open turn; requireTurn:false reflects standing policy.
+  rt.isFullAccessSession = (_agent, { requireTurn = true } = {}) =>
+    (openTurn || requireTurn === false) && !localAgent && bots.alice.permission === 'danger-full-access'
+  bots.alice.capabilities = [notes]
+  bots.alice.packs = []
+  await rt.ensureCapabilities('alice')
+  assert.ok(await alice.lookup(), 'scripted skill mounts as Always-on while the session has no open turn')
+  assert.equal(rt.capabilityStatusesView().alice?.[notes]?.state, 'ready')
+
+  openTurn = true
+  await rt.scheduleCapabilitiesReconcile()
+  openTurn = false
+  await rt.scheduleCapabilitiesReconcile()
+  assert.ok(await alice.lookup(), 'scripted skill survives turn/end reconcile without dropping into error')
+  assert.equal(rt.capabilityStatusesView().alice?.[notes]?.state, 'ready')
+
+  localAgent = true
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(await alice.lookup(), undefined, 'local-agent sessions never load script-enabled skills')
+  localAgent = false
+  await rt.scheduleCapabilitiesReconcile()
+  assert.ok(await alice.lookup(), 'skill remounts once standing Full-access policy returns')
+
+  bots.alice.permission = 'workspace-write'
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(await alice.lookup(), undefined, 'downgrading Bot permission blocks script-enabled skill')
 })

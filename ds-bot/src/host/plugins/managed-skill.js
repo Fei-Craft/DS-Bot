@@ -58,8 +58,9 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   function authorize() {
     active.throwIfAborted()
     const { current, grant, session } = facts(request)
+    const scriptsAllowed = typeof scriptExecutionAllowed === 'function' ? scriptExecutionAllowed() === true : scriptExecutionAllowed === true
     if (session?.intent !== 'execute' || decidePluginAuthorization({ request, current, grant, session }).decision !== 'continue' ||
-      (hasScripts && (restricted || session.readOnly) && scriptExecutionAllowed !== true)) unavailable()
+      (hasScripts && (restricted || session.readOnly) && !scriptsAllowed)) unavailable()
   }
   async function resolve() {
     authorize()
