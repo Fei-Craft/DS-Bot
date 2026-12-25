@@ -1,0 +1,557 @@
+// Real DSH loop + TokenMeter + BasicCompactionEngine regression tests for Issue #4627:
+// Prevent infinite empty-part handoff loops after HANDOFF_ACK when fixed prefix / resident
+// memory / reserved output window places a fresh part near or above check/hard lines.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { format } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import { createRuntime } from '../index.js'
+import { GROUP_MEMORY_SOURCE, OWN_MEMORY_SOURCE } from '../src/host/memory-copy.js'
+import { install as partsInstall } from '../src/host/parts.js'
+import { fakeContext } from './fake-ctx.js'
+
+const VALID_NOTE = [
+  '## Goals', '- Ship stable context handoff',
+  '## Constraints and preferences', '- Never loop empty parts',
+  '## Progress', '- Done: finished initial investigation\n- In progress: none\n- Blocked: none',
+  '## Decisions', '- Keep resident memory fixed across parts',
+  '## Facts to keep', '- Issue #4627',
+  '## Open threads', '- (none)',
+  '## Next step', '- (none)',
+  '## Where to look', '- parts.js',
+].join('\n')
+
+const waitFor = async (check, label, ms = 6_000) => {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`waitFor timed out: ${label}`)
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+}
+
+async function bootRealBot(t, {
+  provider = 'mock',
+  model = 'm-128k',
+  contextWindow = 64_000,
+  defaultMaxTokens = 32_000,
+  checkRatio = 0.8,
+  ownMemoryChars = 0,
+  groupMemoryChars = 0,
+  group = false,
+  onTurn,
+  stewardAction = () => 'switch',
+}) {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-4627-'))
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  await root.plugin(TokenMeter)
+  await root.plugin(BasicCompactionEngine)
+
+  const calls = []
+  let partCounter = 0
+  let rt
+
+  class MockAdapter extends LlmAdapter {
+    providerInfo() { return { id: provider, name: provider } }
+    async listModels() { return [{ provider, id: model, name: model, inputModalities: ['text'] }] }
+    async resolveModel(p, id) {
+      return {
+        provider: p,
+        id,
+        name: id,
+        inputModalities: ['text'],
+        context: { contextWindow },
+        defaultMaxTokens,
+      }
+    }
+    async *stream(req) {
+      const sys = req.system ?? ''
+      const logicalSessionId = String(rt?.originalSessionId?.(req) ?? req.sessionId)
+      if (['compaction', 'handoff', 'steward'].includes(req.purpose)) {
+        const isSteward = sys.includes('context steward') || req.purpose === 'steward'
+        const isNote = !isSteward && (req.messages ?? []).some(m => JSON.stringify(m).includes('## Goals'))
+        const kind = isSteward ? 'steward' : isNote ? 'note' : 'checkpoint'
+        calls.push({ kind, sessionId: logicalSessionId })
+        const text = isSteward
+          ? JSON.stringify({ action: stewardAction(calls.filter(c => c.kind === 'steward').length), reason: 'stopping point' })
+          : isNote ? VALID_NOTE : '- Done: checkpoint'
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      const turnCalls = calls.filter(c => c.kind === 'turn').length + 1
+      calls.push({ kind: 'turn', step: turnCalls, sessionId: logicalSessionId })
+      const plan = onTurn(turnCalls, req)
+      const text = plan.text ?? `reply ${turnCalls}`
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      if (plan.usage !== undefined) yield { type: 'usage', usage: plan.usage }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+
+  root.llm.registerAdapter([provider], new MockAdapter())
+  await mountAgentLoopTestHarness(root)
+
+  // Inject large resident memory snapshot(s) on every fresh part's first step,
+  // reproducing the real memory.js snapshot injection into user/message surface nodes.
+  if (ownMemoryChars > 0 || groupMemoryChars > 0) {
+    const injectedOwn = new Set()
+    const injectedGroup = new Set()
+    root.on('agent/pre-step', async (payload, next) => {
+      const decision = await next()
+      if (decision?.kind !== 'enter') return decision
+      const extra = []
+      if (ownMemoryChars > 0 && !injectedOwn.has(payload.agent.id)) {
+        injectedOwn.add(payload.agent.id)
+        const text = `OWN_MEMORY_${'M'.repeat(ownMemoryChars)}`
+        extra.push(createUserMessage({
+          content: [{ type: 'text', text }],
+          source: { kind: OWN_MEMORY_SOURCE, form: 'snapshot', epoch: 0, sections: [{ name: OWN_MEMORY_SOURCE, text }] },
+        }))
+      }
+      if (groupMemoryChars > 0 && !injectedGroup.has(payload.agent.id)) {
+        injectedGroup.add(payload.agent.id)
+        const text = `GROUP_MEMORY_${'G'.repeat(groupMemoryChars)}`
+        extra.push(createUserMessage({
+          content: [{ type: 'text', text }],
+          source: { kind: GROUP_MEMORY_SOURCE, form: 'snapshot', epoch: 0, sections: [{ name: GROUP_MEMORY_SOURCE, text }] },
+        }))
+      }
+      return extra.length > 0 ? { ...decision, messages: [...decision.messages, ...extra] } : decision
+    })
+  }
+
+  const { agents, tokenMeter } = await new Promise(resolve => root.inject(['agents', 'tokenMeter'], resolve))
+
+  root.provide('sessionTitle', { setTitle: async () => {}, rename: async () => {} })
+  root.provide('workspaceRegistry', {
+    archiveSession: async () => {},
+    unarchiveSession: async () => {},
+    resolveByPath: async () => ({ id: 'ws-1', rootPath: home }),
+    create: async () => ({ id: 'ws-1', rootPath: home }),
+    get: async () => ({ id: 'ws-1', rootPath: home }),
+    listAll: async () => [{ id: 'ws-1', rootPath: home }],
+  })
+  root.provide('connection', { fetch: { register: () => () => {} } })
+  root.provide('sessionController', {
+    resolveAgent: async id => ({ agent: agents.get(id) }),
+    selectModel: async () => {},
+    page: async () => ({ records: [], hasMore: false }),
+    create: async ({ cwd }) => {
+      const id = `part-${++partCounter}`
+      const created = await agents.create({
+        sessionId: id,
+        agentOptions: { provider, model, maxTokens: defaultMaxTokens },
+        meta: { cwd },
+      })
+      return { sessionId: id, agent: created.agent }
+    },
+  })
+  await new Promise(resolve => root.inject(['sessionTitle', 'workspaceRegistry', 'connection', 'sessionController'], resolve))
+
+  const initialSessionId = group ? 'g1-m1' : 'm1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: `${provider}/${model}` },
+    },
+    rooms: group
+      ? {
+          r1: {
+            id: 'r1',
+            name: 'Team Room',
+            sessionId: 'r1-self',
+            members: ['m1'],
+            sessions: { m1: 'g1-m1' },
+            segments: { m1: [] },
+            seen: {},
+            seq: 0,
+            createdAt: 1,
+          },
+        }
+      : {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const warnings = []
+  rt = createRuntime(root, { home, checkRatio })
+  rt.warn = (...args) => warnings.push(format(...args))
+  await rt.load()
+  const { agent } = await agents.create({
+    sessionId: initialSessionId,
+    agentOptions: { provider, model, maxTokens: defaultMaxTokens },
+    meta: { cwd: home },
+  })
+
+  t.after(async () => {
+    await root.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const currentSessionId = () => (group ? rt.roomOf('r1').sessions.m1 : rt.chatOf('m1'))
+  const segmentsCount = () => (group ? (rt.roomOf('r1').segments?.m1?.length ?? 0) : (rt.botOf('m1').segments?.length ?? 0))
+
+  const runTurn = async (text, targetAgent = agents.get(currentSessionId())) => {
+    const done = new Promise((resolve) => {
+      const off = root.on('agent/status', ({ agent: subject, status }) => {
+        if (subject === targetAgent && status === 'idle') {
+          off()
+          resolve()
+        }
+      })
+    })
+    targetAgent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    await done
+  }
+
+  return { root, rt, agents, tokenMeter, agent, calls, warnings, currentSessionId, segmentsCount, runTurn }
+}
+
+test('Issue #4627: idle handoff onto a fresh part with heavy resident memory stops after 1 part and still answers follow-up user messages', async (t) => {
+  // 64K window, 32K defaultMaxTokens -> usable = 32K, check = 25.6K, hard = 30.4K.
+  // Resident own-memory snapshot (~125K chars ≈ 31.25K tokens) + handoff package lands
+  // the fresh part PAST both lines.check (25.6K) and lines.hard (30.4K) on Turn 1 HANDOFF_ACK.
+  const { root, rt, agents, tokenMeter, calls, warnings, currentSessionId, segmentsCount, runTurn } = await bootRealBot(t, {
+    contextWindow: 64_000,
+    defaultMaxTokens: 32_000,
+    checkRatio: 0.8,
+    ownMemoryChars: 125_000,
+    onTurn: (step) => {
+      if (step === 1) return { text: 'Initial task done.', usage: { inputTokens: 31_000, outputTokens: 200 } }
+      return { text: 'Answered user message cleanly after handoff.', usage: { inputTokens: 31_500, outputTokens: 120 } }
+    },
+  })
+
+  await runTurn('Complete this standalone request.')
+  await waitFor(() => currentSessionId() === 'part-1', 'first handoff creates part-1')
+  const part1 = agents.get('part-1')
+  await waitFor(
+    () => part1.status === 'idle' && part1.session.deriveMessages().some(m => m.source?.handoff === true),
+    'part-1 completes HANDOFF_ACK turn',
+  )
+
+  // Wait beyond any async checkContext / steward / writeNote cycle: part-1 must NEVER loop to part-2.
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(currentSessionId(), 'part-1', 'fresh empty part must not spawn part-2 in a loop')
+  assert.equal(segmentsCount(), 1, 'only 1 archived segment should exist')
+  assert.equal(calls.filter(c => c.kind === 'steward').length, 1, 'steward must not be called on the unworked fresh part')
+  assert.equal(calls.filter(c => c.kind === 'note').length, 1, 'writeNote must not burn tokens re-summarizing an empty part')
+
+  const part1Tokens = tokenMeter.measure(part1.session).totalTokens
+  assert.ok(part1Tokens >= 30_400, `expected fresh part-1 tokens (${part1Tokens}) >= hard line (30,400)`)
+  assert.equal(rt.contextRuntime.partBaseOf('part-1'), part1Tokens, 'partBase must be calibrated to committed post-HANDOFF_ACK size')
+  assert.ok(
+    warnings.some(w => w.includes('fresh handoff part part-1 opened at') && w.includes('skipping automatic handoff')),
+    'should log a clear diagnostic warning when a fresh part opens past the check line',
+  )
+
+  // Simulate another idle event after restart (freshParts empty): isUnworkedHandoffPart must still guard it.
+  root.emit('agent/status', { agent: part1, status: 'idle' })
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(currentSessionId(), 'part-1', 'repeated idle status on unworked handoff part must remain on part-1')
+  assert.equal(calls.filter(c => c.kind === 'steward').length, 1)
+
+  // Sending a plain user message to the high-pressure fresh part must NOT be hijacked into another empty switch;
+  // the Bot must answer it directly.
+  await runTurn('Can you still hear me?', part1)
+  await waitFor(() => calls.filter(c => c.kind === 'turn' && c.sessionId === 'part-1').length === 1, 'user turn runs on part-1')
+  assert.equal(currentSessionId(), 'part-1', 'first user message on high-overhead fresh part must not bounce into empty switches')
+  const replies = part1.session.deriveMessages()
+    .filter(m => m.role === 'assistant')
+    .map(m => m.content.filter(b => b.type === 'text').map(b => b.text).join(''))
+  assert.ok(replies.some(text => text.includes('Answered user message cleanly after handoff.')), 'Bot must reply to user message')
+})
+
+test('Issue #4627: group chat member with heavy own+group resident memory stops after 1 handoff part (no 3718-part loop)', async (t) => {
+  // 64K window, 32K defaultMaxTokens -> usable = 32K, check = 25.6K, hard = 30.4K.
+  // Both own memory (~60K chars) and group memory (~60K chars) are re-injected on Part 2 Turn 1.
+  const { agents, calls, currentSessionId, segmentsCount, runTurn } = await bootRealBot(t, {
+    contextWindow: 64_000,
+    defaultMaxTokens: 32_000,
+    checkRatio: 0.8,
+    ownMemoryChars: 60_000,
+    groupMemoryChars: 60_000,
+    group: true,
+    onTurn: () => ({ text: 'Group work finished.', usage: { inputTokens: 29_000, outputTokens: 150 } }),
+  })
+
+  await runTurn('Summarize the group decision.')
+  await waitFor(() => currentSessionId() === 'part-1', 'group member switches to part-1')
+  const part1 = agents.get('part-1')
+  await waitFor(
+    () => part1.status === 'idle' && part1.session.deriveMessages().some(m => m.source?.handoff === true),
+    'group member part-1 completes HANDOFF_ACK',
+  )
+
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(currentSessionId(), 'part-1', 'group member must not loop empty parts')
+  assert.equal(segmentsCount(), 1, 'group member must have exactly 1 archived segment')
+  assert.equal(calls.filter(c => c.kind === 'steward').length, 1)
+  assert.equal(calls.filter(c => c.kind === 'note').length, 1)
+})
+
+test('Issue #4627: canMakeRoom does not count resident memory snapshots as reclaimable history', async () => {
+  // Reproduces the illusion bug where resident own+group memory snapshots (26K tokens)
+  // made `replacement < history` look true even though the fresh part re-injects those
+  // exact snapshots on Turn 1 and only has 1 tiny real user+assistant exchange.
+  let switchesStarted = 0
+  const ownMemoryMsg = {
+    role: 'user',
+    content: [{ type: 'text', text: 'M'.repeat(56_000) }],
+    source: { kind: OWN_MEMORY_SOURCE, form: 'snapshot' },
+  }
+  const groupMemoryMsg = {
+    role: 'user',
+    content: [{ type: 'text', text: 'G'.repeat(48_000) }],
+    source: { kind: GROUP_MEMORY_SOURCE, form: 'snapshot' },
+  }
+  const handoffMsg = {
+    role: 'user',
+    content: [{ type: 'text', text: '[Handoff · part 2]\n## Handoff note\n- same note' }],
+    source: { kind: 'ds-bot', handoff: true },
+  }
+  const tinyUser = { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }
+  const tinyReply = { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+  const derived = [
+    { role: 'system', content: [{ type: 'text', text: 'S'.repeat(16_000) }] },
+    handoffMsg,
+    ownMemoryMsg,
+    groupMemoryMsg,
+    tinyUser,
+    tinyReply,
+  ]
+  const eventsBySeq = new Map([
+    [1, { type: 'system/message' }],
+    [2, { type: 'user/message', data: { source: handoffMsg.source } }],
+    [3, { type: 'user/message', data: { source: ownMemoryMsg.source } }],
+    [4, { type: 'user/message', data: { source: groupMemoryMsg.source } }],
+    [5, { type: 'user/message', data: { source: tinyUser.source } }],
+    [6, { type: 'assistant/message' }],
+  ])
+  const ctx = fakeContext({
+    services: {
+      tokenMeter: {
+        estimateMessage: (msg) => Math.ceil((msg?.content ?? []).map(b => b.text ?? '').join('').length / 4) + 4,
+        measure: () => ({
+          totalTokens: 4_000 + 20 + 14_000 + 12_000 + 5 + 5, // 30,030 >= check(25.6K)
+          nodes: [
+            { seq: 1, tokens: 4_000 },
+            { seq: 2, tokens: 20 },
+            { seq: 3, tokens: 14_000 },
+            { seq: 4, tokens: 12_000 },
+            { seq: 5, tokens: 5 },
+            { seq: 6, tokens: 5 },
+          ],
+        }),
+      },
+    },
+  })
+  ctx.logger = { warn: () => {}, info: () => {} }
+  ctx.sessions = { flush: async () => {} }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+  ctx.llm = {
+    resolveModelInfo: async () => ({ context: { contextWindow: 64_000 }, defaultMaxTokens: 32_000 }),
+    stream: () => (async function* () {
+      const text = JSON.stringify({ action: 'switch', reason: 'done' })
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })(),
+  }
+
+  const bot = { id: 'b1', name: 'Chief', sessionId: 's2', model: 'mock/m', segments: [{ sessionId: 's1', endedAt: 1, note: VALID_NOTE, number: 1 }] }
+  const session = {
+    id: 's2',
+    seq: 7,
+    header: { cwd: '/tmp/team' },
+    requestHeader: () => ({ config: { provider: 'mock', model: 'm' } }),
+    deriveMessages: () => derived,
+    eventAt: seq => eventsBySeq.get(seq),
+    toolHistory: () => [],
+  }
+  const agent = {
+    id: 's2',
+    status: 'idle',
+    session,
+    whenIdle: async () => {},
+    runMaintenance: async fn => fn(AbortSignal.timeout(5_000)),
+    inbox: { nextStep: [], nextTurn: [] },
+    followup: () => {},
+    send: async () => {},
+  }
+  const rt = {
+    ctx,
+    home: '/unused',
+    config: { checkRatio: 0.8 },
+    state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+    readOnly: () => undefined,
+    tagUsage: messages => messages,
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    selfOf: () => 'b1',
+    chatOf: () => bot.sessionId,
+    sessionOfRoom: () => undefined,
+    isBotSession: id => id === 's2' || id === 's3',
+    isLocalAgentRef: () => false,
+    isLocalAgentRoute: () => false,
+    chatOwners: new Map([['s2', 'b1']]),
+    groupOwners: new Map(),
+    pastOwners: new Map(),
+    roomOwners: new Map(),
+    live: new Map(),
+    liveOf: () => ({}),
+    teamTools: [],
+    groupSessionsOf: () => [],
+    unreadOf: () => [],
+    eventsBackwards: async function* (_sid, _sig, _pages, scan) {
+      yield { type: 'assistant/message', seq: 6, time: 2, data: { message: { content: [{ type: 'text', text: 'ok' }] } } }
+      yield { type: 'user/message', seq: 5, time: 1, data: { content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } } }
+      if (scan) scan.complete = true
+    },
+    resolveAgent: async () => agent,
+    createSession: async () => { switchesStarted += 1; return 's3' },
+    desiredModel: async () => 'mock/m',
+    desiredEffort: async () => undefined,
+    selectSessionModel: async () => {},
+    applyPermission: async () => {},
+    ensureCapabilities: async () => {},
+    renewMemory: () => {},
+    moveSchedules: async () => {},
+    deliver: async () => {},
+    teamFolder: () => '/tmp/team',
+    workDirOf: () => '/tmp/team',
+    isFolder: async () => true,
+    roomProgress: new Map(),
+  }
+  partsInstall(rt)
+
+  for (const listener of ctx.listeners.get('agent/status') ?? []) listener({ agent, status: 'idle' })
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(switchesStarted, 0, 'canMakeRoom must return false when only resident memory snapshots exceed replacement size')
+})
+
+test('Issue #4627: moveOn budgets handoff history against usable window (deducting defaultMaxTokens reserve) instead of raw contextWindow', async () => {
+  // With contextWindow = 12,000 and defaultMaxTokens = 6,000 -> usable = 6,000 (check = 4,800).
+  // Budgeting against raw 12,000 would keep OLD_TURN_THAT_MUST_TRIM; budgeting against usable 6,000 trims it.
+  const runWithReserve = async (defaultMaxTokens) => {
+    const followed = []
+    const historyEvents = [
+      { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: `OLD_TURN_THAT_MUST_TRIM_${'A'.repeat(4_000)}` }], source: { kind: 'user' } } },
+      { type: 'assistant/message', seq: 2, time: 2, data: { message: { content: [{ type: 'text', text: `OLD_REPLY_${'B'.repeat(4_000)}` }] } } },
+      { type: 'user/message', seq: 3, time: 3, data: { content: [{ type: 'text', text: `MID_TURN_${'C'.repeat(4_000)}` }], source: { kind: 'user' } } },
+      { type: 'assistant/message', seq: 4, time: 4, data: { message: { content: [{ type: 'text', text: `MID_REPLY_${'D'.repeat(4_000)}` }] } } },
+      { type: 'user/message', seq: 5, time: 5, data: { content: [{ type: 'text', text: 'LATEST_REQUEST_KEPT' }], source: { kind: 'user' } } },
+    ]
+    const ctx = fakeContext({ services: { tokenMeter: { measure: () => ({ totalTokens: 50_000 }) } } })
+    ctx.logger = { warn: () => {}, info: () => {} }
+    ctx.sessions = { flush: async () => {} }
+    ctx.workspaceRegistry = { archiveSession: async () => {} }
+    ctx.llm = {
+      resolveModelInfo: async () => ({ context: { contextWindow: 12_000 }, defaultMaxTokens }),
+    }
+    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'small-provider/m', appliedModel: 'big-provider/m', segments: [] }
+    const session = {
+      id: 's1',
+      header: { cwd: '/tmp/team' },
+      requestHeader: () => ({ config: { provider: 'big-provider', model: 'm' } }),
+      deriveMessages: () => [{ role: 'system', content: [{ type: 'text', text: 'S'.repeat(8_000) }] }],
+      toolHistory: () => [],
+    }
+    const agent = {
+      id: 's1',
+      session,
+      status: 'idle',
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: message => followed.push(message),
+      send: async () => {},
+    }
+    const fresh = {
+      id: 's2',
+      session: { id: 's2', header: { cwd: '/tmp/team' }, requestHeader: () => ({ config: {} }), deriveMessages: () => [], toolHistory: () => [] },
+      status: 'idle',
+      whenIdle: async () => {},
+      runMaintenance: async job => job(AbortSignal.timeout(5_000)),
+      inbox: { nextStep: [], nextTurn: [] },
+      followup: message => followed.push(message),
+      send: async () => {},
+    }
+    const rt = {
+      ctx,
+      home: '/unused',
+      config: {},
+      state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
+      warn: () => {},
+      async save() {},
+      async load() {},
+      readOnly: () => undefined,
+      botOf: id => rt.state.bots[id],
+      roomOf: () => undefined,
+      selfOf: () => 'b1',
+      chatOf: () => 's1',
+      sessionOfRoom: () => undefined,
+      isBotSession: id => ['s1', 's2'].includes(id),
+      isLocalAgentRef: () => false,
+      isLocalAgentRoute: () => false,
+      engineOf: ref => (String(ref).startsWith('small-provider/') ? 'small' : 'big'),
+      engineOfBot: subject => (String(subject?.model).startsWith('small-provider/') ? 'small' : 'big'),
+      engineNameOf: ref => ref,
+      chatOwners: new Map([['s1', 'b1']]),
+      groupOwners: new Map(),
+      pastOwners: new Map(),
+      roomOwners: new Map(),
+      teamTools: [],
+      live: new Map(),
+      groupSessionsOf: () => [],
+      unreadOf: () => [],
+      eventsBackwards: async function* (_sid, _sig, _pages, scan) {
+        for (const event of [...historyEvents].reverse()) yield event
+        if (scan) scan.complete = true
+      },
+      resolveAgent: async id => (id === 's2' ? fresh : agent),
+      createSession: async () => 's2',
+      desiredModel: async subject => subject.model,
+      desiredEffort: async () => undefined,
+      selectSessionModel: async () => {},
+      applyPermission: async () => {},
+      ensureCapabilities: async () => {},
+      renewMemory: () => {},
+      moveSchedules: async () => {},
+      deliver: async () => {},
+      teamFolder: () => '/tmp/team',
+      workDirOf: () => '/tmp/team',
+      isFolder: async () => true,
+      roomProgress: new Map(),
+    }
+    partsInstall(rt)
+    await rt.followEngine('b1')
+    await waitFor(() => bot.sessionId === 's2', 'engine switch completes')
+    return followed.map(m => m.content.map(b => b.text).join('')).join('\n')
+  }
+
+  const pkgNoReserve = await runWithReserve(0)
+  const pkgHalfReserve = await runWithReserve(6_000)
+  assert.ok(pkgNoReserve.includes('OLD_TURN_THAT_MUST_TRIM_'), 'with 0 reserve, full 12K window fits older turns')
+  assert.equal(pkgHalfReserve.includes('OLD_TURN_THAT_MUST_TRIM_'), false, 'with 6K reserve (usable=6K), older turns must trim to keep fresh part under check line')
+  assert.ok(pkgHalfReserve.includes('LATEST_REQUEST_KEPT'), 'latest request still survives verbatim')
+})
