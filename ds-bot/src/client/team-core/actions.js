@@ -49,6 +49,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   const resetSubjectTab = { ...resetTab, task: null, side: null }
   // Origins are private to this team's transient document actions, not persisted tabs.
   const origins = new Map()
+  const notePanelChoice = id => {
+    const origin = origins.get(subjectOf(roster.getSnapshot(), id))
+    if (origin) delete origin.followed
+  }
   const subjectPanel = (state, details, view) => ({ ...state, details, view, ...resetSubjectTab })
   const closedPanel = state => {
     origins.delete(subjectOf(roster.getSnapshot(), state.details))
@@ -66,8 +70,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     const prior = origins.get(subject)
     const snapshot = { view, side, tab: state.tab, task: state.task, panelYield }
     // Surface switches can close the panel outside the shared actions.
-    // A non-temporary panel returns to the view used for the latest activation.
-    if (!details || !prior || (restore && !prior.closed)) {
+    // A non-temporary panel returns to the view used for the latest activation,
+    // unless following another conversation supplied Details rather than a panel choice.
+    const followedDetails = prior?.followed && view === 'details' && state.tab == null && !state.renaming
+    if (prior) delete prior.followed
+    if (!details || !prior || (restore && !prior.closed && !followedDetails)) {
       origins.set(subject, restore ? snapshot : {
         closed: !details || temporary, view: 'details', panelYield: temporary ? false : panelYield,
       })
@@ -203,6 +210,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
     toggleDetails: (id, force) => {
       ui.set((state) => {
+        notePanelChoice(id)
         const snap = roster.getSnapshot()
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
         const details = force || !sameSubject || state.view !== 'details' ? id : null
@@ -234,7 +242,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         if (previousSubject === subject) return { ...state, details: id }
         if (isFileApp(state.view)) {
           const matching = state.fileTabs?.[subject]?.find(tab => tab.key === state.fileTab)
-          const temporary = origins.get(previousSubject)?.closed
+          const origin = origins.get(previousSubject)
+          const temporary = origin?.closed
+          if (!temporary && (origin?.view === 'workspace' || origin?.view === 'browser')) origin.followed = true
           if (matching) return { ...state, ...showFileTab(state, snap, id, matching), task: null }
           if (temporary) return hasWorkspace
             ? { ...subjectPanel(state, id, 'workspace'), fileTab: null }
@@ -251,9 +261,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         return { ...state, details: id, view, task: null, ...resetTab }
       })
     },
-    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', ...resetTab, tab, panelYield: yieldTo(state, 'details') })) },
+    showDetails: (id, tab = null) => { notePanelChoice(id); ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', ...resetTab, tab, panelYield: yieldTo(state, 'details') })) },
     // Opening the conversation would move focus to its composer and blur the name field.
-    renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
+    renameBot: (id) => { notePanelChoice(id); ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
@@ -273,7 +283,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== 'workspace') return
-      ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
+      ui.set(state => {
+        if (!state.details) return state
+        notePanelChoice(state.details)
+        return state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state
+      })
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card,
     // a tool result or an unconsumed open names the file; the host proves it again on

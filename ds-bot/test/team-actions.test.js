@@ -240,6 +240,40 @@ for (const view of ['details', 'browser']) {
   })
 }
 
+for (const view of ['workspace', 'browser']) {
+  test(`reactivating a document after following another Bot retains its ${view} origin`, async () => {
+    const rightPanel = { tabs: ['files'], tab: 'files' }
+    const { actions, ui } = sideAppBench(async () => ({}),
+      { details: 'bot1', view, rightPanel }, { hasOpenBrowserTabs: id => id === 'bot1' })
+    const reader = await actions.openSideApp('bot1', card)
+    actions.followPanel('bot2')
+    assert.equal(ui.getSnapshot().view, 'details')
+    actions.followPanel('bot1')
+    assert.equal(ui.getSnapshot().view, 'details')
+
+    actions.activateSideApp('bot1', reader.key)
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().view, view)
+    assert.equal(ui.getSnapshot().rightPanel, rightPanel)
+  })
+}
+
+for (const tab of [null, 'permissions']) {
+  test(`an explicit Details visit (${tab ?? 'overview'}) after following another Bot replaces the prior origin`, async () => {
+    const { actions, ui } = sideAppBench(async () => ({}),
+      { details: 'bot1', view: 'workspace', rightPanel: { tabs: ['files'], tab: 'files' } })
+    const reader = await actions.openSideApp('bot1', card)
+    actions.followPanel('bot2')
+    actions.followPanel('bot1')
+    actions.showDetails('bot1', tab)
+
+    actions.activateSideApp('bot1', reader.key)
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().view, 'details')
+    assert.equal(ui.getSnapshot().tab, tab)
+  })
+}
+
 test('closing an identically keyed document in another conversation preserves the active file', async () => {
   const { actions, ui } = sideAppBench(async () => ({}))
   const reader = await actions.openSideApp('bot1', card)
