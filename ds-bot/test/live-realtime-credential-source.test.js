@@ -30,12 +30,12 @@ const PROVIDERS = {
   },
 }
 
-function makeRoutes(provider, { source, configured = true, writable, settingsBase = 'default', layers, keyRef, apiKeyEnv } = {}) {
+function makeRoutes(provider, { source, describeSource, resolveSource, configured = true, writable, settingsBase = 'default', layers, keyRef, apiKeyEnv } = {}) {
   const cfg = PROVIDERS[provider]
   const base = settingsBase === 'default' ? cfg.officialBase : settingsBase
   const credentialRef = keyRef ?? cfg.keyRef
   const settingsNode = {
-    ...(base ? { baseURL: base } : {}),
+    ...(typeof base === 'string' ? { baseURL: base } : {}),
     ...(apiKeyEnv ? { apiKeyEnv } : {}),
   }
   const launchEnvironment = createLaunchEnvironmentSnapshot([
@@ -43,7 +43,10 @@ function makeRoutes(provider, { source, configured = true, writable, settingsBas
     { source: 'project-env', values: layers?.project ?? {} },
     { source: 'user-env', values: layers?.user ?? {} },
   ])
-  const sourceField = typeof source === 'string' ? { source } : {}
+  const effectiveDescribeSource = describeSource !== undefined ? describeSource : source
+  const effectiveResolveSource = resolveSource !== undefined ? resolveSource : source
+  const describeSourceField = typeof effectiveDescribeSource === 'string' ? { source: effectiveDescribeSource } : {}
+  const resolveSourceField = typeof effectiveResolveSource === 'string' ? { source: effectiveResolveSource } : {}
   const writableField = typeof writable === 'boolean' ? { writable } : {}
   const fetchCalls = []
   const rt = {
@@ -53,12 +56,11 @@ function makeRoutes(provider, { source, configured = true, writable, settingsBas
         if (name === 'credentials') {
           return {
             describe: async ref => (ref === credentialRef && configured
-              ? { configured: true, ...sourceField, ...writableField }
+              ? { configured: true, ...describeSourceField, ...writableField }
               : { configured: false }),
-            // Real DSH credentials.resolve() returns only { value, source }; the
-            // writable/source metadata comes from describe().
+            // Real DSH credentials.resolve() returns only { value, source }.
             resolve: async ref => (ref === credentialRef && configured
-              ? { value: cfg.credentialValue, ...sourceField }
+              ? { value: cfg.credentialValue, ...resolveSourceField }
               : undefined),
           }
         }
@@ -161,25 +163,35 @@ test('an official project-env base URL does not mask a lower user-env gateway UR
   }
 })
 
-test('liveVoiceRoutes rejects whitespace-only credential sources and non-writable credentials under a gateway env URL', async () => {
+test('liveVoiceRoutes rejects empty, whitespace-only, and padded env credential sources while allowing read-only persistent stores', async () => {
   for (const provider of ['openai', 'gemini']) {
     const cfg = PROVIDERS[provider]
-    const spaced = makeRoutes(provider, {
-      source: ' user-env ',
-      layers: { user: { [cfg.envName]: GATEWAY_BASE } },
-    })
-    const spacedStatus = await spaced.routes['live-realtime-status'].handler({})
-    assert.equal(spacedStatus.providers[provider].configured, false, `${provider} must trim the credential source before matching`)
-    assert.equal(spaced.fetchCalls.length, 0)
+    for (const badSource of ['', '   ', '\t\n', ' env ', ' project-env ', ' user-env ', 'USER-ENV']) {
+      const blocked = makeRoutes(provider, {
+        source: badSource,
+        layers: { user: { [cfg.envName]: GATEWAY_BASE } },
+      })
+      const status = await blocked.routes['live-realtime-status'].handler({})
+      assert.equal(
+        status.providers[provider].configured,
+        false,
+        `${provider} must reject credential source ${JSON.stringify(badSource)} under a gateway env URL`,
+      )
+      await assert.rejects(
+        blocked.routes['live-realtime-session'].handler({ body: { provider } }),
+        error => error?.code === 'bot/unavailable',
+      )
+      assert.equal(blocked.fetchCalls.length, 0)
+    }
 
-    const readonly = makeRoutes(provider, { source: 'file', writable: false })
-    const readonlyStatus = await readonly.routes['live-realtime-status'].handler({})
-    assert.equal(readonlyStatus.providers[provider].configured, false, `${provider} must reject a source with writable === false`)
-    await assert.rejects(
-      readonly.routes['live-realtime-session'].handler({ body: { provider } }),
-      error => error?.code === 'bot/unavailable',
-    )
-    assert.equal(readonly.fetchCalls.length, 0)
+    // DSH's `writable: false` means the provider cannot write this ref (e.g. a
+    // read-only enterprise secret store); it must NOT be conflated with env layers.
+    const readonlyStore = makeRoutes(provider, { source: 'corp-store', writable: false })
+    const readonlyStatus = await readonlyStore.routes['live-realtime-status'].handler({})
+    assert.equal(readonlyStatus.providers[provider].configured, true, `${provider} must allow non-env read-only persistent stores`)
+    const session = await readonlyStore.routes['live-realtime-session'].handler({ body: { provider } })
+    assert.equal(session.provider, provider)
+    assert.equal(readonlyStore.fetchCalls.length, 1)
   }
 })
 
@@ -209,5 +221,119 @@ test('an official project-env base URL does not mask a lower user-env gateway UR
       error => error?.code === 'bot/unavailable',
     )
     assert.equal(fetchCalls.length, 0)
+  }
+})
+
+test('empty or whitespace base URL placeholders in higher env layers do not bypass explicit apiKeyEnv gateway isolation', async () => {
+  for (const provider of ['openai', 'gemini']) {
+    const cfg = PROVIDERS[provider]
+    const apiKeyEnv = provider === 'openai' ? 'CORP_OPENAI_KEY' : 'CORP_GEMINI_KEY'
+    const placeholderCases = [
+      {
+        label: 'project-env empty placeholder over user-env gateway',
+        layers: { project: { [cfg.envName]: '' }, user: { [cfg.envName]: GATEWAY_BASE, [apiKeyEnv]: 'corp-gateway-key' } },
+        source: 'user-env',
+        settingsBase: null,
+      },
+      {
+        label: 'project-env whitespace placeholder over user-env gateway',
+        layers: { project: { [cfg.envName]: '   ' }, user: { [cfg.envName]: GATEWAY_BASE, [apiKeyEnv]: 'corp-gateway-key' } },
+        source: 'user-env',
+        settingsBase: null,
+      },
+      {
+        label: 'process empty placeholder over project-env gateway',
+        layers: { process: { [cfg.envName]: '' }, project: { [cfg.envName]: GATEWAY_BASE, [apiKeyEnv]: 'corp-gateway-key' } },
+        source: 'project-env',
+        settingsBase: null,
+      },
+      {
+        label: '3-layer stack with process whitespace, project official, and user gateway',
+        layers: {
+          process: { [cfg.envName]: ' \t ' },
+          project: { [cfg.envName]: cfg.officialBase },
+          user: { [cfg.envName]: GATEWAY_BASE, [apiKeyEnv]: 'corp-gateway-key' },
+        },
+        source: 'user-env',
+        settingsBase: '   ',
+      },
+    ]
+
+    for (const tc of placeholderCases) {
+      const blocked = makeRoutes(provider, {
+        keyRef: apiKeyEnv,
+        apiKeyEnv,
+        settingsBase: tc.settingsBase,
+        source: tc.source,
+        layers: tc.layers,
+      })
+      const status = await blocked.routes['live-realtime-status'].handler({})
+      assert.equal(status.providers[provider].configured, false, `${provider} (${tc.label}) status must fail closed`)
+      await assert.rejects(
+        blocked.routes['live-realtime-session'].handler({ body: { provider } }),
+        error => error?.code === 'bot/unavailable',
+        `${provider} (${tc.label}) session must fail closed`,
+      )
+      assert.equal(blocked.fetchCalls.length, 0)
+
+      // Launch-environment fallback must also stay blocked when credentials has no entry.
+      const envOnly = makeRoutes(provider, {
+        keyRef: apiKeyEnv,
+        apiKeyEnv,
+        configured: false,
+        settingsBase: tc.settingsBase,
+        layers: tc.layers,
+      })
+      assert.equal((await envOnly.routes['live-realtime-status'].handler({})).providers[provider].configured, false)
+      await assert.rejects(
+        envOnly.routes['live-realtime-session'].handler({ body: { provider } }),
+        error => error?.code === 'bot/unavailable',
+      )
+      assert.equal(envOnly.fetchCalls.length, 0)
+
+      // A persistent file credential for the same apiKeyEnv remains allowed.
+      const stored = makeRoutes(provider, {
+        keyRef: apiKeyEnv,
+        apiKeyEnv,
+        settingsBase: tc.settingsBase,
+        source: 'file',
+        layers: tc.layers,
+      })
+      assert.equal((await stored.routes['live-realtime-status'].handler({})).providers[provider].configured, true)
+      await stored.routes['live-realtime-session'].handler({ body: { provider } })
+      assert.equal(stored.fetchCalls.length, 1)
+    }
+
+    // Without any gateway URL in any layer, empty placeholders do not block env credentials.
+    const noGateway = makeRoutes(provider, {
+      keyRef: apiKeyEnv,
+      apiKeyEnv,
+      settingsBase: null,
+      source: 'user-env',
+      layers: { project: { [cfg.envName]: '' }, user: { [apiKeyEnv]: 'official-user-key' } },
+    })
+    assert.equal((await noGateway.routes['live-realtime-status'].handler({})).providers[provider].configured, true)
+    await noGateway.routes['live-realtime-session'].handler({ body: { provider } })
+    assert.equal(noGateway.fetchCalls.length, 1)
+  }
+})
+
+test('resolveCredential uses atomic resolved.source and never lets a concurrent describe() overwrite a blocked env source', async () => {
+  for (const provider of ['openai', 'gemini']) {
+    const cfg = PROVIDERS[provider]
+    // Simulate a TOCTOU race where resolve() returns a gateway key from 'user-env'
+    // while a subsequent describe() already observes a newly saved 'file' source.
+    const raced = makeRoutes(provider, {
+      resolveSource: 'user-env',
+      describeSource: 'file',
+      writable: true,
+      layers: { user: { [cfg.envName]: GATEWAY_BASE } },
+    })
+    await assert.rejects(
+      raced.routes['live-realtime-session'].handler({ body: { provider } }),
+      error => error?.code === 'bot/unavailable',
+      `${provider} session must reject a user-env resolved secret even if describe() reports file`,
+    )
+    assert.equal(raced.fetchCalls.length, 0)
   }
 })

@@ -136,10 +136,11 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     }
     if (explicitKeyRef) {
       if (!explicitOfficialRefs.includes(explicitKeyRef)) explicitOfficialRefs.push(explicitKeyRef)
-      // The official origin here came from the (highest) env layer, not from an
-      // explicit profile.baseURL. A lower env layer may hold a gateway URL for the
-      // same route, so this named ref must also be scoped by the env-layer gate.
-      if (profileBase === undefined && envBase !== undefined && !explicitEnvBaseRefs.includes(explicitKeyRef)) {
+      // Without an explicit profile.baseURL, the route depends on env base URL layers
+      // (including when a higher env layer sets an empty/whitespace placeholder over a
+      // lower layer's gateway URL). Scope this named ref under the env-layer gate so
+      // env-sourced credentials fail closed whenever any layer has a gateway URL.
+      if (profileBase === undefined && !explicitEnvBaseRefs.includes(explicitKeyRef)) {
         explicitEnvBaseRefs.push(explicitKeyRef)
       }
     } else {
@@ -222,19 +223,17 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
 // The launch environment snapshot has three source layer ids (see
 // @deepseek-ai/dsh-credentials-local's local provider): the inherited process env and
 // the project/user .env fallbacks. When a gateway base URL is active in any layer, a
-// default ref from the same environment carries that gateway's key and must not be
+// credential ref scoped to that environment carries that gateway's key and must not be
 // sent to the official Realtime origins.
 const ENV_LAYER_CREDENTIAL_SOURCES = new Set(['env', 'project-env', 'user-env'])
 
-const isAllowedCredentialSource = (ref, source, blockedEnvRefs, writable) => {
+const isAllowedCredentialSource = (ref, source, blockedEnvRefs) => {
   if (!blockedEnvRefs.has(ref)) return true
-  // An explicitly non-writable credential is not a persistent store value.
-  if (writable === false) return false
-  // Fail closed when a gateway env URL is active: only persistent stored credentials
-  // (e.g. source: 'file') may be sent to official Realtime origins. A missing/empty or
-  // whitespace-only source still fails closed; non-env provider sources keep their
-  // existing behavior.
-  const cleanSource = typeof source === 'string' ? source.trim() : ''
+  // Fail closed when a gateway env URL is active: reject every launch-environment
+  // source layer ('env', 'project-env', 'user-env') as well as missing, empty, or
+  // whitespace-only sources. Non-env persistent credential stores (e.g. 'file' or
+  // read-only enterprise secret stores) remain usable.
+  const cleanSource = typeof source === 'string' ? source.trim().toLowerCase() : ''
   return cleanSource !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(cleanSource)
 }
 
@@ -245,7 +244,7 @@ async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.describe === 'function') {
         const info = await credentials.describe(ref)
-        if (info?.configured === true && isAllowedCredentialSource(ref, info?.source, blockedEnvRefs, info?.writable)) {
+        if (info?.configured === true && isAllowedCredentialSource(ref, info?.source, blockedEnvRefs)) {
           return { ref, configured: true }
         }
       } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
@@ -270,25 +269,12 @@ async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.resolve === 'function') {
         const resolved = await credentials.resolve(ref)
-        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
-          let source = resolved?.source
-          let writable = resolved?.writable
-          if (blockedEnvRefs.has(ref) && writable === undefined && typeof credentials?.describe === 'function') {
-            // `credentials.resolve()` returns only { value, source } on the DSH
-            // CredentialProvider contract; `writable`/source metadata lives on
-            // `describe()`. Fetch it so the session route applies the same
-            // writable === false / source gate the status route already applied.
-            try {
-              const info = await credentials.describe(ref)
-              if (info?.configured === true) source = info.source ?? source
-              writable = info?.writable
-            } catch {
-              writable = false
-            }
-          }
-          if (isAllowedCredentialSource(ref, source, blockedEnvRefs, writable)) {
-            return { ref, value: resolved.value.trim() }
-          }
+        if (
+          typeof resolved?.value === 'string'
+          && resolved.value.trim() !== ''
+          && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs)
+        ) {
+          return { ref, value: resolved.value.trim() }
         }
       } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
         const value = await credentials.get(ref)
