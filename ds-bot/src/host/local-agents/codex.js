@@ -202,6 +202,7 @@ export class CodexEngine {
       for (const thread of this.threads.values()) {
         this.releaseCompaction(thread)
         this.clearActiveTools(thread)
+        thread.turnId = undefined
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
         thread.interruptFailed = false
@@ -669,7 +670,7 @@ export class CodexEngine {
   // a refused steer must reach the adapter: it starts a turn of its own instead of
   // dropping the user's answer. A thread with no live turn cannot be steered at all.
   canSteer(thread) {
-    return thread?.turnId !== undefined
+    return thread?.turnId !== undefined && thread.dead !== true && this.peer !== undefined
   }
 
   activateTurn(thread, turnId) {
@@ -747,12 +748,19 @@ export class CodexEngine {
   async steer(thread, input, { signal, beforeDispatch } = {}) {
     signal?.throwIfAborted()
     beforeDispatch?.()
+    if (this.peer === undefined || thread?.dead === true) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const expectedTurnId = thread?.turnId
     if (expectedTurnId === undefined) throw new Error('the turn this input steers has already ended')
     const blocks = Array.isArray(input) ? input : [{ type: 'text', text: input }]
     signal?.throwIfAborted()
     beforeDispatch?.(true)
-    await this.peer?.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
+    const peer = this.peer
+    if (peer === undefined || thread?.dead === true) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    await peer.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })
   }
 
   cancelTurnId(thread, turnId) {
@@ -890,6 +898,7 @@ export class CodexEngine {
     for (const thread of this.threads.values()) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      thread.turnId = undefined
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false

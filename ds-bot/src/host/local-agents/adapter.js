@@ -1849,6 +1849,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // during an identity switch that chain belongs to the old account, so the
     // fork waits exactly like a new session would.
     await this.gateOfRoute(route)
+    if (this.disposed) return undefined
     // Everything read above predates the gate. An identity change that landed
     // while waiting closed the live session and dropped the persisted record:
     // the source must be re-read afterwards, and a fork whose parent thread no
@@ -1871,29 +1872,48 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (specNow.kind === 'codex') {
       // Prefer the live parent session's existing Codex app-server so we neither spawn
       // an extra persistent child process nor miss un-flushed in-memory thread state.
-      const engine = liveNow?.engine ?? this.engine(route)
-      if (engine.forkSupported === false || typeof engine.fork !== 'function') {
+      // For a cold parent session, spawn an isolated temporary engine and close it in
+      // `finally` so cold forks neither leak permanent `codex app-server` processes
+      // nor race with concurrent `askModels()` closing the shared route engine.
+      const isolated = liveNow?.engine === undefined
+      const engine = isolated ? this.deps.spawnEngine(specNow.kind, route, specNow) : liveNow.engine
+      const request = isolated
+        ? { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated: true, route }
+        : undefined
+      if (request !== undefined) this.sideRequests.add(request)
+      try {
+        if (engine.forkSupported === false || typeof engine.fork !== 'function') {
+          if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
+          return undefined
+        }
+        const preset = this.deps.presetFor(toId)
+        const mode = cliMode('codex', preset)
+        const forked = await engine.fork(sourceCliId, toId, {
+          cwd: resolvedCwd,
+          mode,
+          model: resolvedModel,
+          review: this.deps.reviewFor?.(toId) === true,
+        })
         if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
-        return undefined
+        if (!forked?.cliSessionId || this.disposed || request?.controller.signal.aborted) return undefined
+        this.deps.saveRecord(toId, {
+          route,
+          cliSessionId: forked.cliSessionId,
+          cwd: resolvedCwd,
+          model: resolvedModel,
+          compactions: 0,
+        })
+        return forked
+      } finally {
+        if (isolated) {
+          try {
+            await engine.close?.().catch(() => {})
+          } finally {
+            this.sideRequests.delete(request)
+            request.done.resolve()
+          }
+        }
       }
-      const preset = this.deps.presetFor(toId)
-      const mode = cliMode('codex', preset)
-      const forked = await engine.fork(sourceCliId, toId, {
-        cwd: resolvedCwd,
-        mode,
-        model: resolvedModel,
-        review: this.deps.reviewFor?.(toId) === true,
-      })
-      if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
-      if (!forked?.cliSessionId) return undefined
-      this.deps.saveRecord(toId, {
-        route,
-        cliSessionId: forked.cliSessionId,
-        cwd: resolvedCwd,
-        model: resolvedModel,
-        compactions: 0,
-      })
-      return forked
     }
     if (specNow.kind === 'claude') {
       // Claude forks lazily on first spawn via `--resume <sourceCliId> --fork-session`,

@@ -3749,6 +3749,23 @@ export function install(rt) {
   let cachedTeamToolVersion = -1
   let cachedTeamToolCount = -1
 
+  const getTeamToolNames = () => {
+    if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
+      cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+      cachedTeamToolVersion = teamToolsVersion
+      cachedTeamToolCount = rt.teamTools.length
+    }
+    return cachedTeamToolNames
+  }
+
+  const orderBotTools = (tools) => {
+    if (!Array.isArray(tools) || tools.length <= 1) return tools
+    return orderToolsByStability(tools, {
+      teamToolNames: getTeamToolNames(),
+      mainToolNames: mainOnlyToolSet,
+    })
+  }
+
   ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
     // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
     // tool-provider pass BEFORE the first await using the per-assembly token
@@ -3813,15 +3830,7 @@ export function install(rt) {
     const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, undefined, lazySnapshot) ?? filtered
     let ordered = folded
     if (Array.isArray(folded?.tools) && folded.tools.length > 1) {
-      if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
-        cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
-        cachedTeamToolVersion = teamToolsVersion
-        cachedTeamToolCount = rt.teamTools.length
-      }
-      const orderedTools = orderToolsByStability(folded.tools, {
-        teamToolNames: cachedTeamToolNames,
-        mainToolNames: mainOnlyToolSet,
-      })
+      const orderedTools = orderBotTools(folded.tools)
       if (orderedTools !== folded.tools) ordered = { ...folded, tools: orderedTools }
     }
     return systemPromptPinner.stabilize(agent, id, ordered)
@@ -3832,18 +3841,19 @@ export function install(rt) {
   ctx.on('llm/stream', function plainConnectorSchemas(options, next) {
     flushPendingToolMasks()
     if (rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
+    const isBot = rt.isBotSession(options.sessionId)
     // A connector can be switched off after the Agent captured its tools.
-    const prefixes = rt.isBotSession(options.sessionId) ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []
+    const prefixes = isBot ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []
     const enabled = prefixes.some(Boolean) ? options.tools.filter(tool => !matchesConnectorPrefix(tool?.name, prefixes)) : options.tools
     let changed = enabled.length !== options.tools.length
-    const tools = enabled.map((tool) => {
+    const normalized = enabled.map((tool) => {
       if (tool === null || typeof tool !== 'object' || tool.parameters === null || typeof tool.parameters !== 'object') return tool
       const connector = tool.name?.startsWith('mcp__') === true
       const cache = connector ? plainSchemas : resolvedSchemas
       let entry = cache.get(tool.parameters)
       if (entry === undefined) {
-        const normalized = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
-        const plain = compactToolSchema(normalized)
+        const simplified = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const plain = compactToolSchema(simplified)
         const same = plain === tool.parameters || (connector && JSON.stringify(plain) === JSON.stringify(tool.parameters))
         entry = { plain: same ? tool.parameters : plain, same }
         cache.set(tool.parameters, entry)
@@ -3853,6 +3863,16 @@ export function install(rt) {
       changed = true
       return { ...tool, parameters: entry.plain }
     })
+    // DSH's SystemPrompt.assemble() keeps `tools` provider-owned and ignores
+    // waterfall edits from `system-prompt/assemble`, so apply stability-bucketed
+    // ordering here on the real outbound `llm/stream` request for non-local Bot
+    // sessions (before cache-affinity sessionId rewriting and usage digesting).
+    const isLocal = isBot && (
+      rt.isLocalAgentRoute?.(options.provider) === true
+      || rt.contextRuntime?.isLocal?.(options.sessionId, options) === true
+    )
+    const tools = isBot && !isLocal ? orderBotTools(normalized) : normalized
+    if (tools !== normalized) changed = true
     return changed ? ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, tools })) : next()
   })
 

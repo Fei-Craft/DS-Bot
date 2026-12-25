@@ -752,7 +752,11 @@ test('a connector tool schema reaches the model without unions, and other tools 
   const forA = request('a')
   assert.deepEqual(listener(forA, () => forA).tools, [assembly.tools[1]], 'the request drops a tool captured before its connector was disabled')
   const forB = request('b')
-  assert.deepEqual(listener(forB, () => forB).tools, assembled.tools, 'another Bot still gets the enabled connector')
+  assert.deepEqual(
+    listener(forB, () => forB).tools,
+    [assembled.tools[1], assembled.tools[0]],
+    'another Bot still gets the enabled connector ordered after universal tools',
+  )
 })
 
 // #826: after a DSH restart the creation path can miss a live Agent and nothing

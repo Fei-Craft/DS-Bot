@@ -505,3 +505,315 @@ test('codex watchdog: active tool extends silence timeout to activeToolCloseMs a
   assert.match(err2?.message ?? '', /stalled/)
   assert.equal(clock.now() - completedAt, idleCloseMs, 'watchdog must close exactly idleCloseMs after tool completion')
 })
+
+test('P1-20: CodexEngine clears turnId on gone()/close(), canSteer rejects dead/peerless threads, and steer throws LOCAL_AGENT_EXIT', async (t) => {
+  // 1. Real process exit (`gone()`) clears thread.turnId, flips canSteer false, and makes steer reject with LOCAL_AGENT_EXIT.
+  const engine1 = makeCodexEngine([FAKE_CODEX])
+  t.after(() => engine1.close({ forceKillAfterMs: 500 }))
+  const thread1 = await engine1.open('s-exit', { cwd: tmpdir() })
+  engine1.activateTurn(thread1, 'turn-exit-1')
+  assert.equal(engine1.canSteer(thread1), true)
+
+  const died = new Promise(resolve => engine1.child.once('exit', resolve))
+  engine1.child.kill('SIGKILL')
+  await died
+  assert.equal(thread1.dead, true)
+  assert.equal(thread1.turnId, undefined, 'gone() must clear thread.turnId')
+  assert.equal(engine1.peer, undefined)
+  assert.equal(engine1.canSteer(thread1), false, 'canSteer must return false after gone()')
+  await assert.rejects(
+    () => engine1.steer(thread1, 'follow-up after exit'),
+    error => error?.code === 'LOCAL_AGENT_EXIT',
+    'steer() after gone() must reject with LOCAL_AGENT_EXIT instead of resolving silently',
+  )
+
+  // 2. `close()` clears thread.turnId and makes canSteer false + steer reject with LOCAL_AGENT_EXIT.
+  const engine2 = makeCodexEngine([FAKE_CODEX])
+  t.after(() => engine2.close({ forceKillAfterMs: 500 }))
+  const thread2 = await engine2.open('s-close', { cwd: tmpdir() })
+  engine2.activateTurn(thread2, 'turn-close-1')
+  assert.equal(engine2.canSteer(thread2), true)
+  await engine2.close({ forceKillAfterMs: 500 })
+  assert.equal(thread2.dead, true)
+  assert.equal(thread2.turnId, undefined, 'close() must clear thread.turnId')
+  assert.equal(engine2.canSteer(thread2), false, 'canSteer must return false after close()')
+  await assert.rejects(
+    () => engine2.steer(thread2, 'follow-up after close'),
+    error => error?.code === 'LOCAL_AGENT_EXIT',
+  )
+
+  // 3. Direct race window: peer cleared while turnId is still populated (or thread.dead === true while peer exists).
+  const engine3 = makeCodexEngine([])
+  const thread3 = engine3.threadFor('s-race')
+  thread3.threadId = 'thr-race'
+  thread3.turnId = 'turn-race-1'
+  engine3.peer = undefined
+  assert.equal(engine3.canSteer(thread3), false, 'canSteer must require a live peer')
+  await assert.rejects(
+    () => engine3.steer(thread3, 'race with missing peer'),
+    error => error?.code === 'LOCAL_AGENT_EXIT',
+    'steer() without peer must never silently resolve via optional chaining',
+  )
+
+  engine3.peer = new JsonRpcPeer(() => {})
+  thread3.dead = true
+  assert.equal(engine3.canSteer(thread3), false, 'canSteer must reject dead threads even with peer present')
+  await assert.rejects(
+    () => engine3.steer(thread3, 'race with dead thread'),
+    error => error?.code === 'LOCAL_AGENT_EXIT',
+  )
+
+  // 4. Alive peer + alive thread with no active turn rejects as already ended.
+  thread3.dead = false
+  thread3.turnId = undefined
+  assert.equal(engine3.canSteer(thread3), false)
+  await assert.rejects(
+    () => engine3.steer(thread3, 'after turn ended'),
+    /already ended/,
+  )
+})
+
+test('P1-20: adapter steer race when Codex process just exited never silently confirms or drops flushedContext', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-codex-steer-race-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const engine = makeCodexEngine([FAKE_CODEX])
+  t.after(() => engine.close({ forceKillAfterMs: 500 }))
+  const thread = await engine.open('s-steer-race', { cwd })
+  engine.activateTurn(thread, 'turn-live-1')
+
+  const records = {}
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    findExecutable: path => path,
+    spawnEngine: () => engine,
+    record: id => records[id],
+    saveRecord: (id, rec) => { records[id] = rec },
+    presetFor: () => 'workspace-write',
+    reviewFor: () => false,
+    cwdFor: async () => cwd,
+    probeCwd: () => cwd,
+    toolsFor: () => [],
+  })
+  t.after(() => adapter.dispose())
+
+  const live = adapter.createLive({
+    sessionId: 's-steer-race',
+    route: 'local-codex-cli',
+    spec: engine.engine,
+    engine,
+    record: { route: 'local-codex-cli', cliSessionId: thread.threadId, cwd, model: 'gpt-5.1-codex' },
+    effectivePreset: 'workspace-write',
+    model: 'gpt-5.1-codex',
+  })
+  live.engineSession = thread
+  live.started = true
+  live.state = 'running'
+  live.handedBefore = 'msg-prev'
+  adapter.live.set('s-steer-race', live)
+
+  // Kill the Codex process so gone() fires while `live.dead` is still false (pump has not drained yet).
+  const died = new Promise(resolve => engine.child.once('exit', resolve))
+  engine.child.kill('SIGKILL')
+  await died
+  assert.equal(live.dead, false)
+  assert.equal(thread.dead, true)
+  assert.equal(thread.turnId, undefined)
+
+  const stagedContext = [{ id: 'ctx-1', kind: 'note', text: 'do not drop me' }]
+  let dispatched = false
+  const result = await adapter.sendInput(live, [{ type: 'text', text: 'urgent steer' }], undefined, undefined, undefined, stagedContext, {
+    onDispatch: () => { dispatched = true },
+  })
+  assert.equal(result.started, false, 'steer after process exit must never report started: true')
+  assert.equal(dispatched, false, 'onDispatch must not fire when process has exited')
+  assert.equal(live.turnConfirmed, false, 'turnConfirmed must remain false so rollbackUnread can recover')
+  assert.deepEqual(live.flushedContext, stagedContext, 'flushedContext must stay intact for rollback')
+  assert.equal(live.handedBefore, 'msg-prev', 'handedBefore must not be cleared on failed steer')
+  assert.equal(live.events.some(ev => ev.type === 'error' && ev.error?.code === 'LOCAL_AGENT_EXIT'), true, 'adapter must receive LOCAL_AGENT_EXIT error')
+
+  // Also simulate the exact race where canSteer() returned true just before gone() fired
+  // (peer disappeared right before steer() executes).
+  live.events.length = 0
+  const origCanSteer = engine.canSteer.bind(engine)
+  engine.canSteer = () => true
+  thread.turnId = 'stale-turn-id'
+  try {
+    const raceResult = await adapter.sendInput(live, [{ type: 'text', text: 'mid-race steer' }], undefined, undefined, undefined, stagedContext, {
+      onDispatch: () => { dispatched = true },
+    })
+    assert.equal(raceResult.started, false, 'steer() must reject LOCAL_AGENT_EXIT instead of silently resolving')
+    assert.equal(dispatched, false)
+    assert.equal(live.turnConfirmed, false)
+    assert.deepEqual(live.flushedContext, stagedContext)
+    assert.equal(live.handedBefore, 'msg-prev')
+    assert.equal(live.events.some(ev => ev.type === 'error' && ev.error?.code === 'LOCAL_AGENT_EXIT'), true)
+  } finally {
+    engine.canSteer = origCanSteer
+  }
+})
+
+test('P2-15: cold Codex forkSession uses an isolated temporary engine, closes it in finally, and never races with askModels() or closeRoute()', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-codex-cold-fork-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const route = 'local-codex-cli'
+
+  // 1. Cold fork success, undefined return, and thrown error all spawn isolated engines,
+  // close them in finally, and never populate `adapter.engines`.
+  {
+    const records = new Map([
+      ['parent-cold', { route, cliSessionId: 'thr-cold-1', cwd, model: 'o3' }],
+    ])
+    const spawned = []
+    let mode = 'ok'
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => {
+        const entry = { closed: 0, forkCalls: 0 }
+        const fake = {
+          forkSupported: undefined,
+          async fork(sourceId) {
+            entry.forkCalls += 1
+            if (mode === 'ok') return { cliSessionId: `forked-${sourceId}` }
+            if (mode === 'undefined') return undefined
+            throw new Error('simulated fork failure')
+          },
+          async close() { entry.closed += 1 },
+        }
+        spawned.push(entry)
+        return fake
+      },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    const resOk = await adapter.forkSession('parent-cold', 'child-ok')
+    assert.deepEqual(resOk, { cliSessionId: 'forked-thr-cold-1' })
+    assert.equal(records.get('child-ok')?.cliSessionId, 'forked-thr-cold-1')
+    assert.equal(spawned.length, 1)
+    assert.equal(spawned[0].closed, 1, 'isolated cold fork engine must be closed on success')
+    assert.equal(adapter.engines.size, 0, 'cold fork must not leak a persistent engine in adapter.engines')
+    assert.equal(adapter.sideRequests.size, 0)
+
+    mode = 'undefined'
+    const resUndef = await adapter.forkSession('parent-cold', 'child-undef')
+    assert.equal(resUndef, undefined)
+    assert.equal(spawned.length, 2)
+    assert.equal(spawned[1].closed, 1, 'isolated cold fork engine must be closed when fork returns undefined')
+    assert.equal(adapter.engines.size, 0)
+    assert.equal(adapter.sideRequests.size, 0)
+
+    mode = 'throw'
+    await assert.rejects(() => adapter.forkSession('parent-cold', 'child-err'), /simulated fork failure/)
+    assert.equal(spawned.length, 3)
+    assert.equal(spawned[2].closed, 1, 'isolated cold fork engine must be closed when fork throws')
+    assert.equal(adapter.engines.size, 0)
+    assert.equal(adapter.sideRequests.size, 0)
+  }
+
+  // 2. Concurrent `askModels()` finishing mid-cold-fork closes only the shared probe engine,
+  // never interfering with the cold fork's isolated engine.
+  {
+    const records = new Map([
+      ['parent-cold', { route, cliSessionId: 'thr-cold-2', cwd, model: 'o3' }],
+    ])
+    const forkGate = Promise.withResolvers()
+    const forkStarted = Promise.withResolvers()
+    const engines = []
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => {
+        const state = { closed: 0, kind: undefined }
+        const fake = {
+          forkSupported: undefined,
+          async listModels() {
+            state.kind = 'probe'
+            return [{ id: 'gpt-5.1-codex', name: 'GPT-5.1 Codex' }]
+          },
+          async fork(sourceId) {
+            state.kind = 'fork'
+            forkStarted.resolve()
+            await forkGate.promise
+            if (state.closed > 0) throw new Error('isolated fork engine was prematurely closed by askModels')
+            return { cliSessionId: `forked-${sourceId}` }
+          },
+          async close() { state.closed += 1 },
+        }
+        engines.push(state)
+        return fake
+      },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    const forkPromise = adapter.forkSession('parent-cold', 'child-concurrent')
+    await forkStarted.promise
+
+    // Run askModels() to completion while forkSession() is in flight.
+    const models = await adapter.askModels(route)
+    assert.equal(models.length, 1)
+    assert.equal(engines.length, 2, 'forkSession and askModels must use separate engines')
+    const forkEngine = engines.find(e => e.kind === 'fork')
+    const probeEngine = engines.find(e => e.kind === 'probe')
+    assert.equal(probeEngine.closed, 1, 'askModels closes its own shared engine when done')
+    assert.equal(forkEngine.closed, 0, 'askModels must NOT close the isolated fork engine')
+
+    forkGate.resolve()
+    const forked = await forkPromise
+    assert.deepEqual(forked, { cliSessionId: 'forked-thr-cold-2' })
+    assert.equal(forkEngine.closed, 1, 'forkSession closes its isolated engine in finally')
+  }
+
+  // 3. `closeRoute()` mid-cold-fork closes the isolated engine and suppresses stale record writes.
+  {
+    const records = new Map([
+      ['parent-cold', { route, cliSessionId: 'thr-cold-3', cwd, model: 'o3' }],
+    ])
+    const forkGate = Promise.withResolvers()
+    const forkStarted = Promise.withResolvers()
+    let closedCount = 0
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => ({
+        forkSupported: undefined,
+        async fork(sourceId) {
+          forkStarted.resolve()
+          await forkGate.promise
+          return { cliSessionId: `late-forked-${sourceId}` }
+        },
+        async close() {
+          closedCount += 1
+          forkGate.resolve()
+        },
+      }),
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    const forkPromise = adapter.forkSession('parent-cold', 'child-aborted')
+    await forkStarted.promise
+    await adapter.closeRoute(route, 'identity switched')
+    const forked = await forkPromise
+    assert.equal(forked, undefined, 'aborted cold fork must return undefined')
+    assert.equal(records.has('child-aborted'), false, 'aborted cold fork must not persist a stale record')
+    assert.ok(closedCount >= 1, 'closeRoute must close the isolated fork engine')
+    assert.equal(adapter.sideRequests.size, 0)
+  }
+})
