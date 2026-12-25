@@ -2672,3 +2672,196 @@ test('R5-P2-2: killListStore with allowedSources ignores legacy untrusted source
   assert.equal(innocentMounted, true, 'cold-start runtime must ignore legacy untrusted src-evil on load()')
   assert.equal(badMounted, false, 'cold-start runtime must still enforce official revocation on load()')
 })
+
+// --- R6 Review Fixup #1 (P1): Unresolved owning bundle fails closed in enableDshPluginGated and bridge set_plugin ---
+
+test('R6-P1-1: enableDshPluginGated, engine-plugins-toggle-plugin, and bridge set_plugin fail closed when no owning bundle exists in listBundles()', async (t) => {
+  const setPluginCalls = []
+  const pm = {
+    async listBundles() { return [] },
+    async listPlugins() {
+      return [
+        { entryId: 'entry:orphan-evil', moduleName: 'evil-pkg/entry', enabled: false },
+        { entryId: 'entry:orphan-nodir', moduleName: '@third-party/orphan-pkg/main', enabled: false },
+      ]
+    },
+    async setPluginEnabled(id, enabled) {
+      setPluginCalls.push({ id, enabled })
+      return { changed: true, application: 'applied', target: id, enabled }
+    },
+  }
+
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    config: { ownWindow: true },
+    services: { pluginManager: pm, approval: {} },
+  })
+  t.after(h.stop)
+  const approvalCalls = []
+  h.rt.requestActionApproval = async (req, meta) => {
+    approvalCalls.push({ req, meta })
+    return 'allowed-once'
+  }
+  await h.rt.load()
+
+  // 1. Direct enableDshPluginGated fails closed with bot/refused before calling setPluginEnabled.
+  await assert.rejects(
+    () => h.rt.plugins.enableDshPluginGated('entry:orphan-evil'),
+    err => err?.code === 'bot/refused' && /owning bundle/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.plugins.enableDshPluginGated('entry:orphan-nodir', { allowHostSystemEntry: true }),
+    err => err?.code === 'bot/refused' && /owning bundle/i.test(err.message),
+  )
+
+  // 2. Engine Settings toggle-plugin ALSO fails closed when no backing bundle exists.
+  const engRes = await h.call('engine-plugins-toggle-plugin', { id: 'entry:orphan-evil', enabled: true })
+  assert.equal(engRes.ok, false)
+  assert.equal(engRes.error?.code, 'bot/refused')
+  assert.match(engRes.error?.message ?? '', /owning bundle/i)
+
+  // 3. Bridge set_plugin fails closed BEFORE requesting human approval.
+  const bridge = (h.ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'bridgeBotPluginManager')
+  const bridgeRes = JSON.parse((await bridge({
+    name: 'plugin_manager',
+    arguments: { action: 'set_plugin', target: 'entry:orphan-evil', enabled: true },
+    agent: { id: 'bot-1', session: { id: 'bot-1' } },
+    callId: 'call-r6-p1-1',
+    signal: new AbortController().signal,
+  }, () => ({ isError: true, value: 'fell through' }))).value)
+  assert.equal(bridgeRes.application, 'failed')
+  assert.match(bridgeRes.error?.diagnostic ?? '', /owning bundle/i)
+  assert.equal(approvalCalls.length, 0, 'orphan entry must fail before opening approval card')
+  assert.equal(setPluginCalls.length, 0, 'pm.setPluginEnabled must never be invoked for an entry with no owning bundle')
+})
+
+// --- R6 Review Fixup #2 (P2): Concurrent catalog loads with different source signatures do not overwrite newer cache ---
+
+test('R6-P2-2: slower superseded catalog.load({ sources: [S1] }) does not overwrite memoryCache or disk cache written by faster load({ sources: [S1, S2] })', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-r6-cat-seq-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cachePath = join(home, 'plugin-catalog-cache.json')
+
+  const s1 = { id: 'src-s1', name: 'S1', url: 'https://s1.example.org/registry.json', enabled: true }
+  const s2 = { id: 'src-s2', name: 'S2', url: 'https://s2.example.org/registry.json', enabled: true }
+
+  let releaseSlowS1 = null
+  const slowS1Gate = new Promise(resolve => { releaseSlowS1 = resolve })
+  let s1FetchCount = 0
+  let totalFetches = 0
+
+  const mgr = createCatalogManager({
+    cachePath,
+    fetchImpl: async (url) => {
+      totalFetches += 1
+      const text = String(url)
+      if (text.includes('s1.example.org')) {
+        s1FetchCount += 1
+        if (s1FetchCount === 1) {
+          // Stall only the first S1 fetch (from the earlier [S1]-only load).
+          await slowS1Gate
+        }
+        return Response.json({
+          schemaVersion: 1,
+          plugins: [{ id: 'dsh:from-s1', name: 'From S1', kind: 'dsh', install: { packageName: 'from-s1', spec: 'from-s1@1.0.0' } }],
+        })
+      }
+      if (text.includes('s2.example.org')) {
+        return Response.json({
+          schemaVersion: 1,
+          plugins: [{ id: 'dsh:from-s2', name: 'From S2', kind: 'dsh', install: { packageName: 'from-s2', spec: 'from-s2@1.0.0' } }],
+        })
+      }
+      return Response.json({
+        schemaVersion: 1,
+        plugins: [{ id: 'dsh:from-official', name: 'Official', kind: 'dsh', install: { packageName: 'from-official', spec: 'from-official@1.0.0' } }],
+      })
+    },
+  })
+
+  // Start slower load with [S1] first, then start faster load with [S1, S2].
+  const slowLoad = mgr.load({ sources: [s1], force: true })
+  const fastLoad = mgr.load({ sources: [s1, s2], force: true })
+
+  const fastSnap = await fastLoad
+  assert.equal(fastSnap.entries.some(e => e.id === 'dsh:from-s2'), true)
+  const expectedSig2 = fastSnap.signature
+
+  // Release the slower superseded [S1] load and wait for it to finish.
+  releaseSlowS1()
+  const slowSnap = await slowLoad
+  assert.equal(slowSnap.entries.some(e => e.id === 'dsh:from-s2'), false)
+
+  // Disk cache MUST still hold sig2 (NOT overwritten by superseded sig1).
+  const onDisk = JSON.parse(readFileSync(cachePath, 'utf8'))
+  assert.equal(onDisk.signature, expectedSig2, 'superseded load must not overwrite newer disk cache signature')
+  assert.equal(onDisk.entries.some(e => e.id === 'dsh:from-s2'), true)
+
+  // Non-forced load for [S1, S2] MUST hit memoryCache with zero extra network fetches.
+  const fetchesBeforeHit = totalFetches
+  const cachedHit = await mgr.load({ sources: [s1, s2] })
+  assert.equal(totalFetches, fetchesBeforeHit, 'superseded load must not clobber memoryCache for sig2')
+  assert.equal(cachedHit.signature, expectedSig2)
+})
+
+// --- R6 Review Fixup #3 (P2): pruneSources preserves droppedDisallowedOnLoad until persist succeeds ---
+
+test('R6-P2-3: read-only pruneSources preserves droppedDisallowedOnLoad so subsequent writable pruneSources purges legacy untrusted source from disk', async (t) => {
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-r6-prune-ro-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+
+  const initialOnDisk = JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:real-kill', versions: '*', reason: 'official' }],
+      },
+      'src-legacy-untrusted': {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:evil-dos', versions: '*', reason: 'untrusted' }],
+      },
+    },
+  }, null, 2)
+  writeFileSync(kCache, initialOnDisk, 'utf8')
+
+  let writable = false
+  const store = createKillListStore({
+    cachePath: kCache,
+    allowedSources: new Set(['official', 'bundled']),
+    captureWriteLease: () => (writable ? { serial: 1 } : undefined),
+    assertWriteLease: (lease) => {
+      if (!writable || !lease || lease.serial !== 1) throw Object.assign(new Error('read-only'), { code: 'ELOCKLOST' })
+    },
+  })
+
+  // 1. Read-only pruneSources: ignores untrusted entry in memory, does NOT write disk, and retains droppedDisallowedOnLoad.
+  const roPrune = await store.pruneSources(['official', 'bundled'])
+  assert.equal(roPrune.removed, false)
+  assert.equal(store.evaluate({ id: 'dsh:evil-dos' }), null)
+  assert.ok(store.evaluate({ id: 'dsh:real-kill' }))
+  assert.equal(readFileSync(kCache, 'utf8'), initialOnDisk, 'read-only prune must not touch disk')
+
+  // 2. Window becomes writable (lock takeover): next pruneSources purges legacy untrusted source off disk cleanly.
+  writable = true
+  const rwPrune = await store.pruneSources(['official', 'bundled'])
+  assert.equal(rwPrune.removed, true)
+  assert.equal(rwPrune.removedCount, 1)
+  const cleaned = JSON.parse(readFileSync(kCache, 'utf8'))
+  assert.equal(cleaned.sources['src-legacy-untrusted'], undefined, 'writable prune after takeover must remove legacy untrusted source from disk')
+  assert.ok(cleaned.sources.official)
+
+  // 3. Subsequent pruneSources is a clean no-op once disk cleanup succeeded.
+  const noopPrune = await store.pruneSources(['official', 'bundled'])
+  assert.equal(noopPrune.removed, false)
+  assert.equal(noopPrune.removedCount, 0)
+})

@@ -223,13 +223,13 @@ export function createKillListStore({
     // cache. When lease callbacks are provided, assert the captured write lease at
     // every pre-write / pre-rename fence so a lost-and-reclaimed lock cannot rename
     // a stale snapshot over a newer kill list written by another host.
-    if (!cachePath) return
+    if (!cachePath) return false
     let lease = capturedLease
     if (hasLeaseFence) {
       if (lease === NO_LEASE_ARG) lease = captureWriteLease()
-      if (!lease) return
+      if (!lease) return false
     } else if (!isWritable()) {
-      return
+      return false
     }
     const ensureWritable = () => {
       if (hasLeaseFence) {
@@ -239,7 +239,7 @@ export function createKillListStore({
       }
     }
     const payload = JSON.stringify(snapshotSources(), null, 2)
-    writeChain = writeChain.then(async () => {
+    const op = writeChain.then(async () => {
       ensureWritable()
       const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
@@ -248,12 +248,15 @@ export function createKillListStore({
         await writeFile(temp, payload, 'utf8')
         ensureWritable()
         await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
+        return true
       } catch {
         await unlink(temp).catch(() => {})
         /* cache write is best-effort; evaluation is in-memory anyway */
+        return false
       }
-    }).catch(() => {})
-    return writeChain
+    }).catch(() => false)
+    writeChain = op.then(() => {}, () => {})
+    return op
   }
 
   /**
@@ -267,10 +270,11 @@ export function createKillListStore({
     const id = String(sourceId ?? '').trim()
     if (!id) return { removed: false }
     const removedMemory = perSource.delete(id)
-    const removedLegacyDisk = droppedDisallowedOnLoad.delete(id)
-    if (!removedMemory && !removedLegacyDisk) return { removed: false }
-    await persist(lease)
-    return { removed: true }
+    const hadLegacyDisk = droppedDisallowedOnLoad.has(id)
+    if (!removedMemory && !hadLegacyDisk) return { removed: false }
+    const persisted = await persist(lease)
+    if (hadLegacyDisk && persisted) droppedDisallowedOnLoad.delete(id)
+    return { removed: removedMemory || (hadLegacyDisk && persisted) }
   }
 
   /**
@@ -286,20 +290,28 @@ export function createKillListStore({
         ? [...activeSourceIds].map(id => String(id ?? '').trim()).filter(Boolean)
         : [],
     )
-    let removedCount = 0
+    let removedMemoryCount = 0
     for (const id of perSource.keys()) {
       if (!keep.has(id)) {
         perSource.delete(id)
-        removedCount += 1
+        removedMemoryCount += 1
       }
     }
+    const legacyToDrop = []
     for (const id of droppedDisallowedOnLoad) {
-      if (!keep.has(id)) {
-        droppedDisallowedOnLoad.delete(id)
-        removedCount += 1
+      if (!keep.has(id)) legacyToDrop.push(id)
+    }
+    if (removedMemoryCount === 0 && legacyToDrop.length === 0) {
+      return { removed: false, removedCount: 0 }
+    }
+    const persisted = await persist(lease)
+    let removedDiskCount = 0
+    if (persisted) {
+      for (const id of legacyToDrop) {
+        if (droppedDisallowedOnLoad.delete(id)) removedDiskCount += 1
       }
     }
-    if (removedCount > 0) await persist(lease)
+    const removedCount = removedMemoryCount + removedDiskCount
     return { removed: removedCount > 0, removedCount }
   }
 

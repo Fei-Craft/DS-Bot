@@ -453,11 +453,22 @@ export function installPluginManagerBridge(rt, api) {
         return failResult(entry.readOnlyReason, `Plugin entry "${rawTarget}" cannot be modified (${entry.readOnlyReason}).`)
       }
       const bundlesList = typeof pluginManager.listBundles === 'function' ? await pluginManager.listBundles() : []
-      const owningBundle = bundlesList.find(bundle =>
-        Array.isArray(bundle.rows) && bundle.rows.some(r => r.entryId === rawTarget || (entry.patchId && r.rowId === entry.patchId)),
-      )
-      const ownerPkg = owningBundle?.name ?? packageNameFromModule(entry.moduleName)
+      const entryBundleHint = (typeof entry.bundleName === 'string' && entry.bundleName.trim())
+        || (typeof entry.bundle === 'string' && entry.bundle.trim())
+        || null
       const modulePkg = packageNameFromModule(entry.moduleName)
+      const owningBundle = bundlesList.find(bundle =>
+        Array.isArray(bundle.rows) && bundle.rows.some(r =>
+          r.entryId === rawTarget
+          || (entry.patchId && r.rowId === entry.patchId)
+          || (entry.moduleName && r.moduleName === entry.moduleName),
+        ),
+      )
+        ?? (entryBundleHint ? bundlesList.find(bundle => bundle.name === entryBundleHint) : null)
+        ?? (entry.moduleName ? bundlesList.find(bundle => bundle.name === entry.moduleName) : null)
+        ?? (modulePkg ? bundlesList.find(bundle => bundle.name === modulePkg) : null)
+        ?? null
+      const ownerPkg = owningBundle?.name ?? entryBundleHint ?? modulePkg
       const ownerCandidates = [...new Set([
         owningBundle?.name,
         ownerPkg,
@@ -476,10 +487,10 @@ export function installPluginManagerBridge(rt, api) {
       if (args.enabled && ownerCandidates.some(pkg => api.isBlockedEnginePackage?.(pkg))) {
         return failResult('management-required', `"${rawTarget}" belongs to blocked engine bundle "${ownerPkg || owningBundle?.name || modulePkg || entry.moduleName}" and cannot be enabled as a plugin.`)
       }
-      if (!ownerPkg && args.enabled) {
+      if (args.enabled && !owningBundle) {
         return failResult(
           'operation-error',
-          `Could not identify the owning bundle for "${rawTarget}", so DS Bot cannot verify its security or slot status before enabling. Ask the user to manage it in Settings → Plugins.`,
+          `Could not resolve an installed owning bundle for "${rawTarget}", so DS Bot cannot verify its security or slot status before enabling. Ask the user to manage it in Settings → Plugins.`,
         )
       }
       const ownerItem = ownerPkg ? resolveDshItem(view.plugins, ownerPkg).item : null

@@ -9316,7 +9316,7 @@ function oversizedConsentMessage(hashError) {
   // enforces the offline kill-list (id/version and hash-only, failing closed when a
   // hash-only rule targets an unresolvable/unverifiable directory) and synchronous
   // pre-enable kill guard inside `withHostMutation` + `withReconcilePmMutation`.
-  async function enableDshPluginGated(entryId, { row = null, allowReservedCua = false, allowHostSystemEntry = false, deferUnmask = false } = {}) {
+  async function enableDshPluginGated(entryId, { row = null, allowReservedCua = false, allowHostSystemEntry = false, allowBuiltinScheduleEntry = false, deferUnmask = false } = {}) {
     return withHostMutation(async () => {
       hostMutationTracksExternalEvents += 1
       try {
@@ -9409,6 +9409,15 @@ function oversizedConsentMessage(hashError) {
         if (backingBundle) assertBundlePlatformSupported(backingBundle)
 
         const targetId = pkgName ? fallbackBundleKeyFor(pkgName, catalogEntries) : `dsh:${cleanEntryId}`
+        const isUnbundledBuiltinSchedule = allowBuiltinScheduleEntry === true
+          && (moduleName === '@deepseek-ai/dsh-schedule' || patchId === 'schedule')
+          && (!pkgName || pkgName === '@deepseek-ai/dsh-schedule')
+        if (!backingBundle && !isUnbundledBuiltinSchedule) {
+          const ownerLabel = pkgName || moduleName || cleanEntryId
+          const errMsg = `Could not resolve an installed owning bundle for plugin entry "${ownerLabel}", so DS Bot cannot verify its consent, platform, or file integrity before enabling.`
+          runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+          throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+        }
         const reservedEngineCua = pkgName === RESERVED_CUA_BUNDLE
         if (backingBundle && (reservedEngineCua || !isHostTrustedBundle(backingBundle))) {
           const consentGoverned = !reservedEngineCua && isDsBotManagedBundle(backingBundle, catalogEntries)

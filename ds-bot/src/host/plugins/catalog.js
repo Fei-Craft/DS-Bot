@@ -1361,6 +1361,9 @@ export function createCatalogManager({
   const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const bundledIds = new Set(bundledCatalog.map(entry => entry.id))
   let memoryCache = null
+  let writeChain = Promise.resolve()
+  let loadSeq = 0
+  let latestCommittedSeq = 0
   const inFlightLoads = new Map()
   const inFlightForcedLoads = new Map()
 
@@ -1399,7 +1402,7 @@ export function createCatalogManager({
   // Atomic write through a unique sibling temp file: `replaceFile` moves a real
   // temp path over the destination (it takes `(temp, path)`, not `(path, content)`),
   // and the temp file is cleaned up whatever happens so a failed write never leaves debris.
-  async function writeDiskCache(payload) {
+  async function writeDiskCache(payload, expectedSeq = null) {
     if (!cachePath) return
     // An incomplete snapshot must never overwrite a good persisted remote catalog:
     // bundled-only offline entries are a strict subset of a healthy cache, and a
@@ -1416,27 +1419,35 @@ export function createCatalogManager({
       return
     }
     const ensureWritable = () => {
+      if (expectedSeq !== null && expectedSeq < latestCommittedSeq) {
+        throw new Error('catalog cache write superseded by newer load')
+      }
       if (hasLeaseFence) {
         assertWriteLease(lease)
       } else if (!isWritable()) {
         throw new Error('catalog cache is read-only')
       }
     }
-    const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-    try {
-      ensureWritable()
-      await mkdir(dirname(cachePath), { recursive: true })
-      ensureWritable()
-      await writeFile(temp, JSON.stringify(payload, null, 2), 'utf8')
-      // Writability or lease ownership can change while the temp file is being written
-      // (including ABA lock loss + reclaim). Re-check at the commit boundary so a stale
-      // writer never replaces the shared cache.
-      ensureWritable()
-      await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
-    } catch {
-      await unlink(temp).catch(() => {})
-      // cache write is best-effort
-    }
+    const payloadText = JSON.stringify(payload, null, 2)
+    const op = writeChain.then(async () => {
+      const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      try {
+        ensureWritable()
+        await mkdir(dirname(cachePath), { recursive: true })
+        ensureWritable()
+        await writeFile(temp, payloadText, 'utf8')
+        // Writability or lease ownership can change while the temp file is being written
+        // (including ABA lock loss + reclaim). Re-check at the commit boundary so a stale
+        // writer never replaces the shared cache.
+        ensureWritable()
+        await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
+      } catch {
+        await unlink(temp).catch(() => {})
+        // cache write is best-effort
+      }
+    }).catch(() => {})
+    writeChain = op
+    return op
   }
 
   function bundledEntries() {
@@ -1520,6 +1531,7 @@ export function createCatalogManager({
     }
 
     const bucket = force ? inFlightForcedLoads : inFlightLoads
+    const mySeq = ++loadSeq
     const task = (async () => {
       let diskRead = false
       let diskSnapshot = null
@@ -1534,7 +1546,10 @@ export function createCatalogManager({
         const disk = await readDiskOnce()
         if (disk && disk.signature === sourceSignature && isHealthySnapshot(disk) && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
           rememberCompleteSnapshot(sourceSignature, disk)
-          if (memoryCache?.signature !== sourceSignature) memoryCache = disk
+          if (mySeq >= latestCommittedSeq) {
+            latestCommittedSeq = mySeq
+            memoryCache = disk
+          }
           return disk
         }
       }
@@ -1616,8 +1631,11 @@ export function createCatalogManager({
       } else {
         rememberCompleteSnapshot(sourceSignature, snapshot)
       }
-      memoryCache = snapshot
-      await writeDiskCache(snapshot)
+      if (mySeq >= latestCommittedSeq) {
+        latestCommittedSeq = mySeq
+        memoryCache = snapshot
+        await writeDiskCache(snapshot, mySeq)
+      }
       return snapshot
     })().finally(() => {
       if (bucket.get(sourceSignature) === task) bucket.delete(sourceSignature)
