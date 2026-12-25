@@ -121,6 +121,7 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
       showBody: open,
     }, change)
   }
+  const blocked = proposal.approvalBlocked === true
   const oldDetail = update && typeof proposal.previous?.description === 'string' && proposal.previous.description !== proposal.description ? proposal.previous.description : undefined
   return h(DeepView, {
     wide: true,
@@ -134,12 +135,13 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
     headMeta: agents ? null : [
       oldDetail ? h('p', { key: 'old', className: 'bt-learning-description bt-learning-old' }, h('del', null, oldDetail)) : null,
       proposal.description ? h('p', { key: 'desc', className: 'bt-learning-description' }, proposal.description) : null,
+      blocked ? h('p', { key: 'blocked', className: 'bt-learning-description' }, t('This Bot cannot edit this skill. Decline the update or retry after access is restored.')) : null,
     ],
-    badge: h('span', { className: 'bt-q-badge bt-learning-status' }, h('span', { className: 'bt-learning-dot', 'aria-hidden': true }), t('Awaiting approval')),
+    badge: h('span', { className: 'bt-q-badge bt-learning-status' }, h('span', { className: 'bt-learning-dot', 'aria-hidden': true }), blocked ? t('Read-only') : t('Awaiting approval')),
     footer: h(DeepViewActions, {
       actions: [
         { key: 'decline', label: t('Decline'), variant: 'secondary', className: 'bt-learning-decline', disabled: busy, onClick: () => void runAnswer(false) },
-        { key: 'approve', label: t('Approve'), icon: h(CheckIcon), variant: 'primary', className: 'bt-learning-approve', disabled: busy, onClick: () => void runAnswer(true) },
+        { key: 'approve', label: t('Approve'), icon: h(CheckIcon), variant: 'primary', className: 'bt-learning-approve', disabled: busy || blocked, onClick: () => void runAnswer(true) },
       ],
     }),
   }, change)
