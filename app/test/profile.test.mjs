@@ -58,6 +58,11 @@ describe('the app profile', () => {
       assert.equal(toolJobs.config?.maxWaitTimeoutMs, 240_000, `${presetId} caps job_output wait timeout at 4 minutes`)
     }
   })
+
+  test('caps workspace snapshot git commands at 3 seconds so they cannot stall group relay for 30 seconds', () => {
+    const workspaceChanges = entries.find((entry) => entry.id === 'workspace-changes')
+    assert.equal(workspaceChanges?.config?.timeoutMs, 3_000)
+  })
 })
 
 describe('claimBundles', () => {

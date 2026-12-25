@@ -275,6 +275,8 @@ var init_zh = __esm({
       "Use Bot model": "使用 Bot 的模型",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
       "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
+      "Auxiliary tasks model": "辅助任务模型",
+      "Choose a model API for auxiliary tasks": "请选择一个 API 模型用于辅助任务",
       "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
       "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
       "Automatic learning must be on or off": "请开启或关闭自动学习建议",
@@ -482,6 +484,7 @@ var init_zh = __esm({
       URL: "URL",
       "Skill instructions": "技能说明",
       "New skill": "新技能",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "此 Bot 当前无权修改该技能。可拒绝更新，或在权限恢复后重试。",
       "Awaiting approval": "等待批准",
       Added: "新增",
       Modified: "已修改",
@@ -812,6 +815,7 @@ var init_zh = __esm({
       "example.com — leave empty for all sites": "example.com — 留空表示所有网站",
       About: "关于",
       "Show less": "收起",
+      "Interactive view": "交互视图",
       "Show more": "展开",
       "Admin leads": "管理员主持",
       "The admin answers plain messages.": "管理员回答未点名的消息。",
@@ -4197,6 +4201,10 @@ var init_zh = __esm({
       "Tailscale is not installed": "未安装 Tailscale",
       "Tailscale is installed but not signed in": "已安装 Tailscale，但尚未登录",
       "Could not reach the Server": "无法连接到服务器",
+      "The relay server is busy right now due to high traffic. Please try again later.": "中转服务器当前资源紧张，请稍后再试。",
+      "The relay server is currently at capacity. Please try again later.": "中转服务器当前负载已满，请稍后再试。",
+      "The computer has too many remote connections right now. Please try again shortly.": "电脑当前远控连接过多，请稍后再试。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "中转服务器流量紧张或网络拥塞，连接已中断，请稍后再试。",
       "Testing…": "测试中…",
       "Test": "测试",
       "Reachable ({ms} ms)": "已连通（{ms} ms）",
@@ -4626,6 +4634,8 @@ var init_ja = __esm({
       "Use Bot model": "Bot のモデルを使う",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
       "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
+      "Auxiliary tasks model": "補助タスク用モデル",
+      "Choose a model API for auxiliary tasks": "補助タスクには API モデルを選択してください",
       "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
       "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
       "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
@@ -4938,6 +4948,7 @@ var init_ja = __esm({
       "URL": "URL",
       "Skill instructions": "スキルの指示",
       "New skill": "新しいスキル",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。",
       "Awaiting approval": "承認待ち",
       "Added": "追加",
       "Modified": "変更",
@@ -5260,6 +5271,7 @@ var init_ja = __esm({
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
       "Show less": "折りたたむ",
+      "Interactive view": "インタラクティブビュー",
       "Show more": "もっと見る",
       "Admin leads": "管理者が進行",
       "The admin answers plain messages.": "通常のメッセージには管理者が返信します。",
@@ -8080,6 +8092,10 @@ var init_ja = __esm({
       "Tailscale is not installed": "Tailscale がインストールされていません",
       "Tailscale is installed but not signed in": "Tailscale はインストール済みですが未ログインです",
       "Could not reach the Server": "サーバーに接続できませんでした",
+      "The relay server is busy right now due to high traffic. Please try again later.": "現在リレーサーバーのアクセスが集中しています。しばらくしてから再試行してください。",
+      "The relay server is currently at capacity. Please try again later.": "現在リレーサーバーが満員です。しばらくしてから再試行してください。",
+      "The computer has too many remote connections right now. Please try again shortly.": "このコンピューターへのリモート接続が多すぎます。しばらくしてから再試行してください。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "トラフィックの集中によりリレー接続が中断されました。しばらくしてから再試行してください。",
       "Testing…": "テスト中…",
       "Test": "テスト",
       "Reachable ({ms} ms)": "接続可能（{ms} ms）",
@@ -9343,6 +9359,8 @@ var init_ko = __esm({
       "Use Bot model": "Bot 모델 사용",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
       "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
+      "Auxiliary tasks model": "보조 작업 모델",
+      "Choose a model API for auxiliary tasks": "보조 작업에 사용할 API 모델을 선택하세요",
       "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
       "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
       "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
@@ -9657,6 +9675,7 @@ var init_ko = __esm({
       URL: "URL",
       "Skill instructions": "스킬 지침",
       "New skill": "새 스킬",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "이 Bot은 이 스킬을 수정할 수 없습니다. 업데이트를 거절하거나 권한이 복원되면 다시 시도하세요.",
       "Awaiting approval": "승인 대기 중",
       Added: "추가됨",
       Modified: "수정됨",
@@ -9986,6 +10005,7 @@ var init_ko = __esm({
       "example.com — leave empty for all sites": "example.com — 비워 두면 모든 사이트에 적용",
       About: "소개",
       "Show less": "접기",
+      "Interactive view": "인터랙티브 뷰",
       "Show more": "더 보기",
       "Admin leads": "관리자 진행",
       "The admin answers plain messages.": "일반 메시지에는 관리자가 답합니다.",
@@ -12841,6 +12861,10 @@ var init_ko = __esm({
       "Tailscale is not installed": "Tailscale이 설치되어 있지 않습니다",
       "Tailscale is installed but not signed in": "Tailscale이 설치되었지만 로그인되지 않았습니다",
       "Could not reach the Server": "서버에 연결할 수 없습니다",
+      "The relay server is busy right now due to high traffic. Please try again later.": "트래픽이 많아 릴레이 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+      "The relay server is currently at capacity. Please try again later.": "릴레이 서버 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
+      "The computer has too many remote connections right now. Please try again shortly.": "컴퓨터의 원격 연결이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "트래픽 혼잡으로 릴레이 연결이 중단되었습니다. 잠시 후 다시 시도해 주세요.",
       "Testing…": "테스트 중…",
       "Test": "테스트",
       "Reachable ({ms} ms)": "연결 가능 ({ms} ms)",
@@ -14105,6 +14129,8 @@ var init_es = __esm({
       "Use Bot model": "Usar el modelo del Bot",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
       "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
+      "Auxiliary tasks model": "Modelo para tareas auxiliares",
+      "Choose a model API for auxiliary tasks": "Elige un modelo de API para las tareas auxiliares",
       "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
       "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
       "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
@@ -14419,6 +14445,7 @@ var init_es = __esm({
       URL: "URL",
       "Skill instructions": "Instrucciones de la habilidad",
       "New skill": "Nueva habilidad",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Este Bot no puede editar esta habilidad. Rechaza la actualización o vuelve a intentarlo cuando se restablezca el acceso.",
       "Awaiting approval": "Esperando aprobación",
       Added: "Añadido",
       Modified: "Modificado",
@@ -14748,6 +14775,7 @@ var init_es = __esm({
       "example.com — leave empty for all sites": "example.com — déjalo vacío para todos los sitios",
       About: "Acerca de",
       "Show less": "Mostrar menos",
+      "Interactive view": "Vista interactiva",
       "Show more": "Mostrar más",
       "Admin leads": "El administrador dirige",
       "The admin answers plain messages.": "El administrador responde a los mensajes sin menciones.",
@@ -17603,6 +17631,10 @@ var init_es = __esm({
       "Tailscale is not installed": "Tailscale no está instalado",
       "Tailscale is installed but not signed in": "Tailscale está instalado pero no ha iniciado sesión",
       "Could not reach the Server": "No se pudo conectar con el servidor",
+      "The relay server is busy right now due to high traffic. Please try again later.": "El servidor de retransmisión está saturado en este momento. Inténtalo de nuevo más tarde.",
+      "The relay server is currently at capacity. Please try again later.": "El servidor de retransmisión está al límite de su capacidad. Inténtalo de nuevo más tarde.",
+      "The computer has too many remote connections right now. Please try again shortly.": "El equipo tiene demasiadas conexiones remotas en este momento. Inténtalo de nuevo en breve.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La conexión de retransmisión se interrumpió debido al alto tráfico. Inténtalo de nuevo en breve.",
       "Testing…": "Probando…",
       "Test": "Probar",
       "Reachable ({ms} ms)": "Accesible ({ms} ms)",
@@ -18867,6 +18899,8 @@ var init_fr = __esm({
       "Use Bot model": "Utiliser le modèle du Bot",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La révision automatique de la mémoire envoie des extraits de conversation et les entrées de mémoire enregistrées pertinentes au fournisseur du modèle sélectionné.",
       "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
+      "Auxiliary tasks model": "Modèle pour les tâches auxiliaires",
+      "Choose a model API for auxiliary tasks": "Choisissez un modèle accessible par API pour les tâches auxiliaires",
       "Automatic memory review must be on or off": "Activez ou désactivez la révision automatique de la mémoire",
       "Automatic skill & AGENTS.md suggestions": "Suggestions automatiques de compétences et d’AGENTS.md",
       "Automatic learning must be on or off": "Activez ou désactivez les suggestions d’apprentissage automatiques",
@@ -19179,6 +19213,7 @@ var init_fr = __esm({
       "URL": "URL",
       "Skill instructions": "Instructions de la compétence",
       "New skill": "Nouvelle compétence",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.",
       "Awaiting approval": "En attente d’approbation",
       "Added": "Ajouté",
       "Modified": "Modifié",
@@ -19501,6 +19536,7 @@ var init_fr = __esm({
       "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
       "About": "À propos",
       "Show less": "Voir moins",
+      "Interactive view": "Vue interactive",
       "Show more": "Voir plus",
       "Admin leads": "L’admin dirige",
       "The admin answers plain messages.": "Les messages sans mention reçoivent une réponse de l’admin.",
@@ -22321,6 +22357,10 @@ var init_fr = __esm({
       "Tailscale is not installed": "Tailscale n'est pas installé",
       "Tailscale is installed but not signed in": "Tailscale est installé mais non connecté",
       "Could not reach the Server": "Impossible de joindre le serveur",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Le serveur relais est actuellement surchargé. Veuillez réessayer plus tard.",
+      "The relay server is currently at capacity. Please try again later.": "Le serveur relais a atteint sa capacité maximale. Veuillez réessayer plus tard.",
+      "The computer has too many remote connections right now. Please try again shortly.": "L'ordinateur a trop de connexions à distance en ce moment. Veuillez réessayer sous peu.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La connexion relais a été interrompue en raison d'un trafic élevé. Veuillez réessayer sous peu.",
       "Testing…": "Test en cours…",
       "Test": "Tester",
       "Reachable ({ms} ms)": "Accessible ({ms} ms)",
@@ -23584,6 +23624,8 @@ var init_de = __esm({
       "Use Bot model": "Bot-Modell verwenden",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
       "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
+      "Auxiliary tasks model": "Modell für Hilfsaufgaben",
+      "Choose a model API for auxiliary tasks": "Wähle für Hilfsaufgaben ein API-Modell",
       "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
       "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
       "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
@@ -23898,6 +23940,7 @@ var init_de = __esm({
       URL: "URL",
       "Skill instructions": "Skill-Anweisungen",
       "New skill": "Neuer Skill",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.",
       "Awaiting approval": "Wartet auf Freigabe",
       Added: "Hinzugefügt",
       Modified: "Geändert",
@@ -24227,6 +24270,7 @@ var init_de = __esm({
       "example.com — leave empty for all sites": "example.com – leer lassen für alle Websites",
       About: "Über",
       "Show less": "Weniger anzeigen",
+      "Interactive view": "Interaktive Ansicht",
       "Show more": "Mehr anzeigen",
       "Admin leads": "Admin moderiert",
       "The admin answers plain messages.": "Der Admin antwortet auf Nachrichten ohne Erwähnungen.",
@@ -27082,6 +27126,10 @@ var init_de = __esm({
       "Tailscale is not installed": "Tailscale ist nicht installiert",
       "Tailscale is installed but not signed in": "Tailscale ist installiert, aber nicht angemeldet",
       "Could not reach the Server": "Server nicht erreichbar",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Der Relay-Server ist derzeit stark ausgelastet. Bitte versuche es später erneut.",
+      "The relay server is currently at capacity. Please try again later.": "Der Relay-Server ist derzeit voll ausgelastet. Bitte versuche es später erneut.",
+      "The computer has too many remote connections right now. Please try again shortly.": "Der Computer hat derzeit zu viele Fernverbindungen. Bitte versuche es in Kürze erneut.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "Die Relay-Verbindung wurde wegen hoher Auslastung unterbrochen. Bitte versuche es in Kürze erneut.",
       "Testing…": "Wird getestet…",
       "Test": "Testen",
       "Reachable ({ms} ms)": "Erreichbar ({ms} ms)",
@@ -29275,7 +29323,7 @@ function relaysBefore(contexts, steps, step) {
   }
   return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
+function commRunIndex(order, peers, hiddenTurns = []) {
   const turns2 = [];
   for (const entry of order) {
     const peer = peers[entry];
@@ -29283,19 +29331,34 @@ function commRunOf(order, peers, turn, hiddenTurns = []) {
     if (hidden && peer === void 0) continue;
     turns2.push({ turn: entry, peer, hidden });
   }
-  const at3 = turns2.findIndex((entry) => entry.turn === turn);
-  if (at3 === -1 || turns2[at3].peer === void 0) return null;
+  const at3 = /* @__PURE__ */ new Map();
+  for (let index = 0; index < turns2.length; index += 1) {
+    const turn = turns2[index].turn;
+    if (!at3.has(turn)) at3.set(turn, index);
+  }
+  const countFrom = [];
+  const peerIdsFrom = [];
+  for (let index = turns2.length - 1; index >= 0; index -= 1) {
+    const entry = turns2[index];
+    if (entry.peer === void 0) continue;
+    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
+    const rest = next >= 0 ? peerIdsFrom[next] : [];
+    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
+  }
+  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
+}
+function commRunFromIndex(index, turn) {
+  const at3 = index.at.get(turn);
+  if (at3 === void 0) return null;
+  const turns2 = index.turns;
+  if (turns2[at3].peer === void 0) return null;
   const previous = turns2[at3 - 1];
   if (previous?.peer !== void 0 && previous.hidden) return "folded";
-  let count = 0;
-  const peerIds = [];
-  for (let index = at3; index < turns2.length; index += 1) {
-    const entry = turns2[index];
-    if (entry.peer === void 0 || index > at3 && !turns2[index - 1].hidden) break;
-    count += entry.hidden ? 2 : 1;
-    if (!peerIds.includes(entry.peer)) peerIds.push(entry.peer);
-  }
-  return { count, peerIds };
+  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
+}
+function commRunOf(order, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn);
 }
 function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
@@ -30890,6 +30953,46 @@ function deepEqual(a, b2) {
 function shareField(nextVal, prevVal) {
   if (prevVal === void 0) return nextVal;
   return deepEqual(nextVal, prevVal) ? prevVal : nextVal;
+}
+function shareMap(next, prev) {
+  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out = {};
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i];
+    if (Object.hasOwn(prev, key)) {
+      const kept = deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      out[key] = kept;
+      if (allSame && !Object.is(kept, prev[key])) allSame = false;
+    } else {
+      out[key] = next[key];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
+}
+function shareScopedMap(next, prev, mapKeys) {
+  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out = {};
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i];
+    if (Object.hasOwn(prev, key)) {
+      const kept = mapKeys.has(key) ? shareMap(next[key], prev[key]) : deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      out[key] = kept;
+      if (allSame && !Object.is(kept, prev[key])) allSame = false;
+    } else {
+      out[key] = next[key];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
 }
 function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return [];
@@ -33869,16 +33972,16 @@ function createTeamStore({
   const update = createSource({ available: false, phase: "idle" });
   const questionDrafts = createQuestionDrafts({ storage });
   const memoryNews = createSource({});
-  let memoryNewsKey;
+  let lastMemoryNews;
   const noteMemoryNews = (next) => {
-    const key = JSON.stringify(next);
-    if (key === memoryNewsKey) return;
-    const opening = memoryNewsKey === void 0;
-    memoryNewsKey = key;
+    if (lastMemoryNews !== void 0 && deepEqual(next, lastMemoryNews)) return false;
+    const opening = lastMemoryNews === void 0;
+    lastMemoryNews = next;
     memoryNews.set((state) => Object.fromEntries(Object.entries(next).map(([id, entry]) => [
       id,
       state[id]?.at === entry.at ? state[id] : { ...entry, seen: opening ? 0 : Date.now() }
     ])));
+    return true;
   };
   const partFor = (id) => partForRoster(roster.getSnapshot(), id);
   const seenKey = (id) => seenKeyOf(roster.getSnapshot(), id);
@@ -34146,6 +34249,20 @@ function createAvatarRefCache(call2) {
 
 // src/client/team-core/pull.js
 init_i18n();
+var WORK_MAP_KEYS = /* @__PURE__ */ new Set(["bots", "agents", "rooms", "delegations", "waiting", "turns", "steered", "canBackground"]);
+var COMPUTER_MAP_KEYS = /* @__PURE__ */ new Set(["bots", "asks", "holds"]);
+function hasNonTailRosterDiff(changed, prevTails) {
+  const keys = Object.keys(changed);
+  if (keys.length === 0) return false;
+  if (keys.some((key) => key !== "botTails")) return true;
+  const nextTails = changed.botTails;
+  if (!nextTails || typeof nextTails !== "object") return true;
+  if (!prevTails || typeof prevTails !== "object") return true;
+  for (const id of Object.keys(nextTails)) {
+    if (!Object.hasOwn(prevTails, id)) return true;
+  }
+  return false;
+}
 var LIVE_ROSTER_FIELDS = [
   { key: "readOnly", mode: "nullable", fallback: null },
   { key: "secretStore", mode: "json", fallback: {} },
@@ -34219,6 +34336,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
     const known = roster.getSnapshot();
@@ -34235,29 +34353,62 @@ function createTeamPull({
     const prevLiveKey = appliedRosterLiveKey;
     const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
     if (value.liveKey !== void 0) liveKey = value.liveKey;
+    let nonTailLiveChanged = false;
     if (!liveSame) {
-      if (value.activity !== void 0 && !deepEqual(value.activity, activity.getSnapshot())) {
-        activity.set(value.activity);
+      if (value.activity !== void 0) {
+        const prevActivity = activity.getSnapshot();
+        const nextActivity = shareMap(value.activity, prevActivity);
+        if (nextActivity !== prevActivity) {
+          activity.set(nextActivity);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.work !== void 0 && !deepEqual(value.work, work.getSnapshot())) {
-        work.set(value.work);
+      if (value.work !== void 0) {
+        const prevWork = work.getSnapshot();
+        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
+        if (nextWork !== prevWork) {
+          work.set(nextWork);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.computerLive !== void 0 && !deepEqual(value.computerLive, computer.getSnapshot())) {
-        computer.set(value.computerLive);
+      if (value.computerLive !== void 0) {
+        const prevComputer = computer.getSnapshot();
+        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
+        if (nextComputer !== prevComputer) {
+          computer.set(nextComputer);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.memoryNews !== void 0) store.noteMemoryNews(value.memoryNews);
-      onLiveValue?.(value);
+      if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
+        nonTailLiveChanged = true;
+      }
+      let nextLiveValue = value;
+      if (value.sessionQueues !== void 0) {
+        const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
+        if (nextQueues !== lastSessionQueues) {
+          lastSessionQueues = nextQueues;
+          nonTailLiveChanged = true;
+        }
+        nextLiveValue = { ...value, sessionQueues: nextQueues };
+      } else {
+        lastSessionQueues = void 0;
+      }
+      onLiveValue?.(nextLiveValue);
     }
     const current2 = roster.getSnapshot();
     const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
     const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
     if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      let rosterUrgent = false;
       if (!rosterLiveSame) {
         const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) roster.set({ ...current2, ...changed });
+        if (Object.keys(changed).length > 0 && current2.ready) {
+          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
+          roster.set({ ...current2, ...changed });
+        }
         if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
       }
-      return liveChanged;
+      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34266,13 +34417,17 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
+      let rosterUrgent = false;
       const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
       if (!latestRosterLiveSame) {
         const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed });
+        if (Object.keys(changed).length > 0) {
+          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
+          roster.set({ ...latest, ...changed });
+        }
         if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       }
-      return liveChanged;
+      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34292,6 +34447,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
 }
@@ -46901,7 +47057,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
   .bt-msg:has(>.bt-msg-line>.bt-tools[data-open]){margin-bottom:40px}
   .bt-tool{width:36px;height:36px}
   .bt-menu button,.bt-menu [role=menuitem],.bt-react-strip button{min-height:44px}
-  .bt-utools[data-open]{opacity:1;visibility:visible}
+  .bt-utools[data-open]{opacity:1;pointer-events:auto}
   .bt-utools button{width:44px;height:44px}
 }
 :is(body[data-bt-room],.dsb-chat[data-bt-room]) .bt-voice{display:none!important}
@@ -49829,6 +49985,7 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-q-fields-dense{gap:6px}
 .bt-q-field-row{display:flex;flex-direction:column;gap:4px;min-width:0}
+.bt-q-field-row>.bt-q-field{flex:none}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}
@@ -51395,6 +51552,12 @@ var COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-coll
 var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
 var FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
 var FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])';
+var DSH_RETURN_CSS = `
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name),
+:has(>[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name),
+[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+`;
 var DSH_SHELL_CSS = `
 :root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
@@ -71319,7 +71482,7 @@ var SECRET_CSS = `
 .bt-secret-field-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
 .bt-secret-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-secret-field{align-items:center;min-height:36px}
-.bt-secret-field-multi{padding:7px 11px}
+.bt-secret-field-multi{padding:7px 11px;align-items:stretch}
 .bt-secret .bt-secret-field,.bt-secret .bt-secret-ref-input{min-height:38px;padding:8px 12px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .12s ease,box-shadow .12s ease,background-color .12s ease}
 .bt-secret .bt-secret-field:focus-within,.bt-secret .bt-secret-ref-input:focus{border-color:var(--bt-accent);background:var(--bt-card);box-shadow:0 0 0 2px var(--bt-accent-soft);outline:none}
 .bt-secret-body>.bt-secret-field,.bt-secret-input-group>.bt-secret-field,.bt-secret-add>.bt-secret-field{flex:none}
@@ -71841,12 +72004,14 @@ var AGENT_CARDS_CSS = `
 .bt-field-label .bt-loading{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-weight:400;color:var(--bt-ink-3)}
 .bt-loading-spin{flex:none;width:10px;height:10px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-3);animation:bt-model-spin .7s linear infinite}
 .bt-cli-group-row{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-cli-group-toggle,.bt-cli-group-head{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+.bt-menu button.bt-cli-group-toggle,.bt-cli-group-toggle,.bt-cli-group-head{flex:1;width:auto;min-width:0;display:flex;align-items:center;gap:6px}
 .bt-cli-menu-logo{flex:none;width:16px;height:16px;border-radius:4px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover;font-size:8px}
 .bt-cli-menu-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);margin-right:2px}
 .bt-cli-menu-dot[data-state=true]{background:var(--bt-green)}
 .bt-cli-menu-dot[data-state=false]{background:var(--bt-warn)}
-.bt-cli-menu-login{flex:none;min-height:22px;padding:0 6px}
+.bt-cli-menu-login,.bt-menu button.bt-cli-menu-login{flex:none;width:auto;min-height:22px;padding:0 6px;font-size:12px;line-height:18px;color:var(--bt-ink-2);justify-content:center;white-space:nowrap}
+.bt-menu button.bt-cli-menu-login:hover{background:var(--bt-active);color:var(--bt-ink)}
+@media (hover:none){.bt-menu button.bt-cli-menu-login{min-height:44px;padding:0 8px}}
 .bt-menu button.bt-cli-model-item{padding-left:28px}
 .bt-cli-reading{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-runmode{display:flex;flex-direction:column;gap:12px;padding:0 12px 12px}
@@ -79863,39 +80028,137 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
-var FENCE = /^ {0,3}(`{3,}|~{3,})/;
-var UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i;
-var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
+var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
+var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
+  "dsh-ui",
+  ...DEEP_VIEW_FENCE_LANGUAGES,
+  ...DEEP_VIEW_HTML_FENCE_LANGUAGES
+]);
+var CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+var stripCR = (line) => line.endsWith("\r") ? line.slice(0, -1) : line;
 var closes = (line, open) => {
-  const marker = CLOSE.exec(line)?.[1];
+  const marker = CLOSE.exec(stripCR(line))?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
-function hasCompleteUiFence(text) {
-  if (typeof text !== "string" || !text.includes("dsh-ui")) return false;
+function parseFenceOpen(line) {
+  const clean = stripCR(line);
+  const match = BACKTICK_FENCE_OPEN.exec(clean) ?? TILDE_FENCE_OPEN.exec(clean);
+  if (match === null) return null;
+  const marker = match[1];
+  const lang = (match[2] ?? "").toLowerCase();
+  return { marker, lang, isUi: UI_FENCE_LANGUAGES.has(lang) };
+}
+function analyzeUiFences(text) {
+  if (typeof text !== "string" || !text.includes("```") && !text.includes("~~~")) {
+    return { hasCompleteUi: false, nonUiChars: typeof text === "string" ? text.length : 0, nonUiLines: 0 };
+  }
   const lines = text.split("\n");
   let open = null;
-  let isUi = false;
+  let hasCompleteUi = false;
+  let nonUiChars = 0;
+  let nonUiLines = 0;
+  let pendingChars = 0;
+  let pendingLines = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    const span = line.length + (i > 0 ? 1 : 0);
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line);
-      if (uiMatch) {
-        open = uiMatch[1];
-        isUi = true;
-        continue;
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        open = opened;
+        if (opened.isUi) {
+          pendingChars = span;
+          pendingLines = 1;
+        } else {
+          nonUiChars += span;
+          nonUiLines += 1;
+        }
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-      const anyMatch = FENCE.exec(line);
-      if (anyMatch) {
-        open = anyMatch[1];
-        isUi = false;
+    } else if (closes(line, open.marker)) {
+      if (open.isUi) {
+        hasCompleteUi = true;
+        pendingChars = 0;
+        pendingLines = 0;
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-    } else if (closes(line, open)) {
-      if (isUi) return true;
       open = null;
-      isUi = false;
+    } else if (open.isUi) {
+      pendingChars += span;
+      pendingLines += 1;
+    } else {
+      nonUiChars += span;
+      nonUiLines += 1;
     }
   }
-  return false;
+  if (open !== null && open.isUi) {
+    nonUiChars += pendingChars;
+    nonUiLines += pendingLines;
+  }
+  return { hasCompleteUi, nonUiChars, nonUiLines };
+}
+function shouldExemptUiMessage(text, limit) {
+  if (limit !== FOLD_AT || text.length > FOLD_HUGE.chars) return false;
+  const info = analyzeUiFences(text);
+  if (!info.hasCompleteUi) return false;
+  return info.nonUiChars <= limit.chars && info.nonUiLines <= limit.lines;
+}
+function findFenceClose(lines, fromLine, openMarker) {
+  for (let i = fromLine; i < lines.length; i += 1) {
+    if (closes(lines[i], openMarker)) return i;
+  }
+  return -1;
+}
+function decodeBasicEntities(text) {
+  return text.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'");
+}
+function cleanTitle(raw) {
+  const normalized2 = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (normalized2 === "") return void 0;
+  return normalized2.length > 80 ? `${cutAt(normalized2, 79)}…` : normalized2;
+}
+function extractUiFenceTitle(lang, content) {
+  const sample = String(content ?? "").slice(0, 2e3);
+  if (sample.trim() === "") return void 0;
+  if (isDeepViewHtmlFenceLanguage(lang)) {
+    const titleMatch = /<title\b[^>]*>([^<]{1,200})<\/title>/i.exec(sample);
+    if (titleMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(titleMatch[1]));
+      if (parsed) return parsed;
+    }
+    const headingMatch = /<h[12]\b[^>]*>([\s\S]{1,300}?)<\/h[12]>/i.exec(sample);
+    if (headingMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(headingMatch[1].replace(/<[^>]+>/g, " ")));
+      if (parsed) return parsed;
+    }
+    return void 0;
+  }
+  const langMatch = /^[ \t]*title[ \t]*=[ \t]*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/m.exec(sample);
+  if (langMatch) {
+    if (langMatch[1] !== void 0) {
+      try {
+        const parsed = JSON.parse(`"${langMatch[1]}"`);
+        if (typeof parsed === "string") return cleanTitle(parsed);
+      } catch {
+      }
+    } else if (langMatch[2] !== void 0) {
+      return cleanTitle(langMatch[2].replace(/\\(.)/g, (_, ch) => ch === "n" ? " " : ch === "t" ? " " : ch));
+    }
+  }
+  const jsonMatch = /"title"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(sample);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(`"${jsonMatch[1]}"`);
+      if (typeof parsed === "string") return cleanTitle(parsed);
+    } catch {
+    }
+  }
+  return void 0;
 }
 function cutAt(text, end) {
   const code = text.charCodeAt(end - 1);
@@ -79910,16 +80173,15 @@ function moreLines(text, max) {
 }
 function openedFence(lines) {
   let open = null;
-  let openLine = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    const marker = FENCE.exec(lines[i])?.[1];
-    if (marker === void 0) continue;
     if (open === null) {
-      open = marker;
-      openLine = i;
-    } else if (closes(lines[i], open)) open = null;
+      const parsed = parseFenceOpen(lines[i]);
+      if (parsed !== null) open = { ...parsed, line: i };
+    } else if (closes(lines[i], open.marker)) {
+      open = null;
+    }
   }
-  return open === null ? null : { marker: open, line: openLine };
+  return open;
 }
 function blockCode(body, fenceLine, open) {
   const lines = body.split("\n");
@@ -79931,19 +80193,46 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true) {
+function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
   let head = body.split("\n", PREVIEW_LINES).join("\n");
   if (head.length > PREVIEW_CHARS) {
-    const cut = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS);
+    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
   }
   if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
+  if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
+    head = cutAt(body, PREVIEW_CHARS);
+    opened = openedFence(head.split("\n"));
+  }
+  if (opened !== null && opened.isUi) {
+    const headLines = head.split("\n");
+    const prose = headLines.slice(0, opened.line).join("\n").replace(/[ \t\r\n]+$/, "");
+    if (prose !== "") {
+      return { start, head: prose, fade: false };
+    }
+    const bodyLines = body.split("\n");
+    const closeLine = findFenceClose(bodyLines, opened.line + 1, opened.marker);
+    if (closeLine !== -1) {
+      const closedBlock = bodyLines.slice(0, closeLine + 1).join("\n");
+      if (closedBlock.length <= FOLD_HUGE.chars) {
+        const hasTrailing = bodyLines.slice(closeLine + 1).some((line) => line.trim() !== "");
+        if (!hasTrailing && !cut) return null;
+        return { start, head: closedBlock, fade: false };
+      }
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1, closeLine).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+    if (cut) {
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+  }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
     head = cutAt(body, PREVIEW_CHARS);
     opened = openedFence(head.split("\n"));
@@ -79967,8 +80256,11 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
-  const effectiveLimit = !cut && markdown && limit === FOLD_AT && text.length <= FOLD_HUGE.chars && hasCompleteUiFence(text) ? FOLD_HUGE : limit;
-  const view = (0, import_react64.useMemo)(() => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown), [text, live2, effectiveLimit, markdown, cut]);
+  const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
+  const view = (0, import_react64.useMemo)(
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
+    [text, live2, effectiveLimit, markdown, cut]
+  );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
     if (cut) return Number.isFinite(whole2?.displayLength) ? whole2.displayLength : whole2.length;
@@ -79989,7 +80281,7 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   };
   const code = view.code === void 0 ? void 0 : !cut ? view.code : async () => {
     const loaded2 = await readWhole();
-    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown)?.code : void 0;
+    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown, { cut: false })?.code : void 0;
     if (full2 === void 0) throw new Error("Could not read the whole code block");
     return full2;
   };
@@ -80003,6 +80295,8 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
     return {
       shown,
       folded: true,
+      fade: view.fade !== false,
+      ...view.uiFolded ? { uiPlaceholder: { title: view.uiTitle } } : {},
       code,
       codeHead: view.codeHead,
       shownMentionRefs: sliceMentionRefs(mentionRefs, view.start, view.start + shown.length),
@@ -82104,40 +82398,124 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused 
 }
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
+var roomProgressPolls = /* @__PURE__ */ new WeakMap();
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true;
+  const tick = async () => {
+    poll.timer = void 0;
+    if (poll.stopped) return;
+    let result;
+    let ok = false;
+    try {
+      result = await actions.roomProgress(sessionId);
+      ok = Array.isArray(result);
+    } catch {
+      ok = false;
+    }
+    if (poll.stopped) return;
+    if (ok) {
+      poll.delay = 1e3;
+      poll.last = result;
+      poll.hasLast = true;
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue;
+        try {
+          listener(result);
+        } catch {
+        }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 3e4);
+    }
+    if (poll.stopped) return;
+    const hidden = typeof document !== "undefined" && document.hidden === true;
+    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+  };
+  void tick();
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== "function") return () => {
+  };
+  let bySession = roomProgressPolls.get(actions);
+  if (bySession === void 0) {
+    bySession = /* @__PURE__ */ new Map();
+    roomProgressPolls.set(actions, bySession);
+  }
+  let poll = bySession.get(sessionId);
+  if (poll === void 0) {
+    poll = { listeners: /* @__PURE__ */ new Set(), timer: void 0, delay: 1e3, last: void 0, hasLast: false, started: false, stopped: false };
+    bySession.set(sessionId, poll);
+  }
+  poll.listeners.add(listener);
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll);
+  else if (poll.hasLast) listener(poll.last);
+  return () => {
+    if (!poll.listeners.delete(listener)) return;
+    if (poll.listeners.size > 0) return;
+    poll.stopped = true;
+    clearTimeout(poll.timer);
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId);
+      if (bySession.size === 0) roomProgressPolls.delete(actions);
+    }
+  };
+}
+var groupRowsInflight = /* @__PURE__ */ new WeakMap();
+function groupRowsOnce(actions, sessionId, range, scopeKey = "") {
+  if (typeof actions?.groupRows !== "function") {
+    return { promise: Promise.resolve(null), release() {
+    } };
+  }
+  let byKey = groupRowsInflight.get(actions);
+  if (byKey === void 0) {
+    byKey = /* @__PURE__ */ new Map();
+    groupRowsInflight.set(actions, byKey);
+  }
+  const key = `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}:${scopeKey}`;
+  let entry = byKey.get(key);
+  const drop = () => {
+    if (byKey.get(key) === entry) {
+      byKey.delete(key);
+      if (byKey.size === 0) groupRowsInflight.delete(actions);
+    }
+  };
+  if (entry === void 0) {
+    const shared2 = Promise.resolve().then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor)).finally(drop);
+    entry = { promise: shared2, refs: 0 };
+    byKey.set(key, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
+      if (entry.refs <= 0) drop();
+    }
+  };
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
   const [live2, setLive] = (0, import_react68.useState)({ replies: [], speaking: [] });
   (0, import_react68.useEffect)(() => {
     if (done) return void 0;
-    let stop = false;
-    let timer3;
+    let disposed = false;
     let seen = "";
-    let delay = 1e3;
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId);
-        if (stop) return;
-        if (Array.isArray(result)) {
-          delay = 1e3;
-          const entry = result.find((item) => item.callId === callId) ?? result[0];
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
-          if (entry && key !== seen) {
-            seen = key;
-            setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
-          }
-        } else {
-          delay = Math.min(delay * 2, 3e4);
-        }
-      } catch {
-        if (stop) return;
-        delay = Math.min(delay * 2, 3e4);
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return;
+      const entry = result.find((item) => item.callId === callId) ?? result[0];
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
+      if (entry && key !== seen) {
+        seen = key;
+        setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive);
     return () => {
-      stop = true;
-      clearTimeout(timer3);
+      disposed = true;
+      unsubscribe();
     };
   }, [done, sessionId, callId]);
   const resultText = done ? contentText(content) : "";
@@ -82170,9 +82548,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let timer3;
     let seen = "";
     let delay = 1e3;
+    const pendingRows = /* @__PURE__ */ new Set();
+    const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick = async () => {
+      const req = groupRowsOnce(actions, sessionId, range, scopeKey);
+      pendingRows.add(req);
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor);
+        const next = await req.promise;
         if (stop) return;
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1e3;
@@ -82189,6 +82571,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       } catch {
         if (stop) return;
         delay = Math.min(delay * 2, 3e4);
+      } finally {
+        pendingRows.delete(req);
+        req.release();
       }
       timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
@@ -82196,6 +82581,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     return () => {
       stop = true;
       clearTimeout(timer3);
+      for (const req of pendingRows) req.release();
+      pendingRows.clear();
     };
   }, [rowsKey, quietKey]);
   let replies = live2.replies;
@@ -83129,7 +83516,10 @@ var ViaTag = ({ via }) => {
   }
   return (0, import_react70.createElement)("span", { className: "bt-uvia" }, t("via {platform}", { platform: t(imPlatform(via)?.name ?? via) }));
 };
-function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs }) {
+function userMessageBody(body, tools) {
+  return tools ? (0, import_react70.createElement)("div", { className: "bt-ubody-line" }, body, tools) : body;
+}
+function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs, tools }) {
   const { attachments, rest } = contentParts(data.content);
   const referenceLabels = data.referenceLabels ?? [];
   const references = openFile && openSkill ? { openFile, openSkill } : void 0;
@@ -83147,35 +83537,40 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     references,
     actions
   });
+  const bubble = text !== "" || rest.length > 0 ? (0, import_react70.createElement)(
+    "div",
+    { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
+    control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, body) : body,
+    rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
+  ) : null;
+  const bubbleLine = userMessageBody(bubble, tools);
   return (0, import_react70.createElement)(
     import_react70.Fragment,
     null,
     attachments.length > 0 ? (0, import_react70.createElement)(Attachments, { attachments, renderMessageImages }) : null,
-    text !== "" || rest.length > 0 ? (0, import_react70.createElement)(
-      "div",
-      { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
-      control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, body) : body,
-      control,
-      rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
-    ) : null,
+    control ? (0, import_react70.createElement)("div", { className: "bt-uhost" }, bubbleLine, control) : bubbleLine,
     referenceLabels.length > 0 ? (0, import_react70.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
   );
 }
-function HostContent({ data, prepared, shown, folded, control, loadImage: loadImage2, renderFactorySlot, onClick, mentionRefs }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage: loadImage2, renderFactorySlot, onClick, mentionRefs, tools }) {
   const referenceLabels = data.referenceLabels ?? [];
-  const content = renderFactorySlot("conversation.chat.user.content", {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+  const renderContent = (text, attachments2, extraBlocks) => renderFactorySlot("conversation.chat.user.content", {
+    content: { text, attachments: attachments2, extraBlocks },
     loadImage: loadImage2,
     facts: mentionRefs === void 0 ? prepared.facts : { ...prepared.facts, botMentionRefs: mentionRefs },
     interactive: true
   });
+  const separateAttachments = tools !== null && prepared.attachments.length > 0;
+  const attachments = separateAttachments ? renderContent("", prepared.attachments, []) : null;
+  const content = renderContent(shown, separateAttachments ? [] : prepared.attachments, prepared.extraBlocks);
   return (0, import_react70.createElement)(
     import_react70.Fragment,
     null,
+    attachments ? (0, import_react70.createElement)("div", { className: "bt-uhost" }, attachments) : null,
     (0, import_react70.createElement)(
       "div",
       { className: "bt-uhost", "data-folded": folded || void 0, onClick },
-      control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, content) : content,
+      userMessageBody(control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, content) : content, tools),
       control
     ),
     referenceLabels.length > 0 ? (0, import_react70.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
@@ -83239,7 +83634,8 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     if (!noHover() || event.target instanceof Element && event.target.closest("a,button,input,textarea,select,pre,code,[role=button],[role=link]")) return;
     setToolsOpen((value) => !value);
   };
-  const fold = { data, text, shown, folded, control, onClick: tapTools };
+  const tools = text === "" ? null : (0, import_react70.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react70.createElement)(CopyButton, { text: copyText }));
+  const fold = { data, text, shown, folded, control, onClick: tapTools, tools };
   return (0, import_react70.createElement)(
     "div",
     { ref: row, className: "bt-umsg", "data-steering": steering || void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
@@ -83248,13 +83644,15 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       { className: "bt-ustack", title: timeTitle },
       prepared === void 0 ? (0, import_react70.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react70.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
       via ? (0, import_react70.createElement)("div", { className: "bt-utime" }, (0, import_react70.createElement)(ViaTag, { via })) : null
-    ),
-    text === "" ? null : (0, import_react70.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react70.createElement)(CopyButton, { text: copyText }))
+    )
   );
 }
 var USER_MESSAGE_CSS = `
-.bt-umsg{display:flex;flex-direction:row-reverse;align-items:center;justify-content:flex-start;gap:4px}
-.bt-ustack{min-width:0;max-width:calc(var(--bt-msg-w) * 100%);display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-umsg{display:flex;justify-content:flex-end}
+.bt-umsg:has(.bt-utools){--bt-user-tool-space:28px}
+@media (hover:none){.bt-umsg:has(.bt-utools){--bt-user-tool-space:48px}}
+.bt-ustack{min-width:0;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - var(--bt-user-tool-space,0px)));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-ubody-line{position:relative;min-width:0;max-width:100%}
 .bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
 .bt-ubody a{color:inherit}
 /* The host's content stack sits in DS Bot's: the width follows --bt-msg-w (the user's
@@ -83294,8 +83692,8 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-pfiles{margin-left:30px}
 .bt-pfile-ico svg{width:15px;height:15px}
 .bt-urefs{font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:16px;vertical-align:1px}
-.bt-utools{display:flex;flex:none;gap:2px;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility .12s}
-.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;visibility:visible}
+.bt-utools{position:absolute;inset-inline-end:100%;margin-inline-end:4px;top:50%;transform:translateY(-50%);display:flex;opacity:0;pointer-events:none;transition:opacity .12s ease}
+.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;pointer-events:auto}
 .dsb-secret{display:inline;border-radius:4px;padding:1px 4px;background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 .dsb-secret.is-revealed{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .dsb-secret-val{font-family:var(--bt-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);font-size:.92em;overflow-wrap:anywhere;word-break:break-word}
@@ -83416,16 +83814,24 @@ function FoldCodeCopy({ code, actions }) {
   };
   return (0, import_react71.createElement)("button", { type: "button", className: "bt-tool bt-fold-copy", "aria-label": copied ? t("Copied") : t("Copy"), title: copied ? t("Copied") : t("Copy"), onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon));
 }
-var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, import_react71.createElement)(
-  "div",
-  { className: "bt-fold-code" },
-  body,
-  (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
-  (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
-);
+var foldArea = (body, code, codeHead, actions, uiPlaceholder) => {
+  if (code !== void 0) {
+    return (0, import_react71.createElement)(
+      "div",
+      { className: "bt-fold-code" },
+      body,
+      (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
+      (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
+    );
+  }
+  if (uiPlaceholder !== void 0 && body === null) {
+    return (0, import_react71.createElement)("div", { className: "bt-fold-note" }, uiPlaceholder.title || t("Interactive view"));
+  }
+  return body;
+};
 var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
 var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
   const linked = (0, import_react71.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
@@ -83456,7 +83862,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
     setToolsOpen((value) => !value);
   };
   const bubble = (0, import_react71.useRef)(null);
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   return (0, import_react71.createElement)(
     "div",
     {
@@ -83475,7 +83881,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       (0, import_react71.createElement)(
         "div",
         { ref: bubble, className: "bt-bubble", title: Number.isFinite(time) ? clockLabel(time) : void 0, "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
-        control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+        control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
         control
       ),
       (0, import_react71.createElement)(ReplyGuide, { box: bubble, active: !live2 && !folded }),
@@ -84077,7 +84483,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs
   });
@@ -84117,11 +84523,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     event.preventDefault();
     actions.openSession(target);
   } }, (0, import_react71.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
-  const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
+  const showBubble = Boolean(body || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
   return (0, import_react71.createElement)(
     "div",
     { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
@@ -84129,7 +84535,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     showBubble ? (0, import_react71.createElement)(
       "div",
       { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
-      control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+      control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
       control,
       !hasRich && row.images ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
@@ -84814,15 +85220,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   (0, import_react71.useLayoutEffect)(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId);
   }, [relayed, sessionId, turn, source.senderSessionId]);
-  const order = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
-    return Array.isArray(outline2) ? outline2.map((entry) => entry.turn).join(",") : "";
-  });
-  const peers = useTurnClock((state) => {
-    if (!relayed) return "";
-    const turns2 = state[sessionId] ?? {};
-    return Object.keys(turns2).filter((key) => turns2[key].peer !== void 0).map((key) => `${key}:${turns2[key].peer}`).join(",");
-  });
+  const order = useSessions((list) => outlineSummary(
+    list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId?.[sessionId]?.projectionValues?.turnOutline
+  ).order);
+  const peers = useTurnClock((state) => relayed ? peersKeyOfTurns(state[sessionId]) : "");
   const visit = useUi((state) => state.visits?.[sessionId]);
   const hiddenTurns = roster.exchangeTurns[sessionId];
   const unreadOpening = useTurnClock((state) => {
@@ -84891,12 +85292,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
-      const run2 = relayed ? commRunOf(
-        order.split(",").filter(Boolean).map(Number),
-        Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
-        turn,
-        hiddenTurns
-      ) : null;
+      const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
       const count = run2?.count ?? (isHiddenTurn(roster, sessionId, turn) ? 2 : 1);
@@ -85004,14 +85400,126 @@ function nextTurnStart(turns2, turn) {
   }
   return lo < ordered.length ? ordered[lo][1] : void 0;
 }
-function openingTurn(turns2, firstTurns, hiddenTurns) {
-  if (!turns2 || !firstTurns) return null;
+var outlineSummaryCache = /* @__PURE__ */ new WeakMap();
+var EMPTY_OUTLINE_SUMMARY = Object.freeze({ order: "", length: 0, lastTurn: void 0 });
+function outlineSummary(outline2) {
+  if (!Array.isArray(outline2)) return EMPTY_OUTLINE_SUMMARY;
+  const length = outline2.length;
+  const cached = outlineSummaryCache.get(outline2);
+  if (cached !== void 0 && cached.length === length) {
+    if (length === 0) return cached;
+    if (cached.lastTurn === outline2[length - 1]?.turn) return cached;
+  }
+  const raw = outline2.map((entry) => entry?.turn);
+  const summary = { order: raw.join(","), length, lastTurn: length === 0 ? void 0 : raw[length - 1] };
+  outlineSummaryCache.set(outline2, summary);
+  return summary;
+}
+var relayOrderCache = /* @__PURE__ */ new Map();
+function parsedRelayOrder(order) {
+  let turns2 = relayOrderCache.get(order);
+  if (turns2 !== void 0) return turns2;
+  turns2 = order === "" ? [] : order.split(",").filter(Boolean).map(Number);
+  if (relayOrderCache.size >= 64) relayOrderCache.clear();
+  relayOrderCache.set(order, turns2);
+  return turns2;
+}
+var hiddenTurnsKeyCache = /* @__PURE__ */ new WeakMap();
+function hiddenTurnsKey(hiddenTurns) {
+  if (!Array.isArray(hiddenTurns) || hiddenTurns.length === 0) return "";
+  const length = hiddenTurns.length;
+  const last = hiddenTurns[length - 1];
+  const cached = hiddenTurnsKeyCache.get(hiddenTurns);
+  if (cached !== void 0 && cached.length === length && cached.last === last) return cached.key;
+  const key = hiddenTurns.join(",");
+  hiddenTurnsKeyCache.set(hiddenTurns, { length, last, key });
+  return key;
+}
+var turnPeersCache = /* @__PURE__ */ new WeakMap();
+function peersKeyOfTurns(turns2) {
+  if (!turns2) return "";
+  const cached = turnPeersCache.get(turns2);
+  if (cached !== void 0) return cached;
+  const key = Object.keys(turns2).filter((turn) => turns2[turn].peer !== void 0).map((turn) => `${turn}:${turns2[turn].peer}`).join(",");
+  turnPeersCache.set(turns2, key);
+  return key;
+}
+var parsedPeersCache = /* @__PURE__ */ new Map();
+var EMPTY_PEERS = Object.freeze({});
+function parsedPeers(peers) {
+  if (peers === "") return EMPTY_PEERS;
+  const cached = parsedPeersCache.get(peers);
+  if (cached !== void 0) return cached;
+  const map = {};
+  for (const pair2 of peers.split(",").filter(Boolean)) {
+    const at3 = pair2.indexOf(":");
+    map[Number(pair2.slice(0, at3))] = pair2.slice(at3 + 1);
+  }
+  const frozen = Object.freeze(map);
+  if (parsedPeersCache.size >= 64) parsedPeersCache.clear();
+  parsedPeersCache.set(peers, frozen);
+  return frozen;
+}
+var commRunIndexCache = /* @__PURE__ */ new WeakMap();
+function commRunIndexOf(order, peers, hiddenTurns) {
+  let byOrder2 = commRunIndexCache.get(peers);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    commRunIndexCache.set(peers, byOrder2);
+  }
+  let byHidden = byOrder2.get(order);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(order, byHidden);
+  }
+  const key = hiddenTurnsKey(hiddenTurns);
+  let index = byHidden.get(key);
+  if (index === void 0) {
+    if (byHidden.size >= 8) byHidden.clear();
+    index = commRunIndex(parsedRelayOrder(order), peers, hiddenTurns ?? []);
+    byHidden.set(key, index);
+  }
+  return index;
+}
+var parsedFirstTurns = /* @__PURE__ */ new Map();
+function parsedFirstTurnsOf(firstTurns) {
+  const cached = parsedFirstTurns.get(firstTurns);
+  if (cached !== void 0) return cached;
+  const listed = firstTurns.split(",").map(Number);
+  const parsed = { listed, listedSet: new Set(listed) };
+  if (parsedFirstTurns.size >= 64) parsedFirstTurns.clear();
+  parsedFirstTurns.set(firstTurns, parsed);
+  return parsed;
+}
+var openingTurnCache = /* @__PURE__ */ new WeakMap();
+function computeOpeningTurn(turns2, firstTurns, hiddenTurns) {
   const start = nextTurnStart(turns2, -Infinity);
   if (start === void 0) return null;
   const turn = Number(Object.keys(turns2).filter((key) => turns2[key].first === start)[0]);
-  const listed = firstTurns.split(",").map(Number);
+  const { listed, listedSet } = parsedFirstTurnsOf(firstTurns);
   const earlier = listed.filter((entry) => entry < turn);
-  return listed.includes(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+  return listedSet.has(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+}
+function openingTurn(turns2, firstTurns, hiddenTurns) {
+  if (!turns2 || !firstTurns) return null;
+  let byOrder2 = openingTurnCache.get(turns2);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    openingTurnCache.set(turns2, byOrder2);
+  }
+  let byHidden = byOrder2.get(firstTurns);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(firstTurns, byHidden);
+  }
+  const hiddenKey = hiddenTurnsKey(hiddenTurns);
+  if (byHidden.has(hiddenKey)) return byHidden.get(hiddenKey);
+  const result = computeOpeningTurn(turns2, firstTurns, hiddenTurns);
+  if (byHidden.size >= 8) byHidden.clear();
+  byHidden.set(hiddenKey, result);
+  return result;
 }
 var unseenSince = (visit, time) => typeof visit?.seen === "number" && time > visit.seen && time <= visit.entered;
 function TurnTailCell({ turn: location2, sessionId, useTurnClock, useUi, actions }) {
@@ -97269,8 +97777,20 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+var CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === "string" ? phone.error : "";
+  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
+  return hostText(raw);
+}
 function statusText3(phone, mode) {
-  if (phone.error) return hostText(phone.error);
+  if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
@@ -108202,6 +108722,237 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 }
 `;
 
+// src/client/host-service.js
+var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
+var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
+function mergeSessionStatusAndPending(statusMap, pendingMap) {
+  if (!pendingMap || pendingMap.size === 0) return statusMap ?? EMPTY_SESSION_STATUS;
+  const base = statusMap ?? EMPTY_SESSION_STATUS;
+  const merged = new Map(base);
+  for (const [sessionId, entry] of pendingMap) {
+    const interaction = entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
+    if (interaction === void 0) continue;
+    const existing = merged.get(sessionId);
+    merged.set(sessionId, { ...existing ?? { running: false }, pendingInteraction: interaction });
+  }
+  return merged;
+}
+function contextPropertyKeys(name) {
+  if (typeof name !== "string" || name.length === 0) return [];
+  if (name.includes(".")) return [name, name.replaceAll(".", ":")];
+  if (name.includes(":")) return [name, name.replaceAll(":", ".")];
+  return [name];
+}
+function hasContextProperty(ctx, name) {
+  const props = ctx?.reflect?.props;
+  if (!props) return false;
+  return contextPropertyKeys(name).some((key) => Object.hasOwn(props, key));
+}
+function resolveServiceKey(ctx, serviceName, propName) {
+  const dotted = `${serviceName}.${propName}`;
+  const colon = `${serviceName}:${propName}`;
+  const props = ctx?.reflect?.props;
+  if (props && Object.hasOwn(props, colon) && !Object.hasOwn(props, dotted)) return colon;
+  return dotted;
+}
+function resolveServiceInjectKeys(ctx, serviceName, propName) {
+  const dotted = `${serviceName}.${propName}`;
+  const colon = `${serviceName}:${propName}`;
+  const props = ctx?.reflect?.props;
+  if (props) {
+    const hasColon = Object.hasOwn(props, colon);
+    const hasDotted = Object.hasOwn(props, dotted);
+    if (hasColon && !hasDotted) return [colon];
+    if (hasDotted && !hasColon) return [dotted];
+  }
+  return [dotted, colon];
+}
+function readServiceMember(ctx, serviceName, propName) {
+  const keys = contextPropertyKeys(`${serviceName}.${propName}`);
+  for (const key of keys) {
+    const direct = ctx?.get?.(key);
+    if (direct !== void 0) return direct;
+  }
+  if (hasContextProperty(ctx, keys[0])) return void 0;
+  return ctx?.get?.(serviceName)?.[propName];
+}
+function callServiceMethod(ctx, serviceName, methodName, ...args) {
+  const keys = contextPropertyKeys(`${serviceName}.${methodName}`);
+  for (const key of keys) {
+    const direct = ctx?.get?.(key);
+    if (typeof direct === "function") return direct(...args);
+  }
+  if (hasContextProperty(ctx, keys[0])) return void 0;
+  const service2 = ctx?.get?.(serviceName);
+  return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
+}
+function createSessionStatusSource(ctx) {
+  const uiSession = ctx.uiSession;
+  const listeners6 = /* @__PURE__ */ new Set();
+  const pendingListeners = /* @__PURE__ */ new Set();
+  let disposed = false;
+  let active = null;
+  let unsubActive = null;
+  let injectedSource = null;
+  let fallbackSource = null;
+  let activePending = null;
+  let unsubPending = null;
+  let injectedPending = null;
+  let fallbackPending = null;
+  let cachedStatusRef;
+  let cachedPendingRef;
+  let cachedMerged = EMPTY_SESSION_STATUS;
+  const emit = () => {
+    if (disposed) return;
+    for (const listener of Array.from(listeners6)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  };
+  const emitPending = () => {
+    if (disposed) return;
+    for (const listener of Array.from(pendingListeners)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+    emit();
+  };
+  const rebind = () => {
+    if (disposed) return;
+    const next = injectedSource ?? fallbackSource ?? null;
+    if (next === active) return;
+    unsubActive?.();
+    unsubActive = null;
+    active = next;
+    if (active && typeof active.subscribe === "function") {
+      unsubActive = active.subscribe(emit);
+    }
+    emit();
+  };
+  const rebindPending = () => {
+    if (disposed) return;
+    const next = injectedPending ?? fallbackPending ?? null;
+    if (next === activePending) return;
+    unsubPending?.();
+    unsubPending = null;
+    activePending = next;
+    if (activePending && typeof activePending.subscribe === "function") {
+      unsubPending = activePending.subscribe(emitPending);
+    }
+    emitPending();
+  };
+  const fibers = [];
+  const watchSplitObservable = (serviceName, propName, onUpdate) => {
+    if (typeof ctx.inject !== "function") return;
+    const keys = resolveServiceInjectKeys(ctx, serviceName, propName);
+    const values = /* @__PURE__ */ new Map();
+    const colonKey = `${serviceName}:${propName}`;
+    const dottedKey = `${serviceName}.${propName}`;
+    const publish2 = () => {
+      onUpdate(values.get(colonKey) ?? values.get(dottedKey) ?? null);
+    };
+    for (const key of keys) {
+      const fiber = ctx.inject([key], (scope) => {
+        scope.effect(() => {
+          if (disposed) return () => {
+          };
+          const observable = scope[key];
+          values.set(key, observable && typeof observable.getSnapshot === "function" ? observable : null);
+          publish2();
+          return () => {
+            values.delete(key);
+            publish2();
+          };
+        }, `ds-bot: ${key}`);
+      });
+      if (fiber) fibers.push(fiber);
+    }
+  };
+  watchSplitObservable("uiSession", "sessionStatus", (source) => {
+    injectedSource = source;
+    rebind();
+  });
+  watchSplitObservable("uiSession", "pendingInteractions", (pending) => {
+    injectedPending = pending;
+    rebindPending();
+  });
+  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
+    const direct = uiSession?.sessionStatus;
+    if (direct && typeof direct.getSnapshot === "function") {
+      fallbackSource = direct;
+      rebind();
+    }
+  }
+  if (!hasContextProperty(ctx, "uiSession.pendingInteractions")) {
+    const directPending = uiSession?.pendingInteractions;
+    if (directPending && typeof directPending.getSnapshot === "function") {
+      fallbackPending = directPending;
+      rebindPending();
+    }
+  }
+  const getMergedSnapshot = () => {
+    if (disposed) return EMPTY_SESSION_STATUS;
+    const statusMap = active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS;
+    const pendingMap = activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS;
+    if (statusMap === cachedStatusRef && pendingMap === cachedPendingRef) return cachedMerged;
+    cachedStatusRef = statusMap;
+    cachedPendingRef = pendingMap;
+    cachedMerged = mergeSessionStatusAndPending(statusMap, pendingMap);
+    return cachedMerged;
+  };
+  return {
+    hasActiveSource: () => !disposed && (active !== null || activePending !== null),
+    source: {
+      getSnapshot: getMergedSnapshot,
+      subscribe: (listener) => {
+        if (disposed) return () => {
+        };
+        listeners6.add(listener);
+        return () => {
+          listeners6.delete(listener);
+        };
+      }
+    },
+    pendingInteractions: {
+      getSnapshot: () => disposed ? EMPTY_PENDING_INTERACTIONS : activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS,
+      subscribe: (listener) => {
+        if (disposed) return () => {
+        };
+        pendingListeners.add(listener);
+        return () => {
+          pendingListeners.delete(listener);
+        };
+      }
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      unsubActive?.();
+      unsubActive = null;
+      active = null;
+      injectedSource = null;
+      fallbackSource = null;
+      unsubPending?.();
+      unsubPending = null;
+      activePending = null;
+      injectedPending = null;
+      fallbackPending = null;
+      cachedStatusRef = void 0;
+      cachedPendingRef = void 0;
+      cachedMerged = EMPTY_SESSION_STATUS;
+      listeners6.clear();
+      pendingListeners.clear();
+      for (const fiber of fibers.splice(0)) {
+        fiber?.dispose?.();
+      }
+    }
+  };
+}
+
 // src/client/settings-preferences.js
 var import_react110 = require("react");
 var import_react_dom19 = require("react-dom");
@@ -108480,7 +109231,7 @@ function settingsPreferences(ctx) {
       subscribe: (listener) => ctx.get("sidebarRightTabs")?.subscribe(listener) ?? (() => {
       })
     },
-    permissionCatalog: () => Promise.resolve().then(() => ctx.get("remote.permissionPresets")?.catalog() ?? { ok: false }),
+    permissionCatalog: () => Promise.resolve().then(() => readServiceMember(ctx, "remote", "permissionPresets")?.catalog() ?? { ok: false }),
     subscribePermission: (listener) => {
       const stop = ctx.get("remote")?.$on?.("permission-presets/catalog-changed", listener);
       const reset = ctx.on?.("connection/reset", listener);
@@ -108712,6 +109463,26 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
         ) : null,
+        (0, import_react111.createElement)(
+          SettingRow,
+          {
+            key: "auxiliary-model",
+            label: t("Auxiliary tasks model"),
+            className: "bt-set-model",
+            settingId: "auxiliary-model"
+          },
+          (0, import_react111.createElement)(ModelMenu, {
+            bot: { id: "auxiliary-model", name: t("Auxiliary tasks model"), model: prefs.auxiliaryModel },
+            roster: { models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
+            actions,
+            run: run2,
+            wide: true,
+            withEfforts: false,
+            disabled: readOnly,
+            unsetLabel: t("Use Bot model"),
+            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }))
+          })
+        ),
         roster.learningAvailable === true ? (0, import_react111.createElement)(
           SettingRow,
           { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
@@ -110191,7 +110962,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         (0, import_react113.createElement)(
           "div",
           { className: "bt-settings-head-end" },
-          dsh && shown === "general" ? (0, import_react113.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
+          typeof dsh?.renderSlot === "function" && shown === "general" ? (0, import_react113.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
           showSectionGuide ? (0, import_react113.createElement)("button", {
             type: "button",
             className: "bt-icon-btn bt-tour-trigger",
@@ -110943,6 +111714,7 @@ var SEARCH_ENTRIES = [
   { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
   { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
   { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "auxiliary-model", label: "Auxiliary tasks model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "auxiliary-model", expandAdvanced: true, keywords: "auxiliary lightweight background model compaction steward summary memory token cost 辅助任务模型 辅助模型 轻量模型 后台模型 省token 压缩 摘要" },
   { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
   { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
   { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
@@ -111488,6 +112260,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     pref("memory-review", "Automatic memory review", "Memory", { kind: "switch", value: roster.memoryReview === true }, (memoryReview) => ({ memoryReview }));
     pref("memory-review-model", "Automatic memory review model", "Memory", { kind: "model", value: prefs.memoryReviewModel ?? null, nullable: true }, (memoryReviewModel) => ({ memoryReviewModel }));
   }
+  pref("auxiliary-model", "Auxiliary tasks model", "General", { kind: "model", value: prefs.auxiliaryModel ?? null, nullable: true }, (auxiliaryModel) => ({ auxiliaryModel }));
   if (roster.learningAvailable === true) pref("learning", "Automatic skill & AGENTS.md suggestions", "Memory", { kind: "switch", value: roster.learningEnabled === true }, (learning) => ({ learning }));
   for (const [scope, label, size] of [["group", "Group memory size", 12e3], ["bot", "Bot memory size", 8e3], ["team", "Team memory size", 4e3]]) {
     pref(`memory-limit-${scope}`, label, "Memory", { kind: "number", value: prefs.memoryLimits?.[scope] ?? size, min: 1e3, max: 2e5, step: 1e3 }, (value) => ({ memoryLimits: { [scope]: value } }));
@@ -114125,197 +114898,6 @@ function createConnectionFeedback(onChange, {
   };
 }
 
-// src/client/host-service.js
-var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
-var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
-function mergeSessionStatusAndPending(statusMap, pendingMap) {
-  if (!pendingMap || pendingMap.size === 0) return statusMap ?? EMPTY_SESSION_STATUS;
-  const base = statusMap ?? EMPTY_SESSION_STATUS;
-  const merged = new Map(base);
-  for (const [sessionId, entry] of pendingMap) {
-    const interaction = entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
-    if (interaction === void 0) continue;
-    const existing = merged.get(sessionId);
-    merged.set(sessionId, { ...existing ?? { running: false }, pendingInteraction: interaction });
-  }
-  return merged;
-}
-function hasContextProperty(ctx, name) {
-  const props = ctx?.reflect?.props;
-  return Boolean(props && Object.hasOwn(props, name));
-}
-function readServiceMember(ctx, serviceName, propName) {
-  const dotted = `${serviceName}.${propName}`;
-  const direct = ctx?.get?.(dotted);
-  if (direct !== void 0) return direct;
-  if (hasContextProperty(ctx, dotted)) return void 0;
-  return ctx?.get?.(serviceName)?.[propName];
-}
-function callServiceMethod(ctx, serviceName, methodName, ...args) {
-  const dotted = `${serviceName}.${methodName}`;
-  const direct = ctx?.get?.(dotted);
-  if (typeof direct === "function") return direct(...args);
-  if (hasContextProperty(ctx, dotted)) return void 0;
-  const service2 = ctx?.get?.(serviceName);
-  return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
-}
-function createSessionStatusSource(ctx) {
-  const uiSession = ctx.uiSession;
-  const listeners6 = /* @__PURE__ */ new Set();
-  const pendingListeners = /* @__PURE__ */ new Set();
-  let disposed = false;
-  let active = null;
-  let unsubActive = null;
-  let dottedSource = null;
-  let fallbackSource = null;
-  let activePending = null;
-  let unsubPending = null;
-  let dottedPending = null;
-  let fallbackPending = null;
-  let cachedStatusRef;
-  let cachedPendingRef;
-  let cachedMerged = EMPTY_SESSION_STATUS;
-  const emit = () => {
-    if (disposed) return;
-    for (const listener of Array.from(listeners6)) {
-      try {
-        listener();
-      } catch {
-      }
-    }
-  };
-  const emitPending = () => {
-    if (disposed) return;
-    for (const listener of Array.from(pendingListeners)) {
-      try {
-        listener();
-      } catch {
-      }
-    }
-    emit();
-  };
-  const rebind = () => {
-    if (disposed) return;
-    const next = dottedSource ?? fallbackSource ?? null;
-    if (next === active) return;
-    unsubActive?.();
-    unsubActive = null;
-    active = next;
-    if (active && typeof active.subscribe === "function") {
-      unsubActive = active.subscribe(emit);
-    }
-    emit();
-  };
-  const rebindPending = () => {
-    if (disposed) return;
-    const next = dottedPending ?? fallbackPending ?? null;
-    if (next === activePending) return;
-    unsubPending?.();
-    unsubPending = null;
-    activePending = next;
-    if (activePending && typeof activePending.subscribe === "function") {
-      unsubPending = activePending.subscribe(emitPending);
-    }
-    emitPending();
-  };
-  const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
-    scope.effect(() => {
-      if (disposed) return () => {
-      };
-      const status = scope["uiSession.sessionStatus"];
-      dottedSource = status && typeof status.getSnapshot === "function" ? status : null;
-      rebind();
-      return () => {
-        dottedSource = null;
-        rebind();
-      };
-    }, "ds-bot: uiSession.sessionStatus");
-  }) : null;
-  const pendingFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.pendingInteractions"], (scope) => {
-    scope.effect(() => {
-      if (disposed) return () => {
-      };
-      const pending = scope["uiSession.pendingInteractions"];
-      dottedPending = pending && typeof pending.getSnapshot === "function" ? pending : null;
-      rebindPending();
-      return () => {
-        dottedPending = null;
-        rebindPending();
-      };
-    }, "ds-bot: uiSession.pendingInteractions");
-  }) : null;
-  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
-    const direct = uiSession?.sessionStatus;
-    if (direct && typeof direct.getSnapshot === "function") {
-      fallbackSource = direct;
-      rebind();
-    }
-  }
-  if (!hasContextProperty(ctx, "uiSession.pendingInteractions")) {
-    const directPending = uiSession?.pendingInteractions;
-    if (directPending && typeof directPending.getSnapshot === "function") {
-      fallbackPending = directPending;
-      rebindPending();
-    }
-  }
-  const getMergedSnapshot = () => {
-    if (disposed) return EMPTY_SESSION_STATUS;
-    const statusMap = active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS;
-    const pendingMap = activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS;
-    if (statusMap === cachedStatusRef && pendingMap === cachedPendingRef) return cachedMerged;
-    cachedStatusRef = statusMap;
-    cachedPendingRef = pendingMap;
-    cachedMerged = mergeSessionStatusAndPending(statusMap, pendingMap);
-    return cachedMerged;
-  };
-  return {
-    hasActiveSource: () => !disposed && (active !== null || activePending !== null),
-    source: {
-      getSnapshot: getMergedSnapshot,
-      subscribe: (listener) => {
-        if (disposed) return () => {
-        };
-        listeners6.add(listener);
-        return () => {
-          listeners6.delete(listener);
-        };
-      }
-    },
-    pendingInteractions: {
-      getSnapshot: () => disposed ? EMPTY_PENDING_INTERACTIONS : activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS,
-      subscribe: (listener) => {
-        if (disposed) return () => {
-        };
-        pendingListeners.add(listener);
-        return () => {
-          pendingListeners.delete(listener);
-        };
-      }
-    },
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      unsubActive?.();
-      unsubActive = null;
-      active = null;
-      dottedSource = null;
-      fallbackSource = null;
-      unsubPending?.();
-      unsubPending = null;
-      activePending = null;
-      dottedPending = null;
-      fallbackPending = null;
-      cachedStatusRef = void 0;
-      cachedPendingRef = void 0;
-      cachedMerged = EMPTY_SESSION_STATUS;
-      listeners6.clear();
-      pendingListeners.clear();
-      dottedFiber?.dispose?.();
-      pendingFiber?.dispose?.();
-    }
-  };
-}
-
 // src/client/settings-shell.js
 var import_react120 = require("react");
 var import_react_dom21 = require("react-dom");
@@ -115114,10 +115696,26 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         };
       }, "ds-bot: code work view row");
     }),
-    ctx.inject(["remote", "remote.settings", "configForms"], (scope) => {
-      if (!scope.remote.$host?.isLoopback) return;
-      scope.effect(() => {
-        const doc = documentSource(scope.configForms.describe(), () => scope.remote.settings.openSettingsDocument());
+    (() => {
+      const bindings = /* @__PURE__ */ new Map();
+      let activeBinding = null;
+      let cleanupAction = null;
+      let disposed = false;
+      const releaseAction = () => {
+        const off = cleanupAction;
+        cleanupAction = null;
+        activeBinding = null;
+        off?.();
+      };
+      const rebind = () => {
+        if (disposed) return;
+        const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
+        if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
+        releaseAction();
+        if (!nextBinding) return;
+        activeBinding = nextBinding;
+        const { configForms, settings } = nextBinding;
+        const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
         const off = slots.inject("settings.action", () => slots.register({
           name: "settings.action",
           id: "open-document",
@@ -115128,12 +115726,34 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
             void doc.load();
           } })
         }, OpenDocumentAction));
-        return () => {
+        cleanupAction = () => {
           off();
           doc.dispose();
         };
-      }, "ds-bot: settings file action");
-    })
+      };
+      const subFibers = resolveServiceInjectKeys(ctx, "remote", "settings").map((key) => ctx.inject(["remote", key, "configForms"], (scope) => {
+        if (!scope.remote.$host?.isLoopback) return;
+        scope.effect(() => {
+          if (disposed) return () => {
+          };
+          const settings = scope[key] ?? readServiceMember(scope, "remote", "settings");
+          if (!settings || typeof settings.openSettingsDocument !== "function") return () => {
+          };
+          bindings.set(key, { configForms: scope.configForms, settings });
+          rebind();
+          return () => {
+            bindings.delete(key);
+            rebind();
+          };
+        }, `ds-bot: settings file action (${key})`);
+      }));
+      return () => {
+        disposed = true;
+        bindings.clear();
+        releaseAction();
+        for (const fiber of subFibers) fiber?.dispose?.();
+      };
+    })()
   ];
   return {
     openOnboarding,
@@ -115947,6 +116567,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
       showBody: open
     }, change);
   }
+  const blocked = proposal.approvalBlocked === true;
   const oldDetail = update && typeof proposal.previous?.description === "string" && proposal.previous.description !== proposal.description ? proposal.previous.description : void 0;
   return (0, import_react123.createElement)(DeepView, {
     wide: true,
@@ -115959,13 +116580,14 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
-    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
+    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
     footer: (0, import_react123.createElement)(DeepViewActions, {
       actions: [
         { key: "decline", label: t("Decline"), variant: "secondary", className: "bt-learning-decline", disabled: busy, onClick: () => void runAnswer(false) },
-        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy, onClick: () => void runAnswer(true) }
+        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy || blocked, onClick: () => void runAnswer(true) }
       ]
     })
   }, change);
@@ -122325,13 +122947,14 @@ var NOOP = () => {
 var isTeamSession = (snap, sessionId) => Boolean(
   sessionId !== void 0 && (snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0)
 );
-function installBotConversationActive({ uiConversation, sessions: sessions2, roster }) {
+function installBotConversationActive({ uiConversation, sessions: sessions2, uiSession, roster }) {
   if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function" || typeof sessions2?.binding !== "function") {
     return NOOP;
   }
   let disposed = false;
   const activated = /* @__PURE__ */ new WeakSet();
   const sessionUnsubs = /* @__PURE__ */ new Map();
+  const retainUnsubs = /* @__PURE__ */ new Map();
   const disposeView = uiConversation.views.register({
     target: BOT_ACTIVE_VIEW_TARGET,
     create: () => ({
@@ -122346,6 +122969,13 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (entry !== void 0) {
       sessionUnsubs.delete(sessionId);
       entry.off();
+    }
+  };
+  const stopWatchingRetain = (sessionId) => {
+    const off = retainUnsubs.get(sessionId);
+    if (off !== void 0) {
+      retainUnsubs.delete(sessionId);
+      off();
     }
   };
   const activateIfBlank = (sessionId, row) => {
@@ -122398,18 +123028,29 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
     if (!rosterSnap?.ready) return;
     const byId = sessions2.list?.getSnapshot?.()?.byId ?? {};
     const candidateIds = /* @__PURE__ */ new Set();
+    const retainCandidateIds = /* @__PURE__ */ new Set();
     for (const row of Object.values(byId)) {
-      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id);
+      if (isTeamSession(rosterSnap, row?.id)) {
+        candidateIds.add(row.id);
+        if (row.blank === true) retainCandidateIds.add(row.id);
+      }
     }
     for (const bot of rosterSnap.bots ?? []) {
       const id = currentPart(bot);
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     for (const room2 of rosterSnap.rooms ?? []) {
       const id = room2?.sessionId ?? room2?.id;
-      if (id) candidateIds.add(id);
+      if (id) {
+        candidateIds.add(id);
+        retainCandidateIds.add(id);
+      }
     }
     const activeIds = /* @__PURE__ */ new Set();
+    const wantedRetainIds = /* @__PURE__ */ new Set();
     for (const id of candidateIds) {
       let binding;
       try {
@@ -122417,9 +123058,25 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       } catch {
         continue;
       }
-      if (binding === void 0) continue;
+      if (binding === void 0) {
+        if (retainCandidateIds.has(id) && typeof sessions2.retainInfo === "function") {
+          wantedRetainIds.add(id);
+          if (!retainUnsubs.has(id)) {
+            try {
+              const off = sessions2.retainInfo(id)?.subscribe?.(sync2);
+              if (typeof off === "function") retainUnsubs.set(id, off);
+            } catch {
+            }
+          }
+        }
+        continue;
+      }
+      stopWatchingRetain(id);
       activeIds.add(id);
       activateIfBlank(id, byId[id]);
+    }
+    for (const id of Array.from(retainUnsubs.keys())) {
+      if (!wantedRetainIds.has(id)) stopWatchingRetain(id);
     }
     for (const id of Array.from(sessionUnsubs.keys())) {
       if (!activeIds.has(id)) stopWatchingSession(id);
@@ -122427,12 +123084,15 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
   };
   const offList = sessions2.list?.subscribe?.(sync2) ?? NOOP;
   const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
+  const offCurrent = uiSession?.adapter?.current?.subscribe?.(sync2) ?? NOOP;
   sync2();
   return () => {
     if (disposed) return;
     disposed = true;
     offList();
     offRoster();
+    offCurrent();
+    for (const id of Array.from(retainUnsubs.keys())) stopWatchingRetain(id);
     for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id);
     disposeView();
   };
@@ -133128,11 +133788,11 @@ ${rules.join("\n")}` : rules.join("\n");
         if (controller === void 0 || span === void 0) return;
         controller.toggleSource(CHATS_SOURCE, { trigger: "@", query: "", quoted: false, position: "inline", span });
       },
-      speech: () => ctx.get("remote.speech") ?? void 0,
+      speech: () => readServiceMember(ctx, "remote", "speech") ?? void 0,
       voiceSetup: (providerId) => {
         const navigation = ctx.get("pluginNavigation");
         if (navigation !== void 0) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) };
-        const speech = ctx.get("remote.speech");
+        const speech = readServiceMember(ctx, "remote", "speech");
         return speech === void 0 || typeof providerId !== "string" || providerId.trim() === "" ? null : { prepare: () => requestPreparation(speech, providerId) };
       },
       closingReply: (sessionId, turn) => {
@@ -133439,15 +134099,30 @@ ${rules.join("\n")}` : rules.join("\n");
         offDirectMounted = null;
         off?.();
       };
-      const mountedFiber = scope.inject(["sidebarRight.mounted"], (mountedScope) => {
-        mountedScope.effect(() => {
+      let activeMounted = null;
+      let offInjectedMounted = null;
+      const injectedMounted = /* @__PURE__ */ new Map();
+      const rebindInjectedMounted = () => {
+        const next = injectedMounted.get("sidebarRight:mounted") ?? injectedMounted.get("sidebarRight.mounted") ?? null;
+        if (next === activeMounted) return;
+        offInjectedMounted?.();
+        offInjectedMounted = null;
+        activeMounted = next;
+        if (activeMounted && typeof activeMounted.subscribe === "function") {
           releaseDirectMounted();
-          const off = mountedScope["sidebarRight.mounted"]?.subscribe?.(() => switchWindow.moved());
+          offInjectedMounted = activeMounted.subscribe(() => switchWindow.moved()) ?? null;
+        }
+      };
+      const mountedFibers = resolveServiceInjectKeys(scope, "sidebarRight", "mounted").map((key) => scope.inject([key], (mountedScope) => {
+        mountedScope.effect(() => {
+          injectedMounted.set(key, mountedScope[key] ?? null);
+          rebindInjectedMounted();
           return () => {
-            off?.();
+            injectedMounted.delete(key);
+            rebindInjectedMounted();
           };
-        }, "ds-bot: sidebarRight.mounted");
-      });
+        }, `ds-bot: ${key}`);
+      }));
       if (!hasContextProperty(scope, "sidebarRight.mounted")) {
         offDirectMounted = scope.sidebarRight?.mounted?.subscribe?.(() => switchWindow.moved()) ?? null;
       }
@@ -133461,7 +134136,11 @@ ${rules.join("\n")}` : rules.join("\n");
         clearTimeout(switchTimer);
         observer2.disconnect();
         releaseDirectMounted();
-        mountedFiber.dispose();
+        offInjectedMounted?.();
+        offInjectedMounted = null;
+        activeMounted = null;
+        injectedMounted.clear();
+        for (const fiber of mountedFibers) fiber?.dispose?.();
         offUi();
       };
     }, "ds-bot: one right panel");
@@ -133610,6 +134289,13 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null
+  });
+  const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -133634,7 +134320,7 @@ ${rules.join("\n")}` : rules.join("\n");
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow("settings.launcher", { priority: BOT_PRIORITY, inject: face2 }, AccountLauncher),
-    () => shadow("shell.overlay", { id: "bot", order: 50, inject: face2 }, Overlays),
+    () => shadow("shell.overlay", { id: "bot", order: 50, inject: overlayFace }, Overlays),
     () => shadow("shell.overlay", { id: "bot-signin", order: 55, inject: face2 }, DeepSeekSignIn),
     () => shadow("shell.overlay", { id: "bot-toast", order: 60, inject: face2 }, ErrorToast)
   ];
@@ -133646,7 +134332,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installCompiledStyles(ANNOTATION_CSS, "text-annotation"),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
@@ -133745,7 +134431,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.dock", { id: "queue", order: 20, priority: BOT_PRIORITY, inject: queueFace }, SessionQueueDock)
   ];
   shadow("conversation.input.dock", { id: "bot-tail", order: -100, priority: BOT_PRIORITY, inject: face2 }, PluginTail);
-  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, "return"), "ds-bot: return styles");
+  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, "return"), "ds-bot: return styles");
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, "computer"), "ds-bot: computer styles");
   shadow("sidebar.footer.action", { id: "bot-return", order: -300, inject: face2 }, BotReturn);
   ctx.effect(() => {
