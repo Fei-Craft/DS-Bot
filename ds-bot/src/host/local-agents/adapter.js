@@ -406,7 +406,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       // the secret-env merge legitimately reshape that one.
       const spec = this.specOf(route)
       const baked = this.engineSpecs.get(route)
-      if (spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})) {
+      const customNow = typeof this.deps.isCustomProviderRoute === 'function'
+        ? this.deps.isCustomProviderRoute(route, spec)
+        : undefined
+      if (spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {}) || (customNow !== undefined && baked.customProvider !== customNow)) {
         this.engines.delete(route)
         this.engineSpecs.delete(route)
         void driver.close?.().catch(() => {})
@@ -416,9 +419,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (driver === undefined) {
       const spec = this.specOf(route)
       if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'NO_ADAPTER')
+      const customProvider = typeof this.deps.isCustomProviderRoute === 'function'
+        ? this.deps.isCustomProviderRoute(route, spec)
+        : undefined
       driver = this.deps.spawnEngine(spec.kind, route, spec)
       this.engines.set(route, driver)
-      this.engineSpecs.set(route, { command: spec.command, args: spec.args ?? [], env: spec.env ?? {} })
+      this.engineSpecs.set(route, { command: spec.command, args: spec.args ?? [], env: spec.env ?? {}, customProvider })
     }
     return driver
   }
@@ -862,8 +868,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         pendingContext.push(entry)
       }
     }
+    const customProvider = typeof this.deps.isCustomProviderRoute === 'function'
+      ? this.deps.isCustomProviderRoute(route, spec)
+      : undefined
     const live = {
       sessionId, route, spec, engine, secrets, secretsStale: false, dead: false,
+      customProvider,
       record: sameRouteRecord,
       cliSessionId: sameRouteRecord?.cliSessionId,
       handed: sameRouteRecord?.handedId,
@@ -1138,7 +1148,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         const needsToolRefresh = canRecycleForTools
           && toolSignature(this.deps.toolsFor?.(options, sessionId)) !== servedSig
         const currentPreset = resolvePreset()
+        const providerFlipped = typeof this.deps.isCustomProviderRoute === 'function'
+          && (existing.spec?.kind === 'codex' || existing.spec?.kind === 'claude')
+          && existing.state === 'idle'
+          && existing.pending.size === 0
+          && existing.customProvider !== this.deps.isCustomProviderRoute(route, spec)
         const envOrArgsChanged = existing.secretsStale === true
+          || providerFlipped
           || supportsSecretEnv(existing.spec) !== supportsSecretEnv(spec)
           || !isDeepStrictEqual(existing.secrets, resolveSecrets())
           || existing.spec?.command !== spec.command
@@ -2284,6 +2300,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     // otherwise a slow healthy turn finishing after a concurrent failure would erase
     // the very cooldown that proves the account is rate-limited.
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(effectiveRoute) : undefined
+    const quotaCustomProvider = typeof this.deps.isCustomProviderRoute === 'function'
+      ? this.deps.isCustomProviderRoute(effectiveRoute)
+      : undefined
     let claimedLive
     let live
     let yieldedFromDrain = false
@@ -2644,7 +2663,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         yieldedFromDrain = true
         yield chunk
       }
-      if (!effectiveOptions.signal?.aborted) this.deps.onQuotaHealthy?.(effectiveRoute, { generation: quotaEpoch })
+      if (!effectiveOptions.signal?.aborted) {
+        this.deps.onQuotaHealthy?.(effectiveRoute, {
+          generation: quotaEpoch,
+          customProvider: live?.customProvider ?? quotaCustomProvider,
+        })
+      }
     } catch (error) {
       // The caller sees the failure now: a start that died before accepting its
       // prompt must not count as delivered, in case the host retries or restarts next.
@@ -2726,7 +2750,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(effectiveRoute, { error: llmError })
+          this.deps.onQuotaExhausted?.(effectiveRoute, {
+            error: llmError,
+            customProvider: live?.customProvider ?? quotaCustomProvider,
+          })
         }
         if (
           !yieldedFromDrain
@@ -3769,7 +3796,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (event.error?.cancelRecovery === true) llmError.cancelRecovery = true
           if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
             llmError[QUOTA_REPORTED] = true
-            this.deps.onQuotaExhausted?.(live.route, { error: llmError })
+            this.deps.onQuotaExhausted?.(live.route, { error: llmError, customProvider: live.customProvider })
           }
           const staleAttempt = live.staleRecovery?.attempt ?? (live.pendingAttempt?.fromDrain === true ? live.pendingAttempt : undefined)
           const stashedStaleQueue = live.staleRecovery?.queue
@@ -4831,7 +4858,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             const llmError = toLlmError(event.error, live)
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true
-              this.deps.onQuotaExhausted?.(live.route, { error: llmError })
+              this.deps.onQuotaExhausted?.(live.route, { error: llmError, customProvider: live.customProvider })
             }
             throw llmError
           }
@@ -4929,6 +4956,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     // successfully may only clear a cooldown when none fresher was written since
     // this attempt started.
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(route) : undefined
+    const quotaCustomProvider = typeof this.deps.isCustomProviderRoute === 'function'
+      ? this.deps.isCustomProviderRoute(route, spec)
+      : undefined
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
     const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
@@ -4961,14 +4991,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${effectivePrompt}` : effectivePrompt }], { signal: effectiveSignal, effort }))
         .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
       const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
-      this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
+      this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch, customProvider: quotaCustomProvider })
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
       const llmError = toLlmError(error, { spec, route })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
-          this.deps.onQuotaExhausted?.(route, { error: llmError })
+          this.deps.onQuotaExhausted?.(route, { error: llmError, customProvider: quotaCustomProvider })
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])

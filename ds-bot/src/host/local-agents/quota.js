@@ -11,13 +11,15 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { isAbsolute, join, posix, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { satisfies } from 'semver'
 import {
+  CODEX_CONFIG_MAX_BYTES,
   PROBE_FORCE_KILL_AFTER_MS,
+  inspectCodexProviderConfig,
   launchOf,
   probeEnv,
   runProbeCommand,
@@ -25,6 +27,186 @@ import {
 } from './discover.js'
 
 export const QUOTA_TTL_MS = 60_000
+// Official subscription endpoints whose quota meters (`account/rateLimits`, Claude
+// `get_usage` / `rate_limit_event`) describe the route. Any other host or auth mode
+// serves its own limits (#3926, #4081).
+const OPENAI_QUOTA_HOSTS = new Set(['api.openai.com', 'chatgpt.com', 'chat.openai.com'])
+const officialOpenAiHost = hostname => OPENAI_QUOTA_HOSTS.has(hostname) || /\.openai\.com$/i.test(hostname)
+const ANTHROPIC_QUOTA_HOSTS = new Set(['api.anthropic.com'])
+const officialAnthropicHost = hostname => ANTHROPIC_QUOTA_HOSTS.has(hostname) || /\.anthropic\.com$/i.test(hostname)
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isAbsoluteFor = (value, platform) => (platform === 'win32' ? win32.isAbsolute(value) : (posix.isAbsolute(value) || isAbsolute(value)))
+
+// Environment keys follow the platform's own rule: Windows ignores case, POSIX does
+// not, so a lower-case `openai_base_url` must never mask an upper-case OPENAI_BASE_URL.
+const envEntry = (env, key, platform) => {
+  if (!isRecord(env)) return undefined
+  const name = platform === 'win32'
+    ? Object.keys(env).find(candidate => candidate.toUpperCase() === key)
+    : (Object.hasOwn(env, key) ? key : undefined)
+  if (name === undefined) return undefined
+  return { declared: true, value: typeof env[name] === 'string' ? env[name] : '' }
+}
+const envString = (env, key, platform) => {
+  const entry = envEntry(env, key, platform)
+  if (entry === undefined) return undefined
+  const trimmed = entry.value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+const isCustomEndpointUrl = (value, isOfficialHost) => {
+  if (typeof value !== 'string' || value.trim() === '') return false
+  try {
+    const parsed = new URL(value.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true
+    return !isOfficialHost(parsed.hostname.toLowerCase().replace(/\.+$/u, ''))
+  } catch {
+    return true
+  }
+}
+const isCustomOpenAiUrl = value => isCustomEndpointUrl(value, officialOpenAiHost)
+const isCustomAnthropicUrl = value => isCustomEndpointUrl(value, officialAnthropicHost)
+
+const CLAUDE_SETTINGS_CACHE = new Map()
+const CLAUDE_SETTINGS_CACHE_MAX = 16
+function readClaudeSettingsJson(file) {
+  try {
+    const info = statSync(file, { bigint: true, throwIfNoEntry: false })
+    if (info === undefined || !info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
+      CLAUDE_SETTINGS_CACHE.delete(file)
+      return undefined
+    }
+    const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
+    const cached = CLAUDE_SETTINGS_CACHE.get(file)
+    if (cached?.stamp === stamp) return cached.settings
+    let text = readFileSync(file, 'utf8')
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1)
+    const parsed = JSON.parse(text)
+    const settings = isRecord(parsed) ? parsed : { malformed: true }
+    CLAUDE_SETTINGS_CACHE.delete(file)
+    CLAUDE_SETTINGS_CACHE.set(file, { stamp, settings })
+    if (CLAUDE_SETTINGS_CACHE.size > CLAUDE_SETTINGS_CACHE_MAX) {
+      CLAUDE_SETTINGS_CACHE.delete(CLAUDE_SETTINGS_CACHE.keys().next().value)
+    }
+    return settings
+  } catch {
+    CLAUDE_SETTINGS_CACHE.delete(file)
+    return undefined
+  }
+}
+
+function resolveEnvConfigDir(spec, specEnv, env, envKey, platform) {
+  if (spec.profile === true && typeof spec.profileDir === 'string' && spec.profileDir.trim() !== '') {
+    return spec.profileDir.trim()
+  }
+  const fromSpec = envEntry(specEnv, envKey, platform)
+  if (fromSpec !== undefined) return fromSpec.value.trim()
+  if (spec.profile === true) return ''
+  return envString(env, envKey, platform) ?? ''
+}
+
+function resolveEffectiveEnvValue(specEnv, env, key, platform) {
+  // An explicit spec.env key wins even when empty (it clears the host's value for
+  // the spawned CLI); only an absent key falls back to the host environment.
+  const fromSpec = envEntry(specEnv, key, platform)
+  if (fromSpec !== undefined) {
+    const trimmed = fromSpec.value.trim()
+    return trimmed === '' ? undefined : trimmed
+  }
+  return envString(env, key, platform)
+}
+
+/**
+ * Whether a Codex CLI route runs outside official OpenAI/ChatGPT subscription quota —
+ * a custom `model_provider` (without OpenAI auth, or with a non-OpenAI `base_url`),
+ * `[model_providers.openai]` with `requires_openai_auth = false`, or a non-OpenAI
+ * `OPENAI_BASE_URL` / `openai_base_url`. Shares `inspectCodexProviderConfig` with
+ * `discover.js` (#4080) so sign-in probing and quota gating never drift.
+ */
+export function isCodexCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform } = {}) {
+  try {
+    if (spec?.kind !== 'codex') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const isolated = spec.profile === true
+    const codexHome = resolveEnvConfigDir(spec, specEnv, env, 'CODEX_HOME', platform)
+    const fileEnv = codexHome === '' ? {} : { CODEX_HOME: codexHome }
+    const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated)
+    if (info.status === 'malformed' || info.status === 'relative-override') return false
+
+    const envBaseUrl = resolveEffectiveEnvValue(specEnv, env, 'OPENAI_BASE_URL', platform)
+    if (info.status === 'missing') {
+      return envBaseUrl !== undefined ? isCustomOpenAiUrl(envBaseUrl) : false
+    }
+
+    if (info.isOpenAiProvider) {
+      if (info.requiresOpenAiAuth === false) return true
+      if (envBaseUrl !== undefined) return isCustomOpenAiUrl(envBaseUrl)
+      return isCustomOpenAiUrl(info.profileOpenAiBaseUrl ?? info.providerBaseUrl ?? info.topOpenAiBaseUrl)
+    }
+
+    // Custom provider name: when `requires_openai_auth = true`, ChatGPT quota only
+    // describes it if the resolved endpoint stays on an official OpenAI/ChatGPT host.
+    if (info.requiresOpenAiAuth === true) {
+      if (info.providerBaseUrl !== undefined && info.providerBaseUrl.trim() !== '') {
+        return isCustomOpenAiUrl(info.providerBaseUrl)
+      }
+      return envBaseUrl !== undefined ? isCustomOpenAiUrl(envBaseUrl) : false
+    }
+    // Without `requires_openai_auth = true`, built-in non-OpenAI providers and declared
+    // custom provider tables use their own auth/limits, not ChatGPT subscription quota.
+    // Unknown provider table names fail closed (`skipsOpenAiAuth === false`).
+    return info.skipsOpenAiAuth === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a Claude Code route targets a third-party/API-key endpoint rather than an
+ * official Claude subscription. Host `process.env.ANTHROPIC_*` variables are stripped
+ * by `discover.js` `cleanEnv()` before spawn and are intentionally NOT read here; only
+ * `spec.env` overrides and `$CLAUDE_CONFIG_DIR/settings.json` actually reach the CLI.
+ */
+export function isClaudeCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform } = {}) {
+  try {
+    if (spec?.kind !== 'claude') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    if (envString(specEnv, 'ANTHROPIC_AUTH_TOKEN', platform) !== undefined) return true
+    if (envString(specEnv, 'ANTHROPIC_API_KEY', platform) !== undefined) return true
+    const specBaseUrl = envString(specEnv, 'ANTHROPIC_BASE_URL', platform)
+    if (specBaseUrl !== undefined && isCustomAnthropicUrl(specBaseUrl)) return true
+
+    const isolated = spec.profile === true
+    const configDirRaw = resolveEnvConfigDir(spec, specEnv, env, 'CLAUDE_CONFIG_DIR', platform)
+    let dir
+    if (configDirRaw !== '') {
+      if (!isAbsoluteFor(configDirRaw, platform)) return false
+      dir = configDirRaw
+    } else {
+      if (isolated || typeof home !== 'string' || home === '') return false
+      dir = join(home, '.claude')
+    }
+    const settings = readClaudeSettingsJson(join(dir, 'settings.json'))
+    if (settings === undefined || settings.malformed === true) return false
+    if (typeof settings.apiKeyHelper === 'string' && settings.apiKeyHelper.trim() !== '') return true
+    const settingsEnv = isRecord(settings.env) ? settings.env : {}
+    if (typeof settingsEnv.ANTHROPIC_AUTH_TOKEN === 'string' && settingsEnv.ANTHROPIC_AUTH_TOKEN.trim() !== '') return true
+    if (typeof settingsEnv.ANTHROPIC_API_KEY === 'string' && settingsEnv.ANTHROPIC_API_KEY.trim() !== '') return true
+    if (typeof settingsEnv.ANTHROPIC_BASE_URL === 'string' && settingsEnv.ANTHROPIC_BASE_URL.trim() !== '') {
+      return isCustomAnthropicUrl(settingsEnv.ANTHROPIC_BASE_URL)
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isCustomProviderRoute(spec, options) {
+  if (spec?.kind === 'codex') return isCodexCustomProvider(spec, options)
+  if (spec?.kind === 'claude') return isClaudeCustomProvider(spec, options)
+  return false
+}
 const UNSUPPORTED_TTL_MS = 5 * 60_000
 const ERROR_BACKOFF_BASE_MS = 60_000
 const ERROR_BACKOFF_MAX_MS = 10 * 60_000

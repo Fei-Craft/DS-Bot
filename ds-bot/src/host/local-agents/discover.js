@@ -931,8 +931,10 @@ function rawEnvValue(env, name, platform) {
 
 const envValue = (env, name, platform) => rawEnvValue(env, name, platform).trim()
 
-const CODEX_CONFIG_MAX_BYTES = 256 * 1024
-const CODEX_BUILTIN_PROVIDERS = new Set(['oss', 'ollama', 'lmstudio'])
+export const CODEX_CONFIG_MAX_BYTES = 256 * 1024
+export const CODEX_BUILTIN_PROVIDERS = new Set(['oss', 'ollama', 'lmstudio'])
+const CONFIG_CACHE_MAX = 16
+const codexConfigCache = new Map()
 
 function isTomlBareKeyChar(ch) {
   return typeof ch === 'string' && /[A-Za-z0-9_-]/u.test(ch)
@@ -1304,7 +1306,7 @@ function skipTomlLineTail(text, start) {
 // Minimal TOML reader for Codex config: tracks table headers (including quoted
 // and dotted keys) and reads only the scalar values that decide the provider.
 // Returns undefined on malformed input so the probe fails closed.
-function parseTomlDocument(text) {
+export function parseTomlDocument(text) {
   const len = text.length
   let i = 0
   let currentTable = []
@@ -1368,69 +1370,136 @@ function parseTomlDocument(text) {
   return entries
 }
 
-function codexConfigSkipsOpenAiAuth(home, platform, fileEnv, isolated) {
-  const codexHome = envValue(fileEnv, 'CODEX_HOME', platform)
-  let dir
-  if (codexHome !== '') {
-    if (!isAbsoluteFor(codexHome, platform)) return false
-    dir = codexHome
-  } else {
-    if (isolated === true || typeof home !== 'string' || home === '') return false
-    dir = join(home, '.codex')
-  }
-  const file = join(dir, 'config.toml')
-  let stat
-  try {
-    stat = statSync(file)
-  } catch {
-    return false
-  }
-  if (!stat.isFile() || stat.size > CODEX_CONFIG_MAX_BYTES) return false
-  let text
-  try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return false
-  }
-  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1)
-  const entries = parseTomlDocument(text)
-  if (entries === undefined) return false
+function lookupProviderField(exactMap, lowerMap, provider) {
+  if (exactMap.has(provider)) return exactMap.get(provider)
+  return lowerMap.get(provider.toLowerCase())
+}
 
+function summarizeCodexConfig(entries) {
   let topProvider
   let selectedProfile
+  let topOpenAiBaseUrl
   const profileProviders = new Map()
+  const profileOpenAiBaseUrls = new Map()
   const providerRequiresAuth = new Map()
+  const providerRequiresAuthLower = new Map()
+  const providerBaseUrls = new Map()
+  const providerBaseUrlsLower = new Map()
   const providerTables = new Set()
+  const providerTablesLower = new Set()
   for (const entry of entries) {
     if (entry.table !== undefined) {
-      if (entry.table[0] === 'model_providers' && entry.table.length >= 2) providerTables.add(entry.table[1])
+      if (entry.table[0] === 'model_providers' && entry.table.length >= 2 && typeof entry.table[1] === 'string') {
+        providerTables.add(entry.table[1])
+        providerTablesLower.add(entry.table[1].toLowerCase())
+      }
       continue
     }
     const path = entry.path
-    if (path[0] === 'model_providers' && path.length >= 2) providerTables.add(path[1])
+    if (path[0] === 'model_providers' && path.length >= 2 && typeof path[1] === 'string') {
+      providerTables.add(path[1])
+      providerTablesLower.add(path[1].toLowerCase())
+    }
     if (path.length === 1 && path[0] === 'model_provider' && typeof entry.value === 'string') {
       topProvider = entry.value
     } else if (path.length === 1 && path[0] === 'profile' && typeof entry.value === 'string') {
       selectedProfile = entry.value
+    } else if (path.length === 1 && path[0] === 'openai_base_url' && typeof entry.value === 'string') {
+      topOpenAiBaseUrl = entry.value
     } else if (path.length === 3 && path[0] === 'profiles' && path[2] === 'model_provider' && typeof entry.value === 'string') {
       profileProviders.set(path[1], entry.value)
-    } else if (path.length === 3 && path[0] === 'model_providers' && path[2] === 'requires_openai_auth' && typeof entry.value === 'boolean') {
+    } else if (path.length === 3 && path[0] === 'profiles' && path[2] === 'openai_base_url' && typeof entry.value === 'string') {
+      profileOpenAiBaseUrls.set(path[1], entry.value)
+    } else if (path.length === 3 && path[0] === 'model_providers' && typeof path[1] === 'string' && path[2] === 'requires_openai_auth' && typeof entry.value === 'boolean') {
       providerRequiresAuth.set(path[1], entry.value)
+      providerRequiresAuthLower.set(path[1].toLowerCase(), entry.value)
+    } else if (path.length === 3 && path[0] === 'model_providers' && typeof path[1] === 'string' && path[2] === 'base_url' && typeof entry.value === 'string') {
+      providerBaseUrls.set(path[1], entry.value)
+      providerBaseUrlsLower.set(path[1].toLowerCase(), entry.value)
     }
   }
 
   let provider = ''
+  let selected
   if (typeof selectedProfile === 'string' && selectedProfile.trim() !== '') {
+    selected = selectedProfile
     const profileProvider = profileProviders.get(selectedProfile)
-    if (typeof profileProvider === 'string' && profileProvider.trim() !== '') provider = profileProvider
+    if (typeof profileProvider === 'string' && profileProvider.trim() !== '') provider = profileProvider.trim()
   }
-  if (provider === '' && typeof topProvider === 'string' && topProvider.trim() !== '') provider = topProvider
+  if (provider === '' && typeof topProvider === 'string' && topProvider.trim() !== '') provider = topProvider.trim()
   if (provider === '') provider = 'openai'
-  const requiresOpenAiAuth = providerRequiresAuth.get(provider)
-  if (provider === 'openai') return requiresOpenAiAuth === false
-  if (requiresOpenAiAuth === true) return false
-  if (CODEX_BUILTIN_PROVIDERS.has(provider)) return true
-  return providerTables.has(provider)
+  const isOpenAiProvider = provider.toLowerCase() === 'openai'
+  const requiresOpenAiAuth = lookupProviderField(providerRequiresAuth, providerRequiresAuthLower, provider)
+  const providerBaseUrl = lookupProviderField(providerBaseUrls, providerBaseUrlsLower, provider)
+  const hasProviderTable = providerTables.has(provider) || providerTablesLower.has(provider.toLowerCase())
+  const skipsOpenAiAuth = isOpenAiProvider
+    ? requiresOpenAiAuth === false
+    : requiresOpenAiAuth === true
+      ? false
+      : (CODEX_BUILTIN_PROVIDERS.has(provider) || hasProviderTable)
+
+  return {
+    status: 'ok',
+    provider,
+    isOpenAiProvider,
+    selectedProfile: selected,
+    profileOpenAiBaseUrl: selected === undefined ? undefined : profileOpenAiBaseUrls.get(selected),
+    topOpenAiBaseUrl,
+    providerBaseUrl,
+    requiresOpenAiAuth,
+    hasProviderTable,
+    skipsOpenAiAuth,
+  }
+}
+
+// Stat-validated bounded cache for Codex config.toml: a hot edit, deletion, or
+// oversize rewrite invalidates immediately, while repeated quota/view reads avoid
+// re-reading the same file on the event loop.
+function readCodexConfigSummary(file) {
+  try {
+    const info = statSync(file, { bigint: true, throwIfNoEntry: false })
+    if (info === undefined || !info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
+      codexConfigCache.delete(file)
+      return { status: 'missing', skipsOpenAiAuth: false }
+    }
+    const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
+    const cached = codexConfigCache.get(file)
+    if (cached?.stamp === stamp) return cached.summary
+    let text = readFileSync(file, 'utf8')
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1)
+    const entries = parseTomlDocument(text)
+    const summary = entries === undefined
+      ? { status: 'malformed', skipsOpenAiAuth: false }
+      : summarizeCodexConfig(entries)
+    codexConfigCache.delete(file)
+    codexConfigCache.set(file, { stamp, summary })
+    if (codexConfigCache.size > CONFIG_CACHE_MAX) codexConfigCache.delete(codexConfigCache.keys().next().value)
+    return summary
+  } catch {
+    codexConfigCache.delete(file)
+    return { status: 'missing', skipsOpenAiAuth: false }
+  }
+}
+
+/**
+ * Single source of truth for Codex CLI `config.toml` provider resolution, shared by
+ * sign-in probing (#4080) and official ChatGPT quota gating (#3926, #4081).
+ */
+export function inspectCodexProviderConfig(home, platform, fileEnv, isolated) {
+  const codexHome = envValue(fileEnv, 'CODEX_HOME', platform)
+  let dir
+  if (codexHome !== '') {
+    if (!isAbsoluteFor(codexHome, platform)) return { status: 'relative-override', skipsOpenAiAuth: false }
+    dir = codexHome
+  } else {
+    if (isolated === true || typeof home !== 'string' || home === '') return { status: 'missing', skipsOpenAiAuth: false }
+    dir = join(home, '.codex')
+  }
+  return readCodexConfigSummary(join(dir, 'config.toml'))
+}
+
+function codexConfigSkipsOpenAiAuth(home, platform, fileEnv, isolated) {
+  return inspectCodexProviderConfig(home, platform, fileEnv, isolated).skipsOpenAiAuth === true
 }
 
 function probeGrokAuth(home, platform, env, isolated) {
