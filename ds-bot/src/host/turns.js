@@ -230,9 +230,25 @@ const RECOVERED_TURN = -1
 // a deliberate one.
 const CUT_OFF_NOTE = '[cut off at the model\'s output limit; the answer is not complete]'
 const CUT_OFF_EMPTY_NOTE = '[cut off at the model\'s output limit before it wrote anything]'
+// The note with the numbers, when the turn recorded them: they are what tells a cap set too low
+// from an answer that is simply long. `used` has to be positive - a stream that never reports its
+// final usage leaves 0 (or null through Number()), and "0 of 6553" would mislead more than no
+// number at all. Without both numbers the plain sentence stands.
+const cutOffNote = (used, cap, { empty = false } = {}) => (
+  Number.isFinite(used) && used > 0 && Number.isFinite(cap) && cap > 0
+    ? `[cut off at the model's output limit: ${used} of ${cap} output tokens${empty ? ' before it wrote anything' : '; the answer is not complete'}]`
+    : (empty ? CUT_OFF_EMPTY_NOTE : CUT_OFF_NOTE)
+)
 // The answer a cut-off turn leaves: what it said, marked as unfinished, or the line
-// that stands in for a turn that wrote nothing at all.
-export const cutOffText = said => (said === '' ? CUT_OFF_EMPTY_NOTE : `${said}\n\n${CUT_OFF_NOTE}`)
+// that stands in for a turn that wrote nothing at all. A turn cut off while still reasoning also
+// keeps its numbers: that is what tells "the budget went to thinking" from "an empty response".
+export const cutOffText = (said, { used, cap } = {}) => (said === '' ? cutOffNote(used, cap, { empty: true }) : `${said}\n\n${cutOffNote(used, cap)}`)
+// The note a cut-off turn leaves, including the case where earlier steps already showed their text
+// and this one wrote none: it still marks the cut-off, and still carries the turn's own numbers
+// instead of falling back to the line that means "wrote nothing".
+export const cutOffTextFor = (reply, wroteText, { used, cap } = {}) => (
+  reply === '' && wroteText ? cutOffNote(used, cap) : cutOffText(reply, { used, cap })
+)
 // A finish far below the prepared request's own output budget can be a route's
 // smaller context window. Unknown budgets provide no evidence for that inference.
 export function prematureCutOff(usage, route) {
@@ -1984,10 +2000,46 @@ export function install(rt) {
     }
   }
 
-  const claimTrigger = (sessionId, entry, info) => {
+  // Track room waiters that have already received their one-shot claim-time timer
+  // reset so queue delay never eats into the 240s reply budget while retries,
+  // carried turns, or duplicate events cannot keep extending the deadline.
+  const claimedRoomWaiters = new WeakSet()
+  const matchRoomWaiterForClaim = (sessionId, info) => {
+    if (info == null || info.kind !== SOURCE_KIND || info.role !== 'room') return undefined
+    if (typeof info.exchangeId !== 'string' || info.exchangeId === '') return undefined
+    if (typeof info.roomId !== 'string' || info.roomId === '') return undefined
+    const owner = rt.groupOwners.get(sessionId)
+    if (owner === undefined) return undefined
+    const waiter = roomWaiters.get(info.exchangeId)
+    if (waiter === undefined) return undefined
+    if (waiter.sessionId !== sessionId
+      || waiter.botId !== owner.botId
+      || waiter.roomId !== owner.roomId
+      || waiter.roomId !== info.roomId) {
+      return undefined
+    }
+    return waiter
+  }
+  const canTouchClaimedRoomWaiter = (info, { touchWaiter = true } = {}) => (
+    touchWaiter === true
+    && info.silent !== true
+    && info.handoff !== true
+    && info.resume !== true
+    && info.resumed !== true
+    && info.retried !== true
+  )
+  const claimTrigger = (sessionId, entry, info, { touchWaiter = true } = {}) => {
     entry.info = info
     if (rt.groupOwners.has(sessionId)) {
-      if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+      if (info.role === 'room') {
+        roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
+        const matched = matchRoomWaiterForClaim(sessionId, info)
+        if (matched !== undefined && Number.isInteger(entry.turn) && canTouchClaimedRoomWaiter(info, { touchWaiter }) && !claimedRoomWaiters.has(matched)) {
+          claimedRoomWaiters.add(matched)
+          if (typeof matched.touchOnClaim === 'function') matched.touchOnClaim()
+          else matched.touch?.()
+        }
+      }
       return
     }
     if (entry.userInput === true) return
@@ -2292,6 +2344,15 @@ export function install(rt) {
       at: Date.now(),
     }
     void rt.save().catch(() => {})
+    void rt.eventsOnSessionSignal?.({
+      type: 'blocked',
+      botId: bot.id,
+      sessionId: id,
+      ...(roomId === undefined ? {} : { roomId }),
+      code: failure.code,
+      ...(failure.status === undefined ? {} : { status: failure.status }),
+      ...(provider ? { provider } : {}),
+    })
     return true
   }
   rt.blockBot = blockBot
@@ -3084,6 +3145,12 @@ export function install(rt) {
         }
         break
       }
+      case 'step/start': {
+        // Usage belongs to the step that reported it: a step that reports none must not
+        // inherit the previous step's counts at turn/end (#3685 review).
+        entry.usage = undefined
+        break
+      }
       case 'step/end': {
         // Any step-scoped tool/PTC sub-call that did not emit a matching completion
         // record must never leak into the next step's model phase and block STEER_CUT.
@@ -3140,7 +3207,7 @@ export function install(rt) {
         const claimedPendingImages = entry.pendingImages
         const claimedPendingFiles = entry.pendingFiles
         if (claimedPending !== undefined) {
-          claimTrigger(id, entry, claimedPending)
+          claimTrigger(id, entry, claimedPending, { touchWaiter: entry.carry?.info === undefined })
           entry.pending = undefined
           entry.pendingText = undefined
           entry.pendingImages = undefined
@@ -3165,7 +3232,7 @@ export function install(rt) {
           if (entry.userInput === true && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
             unmarkExchangeTurn(id, entry.turn)
           }
-          if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
+          if (carry.info !== undefined) claimTrigger(id, entry, carry.info, { touchWaiter: false })
           if (carry.info !== undefined && claimedPending !== undefined
             && claimedPending.exchangeId !== carry.info.exchangeId
             && (expectsReply(claimedPending) || claimedPending.role === 'room') && !answersUser(claimedPending)) {
@@ -3186,6 +3253,9 @@ export function install(rt) {
         break
       }
       case 'user/message': {
+        // In-place surface replacements (e.g. cold-cache skill/catalog archiving) rewrite
+        // an already-recorded slot and must not trigger new-message delivery or guard resets.
+        if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') break
         const source = event.data?.source
         // Forward every user/message (including silent notes with coordNoteSeq) to dsh-adapter
         // before filtering pure context notices so SQLite inbox acks happen at durable commit time.
@@ -3374,6 +3444,24 @@ export function install(rt) {
             ...(source.via !== undefined ? { via: source.via } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
+        } else if (source?.kind === SOURCE_KIND && source.role === 'event' && source.silent !== true && source.deferred !== true && rt.roomOf(id)) {
+          const roomId = rt.roomOf(id).id
+          const files = (Array.isArray(event.data.content) ? event.data.content : []).filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
+          queueRoomMessage(roomId, {
+            text: textOf(event.data.content),
+            ...(files.length > 0 ? { files } : {}),
+            ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
+            ...(source.eventId ? { eventId: source.eventId } : {}),
+            ...(source.watchId ? { watchId: source.watchId } : {}),
+            ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+            ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+            ...(source.trust ? { trust: source.trust } : {}),
+            ...(source.eventType ? { eventType: source.eventType } : {}),
+            ...(source.title ? { title: source.title } : {}),
+            ...(source.summary ? { summary: source.summary } : {}),
+            ...(source.causalChain ? { causalChain: source.causalChain } : {}),
+            eventSource: true,
+          })
         } else if (source?.kind === SOURCE_KIND) {
           if (Array.isArray(source.joined) && source.joined.length > 0) {
             const existingIds = new Set((entry.joined ?? []).map(item => item?.info?.exchangeId).filter(Boolean))
@@ -3528,7 +3616,9 @@ export function install(rt) {
         const reply = roomParts === undefined ? absoluteLinks(text, folder) : roomParts.join('\n\n').trim()
         const called = blocks.some(block => block?.type === 'tool-call')
         const messageUsage = event.data?.usage ?? usageChunk(event.data?.stream)
-        if (messageUsage !== undefined) entry.usage = messageUsage
+        // Every message replaces the turn's usage, including a message that reports none:
+        // otherwise a cut-off step without usage would be blamed for the previous step's count.
+        entry.usage = messageUsage
         if (reply !== '' && reply !== HANDOFF_ACK) {
           ;(entry.texts ??= []).push(reply)
           if (entry.turn !== undefined) showSteps(id, entry, called ? entry.texts.length : entry.texts.length - 1, roomParts)
@@ -3741,6 +3831,23 @@ export function install(rt) {
           }
         }
         if (owner !== undefined && info?.role === 'kickoff') rt.clearSentKickoff?.(owner)
+        const sessionBotId = rt.selfOf(id)
+        if (!suppressed && sessionBotId !== undefined && (failure !== undefined || reason?.kind === 'completed' || reason?.kind === 'yielded')) {
+          const signalReply = stripReasoning(texts.join('\n\n').trim())
+          void rt.eventsOnSessionSignal?.({
+            type: failure !== undefined ? 'error' : 'turn_done',
+            botId: sessionBotId,
+            sessionId: id,
+            ...(groupOwner !== undefined ? { roomId: groupOwner.roomId } : {}),
+            turn,
+            reasonKind: reason?.kind ?? null,
+            reply: signalReply,
+            ...(failure !== undefined ? { error: failureLine(failure), code: failure.code } : {}),
+            ...(info?.watchId ? { triggerWatchId: info.watchId } : {}),
+            ...(info?.role ? { triggerRole: info.role } : {}),
+            ...(info?.causalChain ? { triggerCausalChain: info.causalChain } : {}),
+          })
+        }
         const wroteCall = failure === undefined && reason?.kind === 'completed' && lastCalled !== true && writesToolCall(lastText)
         const promisedOnly = !wroteCall && failure === undefined && reason?.kind === 'completed'
           && toolCount === 0 && lastCalled !== true && info?.role === 'room' && !info.resultRef
@@ -3809,7 +3916,7 @@ export function install(rt) {
         const replyText = () => {
           const reply = (wroteCall ? texts.map(stripWrittenCalls) : texts).join('\n\n').trim()
           if (wroteCall && reply === '') return 'Tried to run a tool but wrote the call as text, so it did not run.'
-          if (cutOff) return reply === '' && wroteText ? CUT_OFF_NOTE : cutOffText(reply)
+          if (cutOff) return cutOffTextFor(reply, wroteText, { used: outputTokens, cap: Number(route?.maxTokens) })
           return reply
         }
         let echoed = false
