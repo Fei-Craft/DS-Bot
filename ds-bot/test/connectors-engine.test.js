@@ -3746,6 +3746,56 @@ test('retired catalog OAuth connections migrate in-place to Custom OAuth while o
   assert.equal(rt.secretValue('CONNECTOR_SLACK_CLIENT_SECRET'), undefined)
 })
 
+test('retired catalog migration survives concurrent shallow-copy updates to state.connectors across awaits', async (t) => {
+  const home = teamHome()
+  const seedCtx = fakeContext()
+  const seedRt = createRuntime(seedCtx, { home, github: false })
+  await seedRt.load()
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_SLACK_TOKEN', value: 'xoxp-concurrent', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_FIGMA_TOKEN', value: 'stale-figma', scope: [] })
+  await seedCtx.dispose()
+
+  const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  seededState.connectors = {
+    slack: {
+      connectedAt: 100,
+      oauth: { authorizationServerUrl: 'https://mcp.slack.com', issuer: 'https://mcp.slack.com', tokenEndpointOrigin: 'https://slack.com' },
+      client: { via: 'manual', clientId: 'cid-slack' },
+    },
+    figma: { connectedAt: 50 },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
+
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+
+  // Simulate another subsystem (e.g. xApi.sync or saveState) shallow-cloning
+  // state.connectors while migrateRetiredCatalog is suspended on loadSecrets().
+  const origLoadSecrets = rt.loadSecrets
+  let replaced = false
+  rt.loadSecrets = async (...args) => {
+    const res = await origLoadSecrets(...args)
+    if (!replaced && rt.state.connectors) {
+      replaced = true
+      rt.state.connectors = { ...rt.state.connectors, context7: { connectedAt: 200, offFor: [] } }
+    }
+    return res
+  }
+
+  await Promise.all([
+    rt.connectorEndpoint('connector-retry', { id: 'slack' }),
+    rt.connectorEndpoint('connector-add', { name: 'Figma', url: 'http://127.0.0.1:3845/mcp' }),
+  ])
+
+  const persisted = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).connectors
+  assert.equal(persisted.slack?.custom?.oauth, true, 'Slack migration persists even after concurrent state.connectors shallow copy')
+  assert.equal(persisted.context7?.connectedAt, 200, 'concurrent state.connectors writes are preserved')
+  assert.equal(persisted.figma?.custom?.url, 'http://127.0.0.1:3845/mcp', 'Figma ID is reclaimed cleanly without race')
+  assert.equal(rt.secretValue('CONNECTOR_FIGMA_TOKEN'), undefined, 'orphaned Figma secret is deleted before custom Figma settles')
+})
+
 test('concurrent connector-set { botId, enabled } toggles merge atomically without losing earlier Bot disables', async (t) => {
   const home = teamHome({
     bots: {

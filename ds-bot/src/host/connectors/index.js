@@ -384,37 +384,56 @@ export function install(rt) {
   // users with active Slack/Asana/Box/HubSpot connections keep working under
   // the same ID and tool prefix, while orphaned shells and unconnectable Figma
   // leftovers are cleaned up without blocking future Custom IDs.
-  async function migrateRetiredCatalog() {
-    if (stopped || rt.readOnly?.() !== undefined) return
-    const savedMap = state.connectors
-    if (!savedMap || typeof savedMap !== 'object') return
-    const pending = Object.entries(savedMap).filter(([id, saved]) =>
-      entryOf(id) === undefined
-      && saved?.custom === undefined
-      && (Object.hasOwn(RETIRED_OAUTH_CATALOG, id) || RETIRED_UNCONNECTABLE_IDS.has(id)),
-    )
-    if (pending.length === 0) return
-    await rt.loadSecrets()
-    if (stopped || rt.readOnly?.() !== undefined) return
-    let changed = false
-    for (const [id, saved] of pending) {
-      if (state.connectors?.[id] !== saved || saved?.custom !== undefined) continue
-      if (Object.hasOwn(RETIRED_OAUTH_CATALOG, id)) {
-        const migrated = legacyCustomFor(id, saved)
-        if (migrated !== undefined) {
-          savedMap[id] = { ...saved, custom: migrated }
-          CONNECTOR_IDS.add(id)
-        } else {
-          delete savedMap[id]
-        }
-        changed = true
-      } else if (RETIRED_UNCONNECTABLE_IDS.has(id)) {
-        await dropSecrets(id)
-        delete savedMap[id]
-        changed = true
+  let retiredMigration = null
+  const migrateRetiredCatalog = () => {
+    if (retiredMigration !== null) return retiredMigration
+    const run = (async () => {
+      if (stopped || rt.readOnly?.() !== undefined) return
+      const snapshot = state.connectors
+      if (!snapshot || typeof snapshot !== 'object') return
+      const candidates = Object.entries(snapshot).filter(([id, saved]) =>
+        entryOf(id) === undefined
+        && saved?.custom === undefined
+        && (Object.hasOwn(RETIRED_OAUTH_CATALOG, id) || RETIRED_UNCONNECTABLE_IDS.has(id)),
+      )
+      if (candidates.length === 0) return
+      await rt.loadSecrets()
+      if (stopped || rt.readOnly?.() !== undefined) return
+      const vaultUnavailable = rt.groupVaultUnavailable?.() === true
+      for (const [id, saved] of candidates) {
+        if (stopped || rt.readOnly?.() !== undefined) return
+        await mutateConnector(id, async () => {
+          if (stopped || rt.readOnly?.() !== undefined) return
+          const current = state.connectors?.[id]
+          if (current !== saved || current?.custom !== undefined) return
+          if (Object.hasOwn(RETIRED_OAUTH_CATALOG, id)) {
+            const migrated = legacyCustomFor(id, current)
+            if (migrated !== undefined) {
+              state.connectors = { ...(state.connectors ?? {}), [id]: { ...current, custom: migrated } }
+              CONNECTOR_IDS.add(id)
+              await rt.save()
+            } else if (!vaultUnavailable) {
+              const next = { ...(state.connectors ?? {}) }
+              delete next[id]
+              state.connectors = next
+              await rt.save()
+            }
+          } else if (RETIRED_UNCONNECTABLE_IDS.has(id) && !vaultUnavailable) {
+            await dropSecrets(id)
+            if (stopped || rt.readOnly?.() !== undefined) return
+            if (state.connectors?.[id] !== saved || state.connectors?.[id]?.custom !== undefined) return
+            const next = { ...(state.connectors ?? {}) }
+            delete next[id]
+            state.connectors = next
+            await rt.save()
+          }
+        })
       }
-    }
-    if (changed) await rt.save()
+    })().finally(() => {
+      if (retiredMigration === run) retiredMigration = null
+    })
+    retiredMigration = run
+    return run
   }
 
   async function reconcile(force = false) {
