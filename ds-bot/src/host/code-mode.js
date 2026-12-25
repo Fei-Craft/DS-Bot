@@ -319,6 +319,7 @@ export class CodeModeExecutor {
     this.liveToolPruners = new Set()
     this.livePendingRuns = new Set()
     this._disposed = false
+    this._waitCalls = 0
     // Resolves once this executor is disposed and its last script has ended.
     const settled = Promise.withResolvers()
     this.settled = settled.promise
@@ -781,9 +782,7 @@ export class CodeModeExecutor {
           releasedRun = true
           programToolSet.dispose()
           self.livePendingRuns.delete(pendingRun)
-          if (self._disposed && self.liveApprovalHooks.size === 0 && self.livePendingRuns.size === 0) {
-            self.#finalizeApprovalDisposal()
-          }
+          self.#finalizeWhenDone()
         }
         let snapshot
         try {
@@ -1382,6 +1381,21 @@ export class CodeModeExecutor {
   }
 
   async execute(input) {
+    const open = new Set((input.calls ?? []).filter(call => call.name === 'wait_for_script').map(call => call.id))
+    this._waitCalls += open.size
+    const close = id => {
+      if (!open.delete(id)) return
+      this._waitCalls -= 1
+      this.#finalizeWhenDone()
+    }
+    try {
+      return await this.#executeBatch(input, close)
+    } finally {
+      for (const id of [...open]) close(id)
+    }
+  }
+
+  async #executeBatch(input, closeCall) {
     const refuseClosedTurn = (kind) => {
       const err = new Error(`Refused to append ${kind} outside an open turn/step`)
       err.code = 'CODE_MODE_CLOSED_TURN'
@@ -1398,6 +1412,7 @@ export class CodeModeExecutor {
       dispatch: exec => this.pipeline.dispatch(exec),
       complete: async (exec, outcome) => {
         const result = await this.pipeline.complete(exec, outcome)
+        closeCall(exec.callId)
         if (input.log !== undefined && !this.canAppendToolEvent(input.agent, input.log)) {
           refuseClosedTurn('tool/result')
         }
@@ -1433,6 +1448,13 @@ export class CodeModeExecutor {
     return executeToolBatch(input, pipeline, () => input.maxParallelToolCalls ?? 10)
   }
 
+  // A call that waits for a script hears of new messages through this scope.
+  #finalizeWhenDone() {
+    if (this._disposed && this._waitCalls === 0 && this.liveApprovalHooks.size === 0 && this.livePendingRuns.size === 0) {
+      this.#finalizeApprovalDisposal()
+    }
+  }
+
   #finalizeApprovalDisposal() {
     this._disposeApproval?.()
     this._disposeApproval = undefined
@@ -1463,9 +1485,7 @@ export class CodeModeExecutor {
     // preserved), keep approval and tools/change listeners attached until the last live or
     // dry-running script settles so surviving runs never lose revocations or approval pauses.
     // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
-    if (this.liveApprovalHooks.size === 0 && this.livePendingRuns.size === 0) {
-      this.#finalizeApprovalDisposal()
-    }
+    this.#finalizeWhenDone()
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
     if (this.ownsSessionStore) {

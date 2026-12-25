@@ -678,3 +678,39 @@ test('Claude project-level .claude/settings.json isolates proxy cwd from officia
     'project-level proxy turn must not wipe the official route cooldown',
   )
 })
+
+test('readLiveQuota refuses and evicts a stale custom-provider Codex peer after hot-flipping back to official', async (t) => {
+  let staleReadCalls = 0
+  let staleClosed = false
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(_engine, session) {
+      session.push({ type: 'text', text: 'proxy-turn-ok' })
+      session.push({ type: 'done' })
+    },
+    onReadRateLimits() {
+      staleReadCalls += 1
+      return exhaustedCodexPayload()
+    },
+    onClose() {
+      staleClosed = true
+    },
+  })
+  const { codexHome, adapter } = await setupHost(t, { codexConfig: CUSTOM_CODEX_TOML })
+
+  // Seed adapter.engines with a warm custom-provider CodexEngine (as readLiveQuota inspects adapter.engines).
+  const staleDriver = adapter.engine('local-codex-cli')
+  assert.ok(staleDriver)
+  assert.equal(adapter.engines.get('local-codex-cli'), staleDriver)
+  assert.equal(adapter.engineSpecs.get('local-codex-cli')?.customProvider, true)
+
+  // Even while still custom, readLiveQuota must refuse a custom-provider driver.
+  assert.equal(await adapter.readLiveQuota('local-codex-cli'), undefined)
+  assert.equal(staleReadCalls, 0)
+
+  // Flip config.toml back to official OpenAI while the stale custom driver sits idle in adapter.engines.
+  writeFresh(join(codexHome, 'config.toml'), OFFICIAL_CODEX_TOML)
+  assert.equal(await adapter.readLiveQuota('local-codex-cli'), undefined)
+  assert.equal(staleReadCalls, 0, 'readLiveQuota must never query the stale custom-provider peer')
+  assert.equal(adapter.engines.has('local-codex-cli'), false, 'stale custom-provider driver must be evicted')
+  assert.equal(staleClosed, true, 'idle stale custom-provider driver must be closed immediately')
+})

@@ -257,6 +257,7 @@ const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(val
 export class LocalAgentAdapter extends LlmAdapter {
   // deps: {rt, findExecutable, spawnEngine(kind,route,engine), record(sessionId),
   //        saveRecord, dropRecord, presetFor(sessionId), toolsFor(options), signInHint(route),
+  //        primeVersionForBase(baseRoute),
   //        usedModels(route), savedWindow(route,model), saveWindow(route,model,size),
   //        setTimeout, clearTimeout}
   // setTimeout/clearTimeout are an optional clock for the idle watchdog alone,
@@ -389,10 +390,35 @@ export class LocalAgentAdapter extends LlmAdapter {
   providerRetryPolicy() { return LOCAL_RETRY_POLICY }
   imageRequestPricing() { return undefined }
 
-  // Reuses an already-running engine peer for fast zero-spawn quota reads; never starts a CLI.
+  driverDrift(route, driver) {
+    const spec = this.specOf(route)
+    const baked = this.engineSpecs.get(route)
+    const customNow = typeof this.deps.isCustomProviderRoute === 'function'
+      ? this.deps.isCustomProviderRoute(route, spec)
+      : undefined
+    const specChanged = spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})
+    const providerChanged = !specChanged && customNow !== undefined && baked.customProvider !== customNow
+    return { spec, baked, customNow, specChanged, providerChanged, driver }
+  }
+
+  // Reuses an already-running engine peer for fast zero-spawn quota reads; never starts a CLI
+  // and never queries a stale or custom-provider peer after a hot config flip.
   readLiveQuota(route, options) {
     const driver = this.engines.get(route)
     if (driver === undefined || typeof driver.readRateLimits !== 'function') return Promise.resolve(undefined)
+    const { baked, specChanged, providerChanged } = this.driverDrift(route, driver)
+    if (specChanged || providerChanged || baked?.customProvider === true) {
+      if (specChanged || providerChanged) {
+        this.engines.delete(route)
+        this.engineSpecs.delete(route)
+        if (this.engineInUse(driver)) {
+          this.retiredDrivers.add(driver)
+        } else {
+          void driver.close?.().catch(() => {})
+        }
+      }
+      return Promise.resolve(undefined)
+    }
     return driver.readRateLimits(options)
   }
 
@@ -413,13 +439,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // launched with the old arguments. The comparison reads the spec this
       // adapter handed to spawnEngine, never the engine's own copy: tests and
       // the secret-env merge legitimately reshape that one.
-      const spec = this.specOf(route)
-      const baked = this.engineSpecs.get(route)
-      const customNow = typeof this.deps.isCustomProviderRoute === 'function'
-        ? this.deps.isCustomProviderRoute(route, spec)
-        : undefined
-      const specChanged = spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})
-      const providerChanged = !specChanged && customNow !== undefined && baked.customProvider !== customNow
+      const { specChanged, providerChanged } = this.driverDrift(route, driver)
       if (specChanged || providerChanged) {
         this.engines.delete(route)
         this.engineSpecs.delete(route)
@@ -888,9 +908,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     const customProvider = typeof this.deps.isCustomProviderRoute === 'function'
       ? this.deps.isCustomProviderRoute(route, spec)
       : undefined
+    if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const live = {
       sessionId, route, spec, engine, secrets, secretsStale: false, dead: false,
       customProvider,
+      _signInVersion: () => this.deps.versionForBase?.(spec.baseRoute ?? route),
       record: sameRouteRecord,
       cliSessionId: sameRouteRecord?.cliSessionId,
       handed: sameRouteRecord?.handedId,
@@ -5000,6 +5022,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     let quotaCustomProvider = typeof this.deps.isCustomProviderRoute === 'function'
       ? this.deps.isCustomProviderRoute(route, spec)
       : undefined
+    const signInVersion = () => this.deps.versionForBase?.(spec.baseRoute ?? route)
+    if (spec.id === 'antigravity') this.deps.primeVersionForBase?.(spec.baseRoute ?? route)
     const isolated = spec.kind === 'codex'
     const engine = isolated ? this.deps.spawnEngine(spec.kind, route, spec) : this.engine(route)
     const request = { controller: new AbortController(), done: Promise.withResolvers(), engine, isolated, route }
@@ -5024,10 +5048,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(spec.kind === 'claude' && quotaCustomProvider !== undefined ? { customProvider: quotaCustomProvider } : {}),
       }).catch((error) => {
         effectiveSignal.throwIfAborted()
-        throw toLlmError(error, { spec, route })
+        throw toLlmError(error, { spec, route, _signInVersion: signInVersion })
       })
       effectiveSignal.throwIfAborted()
-      const side = { state: 'running', pending: new Map(), spec, route }
+      const side = { state: 'running', pending: new Map(), spec, route, _signInVersion: signInVersion }
       // A decision needs no long thinking: the least the model offers, when it lists any.
       const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
       const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
@@ -5039,7 +5063,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch, customProvider: quotaCustomProvider })
       return this.meter({ sessionId, route, model: record.model }, result, kind).text
     } catch (error) {
-      const llmError = toLlmError(error, { spec, route })
+      const llmError = toLlmError(error, { spec, route, _signInVersion: signInVersion })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
@@ -5347,7 +5371,8 @@ function toLlmError(error, live) {
   const genericRequest = /^(?:invalid_request(?:_error)?|bad_request|http_400)$/i.test(code)
   const normalized = code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
     : inputBlocked && (code === 'LOCAL_AGENT_ERROR' || genericRequest) ? INPUT_CONTENT_BLOCKED : code
-  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
+  const signInVersion = typeof live?._signInVersion === 'function' ? live._signInVersion() : undefined
+  const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin, { version: signInVersion }) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''
   const rpcCode = normalized === 'LOCAL_AGENT_ERROR' && typeof error?.code === 'number' ? ` (JSON-RPC ${error.code})` : ''
   const retryAfterMs = error?.providerRetryAfterMs ?? error?.retryAfterMs
   const llmError = new LlmError(`${text}${rpcCode}${hint}`, normalized, status === undefined ? {} : { status })
