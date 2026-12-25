@@ -236,6 +236,8 @@ export class SecureTransport implements RemoteTransport {
     this.teardownP2p(reason, true)
   }
 
+  get closeReason(): Error | undefined { return this.inner.closeReason }
+
   probe(timeoutMs?: number): void {
     this.inner.probe?.(timeoutMs)
     const session = this.p2pSession

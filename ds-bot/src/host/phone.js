@@ -1639,6 +1639,7 @@ export function install(rt, {
         ...commonHandlers(myGen),
         url: targetServer,
         accessToken: data.accessToken,
+        ...(fetchFn ? { fetch: fetchFn } : {}),
         ...(p2p.enabled && runtime !== null ? {
           p2p: {
             enabled: true,
@@ -2019,6 +2020,7 @@ export function install(rt, {
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
+      ...(link?.errorCode ? { errorCode: link.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
       phones: [
         ...registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({

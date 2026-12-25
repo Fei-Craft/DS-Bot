@@ -169,6 +169,8 @@ export class RpcClient {
     return () => this.closeHandlers.delete(handler)
   }
 
+  get closeReason(): Error | undefined { return this.transport.closeReason }
+
   getStats(): TransportStats { return this.transport.getStats() }
 
   probe(timeoutMs?: number): void { this.transport.probe?.(timeoutMs) }
@@ -219,7 +221,7 @@ export class RpcClient {
       }
     } else if (message.type === 'rpc.error') {
       const payload = message.payload as RpcErrorPayload
-      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code }))
+      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: 'rpc' }))
     } else if (message.type === 'event') {
       if (!this.seenEvents.add(message.id)) return
       for (const handler of this.eventHandlers) handler(message.payload as EventPayload)

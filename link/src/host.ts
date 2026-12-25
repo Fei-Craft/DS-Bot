@@ -1,3 +1,4 @@
+import { clearRelayCapacityProbeCache, extractHttpCapacityCode, isRelayBackoffCode, probeRelayCapacity, relayErrorCodeFromText, relayErrorMessage } from './errors.ts'
 import {
   PROTOCOL_VERSION,
   RELAY_BINARY_CAPABILITY,
@@ -101,6 +102,10 @@ export interface HostLinkOptions {
   createSocket?: (url: string) => WebSocket
   /** Optional post-authentication public-network WebRTC DataChannel upgrade (off by default). */
   p2p?: HostP2pOptions
+  /** Optional fetch implementation for throttled capacity probing after pre-open upgrade failures. */
+  fetch?: typeof fetch
+  /** Whether to run a throttled `/v1/auth-info` capacity probe after pre-open upgrade failures (default true). */
+  probeCapacity?: boolean
   maxTunnels?: number
   /** Half-open Noise handshakes across the Relay control channel; a full pool evicts the oldest. */
   maxPendingTunnels?: number
@@ -146,6 +151,7 @@ export class HostLink {
   private endAttempt?: () => void
   private currentStatus: HostLinkStatus = 'stopped'
   private lastError?: string
+  private lastErrorCode?: string
   private lastAuthError?: string
   private forceRefreshNext = false
   private immediateReconnect = false
@@ -177,11 +183,15 @@ export class HostLink {
   /** Why the last connect attempt failed, kept for surfaces that show 'offline'. */
   get error(): string | undefined { return this.lastError }
 
+  /** Machine-readable Server error code for the last failure, when the Server sent one. */
+  get errorCode(): string | undefined { return this.lastErrorCode }
+
   /** Set when the Server rejected the cloud account token (e.g. ACCOUNT_AUTH_REQUIRED). */
   get authError(): string | undefined { return this.lastAuthError }
 
   /** Wakes or restarts the reconnect loop immediately, e.g. right after the user signs in or out. */
   reconnectNow(): void {
+    this.lastErrorCode = undefined
     this.lastAuthError = undefined
     this.forceRefreshNext = false
     if (!this.running) return
@@ -258,17 +268,45 @@ export class HostLink {
     while (this.running) {
       this.immediateReconnect = false
       this.setStatus('connecting')
-      const reachedServer = await this.connectOnce().catch(() => false)
+      const { reachedServer, upgradeFailed } = await this.connectOnce().catch(() => ({ reachedServer: false, upgradeFailed: false }))
       this.dropAll()
       if (!this.running) break
       if (this.immediateReconnect) {
         this.immediateReconnect = false
+        this.lastErrorCode = undefined
         this.lastAuthError = undefined
         delay = min
         continue
       }
+      if (!reachedServer && upgradeFailed && this.lastErrorCode === undefined
+        && this.options.probeCapacity !== false) {
+        const probeController = new AbortController()
+        const abortProbe = (): void => probeController.abort()
+        this.endAttempt = abortProbe
+        try {
+          const probed = await probeRelayCapacity(this.options.url, {
+            fetchFn: this.options.fetch,
+            signal: probeController.signal,
+          })
+          if (probed !== undefined && this.running && !this.immediateReconnect) {
+            this.recordServerError(probed)
+          }
+        } finally {
+          if (this.endAttempt === abortProbe) this.endAttempt = undefined
+        }
+        if (!this.running) break
+        if (this.immediateReconnect) {
+          this.immediateReconnect = false
+          this.lastErrorCode = undefined
+          this.lastAuthError = undefined
+          delay = min
+          continue
+        }
+      }
       this.setStatus('offline')
-      if (reachedServer) delay = min
+      const capacityBackoff = isRelayBackoffCode(this.lastErrorCode)
+      if (reachedServer && !capacityBackoff) delay = min
+      if (capacityBackoff) delay = Math.min(max, Math.max(delay, min * 5))
       // Immediate retry once on ACCOUNT_AUTH_EXPIRED after triggering a forced refresh;
       // back off to max when sign-in is required so we do not hammer the Relay.
       const waitMs = this.forceRefreshNext
@@ -291,7 +329,7 @@ export class HostLink {
   }
 
   /** One control connection; resolves when it closes, with whether the Server accepted us. */
-  private async connectOnce(): Promise<boolean> {
+  private async connectOnce(): Promise<{ reachedServer: boolean; upgradeFailed: boolean }> {
     const forceRefresh = this.forceRefreshNext
     this.forceRefreshNext = false
     let prefetchedToken: string | undefined = this.options.accountToken
@@ -315,10 +353,12 @@ export class HostLink {
           .then(token => finish(token || this.options.accountToken))
           .catch(() => finish(this.options.accountToken))
       })
-      if (aborted || !this.running || this.immediateReconnect) return false
+      if (aborted || !this.running || this.immediateReconnect) return { reachedServer: false, upgradeFailed: false }
     }
     return await new Promise(resolve => {
       let accepted = false
+      let opened = false
+      let attemptErrored = false
       let ended = false
       let lastHeard = Date.now()
       let lastTick = lastHeard
@@ -340,7 +380,7 @@ export class HostLink {
         socket.onclose = null
         if (this.socket === socket) this.socket = undefined
         if (this.endAttempt === end) this.endAttempt = undefined
-        resolve(accepted)
+        resolve({ reachedServer: accepted, upgradeFailed: !opened })
       }
       this.endAttempt = end
       const closeAndEnd = (): void => {
@@ -364,7 +404,13 @@ export class HostLink {
         const tickGap = now - lastTick
         lastTick = now
         if (!accepted) {
-          if (now - lastHeard > SERVER_SILENCE_MS) closeAndEnd()
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            attemptErrored = true
+            this.clearAuthError()
+            this.lastErrorCode = undefined
+            this.lastError = 'The Server did not answer the connection.'
+            closeAndEnd()
+          }
           return
         }
         if (tickGap >= HOST_WATCHDOG_INTERVAL_MS * 3 && !suspendGraceUsed) {
@@ -381,6 +427,7 @@ export class HostLink {
       ;(watchdog as { unref?: () => void }).unref?.()
       socket.onopen = () => {
         if (this.socket !== socket || socket.readyState !== 1) return
+        opened = true
         try {
           this.sendControl('hello', {
             role: 'host',
@@ -392,6 +439,9 @@ export class HostLink {
             capabilities: [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY],
           } satisfies HelloPayload)
         } catch (error) {
+          attemptErrored = true
+          this.clearAuthError()
+          this.lastErrorCode = undefined
           this.lastError = error instanceof Error ? error.message : String(error)
           closeAndEnd()
         }
@@ -412,7 +462,10 @@ export class HostLink {
           if (frame.type === 'hello.ack') {
             this.acceptHello(frame.payload as Partial<HelloAckPayload>)
             accepted = true
+            attemptErrored = false
+            clearRelayCapacityProbeCache(this.options.url)
             this.lastError = undefined
+            this.lastErrorCode = undefined
             this.lastAuthError = undefined
             this.forceRefreshNext = false
             this.setStatus('online')
@@ -421,24 +474,24 @@ export class HostLink {
           if (!accepted) {
             if (frame.type === 'error') {
               const payload = frame.payload as { code?: unknown; message?: unknown }
-              const code = typeof payload.code === 'string' ? payload.code : 'AUTH_INVALID'
-              const message = typeof payload.message === 'string' && payload.message !== '' ? payload.message : code
-              if (code === 'ACCOUNT_AUTH_EXPIRED') {
-                this.forceRefreshNext = true
-                this.lastAuthError = code
-                this.lastError = message
-                this.options.onAuthError?.(code, message)
-              } else if (code === 'ACCOUNT_AUTH_REQUIRED' || code === 'ACCOUNT_AUTH_INVALID') {
-                this.lastAuthError = code
-                this.lastError = message
-                this.options.onAuthError?.(code, message)
-              }
-              throw new Error(message)
+              const code = typeof payload.code === 'string' && payload.code !== '' ? payload.code : 'AUTH_INVALID'
+              const rawMessage = typeof payload.message === 'string' && payload.message !== '' ? payload.message : undefined
+              attemptErrored = true
+              this.recordServerError(code, rawMessage)
+              closeAndEnd()
+              return
             }
             throw new Error('The Server did not answer hello first.')
           }
-          this.handleFrame(frame)
+          if (this.handleFrame(frame)) {
+            attemptErrored = true
+            closeAndEnd()
+            return
+          }
         } catch (error) {
+          attemptErrored = true
+          this.clearAuthError()
+          this.lastErrorCode = undefined
           this.lastError = error instanceof Error ? error.message : String(error)
           closeAndEnd()
         }
@@ -446,15 +499,32 @@ export class HostLink {
       // An error ends the attempt here: on Node 22's WebSocket, close() on a socket that
       // failed while connecting fires error again and no close, so it is called once.
       let closing = false
-      socket.onerror = () => {
-        this.lastError = 'The Server did not answer the connection.'
+      socket.onerror = event => {
+        attemptErrored = true
+        const httpCode = extractHttpCapacityCode(event)
+        if (httpCode !== undefined) {
+          this.recordServerError(httpCode)
+        } else {
+          this.clearAuthError()
+          this.lastErrorCode = undefined
+          this.lastError = 'The Server did not answer the connection.'
+        }
         if (closing) return
         closing = true
         closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
         end()
       }
-      socket.onclose = () => {
-        if (!accepted && this.lastError === undefined) this.lastError = 'The Server closed the connection.'
+      socket.onclose = event => {
+        if (!attemptErrored) {
+          const reasonCode = relayErrorCodeFromText((event as { reason?: unknown } | undefined)?.reason)
+          if (reasonCode !== undefined) {
+            this.recordServerError(reasonCode)
+          } else if (!accepted) {
+            this.clearAuthError()
+            this.lastErrorCode = undefined
+            this.lastError = 'The Server closed the connection.'
+          }
+        }
         end()
       }
     })
@@ -492,18 +562,46 @@ export class HostLink {
     }
   }
 
-  private handleFrame(frame: ControlFrame): void {
-    const payload = frame.payload as Record<string, unknown>
-    if (frame.type === 'ping') { this.sendControl('pong', payload); return }
-    if (frame.type === 'connect.incoming') { this.incoming(payload as Partial<ConnectIncomingPayload>); return }
-    if (frame.type === 'error') {
-      const tunnel = typeof payload.connectionId === 'string' ? this.tunnels.tunnelFor(payload.connectionId) : undefined
-      if (tunnel !== undefined) this.dropTunnel(tunnel, undefined)
-      return
+  private clearAuthError(): void {
+    this.lastAuthError = undefined
+    this.forceRefreshNext = false
+  }
+
+  private recordServerError(code: string, rawMessage?: string): void {
+    const message = relayErrorMessage(code, rawMessage)
+    this.lastErrorCode = code
+    this.lastError = message
+    if (code === 'ACCOUNT_AUTH_EXPIRED') {
+      this.forceRefreshNext = true
+      this.lastAuthError = code
+      this.options.onAuthError?.(code, message)
+    } else if (code === 'ACCOUNT_AUTH_REQUIRED' || code === 'ACCOUNT_AUTH_INVALID') {
+      this.forceRefreshNext = false
+      this.lastAuthError = code
+      this.options.onAuthError?.(code, message)
+    } else {
+      this.clearAuthError()
     }
-    if (frame.type !== 'secure.handshake' && frame.type !== 'relay') return
+  }
+
+  private handleFrame(frame: ControlFrame): boolean {
+    const payload = frame.payload as Record<string, unknown>
+    if (frame.type === 'ping') { this.sendControl('pong', payload); return false }
+    if (frame.type === 'connect.incoming') { this.incoming(payload as Partial<ConnectIncomingPayload>); return false }
+    if (frame.type === 'error') {
+      if (typeof payload.connectionId === 'string') {
+        const tunnel = this.tunnels.tunnelFor(payload.connectionId)
+        if (tunnel !== undefined) this.dropTunnel(tunnel, undefined)
+        return false
+      }
+      const code = typeof payload.code === 'string' && payload.code !== '' ? payload.code : 'ERROR'
+      const rawMessage = typeof payload.message === 'string' && payload.message !== '' ? payload.message : undefined
+      this.recordServerError(code, rawMessage)
+      return true
+    }
+    if (frame.type !== 'secure.handshake' && frame.type !== 'relay') return false
     const tunnel = typeof payload.connectionId === 'string' ? this.tunnels.tunnelFor(payload.connectionId) : undefined
-    if (tunnel === undefined) return
+    if (tunnel === undefined) return false
     try {
       if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError('INVALID_MESSAGE', 'Frame for another device.')
       if (frame.type === 'secure.handshake') void this.handshake(tunnel, payload as Partial<SecureHandshakePayload>)
@@ -511,6 +609,7 @@ export class HostLink {
     } catch (error) {
       this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : 'INVALID_MESSAGE')
     }
+    return false
   }
 
   private incoming(payload: Partial<ConnectIncomingPayload>): void {

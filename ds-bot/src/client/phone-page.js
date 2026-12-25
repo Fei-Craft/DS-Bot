@@ -52,8 +52,24 @@ function effectiveMode(phone) {
   return phone.server && phone.server !== OFFICIAL_RELAY ? 'custom-relay' : 'official'
 }
 
+const CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: 'The relay server is busy right now due to high traffic. Please try again later.',
+  SERVER_FULL: 'The relay server is currently at capacity. Please try again later.',
+  HOST_BUSY: 'The computer has too many remote connections right now. Please try again shortly.',
+  SLOW_CONSUMER: 'The relay connection was interrupted by heavy traffic. Please try again shortly.',
+}
+
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === 'string' ? phone.error : ''
+  const code = typeof phone.errorCode === 'string' && phone.errorCode !== ''
+    ? phone.errorCode
+    : raw.trim()
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code])
+  return hostText(raw)
+}
+
 function statusText(phone, mode) {
-  if (phone.error) return hostText(phone.error)
+  if (phone.error) return phoneErrorText(phone)
   if (!phone.on) return t('Off')
   if (phone.status === 'online') {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
