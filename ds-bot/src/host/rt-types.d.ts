@@ -20,6 +20,8 @@ export interface HostRuntime {
   activeRoomSubagentTurn: any
   /** @owner src/host/bot-tasks.js */
   activeRoomTasks: any
+  /** @owner src/host/dsh-adapter.js */
+  activeWorkIdOf: any
   /** @owner src/host/turns.js */
   activityView: any
   /** @owner src/host/agents.js */
@@ -44,6 +46,8 @@ export interface HostRuntime {
   adoptAgentSession: any
   /** @owner src/host/dsh-adapter.js */
   adoptDirectContinuation: any
+  /** @owner src/host/dsh-adapter.js */
+  adoptDispatchedSessionContinuation: any
   /** @owner src/host/turns.js */
   adoptLiveTurnMaps: any
   /** @owner src/host/resume.js */
@@ -80,6 +84,8 @@ export interface HostRuntime {
   apiEmitGlobal: any
   /** @owner src/host/api/index.js */
   apiEndpoint: any
+  /** @owner src/host/api/index.js */
+  apiPrincipalByKeyId: any
   /** @owner src/host/api/index.js */
   apiReconcile: any
   /** @owner src/host/mobile.js */
@@ -130,6 +136,10 @@ export interface HostRuntime {
   assertTeamWriteLease: any
   /** @owner src/host/mentions.js */
   assistantMentionRefs: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolSet: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolStep: any
   /** @owner src/host/delivery.js */
   attachLong: any
   /** @owner src/host/roster.js */
@@ -154,6 +164,8 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/mcp-lazy.js */
+  beginLazyMcpAssembly: any
   /** @owner src/host/turns.js */
   beginPreparing: any
   /** @owner src/host/capabilities.js */
@@ -322,6 +334,8 @@ export interface HostRuntime {
   checkWorkVisibility: any
   /** @owner src/host/issue-report.js */
   claimIssueDraft: any
+  /** @owner src/host/mcp-lazy.js */
+  claimLazyMcpSnapshot: any
   /** @owner src/host/release-notes.js */
   claimReleaseNotes: any
   /** @owner src/host/im/index.js */
@@ -398,6 +412,8 @@ export interface HostRuntime {
   computerView: any
   /** @owner index.js */
   config: any
+  /** @owner src/host/turns.js */
+  configureDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */
   confirmSessionFlushed: any
   /** @owner src/host/connectors/index.js */
@@ -412,6 +428,8 @@ export interface HostRuntime {
   connectorsView: any
   /** @owner src/host/bot-tasks.js */
   consumeEmptyTaskWake: any
+  /** @owner src/host/capabilities.js */
+  consumeFeaturePackDelta: any
   /** @owner src/host/context-runtime.js */
   contextRuntime: any
   /** @owner src/host/coordination-db.js */
@@ -490,12 +508,16 @@ export interface HostRuntime {
   diagnostics: any
   /** @owner src/host/schedules.js */
   discardGroupSchedule: any
+  /** @owner src/host/mcp-lazy.js */
+  discardLazyMcpSlot: any
   /** @owner src/host/handoffs.js */
   discardStagedResultFile: any
   /** @owner src/host/providers.js */
   discoverModels: any
   /** @owner src/host/turns.js */
   dismissBlocked: any
+  /** @owner src/host/turns.js */
+  dispatchedSessionsForWork: any
   /** @owner src/host/dsh-adapter.js */
   dispatchNote: any
   /** @owner src/host/parts.js */
@@ -564,10 +586,22 @@ export interface HostRuntime {
   ensureLocalAgentForkCapability: any
   /** @owner src/host/groups.js */
   ensureRoomLog: any
+  /** @owner src/host/handoffs.js */
+  ensureStagedResultFile: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
+  /** @owner src/host/events/index.js */
+  events: any
   /** @owner src/host/chat-index.js */
   eventsBackwards: any
+  /** @owner src/host/events/index.js */
+  eventsIngest: any
+  /** @owner src/host/events/index.js */
+  eventsOnRoomSignal: any
+  /** @owner src/host/events/index.js */
+  eventsOnSessionSignal: any
+  /** @owner src/host/events/index.js */
+  eventsPreStep: any
   /** @owner src/host/session-pool.js */
   evictIdleSessions: any
   /** @owner src/host/delivery.js */
@@ -596,6 +630,8 @@ export interface HostRuntime {
   fileText: any
   /** @owner src/host/groups.js */
   filterGroupLines: any
+  /** @owner src/host/mcp-lazy.js */
+  filterLazyMcpDefinitions: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
@@ -612,6 +648,8 @@ export interface HostRuntime {
   folderAt: any
   /** @owner src/host/folders.js */
   folderEndpoint: any
+  /** @owner src/host/mcp-lazy.js */
+  foldLazyMcpAssembly: any
   /** @owner src/host/parts.js */
   followEngine: any
   /** @owner src/host/parts.js */
@@ -738,6 +776,8 @@ export interface HostRuntime {
   hasActiveSessionClaim: any
   /** @owner src/host/dsh-adapter.js */
   hasActiveWorkClaim: any
+  /** @owner src/host/turns.js */
+  hasDispatchedSessions: any
   /** @owner src/host/coordination-db.js */
   hasExistingCoordDb: any
   /** @owner src/host/store.js */
@@ -806,10 +846,20 @@ export interface HostRuntime {
   home: any
   /** @owner src/host/models.js */
   hostClosing: any
+  /** @owner src/host/turns.js */
+  hydrateDispatchedSessions: any
   /** @owner src/host/images.js */
   imagesForGroup: any
   /** @owner src/host/im/index.js */
+  imDeliverProactiveNotify: any
+  /** @owner src/host/im/index.js */
   imEndpoint: any
+  /** @owner src/host/im/index.js */
+  imProactiveList: any
+  /** @owner src/host/im/index.js */
+  imProactiveRoutes: any
+  /** @owner src/host/im/index.js */
+  imProactiveSet: any
   /** @owner src/host/im/index.js */
   imPromptAttribution: any
   /** @owner src/host/handoffs.js */
@@ -888,6 +938,8 @@ export interface HostRuntime {
   isHiddenBotWorkTurn: any
   /** @owner src/host/session-pool.js */
   isIdleUnloading: any
+  /** @owner src/host/mcp-lazy.js */
+  isLazyMcpEnabled: any
   /** @owner src/host/local-agents/index.js */
   isLocalAgentAvailable: any
   /** @owner src/host/local-agents/index.js */
@@ -1047,6 +1099,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   logRoom: any
   /** @owner src/host/connectors/index.js */
+  mailSearchUnread: any
+  /** @owner src/host/connectors/index.js */
   mailView: any
   /** @owner src/host/groups.js */
   markExplicitRoomCall: any
@@ -1092,6 +1146,8 @@ export interface HostRuntime {
   missingKeys: any
   /** @owner src/host/mobile.js */
   mobileEndpoint: any
+  /** @owner src/host/turns.js */
+  moveDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */
   moveForegroundToBackground: any
   /** @owner src/host/dsh-adapter.js */
@@ -1170,6 +1226,8 @@ export interface HostRuntime {
   onBotUpdate: any
   /** @owner src/host/capabilities.js */
   onCapabilityDelete: any
+  /** @owner src/host/dsh-adapter.js */
+  onDispatchedSessionEnded: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
@@ -1278,6 +1336,8 @@ export interface HostRuntime {
   plugins: any
   /** @owner src/host/plugins/index.js */
   pluginsSummary: any
+  /** @owner src/host/plugins/index.js */
+  pluginToolBlockerFor: any
   /** @owner src/host/groups.js */
   postRoomStep: any
   /** @owner src/host/groups.js */
@@ -1444,6 +1504,8 @@ export interface HostRuntime {
   registerChannelRoutes: any
   /** @owner src/host/dsh-adapter.js */
   registerPromptGate: any
+  /** @owner src/host/dsh-adapter.js */
+  releaseAdoptedDispatchedContinuation: any
   /** @owner src/host/privacy.js */
   releaseArchive: any
   /** @owner src/host/turns.js */
@@ -1548,6 +1610,8 @@ export interface HostRuntime {
   retryStalledPartSwitches: any
   /** @owner src/host/threads.js */
   returnAddress: any
+  /** @owner src/host/events/index.js */
+  rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
   roomActive: any
   /** @owner src/host/groups.js */
@@ -1786,6 +1850,10 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/turns.js */
+  stopDispatchedSessions: any
+  /** @owner src/host/im/index.js */
+  stopIm: any
   /** @owner src/host/bot-tasks.js */
   stopMemberRoomTasks: any
   /** @owner src/host/groups.js */
@@ -2044,8 +2112,6 @@ export interface HostRuntime {
   dispatchFlushTimeoutMs?: any
   /** @externalHook test spawn override in dsh-update.js */
   dshSpawn?: any
-  /** @externalHook optional event-driven router hook in api/routes.js */
-  eventsIngest?: any
   /** @externalHook desktop Electron host IPC bridge in workspace-panel.js */
   hostIpc?: any
   /** @externalHook test write-drain sync-point hook in im/index.js */
