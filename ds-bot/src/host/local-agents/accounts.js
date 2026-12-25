@@ -731,13 +731,12 @@ export class AccountManager {
           : this.deps.versionForBase?.(baseRoute)
         if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
       } else if (spec.id === 'grok-cli' && spec.profile === true) {
-        // Keep a confirmed capable version usable through a transient probe
-        // failure; only a missing/unsupported cache needs a live re-check.
-        version = this.deps.versionForBase?.(baseRoute)
-        if (!grokSocketIsolationAvailable(version) && typeof this.deps.ensureVersionForBase === 'function') {
-          version = await this.deps.ensureVersionForBase(baseRoute, { fresh: true }).catch(() => undefined)
-          if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
-        }
+        // Confirm the live executable; only an inconclusive probe may use the confirmed cache.
+        const cached = this.deps.versionForBase?.(baseRoute)
+        const live = typeof this.deps.ensureVersionForBase === 'function'
+          ? await this.deps.ensureVersionForBase(baseRoute, { fresh: true }).catch(() => undefined) : undefined
+        if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+        version = live ?? cached
       }
       const args = adapter?.loginArgs(spec, { version })
       if (adapter === undefined || args === undefined) {
@@ -1189,7 +1188,9 @@ export class AccountManager {
     const baseRoute = typeof run.route === 'string'
       ? splitProfileRoute(run.route)?.baseRoute ?? run.route
       : run.spec?.baseRoute ?? (run.spec?.id === undefined ? undefined : `local-${run.spec.id}`)
-    const version = run.version ?? (baseRoute === undefined ? undefined : this.deps.versionForBase?.(baseRoute))
+    const version = Object.hasOwn(run, 'version')
+      ? run.version
+      : (baseRoute === undefined ? undefined : this.deps.versionForBase?.(baseRoute))
     const check = signedInFor(run.spec, run.executable, { platform, version })
     if (check === undefined) return Promise.resolve(null)
     const probe = this.deps.probeSignIn ?? probeSignIn

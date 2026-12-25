@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import { AccountManager } from '../src/host/local-agents/accounts.js'
 import { ENGINES, grokSocketIsolationAvailable } from '../src/host/local-agents/engines.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { fakeContext } from './fake-ctx.js'
-
 function writeCommandShim(root, name, script) {
   if (process.platform === 'win32') {
     const cmd = join(root, `${name}.cmd`)
@@ -89,19 +89,12 @@ process.exit(1)
   })
   return {
     rt,
-    llm,
-    root,
     argsFile,
     versionProbes,
     baseVersion: () => llm.registration(route).adapter.deps.versionForBase(route),
-    setVersion(value) { nextVersion = value },
     setProbeHook(hook) { probeHook = hook },
-    latestArgs: () => recordedArgs(argsFile).at(-1),
     argCount: () => recordedArgs(argsFile).length,
-    loginFailed: async (loginRoute) => {
-      const snapshot = await rt.localAgentsEndpoint('local-agent-login-status', { route: loginRoute })
-      return snapshot.state === 'failed' || snapshot.state === 'cancelled' || snapshot.state === 'complete'
-    },
+    loginFailed: async (loginRoute) => ['failed', 'cancelled', 'complete'].includes((await rt.localAgentsEndpoint('local-agent-login-status', { route: loginRoute })).state),
   }
 }
 function withDeadline(promise, ms, message) {
@@ -112,11 +105,7 @@ function withDeadline(promise, ms, message) {
   ]).finally(() => clearTimeout(timer))
 }
 test('a forced version refresh keeps the confirmed Grok version available until the live probe settles', async (t) => {
-  const h = installHarness(t, {
-    route: 'local-grok-cli',
-    version: 'grok 1.0.99',
-    profiles: [{ id: 'work', baseRoute: 'local-grok-cli', name: 'Work' }],
-  })
+  const h = installHarness(t, { route: 'local-grok-cli', version: 'grok 1.0.99', profiles: [{ id: 'work', baseRoute: 'local-grok-cli', name: 'Work' }] })
   await h.rt.localAgentsEndpoint('local-agents', {})
   assert.equal(h.baseVersion(), 'grok 1.0.99')
   assert.equal(h.versionProbes.length, 1)
@@ -179,7 +168,7 @@ test('a failed forced version probe preserves Grok 1.0.99 through the failure TT
     /needs Grok 1\.0\.97 or newer/,
   )
 })
-test('named Grok login uses the confirmed version without forcing a fresh probe', async (t) => {
+test('named Grok login confirms the live version; only an inconclusive probe falls back to the confirmed cache', async (t) => {
   const h = installHarness(t, {
     route: 'local-grok-cli',
     version: 'grok 1.0.99',
@@ -189,30 +178,26 @@ test('named Grok login uses the confirmed version without forcing a fresh probe'
   const probesBeforeLogin = h.versionProbes.length
   h.setProbeHook(async () => ({ ok: false, timedOut: true }))
   await h.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-grok-cli@work' })
-  assert.equal(h.versionProbes.length, probesBeforeLogin, 'a named Grok login must not start a fresh version probe')
-  assert.equal(h.baseVersion(), 'grok 1.0.99')
-  const args = await waitForArgCount(h.argsFile, 1)
-  assert.equal(args[0], 'login')
-  assert.equal(args[1], '--device-auth')
-  assert.ok(args.includes('--leader-socket'))
+  assert.equal(h.versionProbes.length, probesBeforeLogin + 1, 'named Grok login always confirms the live version')
+  assert.equal(h.baseVersion(), 'grok 1.0.99', 'an inconclusive probe keeps the last confirmed cache')
+  const firstArgs = await waitForArgCount(h.argsFile, 1)
+  assert.ok(firstArgs.includes('--leader-socket'))
   await waitFor(() => h.loginFailed('local-grok-cli@work'), 'fake Grok login to settle')
-})
-test('a same-path Grok upgrade is re-checked when the cached version cannot isolate', async (t) => {
-  const h = installHarness(t, {
-    route: 'local-grok-cli',
-    version: 'grok 1.0.90',
-    profiles: [{ id: 'work', baseRoute: 'local-grok-cli', name: 'Work' }],
-  })
-  await h.rt.localAgentsEndpoint('local-agents', {})
-  assert.equal(h.baseVersion(), 'grok 1.0.90')
-  const probesBeforeLogin = h.versionProbes.length
-  h.setVersion('grok 1.0.99')
+  h.setProbeHook(async () => ({ ok: true, version: 'grok 1.0.90' }))
+  const probesBeforeDowngrade = h.versionProbes.length
+  await assert.rejects(
+    h.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-grok-cli@work' }),
+    /needs Grok 1\.0\.97 or newer/,
+  )
+  assert.equal(h.versionProbes.length, probesBeforeDowngrade + 1, 'a same-path downgrade is confirmed before login')
+  assert.equal(h.baseVersion(), 'grok 1.0.90', 'the confirmed downgrade replaces the capable cache')
+  assert.equal(h.argCount(), 1, 'a downgraded CLI must not spawn a leader-socket login')
+  h.setProbeHook(async () => ({ ok: true, version: 'grok 1.0.99' }))
   await h.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-grok-cli@work' })
-  assert.equal(h.versionProbes.length, probesBeforeLogin + 1, 'an unsupported cached version must be re-checked before login is refused')
   assert.equal(h.baseVersion(), 'grok 1.0.99')
-  const args = await waitForArgCount(h.argsFile, 1)
-  assert.ok(args.includes('--leader-socket'))
-  await waitFor(() => h.loginFailed('local-grok-cli@work'), 'fake Grok login to settle')
+  const secondArgs = await waitForArgCount(h.argsFile, 2)
+  assert.ok(secondArgs.includes('--leader-socket'))
+  await waitFor(() => h.loginFailed('local-grok-cli@work'), 'fake upgraded login to settle')
 })
 test('Antigravity profile login skips the fresh probe; global login still consumes a failed live result as unknown', async (t) => {
   const h = installHarness(t, {
@@ -238,4 +223,19 @@ test('Antigravity profile login skips the fresh probe; global login still consum
   const globalArgs = await waitForArgCount(h.argsFile, 2)
   assert.deepEqual(globalArgs, ['acp', '--login'], 'the failed live probe must fail closed to legacy login even with an old unified cache')
   await waitFor(() => h.loginFailed('local-antigravity'), 'fake global login to settle')
+})
+test('forced readLoginStatus keeps a failed Antigravity probe unknown instead of reviving the stale legacy version', async (t) => {
+  const checks = [], calls = []
+  const manager = new AccountManager({
+    specForRoute: () => ENGINES['local-antigravity'],
+    executableForBase: () => '/bench/bin/agy',
+    ensureVersionForBase: async (base, options) => { calls.push({ base, options }); return undefined },
+    versionForBase: () => 'agy 1.5.20',
+    probeSignIn: async (_executable, check) => { checks.push(check); return false },
+  })
+  t.after(() => manager.dispose())
+  const view = await manager.readLoginStatus('local-antigravity', { force: true })
+  assert.equal(view.state, 'signed-out')
+  assert.equal(calls[0]?.options?.fresh, true)
+  assert.match(JSON.stringify(checks[0]), /antigravity-unified/, 'a failed fresh probe must not fall back to the stale legacy cache')
 })
