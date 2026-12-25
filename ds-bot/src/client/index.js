@@ -24,7 +24,7 @@ import { MENTION_ORIGIN, currentPart, mainViewSessionOf } from './text.js'
 import { createEarlierContinuation, jumpToMessageThroughHistory, messageJumpTarget, sessionHistoryPaging } from './message-jump.js'
 import { BOT_BASE_TOKENS, SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles, RETURN_TOKENS } from './styles.js'
 import { DEEP_VIEW_CSS, DEEP_VIEW_BLOCKS_CSS, UI_CSS } from './ui/index.js'
-import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
+import { DSH_CONVERSATION_CSS, DSH_RETURN_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
 import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
@@ -117,7 +117,7 @@ import { agentSessionToReuse, singleFlight } from './agent-new.js'
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
-import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember } from './host-service.js'
+import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember, resolveServiceInjectKeys } from './host-service.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout']
 
@@ -889,11 +889,11 @@ export function apply(ctx) {
         if (controller === undefined || span === undefined) return
         controller.toggleSource(CHATS_SOURCE, { trigger: '@', query: '', quoted: false, position: 'inline', span })
       },
-      speech: () => ctx.get('remote.speech') ?? undefined,
+      speech: () => readServiceMember(ctx, 'remote', 'speech') ?? undefined,
       voiceSetup: (providerId) => {
         const navigation = ctx.get('pluginNavigation')
         if (navigation !== undefined) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) }
-        const speech = ctx.get('remote.speech')
+        const speech = readServiceMember(ctx, 'remote', 'speech')
         return speech === undefined || typeof providerId !== 'string' || providerId.trim() === '' ? null : { prepare: () => requestPreparation(speech, providerId) }
       },
       closingReply: (sessionId, turn) => {
@@ -1214,13 +1214,30 @@ export function apply(ctx) {
         offDirectMounted = null
         off?.()
       }
-      const mountedFiber = scope.inject(['sidebarRight.mounted'], (mountedScope) => {
-        mountedScope.effect(() => {
+      let activeMounted = null
+      let offInjectedMounted = null
+      const injectedMounted = new Map()
+      const rebindInjectedMounted = () => {
+        const next = injectedMounted.get('sidebarRight:mounted') ?? injectedMounted.get('sidebarRight.mounted') ?? null
+        if (next === activeMounted) return
+        offInjectedMounted?.()
+        offInjectedMounted = null
+        activeMounted = next
+        if (activeMounted && typeof activeMounted.subscribe === 'function') {
           releaseDirectMounted()
-          const off = mountedScope['sidebarRight.mounted']?.subscribe?.(() => switchWindow.moved())
-          return () => { off?.() }
-        }, 'ds-bot: sidebarRight.mounted')
-      })
+          offInjectedMounted = activeMounted.subscribe(() => switchWindow.moved()) ?? null
+        }
+      }
+      const mountedFibers = resolveServiceInjectKeys(scope, 'sidebarRight', 'mounted').map(key => scope.inject([key], (mountedScope) => {
+        mountedScope.effect(() => {
+          injectedMounted.set(key, mountedScope[key] ?? null)
+          rebindInjectedMounted()
+          return () => {
+            injectedMounted.delete(key)
+            rebindInjectedMounted()
+          }
+        }, `ds-bot: ${key}`)
+      }))
       if (!hasContextProperty(scope, 'sidebarRight.mounted')) {
         offDirectMounted = scope.sidebarRight?.mounted?.subscribe?.(() => switchWindow.moved()) ?? null
       }
@@ -1230,7 +1247,17 @@ export function apply(ctx) {
         if (next && !drawer && drawerOpened(rightColumnOpen(document)) === 'collapse-column') collapseColumn()
         drawer = next
       })
-      return () => { clearTimeout(switchTimer); observer.disconnect(); releaseDirectMounted(); mountedFiber.dispose(); offUi() }
+      return () => {
+        clearTimeout(switchTimer)
+        observer.disconnect()
+        releaseDirectMounted()
+        offInjectedMounted?.()
+        offInjectedMounted = null
+        activeMounted = null
+        injectedMounted.clear()
+        for (const fiber of mountedFibers) fiber?.dispose?.()
+        offUi()
+      }
     }, 'ds-bot: one right panel')
   })
 
@@ -1403,6 +1430,15 @@ export function apply(ctx) {
     return () => { settingsShell?.dispose(); settingsShell = null; offStyles() }
   }, 'ds-bot: settings shell')
   const sidebarInject = () => ({ actions, hooks: { ...face().hooks, botCompletions } })
+  // Plugin mode delegates shortcuts to DSH and never runs in its own window, so pass an
+  // explicit `dsh` object when Overlays falls back to rendering SettingsDialog directly.
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null,
+  })
+  const overlayFace = () => ({ ...face(), dsh: PLUGIN_DSH })
   const installShell = () => [
     () => { shellSheets += 1; return () => { shellSheets -= 1 } },
     ...SHELL_SHEETS.map(([text, tag]) => () => installCompiledStyles(text, tag)),
@@ -1422,7 +1458,7 @@ export function apply(ctx) {
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow('settings.launcher', { priority: BOT_PRIORITY, inject: face }, AccountLauncher),
-    () => shadow('shell.overlay', { id: 'bot', order: 50, inject: face }, Overlays),
+    () => shadow('shell.overlay', { id: 'bot', order: 50, inject: overlayFace }, Overlays),
     () => shadow('shell.overlay', { id: 'bot-signin', order: 55, inject: face }, DeepSeekSignIn),
     () => shadow('shell.overlay', { id: 'bot-toast', order: 60, inject: face }, ErrorToast),
   ]
@@ -1434,7 +1470,7 @@ export function apply(ctx) {
     () => installCompiledStyles(ANNOTATION_CSS, 'text-annotation'),
     () => installMentions(),
     () => installAtMenu(),
-    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, uiSession: ctx.uiSession, roster }),
     installHeader,
     () => shadow('conversation.chat.text-interaction', { key: 'quote', priority: BOT_PRIORITY, locale: 'messageQuotes', inject: face }, TextSelectionAction),
     () => shadow('conversation.chat.node', { key: 'assistant-step', priority: BOT_PRIORITY, locale: 'chat', inject: assistantFace }, AssistantCell),
@@ -1533,7 +1569,7 @@ export function apply(ctx) {
   // Classic mode keeps the Bot question tail without taking over DSH's composer.
   shadow('conversation.input.dock', { id: 'bot-tail', order: -100, priority: BOT_PRIORITY, inject: face }, PluginTail)
   // The return button belongs to neither group: it renders only in Agent mode.
-  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, 'return'), 'ds-bot: return styles')
+  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, 'return'), 'ds-bot: return styles')
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, 'computer'), 'ds-bot: computer styles')
   shadow('sidebar.footer.action', { id: 'bot-return', order: -300, inject: face }, BotReturn)
 
