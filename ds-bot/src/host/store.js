@@ -266,38 +266,41 @@ export function install(rt) {
   }
   const writeSegmentNote = (sessionId, text) => {
     const sid = sessionIdOf(sessionId)
-    if (sid === undefined || typeof text !== 'string' || teamWriteAccess() === undefined) return Promise.resolve(false)
-    const epoch = lockEpoch
+    if (sid === undefined || typeof text !== 'string') return Promise.resolve(false)
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve(false)
     const ensureWritable = () => {
-      if (teamWriteAccess() === undefined || lockEpoch !== epoch) {
-        throw Object.assign(new Error('ds-bot lost the state lock to another dsh'), { code: 'ELOCKLOST' })
-      }
+      assertTeamWriteLease(lease, 'segment note write')
     }
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (teamWriteAccess() === undefined || lockEpoch !== epoch) return false
+      try {
+        ensureWritable()
+      } catch {
+        return false
+      }
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (teamWriteAccess() === undefined || lockEpoch !== epoch) return false
+        ensureWritable()
         await writeFile(temp, text, 'utf8')
-        if (teamWriteAccess() === undefined || lockEpoch !== epoch) {
-          await unlink(temp).catch(() => {})
-          return false
-        }
+        ensureWritable()
         await replaceFile(temp, target, ensureWritable)
         // Confirmed write replacement: clear any prior tombstone/negative entry unless a
-        // newer write or delete was queued after us; only populate cache in the same epoch.
+        // newer write or delete was queued after us; only populate cache while lease holds.
         if (noteSeq.get(sid) === seq) {
           noteMissing.delete(sid)
-          if (lockEpoch === epoch) noteCache.set(sid, text)
+          try {
+            ensureWritable()
+            noteCache.set(sid, text)
+          } catch { /* lease lost after commit; avoid populating stale cache */ }
         }
         return true
       } catch (error) {
         await unlink(temp).catch(() => {})
-        if (error?.code !== 'ELOCKLOST') {
+        if (error?.code !== 'ELOCKLOST' && error?.code !== 'bot/read-only') {
           warn('ds-bot: segment note for %s not written: %s', sid, error)
         }
         return false
@@ -311,8 +314,8 @@ export function install(rt) {
     for (const sid of ids) {
       noteCache.delete(sid)
     }
-    if (teamWriteAccess() === undefined) return Promise.resolve()
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve()
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
       // cannot resurrect the old on-disk note while the async unlink is still in flight.
@@ -320,7 +323,12 @@ export function install(rt) {
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (teamWriteAccess() === undefined || lockEpoch !== epoch) return
+        try {
+          assertTeamWriteLease(lease, 'segment note delete')
+        } catch {
+          if (noteSeq.get(sid) === seq) noteMissing.delete(sid)
+          return
+        }
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -365,11 +373,20 @@ export function install(rt) {
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
     if (stopped || readOnly() !== undefined) return false
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return false
+    const leaseValid = () => {
+      try {
+        assertTeamWriteLease(lease, 'segment note migration')
+        return true
+      } catch {
+        return false
+      }
+    }
     const writtenNotes = new Map()
     let changed = false
     for (const segment of allStateSegments()) {
-      if (stopped || readOnly() !== undefined || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       const sid = sessionIdOf(segment.sessionId)
       if (sid === undefined || typeof segment.note !== 'string') continue
       const note = segment.note
@@ -379,7 +396,7 @@ export function install(rt) {
         if (ok) writtenNotes.set(sid, note)
       }
       if (!ok) continue
-      if (stopped || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       if (segment.note === note) {
         delete segment.note
         segment.hasNote = true

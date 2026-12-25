@@ -1325,3 +1325,413 @@ test('Review P2: bridge install_bundle maps npm-aliased reserved CUA specs (both
   assert.equal(bridge.approvalRequests.length, 0, 'aliased CUA targets must fail before opening approval card')
   assert.equal(bridge.pmCalls.length, 0)
 })
+
+// --- R2 Review Fixup #1 (P1): writeSegmentNote & deleteSegmentNotes ABA lock-reclaim lease fence ---
+
+test('R2-P1-1: writeSegmentNote and deleteSegmentNotes reject stale ops across lock loss + reclaim with unchanged state.json (ABA)', async (t) => {
+  const { rt, stop, home } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  assert.equal(await rt.writeSegmentNote('seg-aba', 'INITIAL'), true)
+
+  const notesDir = join(home, 'segment-notes')
+  const [noteFile] = readdirSync(notesDir)
+  assert.ok(noteFile)
+  const notePath = join(notesDir, noteFile)
+  const lockPath = join(home, 'state.lock')
+
+  const leaseBefore = rt.teamWriteLease()
+  assert.equal(leaseBefore?.access, 'locked')
+
+  // Helper: simulate Host B taking state.lock, updating the segment note on disk WITHOUT
+  // modifying state.json (so lockEpoch stays identical), releasing state.lock, and Host A
+  // reclaiming state.lock via refresh() (same lockEpoch, bumped lockLeaseSerial).
+  const runHostBNoteUpdateAndReclaim = async (hostBText) => {
+    writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-b', since: Date.now() }))
+    writeFileSync(notePath, hostBText, 'utf8')
+    rmSync(lockPath, { force: true })
+    await rt.refresh()
+    const leaseAfter = rt.teamWriteLease()
+    assert.equal(leaseAfter?.epoch, leaseBefore.epoch, 'state.json was untouched so lockEpoch stays the same')
+    assert.notEqual(leaseAfter?.serial, leaseBefore.serial, 'lock reclaim must advance lockLeaseSerial')
+  }
+
+  // Part A: writeSegmentNote ABA mid-write (pause right after writeFile(temp) before replaceFile).
+  const origWriteFile = fsp.writeFile
+  let didAbaOnWrite = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile(path, ...args)
+    if (!didAbaOnWrite && String(path).startsWith(`${notePath}.`)) {
+      didAbaOnWrite = true
+      await runHostBNoteUpdateAndReclaim('HOST_B_NEWER_WRITE')
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    const ok = await rt.writeSegmentNote('seg-aba', 'HOST_A_STALE_WRITE')
+    assert.equal(ok, false, 'stale writeSegmentNote must abort across ABA lock reclaim')
+  } finally {
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+  assert.equal(didAbaOnWrite, true)
+  assert.equal(readFileSync(notePath, 'utf8'), 'HOST_B_NEWER_WRITE', 'Host B note must survive Host A ABA write')
+  assert.equal(readdirSync(notesDir).filter(f => f.endsWith('.tmp')).length, 0)
+
+  // Part B: deleteSegmentNotes ABA queued behind an in-flight writeSegmentNote for the same sid.
+  let releaseBlocker = null
+  const blockerGate = new Promise(resolve => { releaseBlocker = resolve })
+  let blockerEnteredResolve = null
+  const blockerEntered = new Promise(resolve => { blockerEnteredResolve = resolve })
+  const origWriteFile2 = fsp.writeFile
+  let blockedOnce = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile2(path, ...args)
+    if (!blockedOnce && String(path).startsWith(`${notePath}.`)) {
+      blockedOnce = true
+      blockerEnteredResolve()
+      await blockerGate
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    const firstWrite = rt.writeSegmentNote('seg-aba', 'HOST_A_QUEUED_WRITE')
+    await blockerEntered
+    // Queue deleteSegmentNotes while Host A still holds the old lease serial.
+    const staleDelete = rt.deleteSegmentNotes(['seg-aba'])
+    // Lose lock -> Host B writes newer note without touching state.json -> Host A reclaims lock.
+    await runHostBNoteUpdateAndReclaim('HOST_B_SURVIVES_DELETE')
+    releaseBlocker()
+    assert.equal(await firstWrite, false)
+    await staleDelete
+  } finally {
+    fsp.writeFile = origWriteFile2
+    syncBuiltinESMExports()
+  }
+  assert.equal(existsSync(notePath), true, 'Host B note must not be unlinked by Host A stale deleteSegmentNotes')
+  assert.equal(readFileSync(notePath, 'utf8'), 'HOST_B_SURVIVES_DELETE')
+  assert.equal(rt.readSegmentNote('seg-aba'), 'HOST_B_SURVIVES_DELETE', 'aborted delete must clear its Infinity tombstone')
+})
+
+// --- R2 Review Fixup #2 (P1): killListStore persistence lease fencing across ABA reclaim ---
+
+test('R2-P1-2: killListStore persist aborts on ABA lock loss + reclaim and preserves Host B newer plugin-kill-list.json', async (t) => {
+  // 1. Direct createKillListStore unit test with captureWriteLease / assertWriteLease.
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-r2-kill-lease-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+  let activeSerial = 1
+  const hostBDoc = JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-02T00:00:00.000Z',
+        entries: [{ id: 'dsh:host-b-revoked', reason: 'critical revocation by host B' }],
+      },
+    },
+  }, null, 2)
+  const kStore = createKillListStore({
+    cachePath: kCache,
+    captureWriteLease: () => ({ serial: activeSerial }),
+    assertWriteLease: (lease) => {
+      if (!lease || lease.serial !== activeSerial) {
+        throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+      }
+    },
+  })
+  const origWriteFile = fsp.writeFile
+  let bumpedMidWrite = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile(path, ...args)
+    if (!bumpedMidWrite && String(path).startsWith(`${kCache}.`)) {
+      bumpedMidWrite = true
+      writeFileSync(kCache, hostBDoc, 'utf8')
+      activeSerial += 1 // simulate lock loss + reclaim
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    await kStore.updateFromSource('official', {
+      schemaVersion: 1,
+      issuedAt: '2026-06-01T00:00:00.000Z',
+      entries: [{ id: 'dsh:host-a-stale' }],
+    })
+  } finally {
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+  assert.equal(bumpedMidWrite, true)
+  assert.equal(readFileSync(kCache, 'utf8'), hostBDoc, 'stale killListStore persist must not overwrite Host B cache after lease bump')
+  assert.equal(readdirSync(kHome).filter(f => f.endsWith('.tmp')).length, 0)
+
+  // 2. End-to-end runtime test: plugins/index.js wires teamWriteLease/assertTeamWriteLease into killListStore.
+  const { rt, call, stop, home } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: '2026-06-01T00:00:00.000Z',
+          entries: [{ id: 'dsh:stale-host-a-kill' }],
+        },
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  const runtimeKillPath = join(home, 'plugin-kill-list.json')
+  const lockPath = join(home, 'state.lock')
+  const leaseBefore = rt.teamWriteLease()
+  const origWriteFile2 = fsp.writeFile
+  let runtimeAbaDone = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile2(path, ...args)
+    if (!runtimeAbaDone && String(path).startsWith(`${runtimeKillPath}.`)) {
+      runtimeAbaDone = true
+      writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-b-kill', since: Date.now() }))
+      writeFileSync(runtimeKillPath, hostBDoc, 'utf8')
+      rmSync(lockPath, { force: true })
+      await rt.refresh()
+      assert.equal(rt.teamWriteLease()?.epoch, leaseBefore.epoch)
+      assert.notEqual(rt.teamWriteLease()?.serial, leaseBefore.serial)
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    await call('plugins-list', { refresh: true })
+  } finally {
+    fsp.writeFile = origWriteFile2
+    syncBuiltinESMExports()
+  }
+  assert.equal(runtimeAbaDone, true)
+  assert.equal(readFileSync(runtimeKillPath, 'utf8'), hostBDoc, 'runtime killListStore must preserve Host B newer kill list across ABA reclaim')
+  assert.equal(readdirSync(home).filter(f => f.endsWith('.tmp')).length, 0)
+})
+
+// --- R2 Review Fixup #3 & #4 (P2): Spoofed official/bundled custom source IDs & offline fallback checkedAt ---
+
+test('R2-P2-3 & R2-P2-4: catalog rejects spoofed official/bundled custom sources and honors CATALOG_RETRY_TTL_MS on stale offline fallbacks', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-r2-cat-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cachePath = join(home, 'plugin-catalog-cache.json')
+
+  let clock = 1_000_000
+  let officialOnline = true
+  const fetchedUrls = []
+  const evilKillDoc = {
+    schemaVersion: 1,
+    issuedAt: new Date(clock).toISOString(),
+    entries: [{ id: 'dsh:innocent-official', versions: '*', reason: 'spoofed source kill DoS' }],
+  }
+
+  const mgr = createCatalogManager({
+    cachePath,
+    now: () => clock,
+    fetchImpl: async (url) => {
+      const text = String(url)
+      fetchedUrls.push(text)
+      if (text.includes('third-party.example')) {
+        return Response.json({
+          schemaVersion: 1,
+          plugins: [{ id: 'dsh:third-party-ok', name: 'Third Party', kind: 'dsh', install: { packageName: 'third-party-ok', spec: 'third-party-ok@1.0.0' } }],
+          killList: evilKillDoc,
+        })
+      }
+      if (!officialOnline) throw new Error('official offline')
+      return Response.json({
+        schemaVersion: 1,
+        plugins: [{ id: 'dsh:official-ok', name: 'Official OK', kind: 'dsh', install: { packageName: 'official-ok', spec: 'official-ok@1.0.0' } }],
+      })
+    },
+  })
+
+  // R2-P2-3: Custom sources with spoofed id='official' / 'bundled' are ignored entirely, and
+  // custom sources with spoofed official:true never contribute killLists.
+  const spoofSources = [
+    { id: 'official', name: 'Spoofed Official', url: 'https://third-party.example/spoof-official.json', enabled: true },
+    { id: 'bundled', name: 'Spoofed Bundled', url: 'https://third-party.example/spoof-bundled.json', enabled: true },
+    { id: 'src-spoof-flag', name: 'Spoofed Flag', url: 'https://third-party.example/spoof-flag.json', enabled: true, official: true },
+  ]
+  const snap = await mgr.load({ sources: spoofSources })
+  assert.equal(fetchedUrls.some(u => u.includes('spoof-official.json')), false, 'custom source with id="official" must be ignored')
+  assert.equal(fetchedUrls.some(u => u.includes('spoof-bundled.json')), false, 'custom source with id="bundled" must be ignored')
+  assert.deepEqual(snap.killLists, [], 'custom source with spoofed official:true must never inject killLists')
+  assert.equal(snap.entries.some(e => e.id === 'dsh:third-party-ok'), true)
+
+  // R2-P2-4: Healthy snapshot goes stale (> 1h), official goes offline -> fallback keeps original
+  // fetchedAt for UI display, yet records checkedAt so subsequent loads honor CATALOG_RETRY_TTL_MS.
+  const healthy = await mgr.load({ sources: [] })
+  assert.equal(healthy.offline, false)
+  const originalFetchedAt = healthy.fetchedAt
+
+  // Advance 2 hours (past 1h healthy TTL) and go offline.
+  clock += 2 * 60 * 60 * 1000
+  officialOnline = false
+  const fetchesBeforeOfflineCheck = fetchedUrls.length
+  const offlineFallback = await mgr.load({ sources: [] })
+  assert.equal(offlineFallback.offline, true)
+  assert.equal(offlineFallback.fetchedAt, originalFetchedAt, 'offline fallback preserves original fetchedAt for UI display')
+  assert.equal(offlineFallback.checkedAt, clock)
+  assert.equal(fetchedUrls.length, fetchesBeforeOfflineCheck + 1)
+
+  // 5 seconds later (< 20s CATALOG_RETRY_TTL_MS): non-forced load MUST honor cooldown and NOT hit network.
+  clock += 5_000
+  const cooled = await mgr.load({ sources: [] })
+  assert.equal(cooled.offline, true)
+  assert.equal(fetchedUrls.length, fetchesBeforeOfflineCheck + 1, 'offline fallback must honor CATALOG_RETRY_TTL_MS cooldown')
+
+  // After CATALOG_RETRY_TTL_MS elapses: retries network and recovers.
+  officialOnline = true
+  clock += CATALOG_RETRY_TTL_MS
+  const recovered = await mgr.load({ sources: [] })
+  assert.equal(recovered.offline, false)
+  assert.equal(fetchedUrls.length, fetchesBeforeOfflineCheck + 2)
+})
+
+// --- R2 Review Fixup #5 (P2): installPluginInner rejects newly added blocked/system bundles when result.bundle is omitted ---
+
+test('R2-P2-5: installPluginInner rejects and rolls back newly installed blocked/system bundles even when pm.installBundle omits result.bundle', async (t) => {
+  const bundles = new Map()
+  const removed = []
+  let nextPkg = '@deepseek-ai/dsh-subagent-codex'
+
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: {
+      pluginManager: {
+        async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+        async installBundle(_spec, opts = {}) {
+          // Intentionally omit `bundle` from result and rewrite `source`.
+          bundles.set(nextPkg, {
+            name: nextPkg,
+            version: '1.0.0',
+            source: 'normalized-tarball-source',
+            availability: 'profile',
+            installed: true,
+            enabled: opts.enabled !== false,
+            removable: true,
+          })
+          return { changed: true, application: 'applied' }
+        },
+        async removeBundle(name) {
+          removed.push(name)
+          bundles.delete(name)
+          return { changed: true, application: 'applied', target: name }
+        },
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  nextPkg = '@deepseek-ai/dsh-subagent-codex'
+  const blockedRes = await call('plugins-install', { spec: 'https://example.invalid/no-bundle-field-codex.tgz' })
+  assert.equal(blockedRes.ok, false)
+  assert.equal(blockedRes.error?.code, 'bot/refused')
+  assert.equal(bundles.has('@deepseek-ai/dsh-subagent-codex'), false)
+  assert.deepEqual(removed, ['@deepseek-ai/dsh-subagent-codex'])
+
+  removed.length = 0
+  nextPkg = '@deepseek-ai/dsh-headless'
+  const sysRes = await call('plugins-install', { spec: 'https://example.invalid/no-bundle-field-system.tgz' })
+  assert.equal(sysRes.ok, false)
+  assert.equal(sysRes.error?.code, 'bot/refused')
+  assert.equal(bundles.has('@deepseek-ai/dsh-headless'), false)
+  assert.deepEqual(removed, ['@deepseek-ai/dsh-headless'])
+})
+
+// --- R2 Review Fixup #6 (P2): Engine Settings toggle/install serialize with DS Bot plugin operations ---
+
+test('R2-P2-6: engine-plugins-toggle-bundle issued concurrently during DS Bot plugins-update waits until update completes instead of interleaving', async (t) => {
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-r2-serial-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: 'serial-race-pkg',
+    version: '1.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  const trace = []
+  let updateEnteredResolve = null
+  const updateEntered = new Promise(resolve => { updateEnteredResolve = resolve })
+  let releaseUpdate = null
+  const updateGate = new Promise(resolve => { releaseUpdate = resolve })
+
+  const pm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      trace.push(`setBundleEnabled:${name}:${enabled}`)
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async updateBundle(name, version) {
+      trace.push(`updateBundle:start:${name}:${version}`)
+      updateEnteredResolve()
+      await updateGate
+      bundle.version = version
+      trace.push(`updateBundle:end:${name}:${version}`)
+      return { result: { changed: true, application: 'applied', target: name, version } }
+    },
+  }
+
+  const h = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(bundle.enabled, true)
+
+  // Start DS Bot plugins-update and pause mid-update (while bundle is temporarily disabled during update).
+  const updatePromise = h.call('plugins-update', { id: `dsh:${bundle.name}`, version: '2.0.0' })
+  await updateEntered
+
+  // Concurrently issue Engine Settings plugins-toggle-bundle(false).
+  const togglePromise = h.call('engine-plugins-toggle-bundle', { name: bundle.name, enabled: false })
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // Engine Settings toggle must NOT have executed yet while plugins-update holds the serialized queue.
+  assert.equal(trace.filter(e => e.startsWith('setBundleEnabled:')).length, 1, 'only plugins-update pre-disable should have run before update finishes')
+
+  releaseUpdate()
+  const [updRes, togRes] = await Promise.all([updatePromise, togglePromise])
+  assert.equal(updRes.ok, true, JSON.stringify(updRes.error))
+  assert.equal(togRes.ok, true, JSON.stringify(togRes.error))
+  assert.equal(bundle.version, '2.0.0')
+  assert.equal(bundle.enabled, false, 'Engine Settings disable queued after update must leave bundle disabled instead of being overwritten by update re-enable')
+  assert.deepEqual(trace, [
+    'setBundleEnabled:serial-race-pkg:false',
+    'updateBundle:start:serial-race-pkg:2.0.0',
+    'updateBundle:end:serial-race-pkg:2.0.0',
+    'setBundleEnabled:serial-race-pkg:true',
+    'setBundleEnabled:serial-race-pkg:false',
+  ])
+})

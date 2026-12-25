@@ -153,7 +153,13 @@ export function mergeKillLists(documents) {
  * document when it is at least as new as the cached one for that source, and
  * `evaluate()` answers synchronously from memory.
  */
-export function createKillListStore({ cachePath, now = Date.now, writable = true } = {}) {
+export function createKillListStore({
+  cachePath,
+  now = Date.now,
+  writable = true,
+  captureWriteLease = null,
+  assertWriteLease = null,
+} = {}) {
   /** @type {Map<string, { schemaVersion: 1, issuedAt: string, issuedAtMs: number, entries: object[] }>} */
   const perSource = new Map()
   let loadPromise = null
@@ -192,24 +198,38 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
     return { schemaVersion: 1, sources }
   }
 
+  const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const isWritable = () => (typeof writable === 'function' ? Boolean(writable()) : writable !== false)
 
-  async function persist() {
+  async function persist(capturedLease) {
     // Read-only windows share the team directory and must never write into it; their
     // kill evaluation is in-memory for the session, and the writable window owns the
-    // cache. `writable` may be a function evaluated lazily because read-only state is
-    // assigned after plugin-module creation.
-    if (!cachePath || !isWritable()) return
-    writeChain = writeChain.then(async () => {
-      if (!isWritable()) return
-      const ensureWritable = () => {
-        if (!isWritable()) throw new Error('kill-list cache is read-only')
+    // cache. When lease callbacks are provided, assert the captured write lease at
+    // every pre-write / pre-rename fence so a lost-and-reclaimed lock cannot rename
+    // a stale snapshot over a newer kill list written by another host.
+    if (!cachePath) return
+    let lease = capturedLease
+    if (hasLeaseFence) {
+      if (lease === undefined) lease = captureWriteLease()
+      if (!lease) return
+    } else if (!isWritable()) {
+      return
+    }
+    const ensureWritable = () => {
+      if (hasLeaseFence) {
+        assertWriteLease(lease)
+      } else if (!isWritable()) {
+        throw new Error('kill-list cache is read-only')
       }
+    }
+    const payload = JSON.stringify(snapshotSources(), null, 2)
+    writeChain = writeChain.then(async () => {
+      ensureWritable()
       const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(dirname(cachePath), { recursive: true })
         ensureWritable()
-        await writeFile(temp, JSON.stringify(snapshotSources(), null, 2), 'utf8')
+        await writeFile(temp, payload, 'utf8')
         ensureWritable()
         await replaceFile(temp, cachePath, ensureWritable)
       } catch {
@@ -226,11 +246,12 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
    * @returns {Promise<{ removed: boolean }>}
    */
   async function removeSource(sourceId) {
+    const lease = hasLeaseFence ? captureWriteLease() : undefined
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim()
     if (!id || !perSource.has(id)) return { removed: false }
     perSource.delete(id)
-    await persist()
+    await persist(lease)
     return { removed: true }
   }
 
@@ -240,6 +261,7 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
    * @returns {Promise<{ removed: boolean, removedCount: number }>}
    */
   async function pruneSources(activeSourceIds) {
+    const lease = hasLeaseFence ? captureWriteLease() : undefined
     if (!loaded) await load()
     const keep = new Set(
       Array.isArray(activeSourceIds) || activeSourceIds instanceof Set
@@ -253,7 +275,7 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
         removedCount += 1
       }
     }
-    if (removedCount > 0) await persist()
+    if (removedCount > 0) await persist(lease)
     return { removed: removedCount > 0, removedCount }
   }
 
@@ -265,6 +287,7 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
    * @returns {{ applied: boolean, reason?: string }}
    */
   async function updateFromSource(sourceId, rawDoc) {
+    const lease = hasLeaseFence ? captureWriteLease() : undefined
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim() || 'unknown'
     let doc
@@ -283,7 +306,7 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
       && existing.issuedAtMs === doc.issuedAtMs
       && JSON.stringify(existing.entries) === JSON.stringify(doc.entries)
     perSource.set(id, doc)
-    if (!unchanged) await persist()
+    if (!unchanged) await persist(lease)
     return { applied: true, changed: !unchanged }
   }
 

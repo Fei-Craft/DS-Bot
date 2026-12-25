@@ -897,7 +897,7 @@ function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Commu
  * Parse and validate a DS Bot plugin registry document (schemaVersion: 1)
  * or a DSH standard plugin index document (format: 1).
  */
-export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null } = {}) {
+export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = 'Official', sourceUrl = null, allowKillList = isTrustedKillListSource(sourceId) } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Error('Registry document must be a JSON object.')
   }
@@ -992,7 +992,7 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
   // Optional embedded kill list. Only official/bundled registries may carry global
   // kill-list revocations so third-party custom sources cannot DoS official or host plugins.
   let killList = null
-  if (doc.killList != null && isTrustedKillListSource(sourceId)) {
+  if (doc.killList != null && allowKillList === true) {
     try {
       killList = validateKillListDocument(doc.killList)
     } catch { /* a malformed kill list is inert */ }
@@ -1447,11 +1447,18 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     if (completeSnapshotFor(signature, snapshot)) completeSnapshots.set(signature, snapshot)
   }
 
+  const RESERVED_SOURCE_IDS = new Set(['official', 'bundled'])
+
   function activeSourcesFor(sources = []) {
     const officialUrl = defaultRegistryUrl(env)
     return [
       { id: 'official', name: 'DS Bot Official Registry', url: officialUrl, enabled: true, official: true },
-      ...(Array.isArray(sources) ? sources : []).filter(s => s && s.enabled !== false && typeof s.url === 'string' && s.url.trim()),
+      ...(Array.isArray(sources) ? sources : [])
+        .filter(s => s
+          && s.enabled !== false
+          && typeof s.url === 'string' && s.url.trim()
+          && !RESERVED_SOURCE_IDS.has(String(s.id ?? '').trim().toLowerCase()))
+        .map(s => ({ ...s, official: false })),
     ]
   }
 
@@ -1474,7 +1481,8 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     const sourceSignature = signatureOf(activeSources)
 
     const cacheTtl = isHealthySnapshot(memoryCache) ? CATALOG_CACHE_TTL_MS : CATALOG_RETRY_TTL_MS
-    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - memoryCache.fetchedAt < cacheTtl) {
+    const cachedAt = memoryCache ? (memoryCache.checkedAt ?? memoryCache.fetchedAt ?? 0) : 0
+    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - cachedAt < cacheTtl) {
       return memoryCache
     }
     const existing = force
@@ -1521,7 +1529,12 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       const results = await Promise.all(activeSources.map(async (src) => {
         try {
           const json = await fetchJsonWithGuard(src.url, { fetchImpl, dnsLookup, allowHttp, env })
-          const parsed = parsePluginRegistry(json, { sourceId: src.id, sourceName: src.name || src.id, sourceUrl: src.url })
+          const parsed = parsePluginRegistry(json, {
+            sourceId: src.id,
+            sourceName: src.name || src.id,
+            sourceUrl: src.url,
+            allowKillList: src.official === true,
+          })
           return { src, ok: true, parsed }
         } catch (error) {
           return { src, ok: false, error }
@@ -1536,7 +1549,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           } else {
             customLists.push(item.parsed.plugins)
           }
-          if (item.parsed.killList && (item.src.official === true || isTrustedKillListSource(item.src.id))) {
+          if (item.parsed.killList && item.src.official === true) {
             killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
           }
         } else {
@@ -1551,8 +1564,10 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       const entries = officialReached
         ? mergeEntries([officialList, ...customLists])
         : mergeEntries([bundledEntries(), ...customLists])
+      const checkedAt = now()
       let snapshot = {
-        fetchedAt: now(),
+        fetchedAt: checkedAt,
+        checkedAt,
         signature: sourceSignature,
         entries,
         errors,
@@ -1568,6 +1583,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           rememberCompleteSnapshot(sourceSignature, fallback)
           snapshot = {
             ...fallback,
+            checkedAt,
             errors,
             offline: true,
             killLists: fallback.killLists ?? [],

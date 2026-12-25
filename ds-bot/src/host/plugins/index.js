@@ -556,9 +556,15 @@ export function install(rt) {
   // blocks startup; an empty cache simply means nothing is killed yet.
   const killListStore = createKillListStore({
     cachePath: join(rt.home, 'plugin-kill-list.json'),
-    // Read-only windows share the team's data directory: only the live state.lock
-    // owner may replace the shared kill-list cache (matching catalogManager).
+    // Read-only windows share the team's data directory: only the continuous state.lock
+    // lease owner may replace the shared kill-list cache.
     writable: () => rt.teamWriteAccess?.() !== undefined,
+    captureWriteLease: typeof rt.teamWriteLease === 'function'
+      ? () => rt.teamWriteLease()
+      : undefined,
+    assertWriteLease: typeof rt.assertTeamWriteLease === 'function'
+      ? (lease) => rt.assertTeamWriteLease(lease, 'plugin kill-list cache')
+      : undefined,
   })
 
   // Apply kill lists carried by one catalog snapshot. Returns true when genuinely new
@@ -6921,7 +6927,8 @@ function oversizedConsentMessage(hashError) {
       throw err
     }
 
-    const actualPkg = result?.bundle || existingEntry?.install?.packageName || installSpec
+    const resolvedPkg = await resolveInstalledBundleName(result, installSpec, { preInstallBundleNames })
+    const actualPkg = result?.bundle || existingEntry?.install?.packageName || resolvedPkg || installSpec
     await refreshBundles()
     const installedBundle = cachedBundles.get(actualPkg)
     const installedPkgName = await installedManifestNameFor(actualPkg, installedBundle, installSpec)
@@ -6974,25 +6981,7 @@ function oversizedConsentMessage(hashError) {
       }
       throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
     }
-    const resolvedSystemPkg = isSystemPackageName(actualPkg, catalogEntries)
-      || Boolean(installedBundle && isSystemBundle(installedBundle, catalogEntries))
-      || isSystemPackageName(installedPkgName, catalogEntries)
-    const resolvedBlockedPkg = isBlockedEnginePackageName(actualPkg)
-      || isBlockedEnginePackageName(installedPkgName)
-    if (resolvedSystemPkg || resolvedBlockedPkg) {
-      await rollbackDisallowedInstalledBundle(pm, actualPkg, {
-        installedBundle,
-        wasAlreadyInstalled: preInstallBundleNames.has(actualPkg),
-        isSystem: resolvedSystemPkg,
-      })
-      const refusedLabel = installedPkgName || actualPkg
-      throw Object.assign(
-        new Error(resolvedSystemPkg
-          ? `"${refusedLabel}" is a host system bundle and cannot be installed as a plugin.`
-          : `"${refusedLabel}" is a blocked engine bundle and cannot be installed as a plugin.`),
-        { code: 'bot/refused' },
-      )
-    }
+    await enforcePostInstallPackagePolicy(actualPkg, installSpec, { preInstallBundleNames })
     // Do NOT clear pending-restart disable markers or tool masks here when
     // `installBundle(..., { enabled: false })` returns `applied`: an already-loaded
     // bundle whose disable is waiting for host restart must stay masked until a
@@ -8657,7 +8646,7 @@ function oversizedConsentMessage(hashError) {
       return
     }
     if (pmChangedTimer !== null) return
-    pmChangedTimer = setTimeout(() => {
+    pmChangedTimer = pluginOpScope.exit(() => setTimeout(() => {
       pmChangedTimer = null
       if (stopped || isReadOnly() || slotsSuspended()) return
       if (hostMutationDepth > 0) {
@@ -8679,7 +8668,7 @@ function oversizedConsentMessage(hashError) {
             else schedulePmChangedReconcile()
           }
         })
-    }, 250)
+    }, 250))
     pmChangedTimer.unref?.()
   }
 
@@ -10033,6 +10022,7 @@ function oversizedConsentMessage(hashError) {
     mountBuiltinSlotSync,
     reconcileSlot,
     reconcileAll,
+    runSerializedOp: fn => runSerializedPluginOp(fn),
     assertInstallAllowed,
     isOpaqueInstallSpec,
     enforcePostInstallPackagePolicy,
