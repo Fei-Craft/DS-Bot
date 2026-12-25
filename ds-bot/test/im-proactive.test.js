@@ -830,36 +830,145 @@ test('P1-05: group proactive delivery blocks cross-channel leaks across zero-wak
   await delay(40)
   assert.equal(s.fake.sent.length, 0, 'schedule joining an active desktop task-report round must not arm proactive push')
 
-  // Path C (cross-IM task-report during active proactive round): an unrelated IM task-report joining an active proactive round cancels proactive push.
-  s.rt.botOf('a').tasks.push({
-    id: 'dm-bg-task',
-    title: 'DM private task',
-    roomId: 'r1',
-    from: 'g_a',
-    sessionId: 'bg-dm-1',
-    segments: [],
-    status: 'completed',
-    startedAt: Date.now(),
-    updatedAt: Date.now(),
-    imOrigin: { connId: s.conn.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' },
-  })
+  // Path C (cross-IM task-report during pre-round proactive window, NO roomActive monkey-patch):
+  // A DM-bound task-report OR a room-bound g2 task-report arriving during an active proactive turn
+  // before group_relay opens a round must NOT hijack roomSid via claimOrigin and must cancel proactive push.
+  s.rt.state.im.connections[s.conn.id].chats.g2 = { kind: 'group', title: 'Other Ops IM', target: { roomId: 'r1' }, at: 2 }
+  await s.rt.save()
+  s.rt.botOf('a').tasks.push(
+    {
+      id: 'dm-bg-task',
+      title: 'DM private task',
+      roomId: 'r1',
+      from: 'g_a',
+      sessionId: 'bg-dm-1',
+      segments: [],
+      status: 'completed',
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      imOrigin: { connId: s.conn.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' },
+    },
+    {
+      id: 'g2-bg-task',
+      title: 'g2 group task',
+      roomId: 'r1',
+      from: 'g_a',
+      sessionId: 'bg-g2-1',
+      segments: [],
+      status: 'completed',
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+    },
+  )
+
+  // 1) DM-bound task-report during pre-round proactive window (roomActive === false, roomInbox empty):
+  //    must NEVER claim roomSid for dm-u1 and must cancel proactive push to g1.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
   s.emitEvent(roomSid, 'turn/start', { turn: 8 })
   s.emitEvent(roomSid, 'user/message', {
-    source: { kind: 'schedule', id: 'sch-active-im-task' },
-    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nActive proactive check' }],
+    source: { kind: 'schedule', id: 'sch-preround-dm' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive vs DM task' }],
   })
-  s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
-  s.rt.roomActive = id => id === 'r1'
+  // Empty roomInbox to reproduce the exact pre-round window where hasActiveWebWork sees working === false.
+  s.rt.roomInbox.delete('r1')
   s.emitEvent('g_a', 'turn/start', { turn: 3 })
   s.emitEvent('g_a', 'user/message', {
     source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'dm-bg-task', roomId: 'r1' },
-    content: [{ type: 'text', text: '[Background task report] DM task finished during proactive round' }],
+    content: [{ type: 'text', text: '[Background task report] DM task finished during pre-round proactive turn' }],
   })
-  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'DM task result must not push to proactive g1.' })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'DM-bound task-report must never claim group roomSid origin')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Proactive group line must not leak to dm-u1 or g1.' })
   s.emitEvent('g_a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
-  s.rt.roomActive = origRoomActive
+  s.emitEvent(roomSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
   await delay(40)
-  assert.equal(s.fake.sent.length, 0, 'unrelated IM task-report arriving during active proactive round must cancel proactive push')
+  assert.equal(s.fake.sent.length, 0, 'DM-bound task-report during pre-round proactive turn must not hijack or leak to dm-u1 or g1')
+
+  // 2) Room-bound g2 task-report during pre-round proactive window (roomActive === false, roomInbox empty):
+  //    proactiveTurns.has(roomSid) must run BEFORE claimOrigin and dropOrigin(roomSid).
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 11 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-preround-g2' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive vs g2 task' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  s.emitEvent('g_a', 'turn/start', { turn: 5 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-bg-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g2 task finished during pre-round proactive turn' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'room-bound g2 task-report must not hijack active proactive turn via claimOrigin')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Proactive schedule reply must not leak to non-proactive g2 or g1.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  s.emitEvent(roomSid, 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'room-bound g2 task-report during pre-round proactive turn must not leak to g2 or g1')
+
+  // 3) Room-bound g2 IM card answer during pre-round proactive window (restoreCardRoomOrigin, NO roomActive monkey-patch):
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.rt.state.questions.g_a = {
+    id: 'q-g2-preround-proactive',
+    question: 'Approve g2 action?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+    imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+  }
+  await s.rt.save()
+  await delay(25)
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 12 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-preround-card' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive vs g2 card' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-preround-proactive:0', messageId: 1 })
+  const g2CardMsg = (await s.ctx.sessionController.resolveAgent('g_a')).agent.lastFollowup
+  assert.match(String(g2CardMsg?.source?.rpcId ?? ''), /^im:/)
+  s.emitEvent('g_a', 'turn/start', { turn: 6 })
+  s.emitEvent('g_a', 'user/message', { source: g2CardMsg.source, content: g2CardMsg.content })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 card answer during pre-round proactive turn must not hijack roomSid')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Proactive schedule line after g2 card answer must stay off IM.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  s.emitEvent(roomSid, 'turn/end', { turn: 12, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'g2 card answer during pre-round proactive turn must not leak to g2 or g1')
+
+  // 4) Even on a completely idle room, a DM-bound task-report (`binding: 'bot:a'`) must NEVER claim roomSid!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent('g_a', 'turn/start', { turn: 7 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'dm-bg-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] DM task on idle room' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'DM-bound task-report must never claim roomSid on idle room')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Group line must not route to DM chat.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'DM-bound task-report on idle room must never forward group lines to dm-u1')
+
+  // 5) Non-round proactive roomSid turn ending with error/abort clears stale proactiveTurns without leaving it armed.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 13 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-aborted-no-round' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nAborted before group_relay' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 13, reason: { kind: 'error', error: { message: 'provider down' } } })
+  await delay(30)
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Unrelated line after aborted proactive turn must not push.' })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'errored non-round proactive roomSid turn must clear stale proactiveTurns')
+  s.rt.roomInbox.delete('r1')
 
   // Real group_relay proactive round: delivers during round, clears stale proactiveTurns on true idle, and next clean round still works!
   const roomAgent = (await s.ctx.sessionController.resolveAgent(roomSid)).agent

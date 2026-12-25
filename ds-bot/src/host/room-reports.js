@@ -33,6 +33,7 @@ export function createRoomReports(rt, deps) {
     rowOf,
     saveSoon,
     nextRoomSeq,
+    onRoomIdle,
   } = deps
 
   const db = () => rt.coordDb ?? null
@@ -409,17 +410,17 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
-  const hasRoomPendingWork = (room, { includeAllInbox = false } = {}) =>
+  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
     || (inFlightLate.get(room.id) ?? 0) > 0
     || laterPostsOf(room.id).some(isBotPendingPost)
-    || (includeAllInbox
+    || (!ignoreRoomInbox && (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
-      : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost))
+      : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost)))
     || (queuedRelays.get(room.id)?.size ?? 0) > 0
 
-  const isRoomWorking = (room) => hasRoomPendingWork(room, { includeAllInbox: true })
+  const isRoomWorking = (room, { ignoreRoomInbox = false } = {}) => hasRoomPendingWork(room, { includeAllInbox: !ignoreRoomInbox, ignoreRoomInbox })
     || room.members.some(id => memberBusyForReport(room, id))
     || hasActiveRoomCalls(room.id)
 
@@ -429,6 +430,7 @@ export function createRoomReports(rt, deps) {
     if (listActiveReports(room.id).length > 0) return
     if (roomOrigins.delete(room.id)) bumpOriginVersion(room.id)
     rt.clearRoomWebRound?.(room.id)
+    onRoomIdle?.(room)
   }
 
   // Records a new opening post or user message entering `room`, returning whether an
@@ -1166,6 +1168,7 @@ export function createRoomReports(rt, deps) {
     expandScopedReports,
     recordRoundOnReports,
     isRoomWorking,
+    clearRoomOriginIfIdle,
     settleRoomReports,
     forgetRoomReports,
     forgetBotRoomReports,

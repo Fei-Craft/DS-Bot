@@ -6903,3 +6903,199 @@ test('P1-05: true room idle clears stale IM group origin after group_relay settl
   await waitFor(() => !s.rt.roomActive('r1') && !s.rt.roomHasImOrigin('r1'))
   assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'room IM origin clears once delayed member reply settles to true idle')
 })
+
+test('P1-05 review regressions: post-round idle paths (reconcileStoppedRoomTask, task-report lateRoomReply, non-round roomSid turn) clear stale origin and idle zero-wake post keeps roomWebRounds clean', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops IM', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const tool = (name, args, sessionId) => s.rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  room.sessions = { ...room.sessions, a: 'ga', b: 'gb' }
+  s.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  s.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+  const roomAgent = s.agentOf(roomSid)
+  roomAgent.inbox = { nextStep: [], nextTurn: [], remove: () => false }
+  const relayTool = s.rt.teamTools.find(d => d.name === 'group_relay')
+  const chiefAgent = s.agentOf('ga')
+  const writerAgent = s.agentOf('gb')
+  const runRelayTurn = async (turn, callId, userEvent) => {
+    roomAgent.session.promptEvents ??= []
+    roomAgent.session.snapshotEvents ??= () => [...roomAgent.session.promptEvents]
+    const evs = roomAgent.session.promptEvents
+    const insertAt = evs.length > 0 && evs.at(-1)?.type === 'user/message' ? evs.length - 1 : evs.length
+    evs.splice(insertAt, 0, { type: 'turn/start', data: { turn } })
+    s.emitEvent(roomSid, 'turn/start', { turn })
+    s.emitEvent(roomSid, 'user/message', userEvent)
+    evs.push({ type: 'tool/call', data: { name: 'group_relay', callId } })
+    const relayOut = await relayTool.execute({}, { agent: { id: roomSid, inbox: roomAgent.inbox }, callId, signal: new AbortController().signal })
+    evs.push({ type: 'tool/result', data: { callId, message: { toolCallId: callId, content: [{ type: 'text', text: String(relayOut) }] } } })
+    evs.push({ type: 'turn/end', data: { turn, reason: { kind: 'yielded' } } })
+    s.emitEvent(roomSid, 'turn/end', { turn, reason: { kind: 'yielded' } })
+  }
+
+  // 1) Round finishes while a member still has an active room_call work; settling via
+  //    `reconcileStoppedRoomTask` -> `settleRoomReports` -> `clearRoomOriginIfIdle` must clear stale room IM origin!
+  s.rt.coordDb.createWork({
+    workId: 'rc-post-round-1',
+    botId: 'a',
+    roomId: 'r1',
+    kind: 'room_work',
+    logicalAddress: 'room-call:r1:rc-post-round-1',
+    status: 'running',
+    title: 'Active member room call',
+    originKind: 'group',
+    sessionId: 'ga',
+    meta: { kind: 'room_call', roomId: 'r1' },
+  })
+  chiefAgent.lastFollowup = undefined
+  writerAgent.lastFollowup = undefined
+  await gm(s, 'u1', 'kick off call')
+  const req1 = s.prompts.at(-1).requestId
+  s.fake.sent.length = 0
+  await runRelayTurn(1, 'relay-post-round-task', { source: { kind: 'user', rpcId: req1 }, content: [{ type: 'text', text: 'kick off call' }] })
+  await waitFor(() => chiefAgent.lastFollowup?.source?.role === 'room')
+  const cMsg1 = chiefAgent.lastFollowup
+  s.emitEvent('ga', 'turn/start', { turn: 1 })
+  s.emitEvent('ga', 'user/message', { source: cMsg1.source, content: cMsg1.content })
+  s.emitEvent('ga', 'assistant/message', { message: { content: [{ type: 'text', text: 'Started task.' }] } })
+  s.emitEvent('ga', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => writerAgent.lastFollowup?.source?.role === 'room')
+  const wMsg1 = writerAgent.lastFollowup
+  s.emitEvent('gb', 'turn/start', { turn: 1 })
+  s.emitEvent('gb', 'user/message', { source: wMsg1.source, content: wMsg1.content })
+  s.emitEvent('gb', 'assistant/message', { message: { content: [{ type: 'text', text: 'Standing by.' }] } })
+  s.emitEvent('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => !s.rt.roomActive('r1'))
+  await s.flush()
+  assert.equal(s.rt.roomHasImOrigin('r1'), true, 'origin stays alive while member room_call work is still active')
+
+  // Settling the member's room_call via reconcileStoppedRoomTask calls settleRoomReports -> clearRoomOriginIfIdle -> onRoomIdle!
+  await s.rt.reconcileStoppedRoomTask('r1', 'a')
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'reconcileStoppedRoomTask settling room to idle must clear stale IM origin')
+  s.fake.sent.length = 0
+  await s.rt.postToRoom(room, s.rt.botOf('b'), 'Unrelated post-idle progress line', {
+    progress: true,
+    quiet: true,
+    route: { kind: 'visible' },
+  })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'non-opening progress post after task-settled idle must not leak to IM')
+
+  // 2) `lateRoomReply` for a `task-report` turn (`info.role !== 'room'`, `workId === undefined`) settling
+  //    to idle clears stale room IM origin once the room is truly idle.
+  s.rt.botOf('a').tasks = [{
+    id: 'rt-post-round-1',
+    title: 'Long group build',
+    roomId: 'r1',
+    from: 'ga',
+    sessionId: 'bg-rt-1',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }]
+  s.emitEvent('ga', 'turn/start', { turn: 2 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'rt-post-round-1', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] Done' }],
+  })
+  assert.equal(s.rt.roomHasImOrigin('r1'), true, 'g1 task-report restores room IM origin while member runs')
+  s.emitEvent('ga', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'task-report lateRoomReply settling to idle must clear stale room IM origin')
+
+  // 3) Non-round `roomSid` turn ending without opening `startRound` clears stale IM origin once truly idle.
+  await gm(s, 'u1', 'aborted relay turn')
+  const reqAbort = s.prompts.at(-1).requestId
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: reqAbort }, content: [{ type: 'text', text: 'aborted relay turn' }] })
+  assert.equal(s.rt.roomHasImOrigin('r1'), true)
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'aborted' } })
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'aborted non-round roomSid turn must clear stale IM origin')
+  s.rt.roomInbox.delete('r1')
+  roomAgent.session.promptEvents.length = 0
+
+  // 4) P2: Zero-wake visible `post_to_group` on an idle anchored room cleans up `roomWebRounds` & `roomOrigins`
+  //    after `drawLine`, so subsequent IM task-reports (even while a sibling IM task is active), switching IM
+  //    approvals, and clean IM reports still route normally!
+  s.fake.sent.length = 0
+  const zeroWakeRes = await tool('post_to_group', { group: 'Ops', message: 'Idle desktop notice', intent: 'notice', report_back: false }, 'a')
+  assert.match(zeroWakeRes, /Posted in "Ops" as a notice/)
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'idle desktop zero-wake notice must not leak to IM')
+
+  // If `roomWebRounds` were left dirty after the idle zero-wake notice, `hasActiveWebWork(room, 'ga')`
+  // would see sibling `gb`'s live IM work and falsely block `ga`'s legitimate g1 task-report from restoring g1!
+  s.rt.botOf('b').tasks = [{
+    id: 'rt-p2-sibling-im',
+    title: 'Sibling g1 task',
+    roomId: 'r1',
+    from: 'gb',
+    sessionId: 'bg-p2-sib',
+    segments: [],
+    status: 'running',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }]
+  s.emitEvent('gb', 'turn/start', { turn: 3 })
+  s.emitEvent('ga', 'turn/start', { turn: 3 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'rt-post-round-1', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report after idle zero-wake' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'idle zero-wake notice must clear roomWebRounds so subsequent g1 task-report still restores origin while sibling works')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'g1 report after idle zero-wake' })
+  s.emitEvent('ga', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  s.emitEvent('gb', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  s.rt.botOf('b').tasks[0].status = 'completed'
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['g1', '**Chief**: g1 report after idle zero-wake']])
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+
+  // Also verify archived/switching IM approval routing still reaches g1 cleanly after an idle zero-wake post.
+  await tool('post_to_group', { group: 'Ops', message: 'Idle desktop notice before switching approval', intent: 'notice', report_back: false }, 'a')
+  await gm(s, 'u1', 'im turn before switch')
+  const reqSwitch = s.prompts.at(-1).requestId
+  s.emitEvent(roomSid, 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: reqSwitch }, content: [{ type: 'text', text: 'im turn before switch' }] })
+  s.emitEvent('ga', 'turn/start', { turn: 4 })
+  s.emitEvent('ga', 'user/message', { source: { kind: 'bot', role: 'room', roomId: 'r1', exchangeId: 'ex-p2-sw' }, content: [{ type: 'text', text: 'work' }] })
+  s.rt.state.switching.ga = { botId: 'a', roomId: 'r1', since: Date.now() }
+  s.fake.sent.length = 0
+  const approvalPromise = s.fireApprovals(
+    { agent: s.agentOf('ga'), toolName: 'bash', callId: 'p2-sw-1', reason: 'P2_SW_APPROVAL', signal: new AbortController().signal },
+    () => new Promise(() => {}),
+  )
+  await waitFor(() => s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('P2_SW_APPROVAL')))
+  for (const entry of s.rt.approvalsView()) s.rt.answerApproval(entry.id, 'reject')
+  await approvalPromise
+  delete s.rt.state.switching.ga
+  s.emitEvent('ga', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'aborted' } })
+  s.rt.roomInbox.delete('r1')
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+
+  // Also verify directly that after an idle zero-wake post (followed by NO claimOrigin),
+  // an IM-origin `dm-u1` post_to_group(report_back: true) stays untainted (`roomOrigins` was cleaned!).
+  await tool('post_to_group', { group: 'Ops', message: 'Second idle desktop notice', intent: 'notice', report_back: false }, 'a')
+  await dm(s, 'u1', 'deploy via ops')
+  const dmReq = s.prompts.at(-1).requestId
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: dmReq }, content: [{ type: 'text', text: 'deploy via ops' }] })
+  await tool('post_to_group', { group: 'Ops', message: '@Writer run deploy', report_back: true }, 'a')
+  const repId = roomAgent.lastFollowup?.source?.reportId
+  assert.ok(repId, 'expected reportId')
+  const repWork = s.rt.coordDb.getWork(`room-report:${repId}`)
+  assert.equal(repWork?.meta?.imOrigin?.chatKey, 'dm-u1', 'clean IM report after idle zero-wake notice must keep dm-u1 origin')
+  assert.equal(repWork?.apiMeta?.imOriginMixed, undefined, 'idle zero-wake notice must not leave roomOrigins dirty')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.rt.dropRoomReport(repId)
+})
