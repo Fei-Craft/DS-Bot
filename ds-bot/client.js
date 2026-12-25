@@ -30904,6 +30904,30 @@ function characterStandaloneSvg(shape, color, { dark = false, size = 32 } = {}) 
 }
 
 // src/client/sources.js
+var batchDepth = 0;
+var batchedListeners = /* @__PURE__ */ new Map();
+function batchSources(fn2) {
+  batchDepth += 1;
+  try {
+    return fn2();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchedListeners.size > 0) {
+      const pending = Array.from(batchedListeners);
+      batchedListeners.clear();
+      for (const [listener, buckets] of pending) {
+        let active = false;
+        for (const bucket of buckets) {
+          if (bucket.has(listener)) {
+            active = true;
+            break;
+          }
+        }
+        if (active) listener();
+      }
+    }
+  }
+}
 function createSource(initial) {
   let value = initial;
   const listeners6 = /* @__PURE__ */ new Set();
@@ -30928,6 +30952,17 @@ function createSource(initial) {
       value = resolved;
       notifyScheduled = false;
       notifyGen += 1;
+      if (batchDepth > 0) {
+        for (const listener of listeners6) {
+          let buckets = batchedListeners.get(listener);
+          if (buckets === void 0) {
+            buckets = /* @__PURE__ */ new Set();
+            batchedListeners.set(listener, buckets);
+          }
+          buckets.add(listeners6);
+        }
+        return;
+      }
       for (const listener of Array.from(listeners6)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
@@ -34367,17 +34402,17 @@ function createTeamPull({
     });
     if (order < applied) return false;
     applied = order;
-    const prevLiveKey = appliedRosterLiveKey;
-    const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
-    if (value.liveKey !== void 0) liveKey = value.liveKey;
-    let nonTailLiveChanged = false;
-    if (!liveSame) {
+    const applyLive = () => {
+      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      if (value.liveKey !== void 0) liveKey = value.liveKey;
+      if (liveSame) return false;
+      let changed = false;
       if (value.activity !== void 0) {
         const prevActivity = activity.getSnapshot();
         const nextActivity = shareMap(value.activity, prevActivity);
         if (nextActivity !== prevActivity) {
           activity.set(nextActivity);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.work !== void 0) {
@@ -34385,7 +34420,7 @@ function createTeamPull({
         const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
         if (nextWork !== prevWork) {
           work.set(nextWork);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.computerLive !== void 0) {
@@ -34393,39 +34428,48 @@ function createTeamPull({
         const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
         if (nextComputer !== prevComputer) {
           computer.set(nextComputer);
-          nonTailLiveChanged = true;
+          changed = true;
         }
       }
       if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
-        nonTailLiveChanged = true;
+        changed = true;
       }
       let nextLiveValue = value;
       if (value.sessionQueues !== void 0) {
         const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
         if (nextQueues !== lastSessionQueues) {
           lastSessionQueues = nextQueues;
-          nonTailLiveChanged = true;
+          changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
       } else {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
-    }
-    const current2 = roster.getSnapshot();
-    const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-    const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return changed;
+    };
+    const applyLiveOnly = (baseRoster) => {
+      const prevLiveKey = appliedRosterLiveKey;
+      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      let nonTailLiveChanged = false;
       let rosterUrgent = false;
-      if (!rosterLiveSame) {
-        const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) {
-          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
-          roster.set({ ...current2, ...changed });
+      batchSources(() => {
+        if (!rosterLiveSame) {
+          const changed = diffLiveRosterFields(value, baseRoster);
+          if (Object.keys(changed).length > 0 && baseRoster.ready) {
+            rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
+            roster.set({ ...baseRoster, ...changed });
+          }
+          if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
-        if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
-      }
+        nonTailLiveChanged = applyLive();
+      });
       return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+    };
+    const current2 = roster.getSnapshot();
+    if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      return applyLiveOnly(current2);
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34434,17 +34478,7 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      let rosterUrgent = false;
-      const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
-      if (!latestRosterLiveSame) {
-        const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) {
-          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
-          roster.set({ ...latest, ...changed });
-        }
-        if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
-      }
-      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
+      return applyLiveOnly(latest);
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34453,8 +34487,11 @@ function createTeamPull({
     const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
-    roster.set(indexed);
-    if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+    batchSources(() => {
+      roster.set(indexed);
+      if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      applyLive();
+    });
     persistPrefs(indexed.prefs, storage);
     onHydrated?.(indexed, latest);
     return true;
@@ -34467,6 +34504,33 @@ function createTeamPull({
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
+}
+
+// src/shared/task-status.js
+var TERMINAL_TASK_STATUSES = /* @__PURE__ */ new Set([
+  "done",
+  "completed",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "stopped"
+]);
+var isTerminalTaskStatus = (status) => TERMINAL_TASK_STATUSES.has(status);
+function collectArchivedTaskSessionIds(task, out = null) {
+  if (!task || typeof task !== "object") return out;
+  let target = out;
+  const add = (sid) => {
+    if (typeof sid !== "string" || sid === "") return;
+    if (target === null) target = /* @__PURE__ */ new Set();
+    target.add(sid);
+  };
+  if (Array.isArray(task.parts)) {
+    for (const part of task.parts) add(part);
+  }
+  if (Array.isArray(task.segments)) {
+    for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
+  }
+  return target;
 }
 
 // src/client/avatar/clips.js
@@ -38084,6 +38148,12 @@ init_text();
 var EMPTY_PENDING = Object.freeze([]);
 var EMPTY_TURN_FACTS = Object.freeze({ turns: void 0, openTurn: void 0 });
 var MAX_CONFIRMED_USERS = 512;
+var addSessionId = (sid, out) => {
+  if (typeof sid !== "string" || sid === "") return out;
+  const target = out ?? /* @__PURE__ */ new Set();
+  target.add(sid);
+  return target;
+};
 function createBus() {
   const listeners6 = /* @__PURE__ */ new Set();
   return {
@@ -38559,22 +38629,75 @@ ${text}`, seq });
       return { ...row, replyCount: base + delta };
     });
   };
+  const liveRunning = /* @__PURE__ */ new Set();
+  const liveToolParts = /* @__PURE__ */ new Set();
   const followWork = () => {
     const snap = work.getSnapshot();
     const bots = snap.bots ?? {};
     const rooms = snap.rooms ?? {};
     const agentsWork = snap.agents ?? {};
     const r = roster.getSnapshot();
-    for (const bot of r.bots) {
+    const statusSnap = status.getSnapshot();
+    const nextRunning = /* @__PURE__ */ new Set();
+    const nextToolParts = /* @__PURE__ */ new Set();
+    let allTaskSids = null;
+    let retiredRunning = null;
+    const noteRetired = (sid, current2, skip = null) => {
+      if (sid && sid !== current2 && !skip?.has(sid) && statusSnap.get(sid)?.running === true) {
+        if (retiredRunning === null) retiredRunning = /* @__PURE__ */ new Set();
+        retiredRunning.add(sid);
+      }
+    };
+    for (const bot of r.bots ?? []) {
       const part = currentPart(bot);
+      let taskSids = null;
+      let retiredTaskSids = null;
+      if (Array.isArray(bot.tasks) && bot.tasks.length > 0) {
+        for (const task of bot.tasks) {
+          if (!task || typeof task !== "object") continue;
+          if (isTerminalTaskStatus(task.status)) {
+            retiredTaskSids = addSessionId(task.sessionId, retiredTaskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          } else {
+            taskSids = addSessionId(task.sessionId, taskSids);
+            retiredTaskSids = collectArchivedTaskSessionIds(task, retiredTaskSids);
+          }
+        }
+        if (taskSids !== null) {
+          if (allTaskSids === null) allTaskSids = /* @__PURE__ */ new Set();
+          for (const sid of taskSids) allTaskSids.add(sid);
+        }
+      }
+      noteRetired(bot.id, part, taskSids);
+      if (Array.isArray(bot.parts)) {
+        for (const oldPart of bot.parts) noteRetired(oldPart, part, taskSids);
+      }
+      if (retiredTaskSids !== null) {
+        for (const oldTaskSid of retiredTaskSids) noteRetired(oldTaskSid, part, taskSids);
+      }
       const doing = bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
-      setStatus(part, { running: doing !== void 0 });
-      onNoteLive?.(part, "tool", doing?.tool ? { label: workPhrase2(doing), state: toolState(doing.tool) } : null);
+      const running = doing !== void 0;
+      if (running) nextRunning.add(part);
+      else liveRunning.delete(part);
+      setStatus(part, { running });
+      if (doing?.tool) {
+        nextToolParts.add(part);
+        onNoteLive?.(part, "tool", { label: workPhrase2(doing), state: toolState(doing.tool) });
+      } else {
+        liveToolParts.delete(part);
+        onNoteLive?.(part, "tool", null);
+      }
     }
     const activeRooms = new Set(snap.activeRooms ?? []);
     for (const room2 of r.rooms ?? []) {
       const part = currentPart(room2);
+      noteRetired(room2.id, part);
+      if (Array.isArray(room2.ownParts)) {
+        for (const oldPart of room2.ownParts) noteRetired(oldPart, part);
+      }
       const busy = activeRooms.has(room2.id) || (rooms[room2.id]?.length ?? 0) > 0;
+      if (busy) nextRunning.add(part);
+      else liveRunning.delete(part);
       setStatus(part, { running: busy });
     }
     const turns2 = snap.turns ?? {};
@@ -38582,9 +38705,36 @@ ${text}`, seq });
       const anyRunning = Object.keys(turns2).some((sid) => (agent.sessions ?? []).includes(sid));
       for (const sid of agent.sessions ?? []) {
         const running = turns2[sid] !== void 0 || !anyRunning && agentsWork[agent.id] !== void 0 && sid === shown.getSnapshot();
+        if (running) nextRunning.add(sid);
+        else liveRunning.delete(sid);
         setStatus(sid, { running });
       }
     }
+    if (retiredRunning !== null) {
+      for (const sid of retiredRunning) {
+        if (!nextRunning.has(sid) && !allTaskSids?.has(sid)) {
+          liveRunning.delete(sid);
+          setStatus(sid, { running: false });
+        }
+      }
+    }
+    const keptTaskRunning = [];
+    for (const sid of liveRunning) {
+      if (nextRunning.has(sid)) continue;
+      if (allTaskSids?.has(sid)) {
+        if (statusSnap.get(sid)?.running === true) keptTaskRunning.push(sid);
+        continue;
+      }
+      setStatus(sid, { running: false });
+    }
+    liveRunning.clear();
+    for (const sid of nextRunning) liveRunning.add(sid);
+    for (const sid of keptTaskRunning) liveRunning.add(sid);
+    for (const sid of liveToolParts) {
+      if (!nextToolParts.has(sid)) onNoteLive?.(sid, "tool", null);
+    }
+    liveToolParts.clear();
+    for (const sid of nextToolParts) liveToolParts.add(sid);
   };
   const pruneSessions = (indexed) => {
     const activeShown = shown.getSnapshot();
@@ -38624,6 +38774,13 @@ ${text}`, seq });
     for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
     for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
     for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
+    for (const id of liveToolParts) {
+      if (!keep(id)) {
+        liveToolParts.delete(id);
+        onNoteLive?.(id, "tool", null);
+      }
+    }
     for (const id of [...streamingReply]) {
       if (!keep(id)) {
         streamingReply.delete(id);
@@ -45495,7 +45652,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-fold-code>.bt-fold-pre{margin:0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,currentColor 6%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:20px;overflow-x:auto}
 .bt-fold-code>*+.bt-fold-pre{margin-top:6px}
 .bt-fold-note{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent)}
+.bt-fold-body{max-width:100%;min-width:0;box-sizing:border-box}
+[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent)}
 .bt-ubody .bt-fold .bt-more,.bt-ububble .bt-fold .bt-more,.bt-ubody .bt-fold-note,.bt-ububble .bt-fold-note{color:inherit;opacity:.7}
 .bt-ubody .bt-fold .bt-more:hover,.bt-ububble .bt-fold .bt-more:hover{opacity:1}
 .bt-ubody .bt-fold-code>.bt-tool,.bt-ububble .bt-fold-code>.bt-tool{color:inherit;opacity:.7}
@@ -51771,7 +51929,14 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
 body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 div:has(> nav [class*="_marks"]){display:none!important}
 .bt-uhost [class*="_userStack"]{max-width:100%}
-[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+/* DSH's QuotePreview uses max-width:min(80%,300px) with white-space:nowrap text. Inside a
+   shrink-to-fit user bubble, a percentage inside min() is unresolved during intrinsic sizing
+   (stretching the bubble wide) and then clamps standalone quotes to 80% of the bubble. Cap the
+   quote text at its definite 280px interior width (300 - 16 marker - 4 gap) and let the quote
+   itself reach 100% of the bubble up to 300px. */
+.bt-uhost [data-quote-preview],[class*="_userRow"] [data-quote-preview]{max-width:min(100%,300px);color:color-mix(in srgb,currentColor 82%,transparent)}
+.bt-uhost [data-quote-preview-text],[class*="_userRow"] [data-quote-preview-text]{max-width:280px}
 [class*="_userRow"] [class*="_bubble"] [class*="_markdown"],[class*="_userRow"] [class*="_bubble"] a,.bt-uhost [class*="_bubble"] a{color:inherit}
 [class*="_userRow"] [class*="_actions"]{display:none!important}
 [data-chat-flow-kind=user] [class*="_userRow"]{flex-direction:row-reverse;align-items:center;justify-content:flex-start}
@@ -80080,6 +80245,12 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
+var QUOTE_COMPACT_LINES = 3;
+var QUOTE_COMPACT_CHARS = 180;
+var QUOTE_FAST_COMMONMARK = /^ {0,3}>/m;
+var QUOTE_LINE_COMMONMARK = /^ {0,3}>[ \t]?/;
+var QUOTE_FAST_COLUMN0 = /^>/m;
+var QUOTE_LINE_COLUMN0 = /^>[ \t]?/;
 var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
 var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
 var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
@@ -80245,21 +80416,184 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
+function compactQuoteSegments(body, allowIndent = true) {
+  const quoteLineRe = allowIndent ? QUOTE_LINE_COMMONMARK : QUOTE_LINE_COLUMN0;
+  const lines = [];
+  let pos = 0;
+  let open = null;
+  while (pos <= body.length) {
+    const nl = body.indexOf("\n", pos);
+    const end = nl === -1 ? body.length : nl;
+    const raw = body.slice(pos, end);
+    const lineNoCr = stripCR(raw);
+    let isFence = false;
+    if (open !== null) {
+      if (closes(lineNoCr, open)) {
+        open = null;
+        isFence = true;
+      }
+    } else {
+      const parsed = parseFenceOpen(lineNoCr);
+      if (parsed !== null) {
+        open = parsed.marker;
+        isFence = true;
+      }
+    }
+    const qMatch = open !== null || isFence ? null : quoteLineRe.exec(lineNoCr);
+    lines.push({
+      start: pos,
+      end,
+      isQuote: qMatch !== null,
+      quoteContent: qMatch !== null ? lineNoCr.slice(qMatch[0].length) : "",
+      rawLen: end - pos
+    });
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  const segments = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].isQuote) {
+      const startIdx2 = i;
+      let hasText = false;
+      let rawChars = 0;
+      while (i < lines.length && lines[i].isQuote) {
+        if (lines[i].quoteContent.trim() !== "") hasText = true;
+        rawChars += lines[i].quoteContent.length + (i > startIdx2 ? 1 : 0);
+        i += 1;
+      }
+      if (hasText) {
+        segments.push({
+          kind: "quote",
+          start: lines[startIdx2].start,
+          end: lines[i - 1].end,
+          lines: Math.min(i - startIdx2, QUOTE_COMPACT_LINES),
+          chars: Math.min(rawChars, QUOTE_COMPACT_CHARS)
+        });
+        continue;
+      }
+      i = startIdx2;
+    }
+    const startIdx = i;
+    while (i < lines.length) {
+      if (lines[i].isQuote) {
+        let j = i;
+        let hasText = false;
+        while (j < lines.length && lines[j].isQuote) {
+          if (lines[j].quoteContent.trim() !== "") hasText = true;
+          j += 1;
+        }
+        if (hasText) break;
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+    const segLines = lines.slice(startIdx, i);
+    segments.push({
+      kind: "body",
+      start: segLines[0].start,
+      end: segLines.at(-1).end,
+      lineItems: segLines,
+      lines: segLines.length,
+      chars: segLines.at(-1).end - segLines[0].start
+    });
+  }
+  return segments;
+}
+function compactQuotePreview(body, limit, leadingChars = 0, leadingLines = 0, allowIndent = true) {
+  const segments = compactQuoteSegments(body, allowIndent);
+  if (!segments.some((seg) => seg.kind === "quote")) return void 0;
+  let totalLines = leadingLines;
+  let totalChars = leadingChars;
+  for (const seg of segments) {
+    totalLines += seg.lines;
+    totalChars += seg.chars;
+  }
+  if (totalChars <= limit.chars && totalLines <= limit.lines) return null;
+  let linesLeft = PREVIEW_LINES;
+  let charsLeft = PREVIEW_CHARS;
+  let cutEnd = 0;
+  let hasContent = false;
+  for (const seg of segments) {
+    if (linesLeft <= 0 || charsLeft <= 0) break;
+    if (seg.kind === "quote") {
+      if (hasContent && (seg.lines > linesLeft || seg.chars > charsLeft)) break;
+      cutEnd = seg.end;
+      linesLeft -= seg.lines;
+      charsLeft -= seg.chars;
+      hasContent = true;
+      continue;
+    }
+    let tookLineInSeg = false;
+    for (const ln2 of seg.lineItems) {
+      if (linesLeft <= 0) break;
+      const isBlank = ln2.rawLen === 0 || body.slice(ln2.start, ln2.end).trim() === "";
+      if (isBlank) {
+        if (!hasContent) continue;
+        if (ln2.rawLen > charsLeft) {
+          charsLeft = 0;
+          break;
+        }
+        cutEnd = ln2.end;
+        charsLeft -= ln2.rawLen;
+        linesLeft -= 1;
+        continue;
+      }
+      const need = ln2.rawLen + (tookLineInSeg ? 1 : 0);
+      if (need <= charsLeft) {
+        cutEnd = ln2.end;
+        charsLeft -= need;
+        linesLeft -= 1;
+        hasContent = true;
+        tookLineInSeg = true;
+      } else {
+        if (!tookLineInSeg && charsLeft > 0) {
+          cutEnd = cutAt(body, ln2.start + charsLeft).length;
+          hasContent = true;
+        }
+        charsLeft = 0;
+        break;
+      }
+    }
+  }
+  const head = body.slice(0, cutEnd).replace(/[ \t\r\n]+$/, "");
+  if (head === "" || leadingChars === 0 && head.length >= body.length) return void 0;
+  return head;
+}
+function foldView(text, limit = FOLD_AT, markdown = true, options = {}) {
+  const { cut = false, compactQuotes = false } = options && typeof options === "object" ? options : { compactQuotes: options ?? false };
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
-  let head = body.split("\n", PREVIEW_LINES).join("\n");
-  if (head.length > PREVIEW_CHARS) {
-    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
-  }
-  if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
+  let head;
+  let usedCompactQuotes = false;
+  const allowIndent = compactQuotes !== "column0";
+  const quoteFastRe = allowIndent ? QUOTE_FAST_COMMONMARK : QUOTE_FAST_COLUMN0;
+  if (compactQuotes && !cut && limit !== ALWAYS && text.length <= FOLD_HUGE.chars && quoteFastRe.test(body)) {
+    let leadingLines = 0;
+    for (let at3 = text.indexOf("\n"); at3 !== -1 && at3 < start; at3 = text.indexOf("\n", at3 + 1)) leadingLines += 1;
+    const quoted3 = compactQuotePreview(body, limit, start, leadingLines, allowIndent);
+    if (quoted3 === null) return null;
+    if (typeof quoted3 === "string") {
+      head = quoted3;
+      usedCompactQuotes = true;
+    }
+  }
+  if (head === void 0) {
+    head = body.split("\n", PREVIEW_LINES).join("\n");
+    if (head.length > PREVIEW_CHARS) {
+      const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+      head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
+    }
+    if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
+  }
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
   if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened !== null && opened.isUi) {
@@ -80286,7 +80620,8 @@ function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) 
     }
   }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened === null) return { head, start };
@@ -80304,14 +80639,14 @@ ${opened.marker}`,
     code: blockCode(body, opened.line, opened.marker)
   };
 }
-function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs } = {}) {
+function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs, compactQuotes = false } = {}) {
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
   const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
   const view = (0, import_react64.useMemo)(
-    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
-    [text, live2, effectiveLimit, markdown, cut]
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut, compactQuotes }),
+    [text, live2, effectiveLimit, markdown, cut, compactQuotes]
   );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
@@ -83235,8 +83570,14 @@ var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
+var USER_TEXT_NODE_SLOT = "conversation.user.text.node";
+var hostQuotesSource = createSource(false);
+var hostQuotesOwner = null;
 function installUserBubble(slots, drawRows) {
   let dispose;
+  let active = true;
+  const owner = /* @__PURE__ */ Symbol("user-bubble");
+  hostQuotesOwner = owner;
   const refresh = () => {
     const marked2 = slots.entries(USER_SOURCE_SLOT).length > 0;
     if (marked2 && dispose !== void 0) {
@@ -83246,17 +83587,45 @@ function installUserBubble(slots, drawRows) {
       dispose = drawRows();
     }
   };
-  const unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+  const refreshQuotes = () => {
+    if (hostQuotesOwner === owner) {
+      hostQuotesSource.set(slots.entries(USER_TEXT_NODE_SLOT).some((entry) => entry.options?.key === "quote"));
+    }
+  };
+  let unsubscribe;
+  let unsubscribeQuotes;
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    const oldDispose = dispose;
+    dispose = void 0;
+    try {
+      oldDispose?.();
+    } finally {
+      try {
+        unsubscribeQuotes?.();
+      } finally {
+        try {
+          unsubscribe?.();
+        } finally {
+          if (hostQuotesOwner === owner) {
+            hostQuotesOwner = null;
+            hostQuotesSource.set(false);
+          }
+        }
+      }
+    }
+  };
   try {
+    unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+    unsubscribeQuotes = slots.subscribe(USER_TEXT_NODE_SLOT, refreshQuotes);
+    refreshQuotes();
     refresh();
   } catch (error) {
-    unsubscribe();
+    cleanup();
     throw error;
   }
-  return () => {
-    unsubscribe();
-    dispose?.();
-  };
+  return cleanup;
 }
 function contentParts(content) {
   const texts2 = [];
@@ -83666,6 +84035,7 @@ var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"]
 function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
   const data = node.data ?? {};
   const prev = (0, import_react70.useRef)(null);
+  const hostQuotes = (0, import_react70.useSyncExternalStore)(hostQuotesSource.subscribe, hostQuotesSource.getSnapshot, hostQuotesSource.getSnapshot);
   const picked = useRoster((value) => {
     if (!projects) {
       const apiName2 = value.apiVia?.[sessionId]?.[data.seq];
@@ -83684,7 +84054,11 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const steering = node.kind === "steering";
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
-  const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
+  const { shown, folded, control, shownMentionRefs } = useFold(text, {
+    markdown: false,
+    mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined,
+    compactQuotes: !projects && hostQuotes
+  });
   const fullSecrets = (0, import_react70.useMemo)(() => detectSecrets(text), [text]);
   const [revealedSecrets, setRevealedSecrets] = (0, import_react70.useState)(EMPTY_REVEALED_SECRETS);
   (0, import_react70.useEffect)(() => {
@@ -84569,7 +84943,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
-    mentionRefs: row.mentionRefs
+    mentionRefs: row.mentionRefs,
+    // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
+    compactQuotes: customRender !== null ? "column0" : false
   });
   const [revealedSecrets, setRevealedSecrets] = (0, import_react71.useState)(() => /* @__PURE__ */ new Set());
   (0, import_react71.useEffect)(() => {
@@ -111268,6 +111644,14 @@ function isMainBot(roster, id) {
   if (roster.mainBotId === id) return true;
   return Array.isArray(roster.mainBotIds) && roster.mainBotIds.includes(id);
 }
+function addAllTaskSessionIds(bot, ids, add) {
+  if (!Array.isArray(bot?.tasks)) return;
+  for (const task of bot.tasks) {
+    if (!task || typeof task !== "object") continue;
+    add(task.sessionId);
+    collectArchivedTaskSessionIds(task, ids);
+  }
+}
 function botSessionIds(bot) {
   if (!bot || typeof bot !== "object") return [];
   const ids = /* @__PURE__ */ new Set();
@@ -111278,19 +111662,38 @@ function botSessionIds(bot) {
   if (Array.isArray(bot.parts)) {
     for (const part of bot.parts) add(part);
   }
+  addAllTaskSessionIds(bot, ids, add);
+  return [...ids];
+}
+function botLiveSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
+  if (Array.isArray(bot.tasks)) {
+    for (const task of bot.tasks) {
+      if (!task || typeof task !== "object") continue;
+      if (isTerminalTaskStatus(task.status)) continue;
+      add(task.sessionId);
+    }
+  }
+  return [...ids];
+}
+function botUnreadSessionIds(bot) {
+  if (!bot || typeof bot !== "object") return [];
+  const ids = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    if (typeof value === "string" && value !== "") ids.add(value);
+  };
+  add(currentPart(bot));
   if (Array.isArray(bot.tasks)) {
     for (const task of bot.tasks) {
       if (!task || typeof task !== "object") continue;
       add(task.sessionId);
-      if (Array.isArray(task.parts)) {
-        for (const part of task.parts) add(part);
-      }
-      if (Array.isArray(task.segments)) {
-        for (const seg of task.segments) add(typeof seg === "string" ? seg : seg?.sessionId);
-      }
     }
   }
-  add(bot.sessionId ?? bot.id);
   return [...ids];
 }
 function botRecentOrderKey(roster, sessionsById) {
@@ -111375,6 +111778,8 @@ function selectTrayBots({
     const main = isMainBot(roster, bot.id);
     if (bot.hidden === true && !main) continue;
     const ownedIds = botSessionIds(bot);
+    const liveIds = botLiveSessionIds(bot);
+    const unreadIds = botUnreadSessionIds(bot);
     const waits = waitsOf(roster, { botId: bot.id });
     let pending = waits.any || approvalWaiting.has(bot.id);
     let working = activeWork.has(bot.id);
@@ -111390,12 +111795,17 @@ function selectTrayBots({
       }
     }
     for (const sid of ownedIds) {
+      const at3 = activityTime(updatedAtBySession?.[sid]);
+      if (at3 > lastAt) lastAt = at3;
+    }
+    for (const sid of liveIds) {
       const status = statuses?.get?.(sid);
       if (status?.pendingInteraction !== void 0) pending = true;
       if (status?.running === true) working = true;
+    }
+    for (const sid of unreadIds) {
+      const status = statuses?.get?.(sid);
       if (completions?.[sid] === true || status?.completionUnread === true) unread = true;
-      const at3 = activityTime(updatedAtBySession?.[sid]);
-      if (at3 > lastAt) lastAt = at3;
     }
     const state = pending ? "waiting" : working ? "working" : unread ? "unread" : "idle";
     const rank = recencyRank instanceof Map ? recencyRank.get(bot.id) ?? Number.MAX_SAFE_INTEGER : null;
