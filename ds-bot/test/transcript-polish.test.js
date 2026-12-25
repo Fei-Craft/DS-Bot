@@ -10,6 +10,7 @@ const { outputFiles } = await build({
     contents: [
       "import './src/client/locales/all.js'",
       "export { EventGroup, compactChatRows, compactGroupReplies, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { compactSessionRows } from './src/client/transcript-compaction.js'",
       "export { EVENT_TOOLS } from './src/client/transcript-compaction.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
@@ -81,6 +82,7 @@ runInNewContext(outputFiles[0].text, {
 const {
   EventGroup,
   compactChatRows,
+  compactSessionRows,
   compactGroupReplies,
   readComposerInset,
   summarizeEventGroup,
@@ -682,4 +684,49 @@ test('grouped guarded refusals are summarized as not executed, never as stopped 
   assert.equal(both.batchChips, null)
   const stale = summarizeEventGroup([{ ...items[0], block: { ...items[0].block, content: [{ type: 'text', text: 'The group changed since you read the list, so that confirmation no longer applies.' }] } }], { roster, sessionId: 'self' })
   assert.match(stale.preview, /Not executed — ask again/)
+})
+
+// A guarded refusal is not a quiet activity update. Folding it into an event group
+// whose preview takes the last item's text makes the transcript say the action ran.
+test('a guarded refusal is never folded into an event group behind later rows', () => {
+  const receipt = 'This will do more than it looks like it does.\n\n- stops Coder and drops work in flight\n\nIf that is what you want, call the same tool again with confirm: "receipt-0123".'
+  const stale = 'The group changed since you read the list, so that confirmation no longer applies.\n\nIt would now do this:\n- stops Coder'
+  const toolRow = (key, time, name, args, text) => ({
+    kind: 'tool', key, time,
+    block: { kind: 'tool-result', callId: key, name, argsRaw: JSON.stringify(args), content: [{ type: 'text', text }] },
+  })
+  for (const text of [receipt, stale, 'That confirmation is not valid for this call. It was already used.']) {
+    const rows = [
+      toolRow('g1', 1000, 'stop_bot', { bot: 'Coder' }, text),
+      toolRow('g2', 1100, 'message_bot', { to: 'Coder' }, 'Sent'),
+    ]
+    const out = compactSessionRows(rows, { roster, sessionId: 'self' })
+    assert.equal(out.length, 2, 'the guarded refusal is not folded with the message row')
+    assert.notEqual(out[0].kind, 'event-group')
+    assert.equal(out[1].kind, 'tool')
+  }
+})
+
+// Even if a caller feeds guarded rows straight into summarizeEventGroup, the preview
+// must keep the refusal meaning sticky rather than the last row overwriting it.
+test('a grouped guarded refusal keeps its not-executed preview before later rows', () => {
+  const receipt = 'This will do more than it looks like it does.\n\n- stops Coder and drops work in flight'
+  const stale = 'The group changed since you read the list, so that confirmation no longer applies.'
+  const stop = (key, text) => ({
+    kind: 'tool', key,
+    block: { kind: 'tool-result', callId: key, name: 'stop_bot', argsRaw: JSON.stringify({ bot: 'Coder' }), content: [{ type: 'text', text }] },
+  })
+  const message = {
+    kind: 'tool', key: 'm1',
+    block: { kind: 'tool-result', callId: 'm1', name: 'message_bot', argsRaw: JSON.stringify({ to: 'Coder' }), content: [{ type: 'text', text: 'Sent' }] },
+  }
+  const refusedThenPlain = summarizeEventGroup([stop('s1', receipt), message], { roster, sessionId: 'self' })
+  assert.match(refusedThenPlain.preview, /Needs confirmation — not executed/)
+  assert.doesNotMatch(refusedThenPlain.preview, /^Messaged/, 'the later message must not overwrite the refusal')
+  assert.equal(refusedThenPlain.headline, null)
+  assert.equal(refusedThenPlain.batchChips, null)
+  const staleThenPlain = summarizeEventGroup([stop('s2', stale), message], { roster, sessionId: 'self' })
+  assert.match(staleThenPlain.preview, /Not executed — ask again/)
+  const twoRefusals = summarizeEventGroup([stop('s3', receipt), stop('s4', stale), message], { roster, sessionId: 'self' })
+  assert.match(twoRefusals.preview, /\(\+1\)/, 'more than one refusal keeps the count visible')
 })

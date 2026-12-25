@@ -72,6 +72,10 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
     bots.push(bot)
   }
   let preview = ''
+  // Guarded refusals are not activity: keep their wording sticky so later rows cannot
+  // overwrite the folded group's preview into what looks like a completed action.
+  let guardCount = 0
+  let guardPreview = ''
   let batchTool = null
   let homogeneous = true
   const batchEntries = []
@@ -165,6 +169,8 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
               homogeneous = false
               preview = t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again')
               if (target?.name) preview = joinLabel(preview, target.name)
+              guardCount += 1
+              guardPreview = preview
               itemCalls += 1
               break
             }
@@ -186,6 +192,8 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
             if (guarded !== undefined) {
               homogeneous = false
               preview = joinLabel(t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again'), target.name)
+              guardCount += 1
+              guardPreview = preview
               itemCalls += 1
               break
             }
@@ -220,6 +228,8 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
             const guarded = guardOutcomeOf(res)
             if (guarded !== undefined) {
               preview = t(guarded === 'receipt' ? 'Needs confirmation — not executed' : 'Not executed — ask again')
+              guardCount += 1
+              guardPreview = preview
               break
             }
             const m = GROUP_ACTION_RE.exec(res)
@@ -262,6 +272,10 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
       else if (bot?.name) preview = bot.name
       addBot(bot)
     }
+  }
+  if (guardCount > 0) {
+    homogeneous = false
+    preview = guardCount === 1 ? guardPreview : `${guardPreview} (+${guardCount - 1})`
   }
   const hasBatch = homogeneous && batchTool !== null && batchEntries.length >= 2
   const headline = hasBatch ? t(BATCH_ACTIONS[batchTool].headline, { count: batchEntries.length }) : null

@@ -81405,6 +81405,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     if (!isDone(c) || c.isError === true) return false;
     const { text: arg } = toolArgs(c);
     const res = contentText(c.content);
+    if (guardOutcomeOf(res) !== void 0) return false;
     if (n === "create_bot") {
       if (findBot(roster, arg("name"))) vis += 1;
     } else if (n === "update_bot") {
@@ -82398,6 +82399,8 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
     bots.push(bot);
   };
   let preview = "";
+  let guardCount = 0;
+  let guardPreview = "";
   let batchTool = null;
   let homogeneous = true;
   const batchEntries = [];
@@ -82515,6 +82518,8 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
               homogeneous = false;
               preview = t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again");
               if (target?.name) preview = joinLabel(preview, target.name);
+              guardCount += 1;
+              guardPreview = preview;
               itemCalls += 1;
               break;
             }
@@ -82543,6 +82548,8 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             if (guarded !== void 0) {
               homogeneous = false;
               preview = joinLabel(t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again"), target.name);
+              guardCount += 1;
+              guardPreview = preview;
               itemCalls += 1;
               break;
             }
@@ -82580,6 +82587,8 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             const guarded = guardOutcomeOf(res);
             if (guarded !== void 0) {
               preview = t(guarded === "receipt" ? "Needs confirmation — not executed" : "Not executed — ask again");
+              guardCount += 1;
+              guardPreview = preview;
               break;
             }
             const m = GROUP_ACTION_RE.exec(res);
@@ -82626,6 +82635,10 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
       else if (bot?.name) preview = bot.name;
       addBot(bot);
     }
+  }
+  if (guardCount > 0) {
+    homogeneous = false;
+    preview = guardCount === 1 ? guardPreview : `${guardPreview} (+${guardCount - 1})`;
   }
   const hasBatch = homogeneous && batchTool !== null && batchEntries.length >= 2;
   const headline = hasBatch ? t(BATCH_ACTIONS[batchTool].headline, { count: batchEntries.length }) : null;
