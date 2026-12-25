@@ -848,34 +848,60 @@ test('HTTP feed correlates attemptId onto settled bot messages across steer user
   assert.equal(staleA.data.item.kind, 'bot')
   assert.equal(staleA.data.item.attemptId, 'att-a')
 
-  // 2. Same race WITHOUT outcome.seq: matching (turn, step) still correlates attemptId across steer user/message.
-  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-b', turn: 11, step: 1 } })
+  // 2. Uncommitted stream ends (failed / cancelled / aborted outcomes AND agent/status: 'idle'
+  //    dropWriting without outcome) followed by a same-turn user/message + non-streamed same-turn
+  //    assistant/message MUST NOT misattribute the retired prior attemptId.
+  for (const [idx, kind] of ['failed', 'cancelled', 'aborted'].entries()) {
+    const attemptId = `att-${kind}`
+    const turn = 11 + idx
+    const baseSeq = 110 + idx * 10
+    emitStream(ctx, { agent, frame: { type: 'start', attemptId, turn, step: 1 } })
+    assert.equal((await next()).data.phase, 'start')
+    emitStream(ctx, { agent, frame: { type: 'end', attemptId, outcome: { kind } } })
+    assert.equal((await next()).data.phase, 'end')
+    emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage(`steer-${kind}`, baseSeq), seq: baseSeq })
+    assert.equal((await next()).data.item.kind, 'user')
+    emitSessionEvent(ctx, { id: 'm1c' }, {
+      type: 'assistant/message',
+      seq: baseSeq + 1,
+      time: baseSeq + 1,
+      data: { turn, step: 1, message: { content: [{ type: 'text', text: `Post-steer reply after ${kind}` }] } },
+    })
+    const postSteer = await next()
+    assert.equal(postSteer.data.item.kind, 'bot')
+    assert.equal(postSteer.data.item.attemptId, undefined, `outcome ${kind} must not tag post-steer same-turn reply`)
+  }
+
+  // Same-turn dropWriting (agent/status: 'idle' without end outcome) followed by same-turn user/message
+  // + same-turn assistant/message also must NOT inherit the retired attemptId (afterUserMessage blocks fallback).
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-drop', turn: 15, step: 1 } })
   assert.equal((await next()).data.phase, 'start')
-  emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-b' } })
-  assert.equal((await next()).data.phase, 'end')
-  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer to C', 105), seq: 105 })
+  emitAgentEvent(ctx, 'agent/status', { agent, status: 'idle' })
+  assert.deepEqual(await next(), { event: 'stream', data: { botId: 'm1', sessionId: 'm1c', attemptId: 'att-drop', phase: 'end', turn: 15, step: 1 } })
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('steer-after-drop', 150), seq: 150 })
   assert.equal((await next()).data.item.kind, 'user')
   emitSessionEvent(ctx, { id: 'm1c' }, {
     type: 'assistant/message',
-    seq: 106,
-    time: 106,
-    data: { turn: 11, step: 1, message: { content: [{ type: 'text', text: 'Stale reply B' }] } },
+    seq: 151,
+    time: 151,
+    data: { turn: 15, step: 1, message: { content: [{ type: 'text', text: 'Same-turn reply after drop' }] } },
   })
-  const staleB = await next()
-  assert.equal(staleB.data.item.attemptId, 'att-b')
+  const afterDrop = await next()
+  assert.equal(afterDrop.data.item.kind, 'bot')
+  assert.equal(afterDrop.data.item.attemptId, undefined, 'ended attempt without committedSeq must not claim post-user message in same turn')
 
   // 3. Abandoned attempt followed by steer user/message + non-streamed reply MUST NOT inherit abandoned attemptId.
-  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-abandoned', turn: 12, step: 1 } })
+  emitStream(ctx, { agent, frame: { type: 'start', attemptId: 'att-abandoned', turn: 16, step: 1 } })
   assert.equal((await next()).data.phase, 'start')
   emitStream(ctx, { agent, frame: { type: 'end', attemptId: 'att-abandoned', outcome: { kind: 'abandoned' } } })
   assert.equal((await next()).data.phase, 'end')
-  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('fresh question', 110), seq: 110 })
+  emitSessionEvent(ctx, { id: 'm1c' }, { ...userMessage('fresh question', 160), seq: 160 })
   assert.equal((await next()).data.item.kind, 'user')
   emitSessionEvent(ctx, { id: 'm1c' }, {
     type: 'assistant/message',
-    seq: 111,
-    time: 111,
-    data: { turn: 13, step: 1, message: { content: [{ type: 'text', text: 'Non-streamed answer' }] } },
+    seq: 161,
+    time: 161,
+    data: { turn: 17, step: 1, message: { content: [{ type: 'text', text: 'Non-streamed answer' }] } },
   })
   const freshReply = await next()
   assert.equal(freshReply.data.item.kind, 'bot')

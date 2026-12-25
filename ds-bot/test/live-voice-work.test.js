@@ -3178,11 +3178,22 @@ test('P1-25: Realtime session enforces connect/setupComplete timeouts, tears dow
     },
     configurable: true,
   })
+  let startedAudioSources = 0
   globalThis.AudioContext = class FakeAudioCtx {
     constructor() { this.sampleRate = 16000; this.currentTime = 0; this.destination = {} }
     createMediaStreamSource() { return { connect() {}, disconnect() {} } }
     createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
     createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null } }
+    createBuffer(_ch, len, rate) { return { duration: len / rate, getChannelData: () => new Float32Array(len), copyToChannel() {} } }
+    createBufferSource() {
+      return {
+        buffer: null,
+        onended: null,
+        connect() {},
+        start() { startedAudioSources += 1 },
+        stop() {},
+      }
+    }
     close() { return Promise.resolve() }
   }
   globalThis.MediaStream = class FakeMediaStream {
@@ -3387,15 +3398,20 @@ test('P1-25: Realtime session enforces connect/setupComplete timeouts, tears dow
     await tick()
     assert.equal(gemSendPhases.at(-1), 'listening')
 
-    // Interrupt an in-flight Gemini turn (sets silencedGeminiTurn=true), verify captions are suppressed,
-    // then send notifyWorkEvent over numeric readyState=1 and verify it transmits AND clears silencedGeminiTurn.
-    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Part 1' }] } } }) })
+    // Interrupt an in-flight Gemini turn (sets silencedGeminiTurn=true while geminiTurnInFlight=true),
+    // verify notifyWorkEvent sends over numeric readyState=1 WITHOUT eagerly unsilencing the draining
+    // old turn, and verify audio/captions resume once Gemini emits interrupted (or turnComplete).
+    const pcmChunk = Buffer.from(new Int16Array([1000, -1000, 500, -500]).buffer).toString('base64')
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Part 1', inlineData: { data: pcmChunk } }] } } }) })
     await tick()
     assert.equal(gemCaptions.length, 1)
+    const audioAfterPart1 = startedAudioSources
+    assert.ok(audioAfterPart1 >= 1, 'initial Gemini audio chunk plays')
     gemSend.interrupt()
-    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Suppressed part' }] } } }) })
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Suppressed part', inlineData: { data: pcmChunk } }] } } }) })
     await tick()
     assert.equal(gemCaptions.length, 1, 'interrupted Gemini turn stays silenced before notifyWorkEvent')
+    assert.equal(startedAudioSources, audioAfterPart1)
 
     const sentBeforeNotify = lastWs.sent.length
     gemSend.notifyWorkEvent('Build succeeded')
@@ -3404,10 +3420,31 @@ test('P1-25: Realtime session enforces connect/setupComplete timeouts, tears dow
     assert.match(notifyPayload?.clientContent?.turns?.[0]?.parts?.[0]?.text ?? '', /Build succeeded/)
     assert.equal(notifyPayload?.clientContent?.turnComplete, true)
 
-    // Subsequent modelTurn after notifyWorkEvent is no longer silenced because silencedGeminiTurn was reset to false.
-    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Build is green!' }] } } }) })
+    // Trailing audio & caption from the already-interrupted in-flight turn MUST STILL be dropped!
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Trailing old turn', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(gemCaptions.length, 1, 'notifyWorkEvent must not eagerly unsilence a draining interrupted Gemini turn')
+    assert.equal(startedAudioSources, audioAfterPart1, 'trailing audio from draining old turn must stay silenced')
+
+    // Once Gemini emits serverContent.interrupted, silence clears and the new turn plays normally.
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { interrupted: true } }) })
+    await tick()
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Build is green!', inlineData: { data: pcmChunk } }] } } }) })
     await tick()
     assert.equal(gemCaptions.at(-1)?.text, 'Build is green!')
+    assert.equal(startedAudioSources, audioAfterPart1 + 1, 'new turn audio plays after interrupted clears silence')
+
+    // Also verify the turnComplete path clears silence after interrupt + notifyWorkEvent.
+    gemSend.interrupt()
+    gemSend.notifyWorkEvent('Tests green')
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Draining before turnComplete' }] } } }) })
+    await tick()
+    assert.equal(gemCaptions.at(-1)?.text, 'Build is green!')
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    lastWs.onmessage({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'All tests green!' }] } } }) })
+    await tick()
+    assert.equal(gemCaptions.at(-1)?.text, 'All tests green!')
 
     // Throwing ws.send when readyState === WebSocket.OPEN (1) is actually attempted and safely caught.
     let wsSendAttempts = 0
@@ -4515,6 +4552,110 @@ test('R3 P2: Cascade syncRunning(false) keeps zero-text interrupted silence inta
       await tick()
       assert.deepEqual(spoken, ['Non-streamed Turn 2 answer.'], 'non-streamed Turn 2 strictly after steer user/message must not be swallowed')
       session.stop()
+    }
+    {
+      // 9. R5 P1: End-to-end host feed.js -> Cascade Live:
+      //    (a) Same-turn mid-work steer after uncommitted stream end (failed/cancelled/aborted AND
+      //        agent/status:'idle' dropWriting without outcome) followed by same-turn user/message +
+      //        non-streamed same-turn assistant/message MUST NOT inherit retired attemptId and MUST be spoken.
+      //    (b) Ended attempt WITH matching committedSeq === seq STILL resolves attemptId after user/message
+      //        and is swallowed cleanly.
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-live-r5-p1-'))
+      const team = {
+        version: 1,
+        mainBotIds: ['m1'],
+        revision: 1,
+        bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 } },
+        rooms: {},
+        exchanges: [],
+        exchangeTurns: {},
+        questions: {},
+      }
+      writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+      const ctx = fakeContext()
+      const routes = {}
+      const origReg = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (options) => { routes[options.path] = options; return origReg(options) }
+      const rt = apply(ctx, { home })
+      try {
+        await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }) }))
+        const spoken = []
+        const seenBotItems = []
+        const recBefore = recognizers.length
+        const session = createCascadeLiveSession({
+          sessionId: 'm1',
+          actions: {
+            send: async () => {},
+            synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+            watchStream: (_sid, fn) => rt.subscribeFeed((ev, data) => {
+              if (data?.sessionId !== 'm1') return
+              if (ev === 'message' && data.item?.kind === 'bot') seenBotItems.push(data.item)
+              fn(ev, data)
+            }),
+          },
+          getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+          getRunning: () => true,
+        })
+        await session.start()
+        const rec = recognizers[recBefore]
+        const emitFeedStream = (frame) => {
+          for (const listener of ctx.listeners.get('agent/assistant-stream') ?? []) {
+            if (listener.length < 2) listener({ agent: { id: 'm1' }, frame })
+          }
+        }
+        const emitIdle = () => {
+          for (const listener of ctx.listeners.get('agent/status') ?? []) {
+            if (listener.length < 2) listener({ agent: { id: 'm1' }, status: 'idle' })
+          }
+        }
+        const onSessionEvent = (ctx.listeners.get('session/event') ?? []).find(fn => String(fn).includes("publish('message'"))
+
+        // (a1) failed / cancelled / aborted stream end -> same-turn steer user/message -> same-turn non-streamed bot reply speaks!
+        for (const [idx, kind] of ['failed', 'cancelled', 'aborted'].entries()) {
+          const turn = 20 + idx
+          const baseSeq = 200 + idx * 10
+          emitFeedStream({ type: 'start', attemptId: `r5-${kind}`, turn, step: 1 })
+          rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: `Steer ${kind}` } }] })
+          await tick()
+          emitFeedStream({ type: 'end', attemptId: `r5-${kind}`, outcome: { kind } })
+          onSessionEvent({ id: 'm1' }, { type: 'user/message', seq: baseSeq, time: baseSeq, data: { source: { kind: 'user' }, content: [{ type: 'text', text: `Steer ${kind}` }] } })
+          onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: baseSeq + 1, time: baseSeq + 1, data: { turn, step: 2, message: { content: [{ type: 'text', text: `Spoken after ${kind}.` }] } } })
+          await tick()
+          assert.equal(seenBotItems.at(-1)?.attemptId, undefined, `feed must not tag post-steer reply with ${kind} attemptId`)
+          assert.equal(spoken.at(-1), `Spoken after ${kind}.`, `post-steer reply after ${kind} must be spoken`)
+          FakeAudio.all.at(-1)?.end()
+          await tick()
+        }
+
+        // (a2) dropWriting via agent/status:'idle' (no end outcome) -> same-turn user/message -> same-turn non-streamed bot reply speaks!
+        emitFeedStream({ type: 'start', attemptId: 'r5-drop', turn: 30, step: 1 })
+        rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Steer after drop' } }] })
+        await tick()
+        emitIdle()
+        onSessionEvent({ id: 'm1' }, { type: 'user/message', seq: 300, time: 300, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Steer after drop' }] } })
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 301, time: 301, data: { turn: 30, step: 2, message: { content: [{ type: 'text', text: 'Spoken after drop.' }] } } })
+        await tick()
+        assert.equal(seenBotItems.at(-1)?.attemptId, undefined, 'feed must not tag post-user same-turn reply after dropWriting')
+        assert.equal(spoken.at(-1), 'Spoken after drop.', 'same-turn reply after dropWriting + user/message must be spoken')
+        FakeAudio.all.at(-1)?.end()
+        await tick()
+
+        // (b) Ended attempt WITH matching committedSeq === seq STILL resolves attemptId after user/message and is swallowed!
+        const spokenCountBeforeLate = spoken.length
+        emitFeedStream({ type: 'start', attemptId: 'r5-late-commit', turn: 31, step: 1 })
+        rec.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Steer late commit' } }] })
+        await tick()
+        emitFeedStream({ type: 'end', attemptId: 'r5-late-commit', outcome: { kind: 'committed', eventType: 'assistant/message', seq: 310 } })
+        onSessionEvent({ id: 'm1' }, { type: 'user/message', seq: 311, time: 311, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Steer late commit' }] } })
+        onSessionEvent({ id: 'm1' }, { type: 'assistant/message', seq: 310, time: 312, data: { turn: 31, step: 1, message: { content: [{ type: 'text', text: 'Late committed stale reply.' }] } } })
+        await tick()
+        assert.equal(seenBotItems.at(-1)?.attemptId, 'r5-late-commit', 'matching committedSeq must still resolve attemptId after user/message')
+        assert.equal(spoken.length, spokenCountBeforeLate, 'late committed stale reply must be swallowed by Cascade')
+        session.stop()
+      } finally {
+        await ctx.dispose()
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      }
     }
   } finally {
     globalThis.window = prevWin

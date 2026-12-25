@@ -674,7 +674,7 @@ export function createRealtimeLiveSession({
             turnComplete: true,
           },
         })) {
-          silencedGeminiTurn = false
+          if (!geminiTurnInFlight) silencedGeminiTurn = false
         }
       }
     },

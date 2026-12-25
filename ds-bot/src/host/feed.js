@@ -163,7 +163,7 @@ export function install(rt) {
   const recentEndedAttempts = new Map()
   const recordEndedAttempt = (sessionId, attemptId, entry, outcome) => {
     if (!sessionId || typeof attemptId !== 'string' || attemptId === '') return
-    if (outcome?.kind === 'abandoned') return
+    if (outcome?.kind !== undefined && outcome.kind !== 'committed') return
     if (outcome?.kind === 'committed' && outcome.eventType !== undefined && outcome.eventType !== 'assistant/message') return
     const committedSeq = outcome?.kind === 'committed' && Number.isInteger(outcome.seq) ? outcome.seq : undefined
     const list = recentEndedAttempts.get(sessionId) ?? []
@@ -222,7 +222,7 @@ export function install(rt) {
         if (entry.committedSeq !== undefined && seq !== undefined && entry.committedSeq !== seq) continue
         if (entry.matchedSeq !== undefined && (seq === undefined || entry.matchedSeq !== seq)) continue
         if (!compatible(entry)) continue
-        if (entry.afterUserMessage && (eventTurn === undefined || entry.turn === undefined)) continue
+        if (entry.afterUserMessage) continue
         if (seq !== undefined) entry.matchedSeq = seq
         return entry.attemptId
       }
@@ -366,6 +366,10 @@ export function install(rt) {
   })
 
   ctx.on('session/event', (session, event) => {
+    if (event?.type === 'user/message' && session?.id) {
+      const ended = recentEndedAttempts.get(session.id)
+      if (ended) for (const entry of ended) entry.afterUserMessage = true
+    }
     if (!listening()) {
       if (lastLocalLeftAt > 0) invalidateReplay()
       return
@@ -373,10 +377,6 @@ export function install(rt) {
     if (rt.taskOwners?.has(session.id)) return
     const botId = rt.chatOwners.get(session.id)
     if (botId === undefined) return
-    if (event?.type === 'user/message') {
-      const ended = recentEndedAttempts.get(session.id)
-      if (ended) for (const entry of ended) entry.afterUserMessage = true
-    }
     const items = rt.displayItems(session.id, [event], session)
     const botItem = event?.type === 'assistant/message' ? items.find(entry => entry?.kind === 'bot') : undefined
     const botAttemptId = botItem ? resolveBotAttemptId(session.id, event, botItem) : undefined
