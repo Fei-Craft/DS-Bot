@@ -4836,6 +4836,17 @@ test('shell guards validate both workdir and cwd when a decoy cwd accompanies wo
 
   // Safe relative command with both workdir and cwd pointing outside protected trees stays allowed.
   assert.deepEqual(await run('bash', { workdir: project, cwd: root, command: 'cat README.md' }, 'b', agent), { ran: true })
+
+  // Closing-brace shell segments must fail closed against host-protected files.
+  for (const command of [
+    `cd "${root}" && cat {x,dsh/bot/}state.json`,
+    `cd "${root}" && cat {x,dsh/bot/}secrets.json`,
+    `cd "${root}" && cat {dsh/bot/st,x}ate.json`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected brace shell command blocked: ${command}`)
+    assert.match(res.error, /host state, secret store, credential, or database/)
+  }
 })
 
 test('decoy cwd/workdir cannot drop session base directory on shell tools that ignore that field', async (t) => {

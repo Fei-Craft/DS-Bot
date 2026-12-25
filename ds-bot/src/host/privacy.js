@@ -669,7 +669,22 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   if (pattern === '' || pattern === '*' || pattern === '**') return true
   if (allowFilePrefix && (pattern.startsWith(value) || matchGlobSegment(pattern, `${value}x`))) return true
   if (allowFileSuffix && (pattern.startsWith(`${value}.`) || pattern.startsWith(`${value}-`))) return true
-  if (/[{$`}]/.test(pattern)) {
+  // Characters before an unexpanded `}` may come from another brace branch, so check
+  // the static suffix after the last `}` (or the prefix before `}` for standalone closing
+  // braces like `secrets.json}` without `{`).
+  if (pattern.includes('}')) {
+    const afterBrace = pattern.slice(pattern.lastIndexOf('}') + 1)
+    if (afterBrace !== '') {
+      if (/[*?[{`$]/.test(afterBrace)) return true
+      if (allowFilePrefix && afterBrace.startsWith(value)) return true
+      if (allowFileSuffix && (afterBrace.startsWith(`${value}.`) || afterBrace.startsWith(`${value}-`))) return true
+      if (value.endsWith(afterBrace) || afterBrace.endsWith(value)) return true
+    } else if (!/[{$`]/.test(pattern)) {
+      const beforeBrace = pattern.slice(0, pattern.indexOf('}'))
+      if (beforeBrace === '' || value.startsWith(beforeBrace) || beforeBrace.startsWith(value)) return true
+    }
+  }
+  if (/[{$`]/.test(pattern)) {
     const idx = pattern.search(SHELL_GLOB_RE)
     const staticPrefix = idx === -1 ? pattern : pattern.slice(0, idx)
     return staticPrefix === '' || value.startsWith(staticPrefix) || staticPrefix.startsWith(value)
@@ -1633,6 +1648,7 @@ function buildSearchContext(target, base, cache) {
   const searchBase = resolveBaseStep(where, base, { alwaysResolve: false })
   const patterns = []
   const vars = rawPatterns.length > 0 ? cache.getVars() : undefined
+  const seenIndeterminate = new Set()
   for (const raw of rawPatterns) {
     const normalizedRaw = raw.replace(/\\/g, '/')
     const brace = expandSearchBracePatterns(normalizedRaw)
@@ -1641,19 +1657,33 @@ function buildSearchContext(target, base, cache) {
       : undefined
     for (const normalizedPat of brace.values) {
       const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
+      let isIndeterminate = patMeta.indeterminate
+      let indeterminateWildcard = patMeta.indeterminateWildcard
       if (brace.indeterminate) {
-        patMeta.indeterminate = true
+        isIndeterminate = true
         // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
-        if (overflowWildcard === '/**' || patMeta.indeterminateWildcard === undefined) {
-          patMeta.indeterminateWildcard = overflowWildcard
+        if (overflowWildcard === '/**' || indeterminateWildcard === undefined) {
+          indeterminateWildcard = overflowWildcard
         }
       }
-      const expandedPat = patMeta.values[0] ?? normalizedPat
+      if (isIndeterminate) {
+        const key = indeterminateWildcard ?? '/**'
+        if (seenIndeterminate.has(key)) {
+          isIndeterminate = false
+          indeterminateWildcard = undefined
+        } else {
+          seenIndeterminate.add(key)
+        }
+      }
+      const resolvedPatMeta = (isIndeterminate === patMeta.indeterminate && indeterminateWildcard === patMeta.indeterminateWildcard)
+        ? patMeta
+        : { ...patMeta, indeterminate: isIndeterminate, indeterminateWildcard }
+      const expandedPat = resolvedPatMeta.values[0] ?? normalizedPat
       const isGlob = SHELL_GLOB_RE.test(expandedPat)
       const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
       const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
       const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
-      patterns.push({ raw, normalizedPat, patMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
+      patterns.push({ raw, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
     }
   }
   return { where, base, searchBase, patterns }
