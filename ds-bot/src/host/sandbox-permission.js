@@ -29,9 +29,14 @@ function enclosingNodeModules(filePath) {
 function addReadableDir(dirs, dir) {
   if (!dir) return
   dirs.add(dir)
-  // Packaged Electron builds unpack QuickJS WASM and worker modules beside app.asar.
+  // Packaged Electron builds unpack QuickJS WASM and worker modules beside app.asar,
+  // where this module itself loads from app.asar.unpacked (#4688); the worker it spawns
+  // then reads sibling modules through the asar layer, so each packaged spelling of an
+  // allowed package dir grants its twin.
   if (dir.includes(ASAR_SEGMENT)) {
     dirs.add(dir.replace(ASAR_SEGMENT, ASAR_UNPACKED_SEGMENT))
+  } else if (dir.includes(ASAR_UNPACKED_SEGMENT)) {
+    dirs.add(dir.replace(ASAR_UNPACKED_SEGMENT, ASAR_SEGMENT))
   }
 }
 
