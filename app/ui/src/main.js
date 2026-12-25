@@ -12,6 +12,7 @@ import { ChatErrorBoundary } from './error-boundary.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
+import { createRetryablePreparer } from './dsh-services-preparer.js'
 import { loadEngineSettingsBridgeChunk } from './settings-entry-lazy.js'
 import { installShortInputSpellcheck } from './desktop-native.js'
 import { slots } from './slots.js'
@@ -19,6 +20,7 @@ import { createTeam } from './team.js'
 import './app.css'
 import './composer-classic.css'
 import './message-parity.css'
+import './bot-appearance.css'
 import 'virtual:ds-bot-eager.css'
 
 registerMathStyleLoader(() => import('katex/dist/katex.min.css'))
@@ -166,19 +168,21 @@ void initialSystemLanguage.then(async () => {
 }).then((initialTeam) => {
   initialTeam ??= { team: createTeam({ onPluginsChange }) }
   const targetTeam = initialTeam.team
-  let dshServicesReady = null
-  setExternalServicePreparer(pluginRuntime, () => {
-    dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
-      const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
+  setExternalServicePreparer(pluginRuntime, createRetryablePreparer(() => {
+    return import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
+      const {
+        uiSession, sessions, workspaces, roster, botAvatar, uiConversation, uiWorkspace, configForms,
+      } = targetTeam.attachDshSessionServices(createDshSessionServices)
       pluginRuntime.provide('uiSession', uiSession)
       pluginRuntime.provide('sessions', sessions)
       pluginRuntime.provide('workspaces', workspaces)
-    }).catch((err) => {
-      dshServicesReady = null
-      throw err
+      pluginRuntime.provide('roster', roster)
+      pluginRuntime.provide('botAvatar', botAvatar)
+      pluginRuntime.provide('uiConversation', uiConversation)
+      pluginRuntime.provide('uiWorkspace', uiWorkspace)
+      pluginRuntime.provide('configForms', configForms)
     })
-    return dshServicesReady
-  })
+  }))
   document.documentElement.lang = appLocale.getLocale().active
   root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(App, { initialTeam })))
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.

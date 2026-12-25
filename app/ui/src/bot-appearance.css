@@ -1,0 +1,8 @@
+.dsb-pinned-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;line-height:0}
+.dsb-pinned-avatar-bot{display:inline-flex;align-items:center;justify-content:center;line-height:0}
+.dsb-pinned-avatar-solo{border-radius:50%;background:var(--bt-hover);color:var(--bt-ink);box-shadow:inset 0 0 0 1px var(--bt-line)}
+.dsb-pinned-avatar-icon{position:absolute;right:-3px;bottom:-2px;display:inline-flex;align-items:center;justify-content:center;width:48%;height:48%;min-width:17px;min-height:17px;box-sizing:border-box;border-radius:50%;background:var(--bt-card);color:var(--bt-ink);box-shadow:0 0 0 2px var(--bt-sidebar),0 0 0 3px var(--bt-line-2);overflow:hidden}
+.dsb-pinned-avatar-icon>svg,.dsb-pinned-avatar-icon>img{display:block;width:72%;height:72%;flex:none}
+.dsb-pinned-avatar-solo .dsb-pinned-avatar-icon{position:static;width:74%;height:74%;min-width:0;min-height:0;box-shadow:none;background:transparent}
+.dsb-pinned-plugin-row .bt-row-title{font-weight:inherit}
+.dsb-pinned-plugin-row[aria-current=page] .bt-row-title{font-weight:500}

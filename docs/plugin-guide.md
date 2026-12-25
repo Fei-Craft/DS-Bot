@@ -94,7 +94,12 @@ Shorthand `"dsBot": { "ui": "./ui/side-app.js" }` is also supported. This lets a
 If an enabled third-party package omits `dsBot.ui` but declares standard DSH Web metadata (`"dsh": { "client": { "platform": "web" } }` and `"exports": { "./client": "./client.js" }`), DS Bot Desktop automatically lazy-loads `app/ui/src/dsh-client-bridge.js`:
 
 - Bridges `--dsw-*` design tokens to DS Bot's `--bt-*` variables;
-- Exposes a Cordis-compatible `dshCtx` (`slots`, `locale`, `connection`, `remote`, `theme`, `layout`, `uiSession`, `sessions`, `workspaces`, `effect`, `inject`, `plugin`, `on`/`once`/`emit`);
+- Exposes a Cordis-compatible `dshCtx` (`slots`, `locale`, `connection`, `remote`, `theme`, `layout`, `uiSession`, `sessions`, `workspaces`, `roster`, `botAvatar`, `uiConversation`, `uiWorkspace`, `configForms`, `effect`, `inject`, `plugin`, `on`/`once`/`emit`);
+- Serves `configForms` from DS Bot's existing Engine settings host (`engine-settings-list` / `engine-settings-mutate`), so forms share the same namespaces and revision checks as **Settings → Engine**; `uiWorkspace.openSession` follows DS Bot's chat selection, while fork/archive/pin/directory mutations are refused with `DSBOT_UNSUPPORTED`;
+- `uiConversation` in desktop compatibility mode is a registration, binding-snapshot and image-resolution facade only: it does not expose DS Bot's transcript event streams, so plugins must not assume native DSH conversation assembly or streaming events are present. `sessions.binding(id)` returns a lightweight identity-stable `{ sessionId }` object for `uiConversation.binding(...)`;
+- Host-backed `configForms` revalidates the Engine settings snapshot while subscribed (and again before each write), so settings mutated outside the Engine page (for example the Privacy toggle) converge without leaving the first plugin save stale;
+- `dshCtx.inject(deps, cb)` follows the dependency lifecycle: `deps` may be an array of service names or an object's keys, and the callback waits until every service is available. It runs when `ctx.provide` or runtime `runtime.provide` supplies them, and reruns against the new implementation after cleaning up the previous run. When a dependency disappears, is replaced, or the plugin unloads, the bridge invokes the previous callback's returned disposer or `dispose()` and releases resources that run registered through `scope.effect`, `scope.provide`, `scope.on`/`once`, and nested `scope.inject`. The callback can read services with `scope['acme.service']` or `scope.get('acme.service')`.
+- `inject` covers the bridge's dependency-lifecycle subset, not a full Cordis fiber: the callback receives the bridge facade without `Config`, `intercept`, or `isolate`. A returned Promise has its resolved cleanup handle installed; a cleanup function's returned Promise is error-monitored but does not block the next run. Cordis generator and async-dispose resources still need plugin adaptation. Other compatibility limits are listed above; plugins must not assume unlisted native DSH capabilities exist.
 - Incurs zero cold-start bundle bytes when no `dsh-client` plugin is present.
 
 ### 2.3 The `apply(ctx)` Runtime Contract
@@ -115,7 +120,7 @@ Every registration made through `ctx` (`app/ui/src/plugin-runtime.js`) is tracke
 | Member | Description |
 |---|---|
 | `ctx.id` / `ctx.retryCount` | Full plugin ID (e.g. `local:session-inspector`) and retry counter |
-| `ctx.get(name)` / `ctx.has(name)` | Read shared UI services. Built-in services: `react`, `slots`, `locale`, plus lazily prepared `uiSession`, `sessions`, `workspaces` |
+| `ctx.get(name)` / `ctx.has(name)` | Read shared UI services. Built-in services: `react`, `slots`, `locale`, plus lazily prepared `uiSession`, `sessions`, `workspaces`, `roster` (read-only Bot appearance), `botAvatar` (`BotAvatar`, `BotMark`, `StackedAvatar`), `uiConversation`, `uiWorkspace`, and `configForms` |
 | `ctx.provide(name, value)` | Provide a service to other UI plugins; returns a disposer |
 | `ctx.slot(spec, Component)` | Register a UI slot (shorthand for `ctx.slots.register`) with auto-disposal |
 | `ctx.slots.inject(slotName, cb)` | Run a callback when a slot is declared (supports disposer or generator) |
@@ -125,6 +130,8 @@ Every registration made through `ctx` (`app/ui/src/plugin-runtime.js`) is tracke
 | `ctx.effect(fn)` | Run a side effect and track its returned cleanup function |
 
 > **Do not bundle your own copy of React.** Use `const React = ctx.get('react')` (`createElement`, `Fragment`, `useState`, `useEffect`, `useLayoutEffect`, `useMemo`, `useCallback`, `useRef`, `useSyncExternalStore`) to avoid duplicate-React Hook errors and keep plugins lightweight.
+
+> **Service cleanup.** Standard `dsh.client` plugins resolved through the compatibility bridge have registrations from `uiConversation`, `uiWorkspace`, and `configForms` bound automatically to the plugin lifecycle. Native DS Bot UI plugins reading these services directly with `ctx.get(...)` must wrap returned disposers with `ctx.effect(() => dispose)` and call `form.dispose()` themselves.
 
 ### 2.4 Registering `sidebar.right.pane.tab` & Component Props
 
@@ -342,9 +349,24 @@ export function apply(ctx) {
 | `shell.overlay` | `list` | `root` | Global modal / overlay |
 | `sidebar.panellist` | `list` | `root` | Left sidebar panel list |
 | `sidebar.entry` | `list` | `root` | Left sidebar entry |
+| `sidebar.pinned` | `list` | `root` | Native pinned plugin rows below the Main Bot card and above ordinary chats (max 3) |
 | `sidebar.footer.action` | `list` | `root` | Left sidebar footer action |
 | `sidebar.settings` | `single` | `root` | Left sidebar settings trigger override |
 | `main` | `keyed` | `root` | Main content view |
+
+`sidebar.pinned` entries are not chats: they stay above ordinary Bots, groups, and sessions, and selecting one opens the `main` panel with the same key. Register `options.label`, optional `options.preview` (string or getter), `options.icon` (component or element), and optional `options.botId` (`'main'` by default) or `options.bot` (`null` hides the Bot layer). The slot component receives host owner props including `PinnedRow`, `id`, `label`, `preview`, `icon`, `bot`, `mainBot`, `roster`, `wide`, `active`, and `onSelect`; pass them to `PinnedRow` to reuse the native row, hover/selected styling, pin mark, and stacked Bot-plus-plugin avatar:
+
+```js
+ctx.slots.register({
+  name: 'sidebar.pinned',
+  id: 'supermesh',
+  options: { label: 'Supermesh', preview: () => '2 workspaces online', icon: SupermeshIcon, botId: 'main' },
+  component: props => React.createElement(props.PinnedRow, props),
+})
+ctx.slots.register({ name: 'main', key: 'supermesh', component: SupermeshDashboard })
+```
+
+For custom UI, `ctx.get('roster').getSnapshot()` is a frozen read-only `{ ready, mainBotId, bots, byId }` appearance projection (`id`, `name`, `role`, `main`, `pinned`, `color`, `avatar: { shape, color, image? }`); `roster.get(id)` also resolves chat part aliases. `ctx.get('botAvatar')` exposes the host-rendered `BotAvatar`, `BotMark`, and `StackedAvatar` components.
 
 ### 3.2 Pure JSON Theme Plugin (Zero JS)
 

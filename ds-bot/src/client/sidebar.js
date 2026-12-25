@@ -1665,6 +1665,7 @@ export function TeamSidebar(props) {
     },
       props.renderPluginRows?.(wideContent),
       wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
+      props.renderPinnedPluginRows?.(wideContent),
       sections.length > 0 && wideContent
         ? h('div', {
             className: 'bt-sec-ungrouped',
@@ -2069,8 +2070,11 @@ function glideOnto(mark, from) {
 // target instead of re-firing on every unrelated roster poll.
 export function landingPlan({ mainView, roster, isAgentSession, last }) {
   if (!roster.ready || !roster.mainBotId) return { kind: 'wait', key: 'wait', nextLast: last }
+  const ownValue = (object, key) => object !== null && typeof object === 'object' && Object.hasOwn(object, key)
+    ? object[key]
+    : undefined
   const [id, blank] = mainView.split('|')
-  const bot = id === '' ? undefined : roster.byId[id]
+  const bot = id === '' ? undefined : ownValue(roster.byId, id)
   if (bot !== undefined) {
     const target = currentPart(bot)
     const nextLast = { kind: 'bot', id: bot.id, botId: bot.id, sessionId: id }
@@ -2078,7 +2082,7 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
       ? { kind: 'follow-bot', id: bot.id, key: `follow-bot:${bot.id}:${id}:${target}`, nextLast }
       : { kind: 'stay', key: `stay-bot:${bot.id}:${id}`, nextLast }
   }
-  const room = id === '' ? undefined : roster.roomsById[id]
+  const room = id === '' ? undefined : ownValue(roster.roomsById, id)
   if (room !== undefined) {
     const target = room.sessionId ?? room.id
     const nextLast = { kind: 'room', id: room.id, roomId: room.id, sessionId: id }
@@ -2087,10 +2091,10 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
       : { kind: 'stay', key: `stay-room:${room.id}:${id}`, nextLast }
   }
   // A DSH Agent Session, blank or not, is a real destination: it stays.
-  if (id !== '' && ((isAgentSession?.(id) ?? roster.agentOf[id] !== undefined) || blank !== '1')) {
+  if (id !== '' && ((isAgentSession?.(id) ?? ownValue(roster.agentOf, id) !== undefined) || blank !== '1')) {
     return { kind: 'stay', key: `stay-other:${id}`, nextLast: null }
   }
-  const lastOwner = last?.kind === 'room' ? roster.roomsById[last.id] : last ? roster.byId[last.botId ?? last.id] : undefined
+  const lastOwner = last?.kind === 'room' ? ownValue(roster.roomsById, last.id) : last ? ownValue(roster.byId, last.botId ?? last.id) : undefined
   const lastTarget = lastOwner === undefined ? '' : (last.kind === 'room' ? (lastOwner.sessionId ?? lastOwner.id) : currentPart(lastOwner))
   return {
     kind: 'home',

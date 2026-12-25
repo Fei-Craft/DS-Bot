@@ -1544,6 +1544,11 @@ test('classic-adapter-lazy stays unloaded for bot-only hydration and preserves s
     adapter.noteTeamSession('b1')
     assert.equal(adapter.lastTeamSession(), 'b1')
     assert.equal(adapter.isAgentSession('b1'), false)
+    for (const key of ['constructor', 'toString', 'valueOf', '__proto__']) {
+      assert.equal(adapter.isAgentSession(key), false, `${key} is not an Agent session id`)
+      assert.equal(adapter.initialLandingSession({ agentOf: {}, byId: {}, roomsById: {}, agents: [] }, key), undefined)
+    }
+    adapter.noteShown('constructor', roster.getSnapshot())
     // Bot-only roster hydration must not fetch classic sessions.
     adapter.onHydrated(roster.getSnapshot())
     await new Promise(r => setTimeout(r, 20))

@@ -1,5 +1,7 @@
 import { createSource, deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
+import { botAvatarService, createBotRosterService } from './bot-appearance.js'
+import { createDshConfigFormsService, createDshConversationService, createDshWorkspaceService } from './dsh-compat-services.js'
 
 function projectSnapshot(sources, project, equal = deepEqual) {
   let previous
@@ -84,9 +86,13 @@ function sessionIds(catalog, team, selected) {
   ].filter(Boolean))]
 }
 
-export function createDshSessionServices({ shown, sessions, status, roster, fetchImpl = globalThis.fetch, loadTeamWorkspace }) {
+export function createDshSessionServices({ shown, sessions, status, roster, fetchImpl = globalThis.fetch, loadTeamWorkspace, openSession }) {
   const workspaceSource = createSource(emptyWorkspaces)
   const teamWorkspace = createSource(undefined)
+  const botRoster = createBotRosterService(roster)
+  const uiConversation = createDshConversationService()
+  const uiWorkspace = createDshWorkspaceService({ openSession, sessions, roster })
+  const configForms = createDshConfigFormsService()
   let subscribers = 0
   let inFlight
   let dirty = false
@@ -221,11 +227,35 @@ export function createDshSessionServices({ shown, sessions, status, roster, fetc
   }))
   const sessionStatus = projectSnapshot([status], readOnlyStatus, (a, b) => deepEqual([...a], [...b]))
   const pendingInteractions = projectSnapshot([status], readOnlyPendingInteractions, (a, b) => deepEqual([...a], [...b]))
+  const sessionBindings = new Map()
+  const sessionsService = {
+    list,
+    /** Identity-stable lightweight binding for uiConversation integration. */
+    binding(id) {
+      if (typeof id !== 'string' || id === '') return undefined
+      const snapshot = list.getSnapshot()
+      for (const cached of sessionBindings.keys()) {
+        if (!Object.hasOwn(snapshot.byId, cached)) sessionBindings.delete(cached)
+      }
+      if (!Object.hasOwn(snapshot.byId, id)) return undefined
+      let binding = sessionBindings.get(id)
+      if (!binding) {
+        binding = Object.freeze({ sessionId: id })
+        sessionBindings.set(id, binding)
+      }
+      return binding
+    },
+  }
 
   return {
     uiSession: { adapter: { current }, sessionStatus, pendingInteractions },
-    sessions: { list },
+    sessions: sessionsService,
     workspaces: { list: workspaceList },
+    roster: botRoster,
+    botAvatar: botAvatarService,
+    uiConversation,
+    uiWorkspace,
+    configForms,
     refreshWorkspaces,
   }
 }

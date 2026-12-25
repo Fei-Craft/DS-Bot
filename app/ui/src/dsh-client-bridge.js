@@ -10,10 +10,12 @@ import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
 import * as OwnPrimitives from './primitives.js'
+import { createDshConnectionRpc, createDshRemote } from './dsh-client-remote.js'
+import { createDshConversationService, createDshConfigFormsService, createDshWorkspaceService } from './dsh-compat-services.js'
+
+export { createDshConnectionRpc, createDshRemote }
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
-const CHANNEL_RE = /^\/[A-Za-z0-9._~-]+$/
-const ENDPOINT_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/
 
 const DSH_TOKEN_BRIDGE_CSS = `
 html body {
@@ -166,24 +168,6 @@ export function removeOwnedPluginStyles(ownerId, doc = typeof document !== 'unde
   }
 }
 
-function randomRpcId() {
-  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
-  return `rpc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-function assertRpcTarget(channel, endpoint) {
-  if (typeof channel !== 'string' || !CHANNEL_RE.test(channel)) {
-    throw new TypeError(`dsh-bridge: invalid RPC channel ${JSON.stringify(channel)}`)
-  }
-  if (typeof endpoint !== 'string' || endpoint === '') {
-    throw new TypeError(`dsh-bridge: invalid RPC endpoint ${JSON.stringify(endpoint)}`)
-  }
-  const segments = endpoint.split('/')
-  if (segments.some(seg => !ENDPOINT_SEGMENT_RE.test(seg))) {
-    throw new TypeError(`dsh-bridge: invalid RPC endpoint ${JSON.stringify(endpoint)}`)
-  }
-}
-
 function createStaticObservable(initial) {
   const listeners = new Set()
   let value = initial
@@ -201,139 +185,6 @@ function createStaticObservable(initial) {
       }
     },
   }
-}
-
-/**
- * Create a browser DSH Connection unary RPC caller matching `@deepseek-ai/dsh-client-connection`'s wire format.
- */
-export function createDshConnectionRpc(fetchImpl = globalThis.fetch) {
-  const send = (input, init) => {
-    if (typeof fetchImpl !== 'function') {
-      return Promise.reject(new Error('dsh-bridge: fetch is unavailable'))
-    }
-    return fetchImpl(input, init)
-  }
-  return {
-    async call(channel, endpoint, payload, signal) {
-      assertRpcTarget(channel, endpoint)
-      const rpcId = randomRpcId()
-      const route = `${channel}/${endpoint}`.slice(1)
-      const response = await send(route, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'client-request',
-          rpcId,
-          method: endpoint,
-          payload,
-        }),
-        ...(signal === undefined ? {} : { signal }),
-      })
-      if (!response.ok) {
-        throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`)
-      }
-      const envelope = await response.json()
-      signal?.throwIfAborted?.()
-      if (!envelope || envelope.type !== 'server-response' || envelope.rpcId !== rpcId || !envelope.result) {
-        throw new Error(`invalid RPC response envelope for ${endpoint}`)
-      }
-      return envelope.result
-    },
-  }
-}
-
-function makeRemoteError(err) {
-  const message = typeof err?.message === 'string' && err.message !== '' ? err.message : 'Remote call failed'
-  const error = new Error(message)
-  if (err && typeof err === 'object') {
-    if (err.code !== undefined) error.code = err.code
-    if (err.details !== undefined) error.details = err.details
-  }
-  return error
-}
-
-/**
- * Create a DSH `ctx.remote` facade backed by `connection.rpc.call('/api', '<ns>/<method>', ...)`.
- * Supports both generated `$mount(contribution)` namespaces and dynamic `remote.<ns>.<method>(payload)` calls.
- */
-export function createDshRemote(rpc) {
-  const namespaces = new Map()
-  const eventListeners = new Map()
-
-  const invoke = async (namespace, method, payload, signal) => {
-    const result = await rpc.call('/api', `${namespace}/${method}`, payload, signal)
-    if (result?.ok) return result.value
-    throw makeRemoteError(result?.error)
-  }
-
-  const getNamespaceProxy = (namespace) => {
-    let nsObj = namespaces.get(namespace)
-    if (nsObj) return nsObj
-    const installed = Object.create(null)
-    nsObj = new Proxy(installed, {
-      get(target, prop) {
-        if (typeof prop === 'symbol' || prop === 'then') return target[prop]
-        if (prop in target) return target[prop]
-        const method = String(prop)
-        return (payload, options) => invoke(namespace, method, payload, options?.signal ?? (options instanceof AbortSignal ? options : undefined))
-      },
-    })
-    namespaces.set(namespace, nsObj)
-    return nsObj
-  }
-
-  const hostFacts = {
-    get home() { return undefined },
-    get isLoopback() {
-      const hostname = typeof globalThis.location?.hostname === 'string' ? globalThis.location.hostname : '127.0.0.1'
-      return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1'
-    },
-  }
-
-  const base = {
-    $host: hostFacts,
-    $on(event, listener) {
-      if (typeof listener !== 'function') return () => {}
-      let set = eventListeners.get(event)
-      if (!set) {
-        set = new Set()
-        eventListeners.set(event, set)
-      }
-      set.add(listener)
-      return () => { set.delete(listener) }
-    },
-    $mount(contribution) {
-      const descriptors = Array.isArray(contribution)
-        ? contribution
-        : (Array.isArray(contribution?.descriptors) ? contribution.descriptors : [])
-      const mounted = []
-      for (const desc of descriptors) {
-        if (!desc?.namespace || !desc?.method) continue
-        const ns = getNamespaceProxy(desc.namespace)
-        const fn = (payload, options) => invoke(
-          desc.namespace,
-          desc.method,
-          payload,
-          options?.signal ?? (options instanceof AbortSignal ? options : undefined),
-        )
-        ns[desc.method] = fn
-        mounted.push([ns, desc.method, fn])
-      }
-      return () => {
-        for (const [ns, method, fn] of mounted) {
-          if (ns[method] === fn) delete ns[method]
-        }
-      }
-    },
-  }
-
-  return new Proxy(base, {
-    get(target, prop) {
-      if (prop in target) return target[prop]
-      if (typeof prop === 'symbol' || prop === 'then') return undefined
-      return getNamespaceProxy(String(prop))
-    },
-  })
 }
 
 function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
@@ -817,7 +668,176 @@ export function createDshClientLoader({
     clearMountedMetaSheets(normalized)
   }
 
+  // Native DSH registries and config forms are owned by the calling plugin's
+  // Cordis fiber. Bind disposers to that fiber per plugin so unloading a
+  // third-party plugin releases its registrations and cannot poison reloads.
+  // Inside an inject callback, bind them to that activation instead so a
+  // dependency change tears down everything installed by the previous run.
+  let activeInjectionScope = null
+  const trackDisposer = (ctx, dispose) => {
+    if (typeof dispose !== 'function') return () => {}
+    if (activeInjectionScope?.active) return activeInjectionScope.register(dispose)
+    ctx.effect(() => dispose)
+    return dispose
+  }
+
+  const withOverrides = (target, overrides) => new Proxy(Object.create(Object.getPrototypeOf(target)), {
+    get(_shell, property) {
+      if (Object.hasOwn(overrides, property)) return overrides[property]
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+    has(_shell, property) {
+      return Object.hasOwn(overrides, property) || Reflect.has(target, property)
+    },
+    ownKeys() {
+      return [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(overrides)])]
+    },
+    getOwnPropertyDescriptor(_shell, property) {
+      if (Object.hasOwn(overrides, property)) {
+        return { value: overrides[property], writable: true, enumerable: true, configurable: true }
+      }
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, property)
+      if (!descriptor) return undefined
+      return {
+        ...descriptor,
+        configurable: true,
+        ...('writable' in descriptor ? { writable: true } : {}),
+      }
+    },
+  })
+
+  const inertConfigSnapshot = Object.freeze({
+    status: 'unavailable',
+    value: undefined,
+    base: undefined,
+    user: undefined,
+    revision: undefined,
+    writable: false,
+    error: 'Plugin context is disposed',
+  })
+  const inertConfigForm = Object.freeze({
+    getSnapshot: () => inertConfigSnapshot,
+    subscribe: () => () => {},
+    retry: () => Promise.resolve(),
+    mutate: () => Promise.resolve(false),
+    set: () => Promise.resolve(false),
+    unset: () => Promise.resolve(false),
+    dispose: () => Promise.resolve(),
+  })
+
+  const bindConversationService = (ctx, service, isActive) => {
+    const overrides = Object.create(null)
+    for (const key of ['views', 'events', 'groups', 'interactions', 'userText']) {
+      const registry = service[key]
+      const registryOverrides = Object.create(null)
+      for (const method of ['register', 'registerFallback', 'subscribe']) {
+        if (typeof registry?.[method] !== 'function') continue
+        registryOverrides[method] = (...args) => {
+          if (!isActive()) return () => {}
+          return trackDisposer(ctx, registry[method](...args))
+        }
+      }
+      overrides[key] = withOverrides(registry, registryOverrides)
+    }
+    return withOverrides(service, overrides)
+  }
+
+  const bindWorkspaceService = (ctx, service, isActive) => {
+    const overrides = Object.create(null)
+    overrides.openSession = (...args) => {
+      if (!isActive()) return
+      return service.openSession(...args)
+    }
+    overrides.whenAccess = (...args) => {
+      if (!isActive()) return () => {}
+      return trackDisposer(ctx, service.whenAccess(...args))
+    }
+    return withOverrides(service, overrides)
+  }
+
+  const bindConfigFormsService = (ctx, service, isActive) => {
+    const forms = new Map()
+    const overrides = Object.create(null)
+    overrides.describe = () => {
+      const face = service.describe()
+      return withOverrides(face, {
+        subscribe: (listener) => isActive()
+          ? trackDisposer(ctx, face.subscribe(listener))
+          : () => {},
+      })
+    }
+    const getBoundForm = (id) => {
+      if (!isActive()) return inertConfigForm
+      let form = forms.get(id)
+      if (!form) {
+        const raw = service.get(id)
+        let disposing
+        const wrapped = withOverrides(raw, {
+          dispose: (...args) => {
+            if (forms.get(id) === wrapped) forms.delete(id)
+            if (disposing) return disposing
+            disposing = raw.dispose(...args)
+            return disposing
+          },
+        })
+        forms.set(id, wrapped)
+        if (typeof raw.dispose === 'function') ctx.effect(() => () => { void wrapped.dispose() })
+        form = wrapped
+      }
+      return form
+    }
+    overrides.get = getBoundForm
+    overrides.whileServed = (namespaces, register) => {
+      if (!isActive()) return () => {}
+      return trackDisposer(ctx, service.whileServed(namespaces, register))
+    }
+    const rawDeveloperTools = service.developerTools
+    if (rawDeveloperTools?.enabled) {
+      // The raw helper owns an untracked singleton form. Back the enabled flag
+      // with this plugin's bound ui-settings form instead so unloading releases
+      // its mirror subscription and lets periodic refresh stop.
+      let developerForm
+      const developerFormOf = () => {
+        developerForm ??= getBoundForm('ui-settings')
+        return developerForm
+      }
+      const developerOverrides = Object.create(null)
+      const enabledOverrides = Object.create(null)
+      enabledOverrides.getSnapshot = () => {
+        if (!isActive()) return undefined
+        const snapshot = developerFormOf().getSnapshot()
+        return snapshot.status === 'ready' && typeof snapshot.value?.enabled === 'boolean'
+          ? snapshot.value.enabled
+          : undefined
+      }
+      enabledOverrides.subscribe = (listener) => {
+        if (!isActive() || typeof listener !== 'function') return () => {}
+        const form = developerFormOf()
+        let previous = enabledOverrides.getSnapshot()
+        return trackDisposer(ctx, form.subscribe(() => {
+          const next = enabledOverrides.getSnapshot()
+          if (next === previous) return
+          previous = next
+          listener()
+        }))
+      }
+      developerOverrides.enabled = withOverrides(rawDeveloperTools.enabled, enabledOverrides)
+      developerOverrides.setEnabled = async (enabled) => {
+        if (!isActive()) throw Object.assign(new Error('Plugin context is disposed'), { code: 'DSBOT_DISPOSED' })
+        if (!await developerFormOf().set('enabled', Boolean(enabled))) {
+          throw new Error('Developer tools preference was not saved')
+        }
+      }
+      overrides.developerTools = withOverrides(rawDeveloperTools, developerOverrides)
+    }
+    return withOverrides(service, overrides)
+  }
+
   const createDshContext = (ctx, runtime, ownerId) => {
+    let fiberActive = true
+    ctx.effect(() => () => { fiberActive = false })
+    const isActive = () => fiberActive
     const rpc = createDshConnectionRpc(fetchImpl)
     const connectionState = createStaticObservable('connected')
     const connection = {
@@ -853,6 +873,15 @@ export function createDshClientLoader({
     }
     const resources = { resolve: () => undefined, read: () => undefined }
     const eventBus = new Map()
+    // DSH native client services plugins commonly inject. Host-provided runtime
+    // services (real desktop session navigation/settings) win; these local
+    // fallback factories are only instantiated when a plugin actually resolves
+    // a service the host has not supplied.
+    const compatFactories = new Map([
+      ['uiConversation', () => createDshConversationService()],
+      ['uiWorkspace', () => createDshWorkspaceService({})],
+      ['configForms', () => createDshConfigFormsService()],
+    ])
     const localServices = new Map([
       ['slots', ctx.slots],
       ['locale', locale],
@@ -870,28 +899,62 @@ export function createDshClientLoader({
       toggleSidebar: () => {},
     }
 
-    const resolveLayout = () => runtime?.get?.('layout') ?? ctx.get?.('layout') ?? fallbackLayout
+    const unsafeKeys = new Set(['__proto__', 'prototype', 'constructor', 'caller', 'callee', 'arguments'])
+    const isUnsafeKey = key => typeof key !== 'string'
+      || key === ''
+      || unsafeKeys.has(key)
+      || Object.hasOwn(Object.prototype, key)
+    const safeGet = (source, name) => {
+      try {
+        return source?.get?.(name)
+      } catch {
+        return undefined
+      }
+    }
+    const resolveLayout = () => safeGet(runtime, 'layout') ?? safeGet(ctx, 'layout') ?? fallbackLayout
+    const scopedCompat = new Map()
 
     const resolveService = (name) => {
       if (name === 'layout') return resolveLayout()
       if (localServices.has(name)) return localServices.get(name)
+      if (typeof name === 'string' && compatFactories.has(name)) {
+        if (scopedCompat.has(name)) return scopedCompat.get(name)
+        const raw = safeGet(ctx, name) ?? safeGet(runtime, name) ?? compatFactories.get(name)()
+        if (!raw || typeof raw !== 'object') return raw
+        const bound = name === 'uiConversation'
+          ? bindConversationService(ctx, raw, isActive)
+          : (name === 'uiWorkspace' ? bindWorkspaceService(ctx, raw, isActive) : bindConfigFormsService(ctx, raw, isActive))
+        scopedCompat.set(name, bound)
+        return bound
+      }
       if (typeof name === 'string' && name.startsWith('remote.')) {
         const ns = name.slice('remote.'.length)
-        if (ns === '' || ns === '__proto__' || Object.hasOwn(Object.prototype, ns)) return undefined
+        if (isUnsafeKey(ns)) return undefined
         return remote[ns]
       }
       if (typeof name === 'string' && name.startsWith('uiSession.')) {
         const prop = name.slice('uiSession.'.length)
-        if (prop === '' || prop === '__proto__' || Object.hasOwn(Object.prototype, prop)) return undefined
-        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        if (isUnsafeKey(prop)) return undefined
+        const direct = safeGet(ctx, name) ?? safeGet(runtime, name)
         if (direct !== undefined) return direct
         const sessionService = resolveService('uiSession')
         if (sessionService && typeof sessionService === 'object' && Object.hasOwn(sessionService, prop)) {
-          return sessionService[prop]
+          try { return sessionService[prop] } catch { return undefined }
         }
         return undefined
       }
-      return ctx.get?.(name) ?? runtime?.get?.(name)
+      if (typeof name === 'string' && name.includes('.')) {
+        const direct = safeGet(ctx, name) ?? safeGet(runtime, name)
+        if (direct !== undefined) return direct
+        const [base, ...rest] = name.split('.')
+        let value = resolveService(base)
+        for (const key of rest) {
+          if (value == null || isUnsafeKey(key)) return undefined
+          try { value = value[key] } catch { return undefined }
+        }
+        return value
+      }
+      return safeGet(ctx, name) ?? safeGet(runtime, name)
     }
 
     const logger = {
@@ -911,7 +974,175 @@ export function createDshClientLoader({
       }
     }
 
-    const dshCtx = {
+    const reportInjectionCleanupError = (error) => {
+      console.error(`ds-bot: third-party plugin "${ownerId}" (inject cleanup) failed`, error)
+      noteClientError?.(`dsh-plugin:${ownerId}:inject-cleanup`, error)
+    }
+    const reportInjectionRunError = (error) => {
+      console.error(`ds-bot: third-party plugin "${ownerId}" (inject) failed`, error)
+      noteClientError?.(`dsh-plugin:${ownerId}:inject`, error)
+    }
+
+    const createInjectionScope = () => {
+      let active = true
+      const cleanups = []
+      const invokeCleanup = (cleanup) => {
+        try {
+          const result = cleanup()
+          if (result && typeof result.then === 'function') {
+            Promise.resolve(result).catch(reportInjectionCleanupError)
+          }
+        } catch (error) {
+          reportInjectionCleanupError(error)
+        }
+      }
+      const register = (dispose) => {
+        if (typeof dispose !== 'function') return () => {}
+        if (!active) {
+          // A callback may provide a service that synchronously replaces one of
+          // its own dependencies. Never leak cleanup from that stale activation.
+          invokeCleanup(dispose)
+          return () => {}
+        }
+        let ran = false
+        const once = () => {
+          if (ran) return
+          ran = true
+          const index = cleanups.indexOf(once)
+          if (index >= 0) cleanups.splice(index, 1)
+          invokeCleanup(dispose)
+        }
+        cleanups.push(once)
+        return once
+      }
+      return {
+        get active() { return active },
+        register,
+        effect: (fn) => {
+          if (!active || typeof fn !== 'function') return () => {}
+          return register(fn())
+        },
+        dispose: () => {
+          if (!active) return
+          active = false
+          for (const cleanup of cleanups.slice().reverse()) cleanup()
+          cleanups.length = 0
+        },
+      }
+    }
+
+    function createInjectionFacade(scope) {
+      const lifecycle = withOverrides(dshCtx, {
+        effect: (fn, label) => scope.effect(fn, label),
+        provide: (name, value) => scope.active ? scope.register(dshCtx.provide(name, value)) : () => {},
+        inject: (deps, callback) => scope.active
+          ? createInjectionHandle(deps, callback, scope)
+          : { dispose: () => {} },
+        on: (event, listener) => scope.active ? scope.register(dshCtx.on(event, listener)) : () => {},
+        once: (event, listener) => scope.active ? scope.register(dshCtx.once(event, listener)) : () => {},
+      })
+      // Cordis exposes every injected service as a context property, including
+      // namespaced names such as ctx["acme.service"]. Keep the fixed getters
+      // above, but resolve unknown property reads through the same bridge.
+      return new Proxy(lifecycle, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && !Reflect.has(target, property)) return resolveService(property)
+          return Reflect.get(target, property, receiver)
+        },
+        has(target, property) {
+          return Reflect.has(target, property) || (typeof property === 'string' && resolveService(property) !== undefined)
+        },
+      })
+    }
+
+    const injectionWatchers = new Set()
+    const notifyInjectionWatchers = (name) => {
+      if (!fiberActive) return
+      for (const watcher of Array.from(injectionWatchers)) watcher.notify(name)
+    }
+    let observesRuntimeServices = false
+    if (typeof runtime?.subscribeServices === 'function') {
+      let unsubscribe = null
+      unsubscribe = runtime.subscribeServices((name) => { notifyInjectionWatchers(name) })
+      if (typeof unsubscribe === 'function') {
+        observesRuntimeServices = true
+        ctx.effect(() => () => { unsubscribe?.(); unsubscribe = null })
+      }
+    }
+
+    function createInjectionHandle(deps, callback, parentScope = null) {
+      const fn = typeof deps === 'function' ? deps : callback
+      if (typeof fn !== 'function') return { dispose: () => {} }
+      const names = typeof deps === 'string'
+        ? (deps === '' ? [] : [deps])
+        : (Array.isArray(deps)
+            ? [...new Set(deps.filter(name => typeof name === 'string' && name !== ''))]
+            : (deps && typeof deps === 'object' ? Object.keys(deps).filter(name => name !== '') : []))
+      const serviceAvailable = name => localServices.has(name) || resolveService(name) !== undefined
+      const isAffected = (name) => typeof name !== 'string' || name === ''
+        || names.some(dep => dep === name || dep.startsWith(`${name}.`))
+      let activeRun = null
+      let disposed = false
+
+      const stopActiveRun = () => {
+        if (!activeRun) return
+        const run = activeRun
+        activeRun = null
+        run.scope.dispose()
+      }
+      const startRun = (values) => {
+        const scope = createInjectionScope()
+        const run = { values, scope }
+        activeRun = run
+        const facade = createInjectionFacade(scope)
+        const previousScope = activeInjectionScope
+        activeInjectionScope = scope
+        let result
+        try {
+          result = runIsolated('inject', fn, facade)
+        } finally {
+          activeInjectionScope = previousScope
+        }
+        const installCleanup = (resolved) => {
+          if (typeof resolved === 'function') scope.register(resolved)
+          else if (resolved && typeof resolved.dispose === 'function') scope.register(() => resolved.dispose())
+        }
+        if (result && typeof result.then === 'function') {
+          Promise.resolve(result).then(installCleanup, reportInjectionRunError)
+        } else {
+          installCleanup(result)
+        }
+      }
+      const watcher = {
+        notify(name) {
+          if (disposed || !fiberActive || !isAffected(name)) return
+          if (!names.every(serviceAvailable)) {
+            stopActiveRun()
+            return
+          }
+          // A new provision token may carry the same value as the previous one.
+          // Tear down and rerun just like a Cordis fiber whose dependency uid changed.
+          stopActiveRun()
+          startRun(names.map(resolveService))
+        },
+      }
+      const dispose = () => {
+        if (disposed) return
+        disposed = true
+        injectionWatchers.delete(watcher)
+        stopActiveRun()
+      }
+      injectionWatchers.add(watcher)
+      if (parentScope) parentScope.register(dispose)
+      else ctx.effect(() => dispose)
+      if (!disposed && fiberActive && names.every(serviceAvailable)) {
+        startRun(names.map(resolveService))
+      }
+      return { dispose }
+    }
+
+    let dshCtx
+    dshCtx = {
       id: ctx.id,
       slots: ctx.slots,
       locale,
@@ -927,15 +1158,22 @@ export function createDshClientLoader({
       get 'uiSession.pendingInteractions'() { return resolveService('uiSession.pendingInteractions') },
       get sessions() { return resolveService('sessions') },
       get workspaces() { return resolveService('workspaces') },
+      get uiConversation() { return resolveService('uiConversation') },
+      get uiWorkspace() { return resolveService('uiWorkspace') },
+      get configForms() { return resolveService('configForms') },
+      get roster() { return resolveService('roster') },
+      get botAvatar() { return resolveService('botAvatar') },
       logger,
       get: resolveService,
       has: (name) => resolveService(name) !== undefined,
       provide: (name, value) => {
         localServices.set(name, value)
         const disposeRuntime = ctx.provide?.(name, value)
+        if (!observesRuntimeServices) notifyInjectionWatchers(name)
         return ctx.effect(() => () => {
           if (localServices.get(name) === value) localServices.delete(name)
           disposeRuntime?.()
+          if (!observesRuntimeServices) notifyInjectionWatchers(name)
         })
       },
       reflect: {
@@ -949,20 +1187,7 @@ export function createDshClientLoader({
         })
       },
       inject: (deps, callback) => {
-        const fn = typeof deps === 'function' ? deps : callback
-        if (typeof fn !== 'function') return { dispose: () => {} }
-        let disposed = false
-        let cleanup = null
-        const result = runIsolated('inject', fn, dshCtx)
-        if (typeof result === 'function') cleanup = result
-        else if (result && typeof result.dispose === 'function') cleanup = () => result.dispose()
-        const dispose = () => {
-          if (disposed) return
-          disposed = true
-          try { cleanup?.() } catch { /* ignore */ }
-        }
-        ctx.effect(() => dispose)
-        return { dispose }
+        return createInjectionHandle(deps, callback)
       },
       plugin: (subPlugin, subConfig) => {
         const applyFn = resolvePluginApply(subPlugin)

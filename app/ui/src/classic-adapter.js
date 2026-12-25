@@ -46,16 +46,22 @@ export function createClassicAdapter({
   const agentNewInFlight = new Map()
   const pendingAgentSession = new Map()
   let classicSeq = 0
+  const ownValue = (object, key) => object !== null && typeof object === 'object' && Object.hasOwn(object, key)
+    ? object[key]
+    : undefined
 
-  const isAgentSession = id => Boolean(id && roster.getSnapshot().agentOf?.[id] !== undefined)
+  const isAgentSession = (id) => {
+    if (!id) return false
+    return ownValue(roster.getSnapshot().agentOf, id) !== undefined
+  }
 
   const latestAgentSession = (agentId) => {
-    const agent = roster.getSnapshot().agentsById?.[agentId]
+    const agent = ownValue(roster.getSnapshot().agentsById, agentId)
     const ids = agent?.sessions ?? []
     if (ids.length === 0) return undefined
     const list = sessions.getSnapshot().byId
     return [...ids].sort((a, b) => {
-      const diff = activityTime(list[b]?.updatedAt) - activityTime(list[a]?.updatedAt)
+      const diff = activityTime(ownValue(list, b)?.updatedAt) - activityTime(ownValue(list, a)?.updatedAt)
       return diff || ids.indexOf(b) - ids.indexOf(a)
     })[0]
   }
@@ -91,8 +97,8 @@ export function createClassicAdapter({
   }
 
   const noteShown = (id, snap) => {
-    if (snap.agentOf?.[id] !== undefined) lastAgentSession = id
-    else if (snap.byId?.[id] !== undefined || snap.roomsById?.[id] !== undefined) lastTeamSession = id
+    if (ownValue(snap.agentOf, id) !== undefined) lastAgentSession = id
+    else if (ownValue(snap.byId, id) !== undefined || ownValue(snap.roomsById, id) !== undefined) lastTeamSession = id
   }
 
   const noteTeamSession = (id) => { lastTeamSession = id }
@@ -106,7 +112,7 @@ export function createClassicAdapter({
   }
 
   const initialLandingSession = (indexed, remembered = null) => {
-    if (remembered && indexed.agentOf?.[remembered] !== undefined) return remembered
+    if (remembered && ownValue(indexed.agentOf, remembered) !== undefined) return remembered
     const firstAgent = (indexed.agents ?? [])[0]
     return firstAgent ? (latestAgentSession(firstAgent.id) ?? firstAgent.sessions?.[0]) : undefined
   }
@@ -195,7 +201,7 @@ export function createClassicAdapter({
     const snap = roster.getSnapshot()
     if (nextMode === 'agent') {
       const agent = (snap.agents ?? [])[0]
-      if (lastAgentSession && snap.agentOf?.[lastAgentSession] !== undefined) {
+      if (lastAgentSession && ownValue(snap.agentOf, lastAgentSession) !== undefined) {
         actions.openAgentSession(lastAgentSession)
         return
       }
@@ -212,7 +218,7 @@ export function createClassicAdapter({
       }
       return
     }
-    const targetTeam = lastTeamSession && (snap.byId?.[lastTeamSession] !== undefined || snap.roomsById?.[lastTeamSession] !== undefined)
+    const targetTeam = lastTeamSession && (ownValue(snap.byId, lastTeamSession) !== undefined || ownValue(snap.roomsById, lastTeamSession) !== undefined)
       ? lastTeamSession
       : (snap.mainBotId ?? snap.bots?.[0]?.id)
     if (targetTeam) actions.openSession(targetTeam)
@@ -287,7 +293,7 @@ export function createClassicAdapter({
     if (lastAgentSession === sessionId) lastAgentSession = null
     if (shown.getSnapshot() === sessionId) {
       const snap = roster.getSnapshot()
-      const rest = snap.agentsById?.[agentId]?.sessions ?? []
+      const rest = ownValue(snap.agentsById, agentId)?.sessions ?? []
       if (rest.length > 0) actions.openAgent(agentId)
       else if (surface.getSnapshot().mode === 'agent') clearShown()
       else if (snap.mainBotId) actions.openSession(snap.mainBotId)
@@ -342,7 +348,7 @@ export function createClassicAdapter({
 
   const removeAgent = async (agentId) => {
     const actions = getActions()
-    const owned = roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []
+    const owned = ownValue(roster.getSnapshot().agentsById, agentId)?.sessions ?? []
     const result = await after(call('remove-agent', { agentId }))
     pendingAgentSession.delete(agentId)
     if (owned.length > 0) {

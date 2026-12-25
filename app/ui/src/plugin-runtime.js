@@ -151,6 +151,7 @@ export function createPluginRuntime({
   importer = defaultImporter,
 } = {}) {
   const services = new Map()
+  const serviceListeners = new Set()
   const plugins = new Map()
   const listeners = new Set()
   const pageCounts = new Map()
@@ -411,6 +412,18 @@ export function createPluginRuntime({
 
   const serviceStacks = new Map()
 
+  // Bridge adapters use this to react to service changes without polling. Notify
+  // before reconcile so late dependency handlers observe the new value immediately.
+  function notifyServiceListeners(name) {
+    for (const listener of Array.from(serviceListeners)) {
+      try {
+        listener(name)
+      } catch (error) {
+        console.error(`ds-bot: service change listener failed for "${name}"`, error)
+      }
+    }
+  }
+
   function provide(name, value) {
     if (typeof name !== 'string' || name.trim() === '') {
       throw new TypeError('Service name must be a non-empty string')
@@ -423,6 +436,7 @@ export function createPluginRuntime({
     }
     stack.push(token)
     services.set(name, value)
+    notifyServiceListeners(name)
     scheduleReconcile()
     let disposed = false
     return () => {
@@ -438,12 +452,14 @@ export function createPluginRuntime({
         serviceStacks.delete(name)
         if (wasTop) {
           services.delete(name)
+          notifyServiceListeners(name)
           scheduleReconcile()
         }
         return
       }
       if (wasTop) {
         services.set(name, currentStack[currentStack.length - 1].value)
+        notifyServiceListeners(name)
         scheduleReconcile()
       }
     }
@@ -592,6 +608,11 @@ export function createPluginRuntime({
     provide,
     get: name => services.get(name),
     has: name => services.has(name),
+    subscribeServices: (listener) => {
+      if (typeof listener !== 'function') throw new TypeError('subscribeServices requires a function')
+      serviceListeners.add(listener)
+      return () => { serviceListeners.delete(listener) }
+    },
     enterPage,
     setPages,
     activePages: () => Object.freeze(Array.from(activePagesSet)),

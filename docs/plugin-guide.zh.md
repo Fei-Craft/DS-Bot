@@ -94,7 +94,12 @@ DS Bot 桌面应用右侧只有一个统一面板容器（`BotPanel`），顶部
 如果第三方包没有声明 `dsBot.ui`，但遵循标准 DSH Web 规范（`package.json` 含 `"dsh": { "client": { "platform": "web" } }` 且 `"exports": { "./client": "./client.js" }`），桌面端会按需懒加载兼容桥 `app/ui/src/dsh-client-bridge.js`：
 
 - 自动注入 `--dsw-*` 到 `--bt-*` 的 CSS 变量桥；
-- 提供兼容的 `dshCtx`（`slots`、`locale`、`connection`、`remote`、`theme`、`layout`、`uiSession`、`sessions`、`workspaces`、`effect`、`inject`、`plugin`、`on`/`once`/`emit`）；
+- 提供兼容的 `dshCtx`（`slots`、`locale`、`connection`、`remote`、`theme`、`layout`、`uiSession`、`sessions`、`workspaces`、`roster`、`botAvatar`、`uiConversation`、`uiWorkspace`、`configForms`、`effect`、`inject`、`plugin`、`on`/`once`/`emit`）；
+- `configForms` 由 DS Bot 现有的引擎设置宿主（`engine-settings-list` / `engine-settings-mutate`）提供，与 **设置 → 引擎** 共用命名空间和 revision 校验；`uiWorkspace.openSession` 跟随 DS Bot 的会话选中，而分叉、归档、置顶、目录选择等 DSH 专属写操作会以 `DSBOT_UNSUPPORTED` 明确拒绝；
+- 桌面兼容模式下的 `uiConversation` 只是注册表、绑定快照与图片解析门面，不提供 DS Bot 的聊天事件流或原生 DSH 会话装配，插件不应假设这些能力存在；`sessions.binding(id)` 返回轻量且身份稳定的 `{ sessionId }`，可直接传给 `uiConversation.binding(...)`；
+- 宿主提供的 `configForms` 会在有订阅时自动重新校验引擎设置快照（并在每次写入前刷新），因此在引擎设置页之外修改的设置（例如隐私页开关）也会同步收敛，不会让插件首次保存停留在旧 revision；
+- `dshCtx.inject(deps, cb)` 按依赖生命周期运行：`deps` 可以是服务名数组或对象键，缺少任一服务时回调保持等待；之后通过 `ctx.provide` 或运行时 `runtime.provide` 提供齐全才开始执行，提供者被替换时先清理再按新实现重跑。依赖消失、被覆盖或插件卸载时，会执行上一次回调返回的清理函数或 `dispose()`，并释放该次回调通过 `scope.effect`、`scope.provide`、`scope.on`/`once`、嵌套 `scope.inject` 建立的资源。回调可用 `scope['acme.service']` 或 `scope.get('acme.service')` 读取服务。
+- `inject` 是兼容桥的依赖生命周期子集，不是完整的 Cordis fiber：回调收到的是桥门面，不提供 `Config`、`intercept` 或 `isolate`；若回调返回 Promise，桥会在其兑现后接收返回的清理句柄；清理函数返回的 Promise 只统一捕获错误，不会阻塞下一次重跑；Cordis 的 generator / async-dispose 资源仍需插件自行适配清理。其余兼容边界见上文各项，不应假设未列出的原生 DSH 能力可用。
 - 兼容桥零冷启动体积开销，仅在检测到 `kind: 'dsh-client'` 插件时动态导入。
 
 ### 2.3 插件入口 `apply(ctx)` 运行时 API
@@ -115,7 +120,7 @@ export function apply(ctx) {
 | API | 签名与用途 |
 |---|---|
 | `ctx.id` / `ctx.retryCount` | 当前插件完整 ID（如 `local:hello-side-app`）与重试次数 |
-| `ctx.get(name)` / `ctx.has(name)` | 读取运行时共享服务。常用内置服务：`react`、`slots`、`locale`，以及外部插件激活前自动准备的 `uiSession`、`sessions`、`workspaces` |
+| `ctx.get(name)` / `ctx.has(name)` | 读取运行时共享服务。常用内置服务：`react`、`slots`、`locale`，以及外部插件激活前自动准备的 `uiSession`、`sessions`、`workspaces`、`roster`（只读 Bot 外观）、`botAvatar`（`BotAvatar`、`BotMark`、`StackedAvatar`）、`uiConversation`、`uiWorkspace` 和 `configForms` |
 | `ctx.provide(name, value)` | 向其他 UI 插件提供自定义服务，返回撤销函数 |
 | `ctx.slot(spec, Component)` | 注册 UI 插槽（`ctx.slots.register` 的简写），自动绑定 `pluginId` 与卸载清理 |
 | `ctx.slots.inject(slotName, cb)` | 监听某插槽声明后执行安装回调（支持返回 disposer 或 generator） |
@@ -125,6 +130,8 @@ export function apply(ctx) {
 | `ctx.effect(fn)` | 注册副作用，若 `fn()` 返回函数则在卸载时自动执行 |
 
 > **不要自己打包一份 React！** 请直接从 `const React = ctx.get('react')` 获取宿主提供的 React 实例与 Hooks（包含 `createElement`、`Fragment`、`useState`、`useEffect`、`useLayoutEffect`、`useMemo`、`useCallback`、`useRef`、`useSyncExternalStore`），避免多份 React 导致的 Hooks 冲突，也能让插件体积保持极小。
+
+> **服务清理**：标准 `dsh.client` 插件经兼容桥访问 `uiConversation`、`uiWorkspace`、`configForms` 时，注册项会自动绑定到插件生命周期。原生 DS Bot UI 插件若直接用 `ctx.get(...)` 读取这些服务，需要自行用 `ctx.effect(() => dispose)` 包裹返回的清理函数，并调用 `form.dispose()`。
 
 ### 2.4 注册 `sidebar.right.pane.tab` 与组件 Props 契约
 
@@ -345,9 +352,24 @@ export function apply(ctx) {
 | `shell.overlay` | `list` | `root` | 全局弹层 / 对话框覆盖层 |
 | `sidebar.panellist` | `list` | `root` | 左侧栏面板列表 |
 | `sidebar.entry` | `list` | `root` | 左侧栏入口项 |
+| `sidebar.pinned` | `list` | `root` | 主 Bot 卡片下方、普通聊天上方的原生置顶插件行（最多 3 个） |
 | `sidebar.footer.action` | `list` | `root` | 左侧栏底部操作按钮 |
 | `sidebar.settings` | `single` | `root` | 左侧栏设置入口覆盖 |
 | `main` | `keyed` | `root` | 主视图页面 |
+
+`sidebar.pinned` 的条目不是聊天会话：它们固定在普通 Bot、群聊和会话之前，点击后打开与条目同 key 的 `main` 面板。注册时提供 `options.label`、可选的 `options.preview`（字符串或 getter）、`options.icon`（组件或元素），以及可选的 `options.botId`（默认 `'main'`）或 `options.bot`（传 `null` 隐藏 Bot 层）。槽位组件会收到宿主透传的 owner 属性，包括 `PinnedRow`、`id`、`label`、`preview`、`icon`、`bot`、`mainBot`、`roster`、`wide`、`active` 与 `onSelect`；把它们交给 `PinnedRow` 即可复用原生聊天行、hover / 选中态、置顶图钉及 Bot + 插件图标叠加头像：
+
+```js
+ctx.slots.register({
+  name: 'sidebar.pinned',
+  id: 'supermesh',
+  options: { label: 'Supermesh', preview: () => '2 个工作区在线', icon: SupermeshIcon, botId: 'main' },
+  component: props => React.createElement(props.PinnedRow, props),
+})
+ctx.slots.register({ name: 'main', key: 'supermesh', component: SupermeshDashboard })
+```
+
+需要自绘界面时，`ctx.get('roster').getSnapshot()` 返回冻结的只读 `{ ready, mainBotId, bots, byId }` 外观投影（`id`、`name`、`role`、`main`、`pinned`、`color`、`avatar: { shape, color, image? }`），`roster.get(id)` 还支持聊天 part 别名解析。`ctx.get('botAvatar')` 提供宿主的 `BotAvatar`、`BotMark` 与 `StackedAvatar` 渲染组件。
 
 ### 3.2 纯数据主题插件（无需 JS）
 

@@ -1,20 +1,32 @@
-import { Fragment, createElement as h } from 'react'
+import { Fragment, Suspense, createElement as h } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import {
   MAIN_PANEL_SLOT,
+  MAX_SIDEBAR_PINNED_ENTRIES,
   SIDEBAR_ENTRY_SLOT,
   SIDEBAR_FOOTER_ACTION_SLOT,
   SIDEBAR_PANEL_LIST_SLOT,
+  SIDEBAR_PINNED_SLOT,
   SlotEntryView,
+  SlotErrorBoundary,
   slots,
   useSlotEntries,
 } from './slots.js'
 import './sidebar-slots.css'
 
+export { MAX_SIDEBAR_PINNED_ENTRIES }
+
+const loadPinnedRows = createChunkLoader(
+  () => import('./pinned-plugin-rows.js'),
+  /\/pinned-plugin-rows(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const LazyPinnedRows = createRetryableLazy(loadPinnedRows, module => module.SidebarPinnedRows)
+
 function distinctRows(entries) {
   const seen = new Set()
   return entries.filter(entry => {
-    const id = entry.id ?? entry.order
+    const id = entry.key ?? entry.id ?? entry.order
     if (seen.has(id)) return false
     seen.add(id)
     return true
@@ -35,6 +47,23 @@ function resolveLabel(entry) {
     // Fall back to the entry id if a third-party label getter throws.
   }
   return entry?.id ?? entry?.key ?? ''
+}
+
+/**
+ * DS Bot specific slot rendered between the Main Bot card and ordinary chats.
+ * Only loads the native row/avatar chunk once a plugin actually registers an entry.
+ */
+export function SidebarPinnedRows(props) {
+  const { registry = slots, limit = MAX_SIDEBAR_PINNED_ENTRIES } = props
+  const entries = useSlotEntries(registry, SIDEBAR_PINNED_SLOT)
+  const cap = Number.isInteger(limit) && limit >= 0 ? limit : MAX_SIDEBAR_PINNED_ENTRIES
+  const visible = distinctRows(entries).slice(0, cap)
+  if (visible.length === 0) return null
+  return h(SlotErrorBoundary, {
+    slotName: SIDEBAR_PINNED_SLOT,
+    resetKey: visible.map(entry => entry.key ?? entry.id ?? entry.order).join('\u0000'),
+    onRetry: () => LazyPinnedRows.reset(),
+  }, h(Suspense, { fallback: null }, h(LazyPinnedRows, { ...props, registry, limit })))
 }
 
 function PanelRow({ entry, wide, active, onSelectPanel, children }) {
@@ -78,7 +107,9 @@ export function SidebarFooterActions({ registry = slots, wide, className }) {
 
 export function SidebarMainPanel({ entry, onClose, registry = slots }) {
   const rows = useSlotEntries(registry, SIDEBAR_PANEL_LIST_SLOT)
+  const pinnedRows = useSlotEntries(registry, SIDEBAR_PINNED_SLOT)
   const navRow = rows.find(row => row.id === entry.key)
+    ?? pinnedRows.find(row => (row.key ?? row.id) === entry.key)
   const title = navRow ? resolveLabel(navRow) : resolveLabel(entry)
   return h('section', { className: 'dsb-sidebar-plugin-panel' },
     h('div', { className: 'dsb-sidebar-plugin-panel-head' },
