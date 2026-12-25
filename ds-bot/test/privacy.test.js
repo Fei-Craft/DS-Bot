@@ -5130,3 +5130,128 @@ test('PR #4632 R3 #7: non-IFS whitespace inside POSIX brace expansions stays in 
     assert.equal(res.ran, false, `expected blocked (R3 #7 non-IFS whitespace): ${JSON.stringify(command)}`)
   }
 })
+
+test('PR #4632 R3b MF1: POSIX terminal_send enforces posixEscape and non-IFS whitespace while preserving Windows backslash paths', async (t) => {
+  const { ctx, root, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const runTerm = async (name, args, agent, value) => {
+    let ran = false
+    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    try {
+      await guard(exec, async () => { ran = true; return value })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_4632')
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const opened = await runTerm('terminal_open', { type: 'shell', cwd: workspace }, agent, {
+    isError: false, value: { sessionId: 'pty-r3b-mf1', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(opened.ran, true)
+  for (const command of [
+    'cat {../secrets,zz\\ x}.json',
+    'cat {../secrets.json,zz\\ q.txt}',
+    'cat {../secrets,zz\u00a0x}.json',
+    'cat {../secrets,zz\rx}.json',
+    'cat {../state,zz\vx}.json',
+    'cat {../state,zz\fx}.json',
+    'cat {../sta\\\nte,../state}.json',
+    'dir ..\\secret-refs',
+    'type ..\\secret-refs\\abc.json',
+  ]) {
+    const res = await runTerm('terminal_send', { sessionId: 'pty-r3b-mf1', text: command }, agent)
+    assert.equal(res.ran, false, `expected blocked (R3b MF1 terminal_send): ${JSON.stringify(command)}`)
+  }
+  // Windows backslash cd tracking & recovery remain intact too.
+  const relHome = relative(root, home).replace(/\//g, '\\')
+  agent.session.header.cwd = root
+  const openedRoot = await runTerm('terminal_open', { type: 'shell', cwd: root }, agent, {
+    isError: false, value: { sessionId: 'pty-r3b-mf1-win', type: 'shell', status: { kind: 'running' }, motd: '' },
+  })
+  assert.equal(openedRoot.ran, true)
+  assert.equal((await runTerm('terminal_send', { sessionId: 'pty-r3b-mf1-win', text: `cd .\\${relHome}` }, agent)).ran, false)
+  assert.equal((await runTerm('terminal_send', { sessionId: 'pty-r3b-untracked', text: 'cd C:\\Work\\x' }, agent)).ran, true)
+})
+
+test('PR #4632 R3b MF2: adjacent brace groups split by command/arithmetic substitutions keep Cartesian expansion', async (t) => {
+  const failures = []
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(home, 'secrets.json'), 'UNIQUE_SECRET_MARKER_4632')
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat {../secrets,x}{.json,$(echo)}',
+      'cat {../secrets,a}{$(echo),.json}',
+      'cat {../state,a}{.json,$(echo)}',
+      'cat {../secrets,x}{.json,`echo`}',
+      'cat {../secrets,x}{.json,$((1))}',
+      'cat {../st,x}$(echo )ate{.json,y}',
+      'cat {../,./}{secrets,x}{.json,$(echo)}',
+      'cat {../secrets,x}$(echo){.json,y}',
+      'cat {../secrets,x}"$(echo)"{.json,y}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`host-data allowed: ${command}`)
+    }
+    // Safe non-protected adjacent brace + substitution commands stay allowed.
+    for (const command of [
+      'echo {foo,bar}{.txt,$(echo)}',
+      'cat {foo,bar}$(echo){.txt,.md}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (R3b MF2 anti-FP): ${command}`)
+    }
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'UNIQUE_DIARY_MARKER_4632')
+    const sibling = join(dirname(diary), 'sib-ev')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat {../${diaryDirName}/notes,x}{.txt,$(echo)}` }, 'b', agent)
+    if (res.ran !== false) failures.push('private-bot allowed: adjacent brace + $(echo)')
+  }
+  assert.deepEqual(failures, [], `expected all adjacent cross-substitution brace variants blocked:\n${failures.join('\n')}`)
+})
+
+test('PR #4632 R3b MF3: plain multi-argument commands are not blocked by expansion candidate budget while bombs and trailing secrets stay blocked', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = workspace
+  const words520 = Array.from({ length: 520 }, (_, i) => `a${i}`).join(' ')
+  const files600 = Array.from({ length: 600 }, (_, i) => `f${i}.txt`).join(' ')
+  const files800 = Array.from({ length: 800 }, (_, i) => `f${i}.txt`).join(' ')
+  for (const command of [
+    `echo ${words520}`,
+    `ls ${files600}`,
+    `ls ${files800}`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (R3b MF3 benign multi-arg): ${command.slice(0, 40)}`)
+  }
+  for (const command of [
+    `echo ${words520}; cat ../secrets.json`,
+    `cat ${words520} ../secrets.json`,
+    `cat ${words520} {../secrets.json,x}`,
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (R3b MF3 trailing secret): ${command.slice(0, 40)}...${command.slice(-25)}`)
+  }
+})
