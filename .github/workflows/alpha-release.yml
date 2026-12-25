@@ -110,6 +110,22 @@ jobs:
                 tag="$prev_alpha_tag"
                 version="${prev_alpha_tag#v}"
                 echo "Orphaned tag $prev_alpha_tag for $short_sha has no GitHub Release; resuming publish for $tag." | tee -a "$GITHUB_STEP_SUMMARY"
+                prev_alpha_tag="$(node --input-type=module -e '
+                  import { readFileSync } from "node:fs";
+                  import { findLatestAlphaTag } from "./scripts/alpha-version.mjs";
+                  const skip = process.argv[1];
+                  const tags = readFileSync(process.argv[2], "utf8").split(/\r?\n/u).map(s => s.trim()).filter(t => t && t !== skip);
+                  process.stdout.write(findLatestAlphaTag(tags) || "");
+                ' "$tag" "$RUNNER_TEMP/tags.txt")"
+                prev_alpha_source=""
+                if [ -n "$prev_alpha_tag" ] && git rev-parse --verify "refs/tags/${prev_alpha_tag}^{commit}" >/dev/null 2>&1; then
+                  tagged_sha="$(git rev-parse "refs/tags/${prev_alpha_tag}^{commit}")"
+                  if git merge-base --is-ancestor "$tagged_sha" "$dev_sha"; then
+                    prev_alpha_source="$tagged_sha"
+                  elif git rev-parse --verify "${tagged_sha}^" >/dev/null 2>&1 && git merge-base --is-ancestor "${tagged_sha}^" "$dev_sha"; then
+                    prev_alpha_source="$(git rev-parse "${tagged_sha}^")"
+                  fi
+                fi
               fi
             fi
           fi
@@ -347,7 +363,7 @@ jobs:
           set -euo pipefail
           node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
           tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
-          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
           test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
@@ -433,7 +449,7 @@ jobs:
           set -euo pipefail
           node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
           tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
-          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
           test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
@@ -518,7 +534,7 @@ jobs:
           set -euo pipefail
           node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
           tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
-          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
           test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
@@ -603,7 +619,7 @@ jobs:
           set -euo pipefail
           node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
           tgz="$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz"
-          tar -xOzf "$tgz" package/client.js > ../ds-bot/client.js
+          tar -xOzf - package/client.js < "$tgz" > ../ds-bot/client.js
           test -s ../ds-bot/client.js
       - name: Name the download cache
         id: downloads-key
@@ -836,7 +852,7 @@ jobs:
             echo "Tag $ALPHA_TAG already exists on remote for $DEV_SHA; reusing idempotently."
           else
             node scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
-            tar -xOzf "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" package/client.js > ds-bot/client.js
+            tar -xOzf - package/client.js < "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" > ds-bot/client.js
             test -s ds-bot/client.js
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
