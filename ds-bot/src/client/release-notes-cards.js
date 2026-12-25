@@ -149,11 +149,11 @@ function FallbackPreview() {
     h('div', { className: 'bt-rn-mini-orb' }))
 }
 
-const PREVIEW_RENDERERS = Object.freeze({
+const PREVIEW_RENDERERS = Object.freeze(Object.assign(Object.create(null), {
   'settings-layout': SettingsLayoutPreview,
   'extensions-hub': ExtensionsHubPreview,
   'code-mode': CodeModePreview,
-})
+}))
 
 function resolveActionBinding(action) {
   if (!action || action.type === 'navigate') return null
@@ -176,7 +176,7 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
   })()
 
   // Optimistic local state keeps the preview morph responsive while setPrefs persists,
-  // and falls back gracefully if the parent has not yet pushed updated `prefs`.
+  // and relinquishes control as soon as an authoritative `prefs` update arrives after settle.
   const [pending, setPending] = useState(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -186,12 +186,13 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
     return () => { mountedRef.current = false }
   }, [])
 
-  // Clear local override once authoritative `prefs` catches up.
+  // Clear local override once authoritative `prefs` matches or updates after the write settles.
   useEffect(() => {
-    if (pending !== null && pending.value === liveValue) {
+    if (pending === null) return
+    if (pending.value === liveValue || (pending.settled && prefs !== pending.prefsAtCommit)) {
       setPending(null)
     }
-  }, [pending, liveValue])
+  }, [pending, liveValue, prefs])
 
   const displayValue = pending !== null ? pending.value : liveValue
   const canPersist = !readOnly && Boolean(binding) && typeof actions?.setPrefs === 'function'
@@ -200,14 +201,16 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
   const commitValue = (nextValue) => {
     if (leaving || !active || saving || !canPersist || nextValue === displayValue) return
     const previousPending = pending
+    const commitToken = { value: nextValue, settled: false, prefsAtCommit: prefs }
     setError('')
-    setPending({ value: nextValue })
+    setPending(commitToken)
     setSaving(true)
     void Promise.resolve()
       .then(() => binding.write(nextValue, actions))
       .then(() => {
         if (!mountedRef.current) return
         setSaving(false)
+        setPending(cur => (cur === commitToken ? { ...cur, settled: true } : cur))
       })
       .catch(() => {
         if (!mountedRef.current) return
@@ -235,7 +238,9 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
     return ''
   })()
 
-  const Preview = PREVIEW_RENDERERS[card.preview] ?? FallbackPreview
+  const Preview = Object.prototype.hasOwnProperty.call(PREVIEW_RENDERERS, card.preview)
+    ? PREVIEW_RENDERERS[card.preview]
+    : FallbackPreview
   const tabIndex = active ? undefined : -1
 
   return h('article', {

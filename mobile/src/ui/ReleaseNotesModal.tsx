@@ -82,7 +82,10 @@ export function ReleaseNotesModal({
     [entry, locale],
   )
   const cards = useMemo(
-    () => (block?.cards ? (filterReleaseCards(block.cards, 'mobile') as MobileReleaseFeatureCard[]) : []),
+    () => (block?.cards
+      ? (filterReleaseCards(block.cards, 'mobile') as Array<MobileReleaseFeatureCard & { action?: unknown }>)
+          .filter(card => card.action === undefined)
+      : []),
     [block],
   )
   const [cardIndex, setCardIndex] = useState(0)
@@ -134,36 +137,52 @@ export function ReleaseNotesModal({
                 {block.intro ? <Text style={[styles.intro, { color: p.ink2 }]}>{block.intro}</Text> : null}
                 {cards.length > 0 ? (
                   <View style={styles.featureWrap}>
-                    <View style={[styles.featureCard, { backgroundColor: p.sidebar, borderColor: p.line2 }]}>
-                      <View style={styles.featureTop}>
-                        <Text style={[styles.featureTitle, { color: p.ink }]}>{cards[Math.min(cardIndex, cards.length - 1)].title}</Text>
-                        {cards.length > 1 ? (
-                          <View style={styles.featureNav}>
-                            <Pressable
-                              accessibilityRole="button"
-                              disabled={cardIndex <= 0}
-                              onPress={() => setCardIndex(i => Math.max(0, i - 1))}
-                              style={[styles.featureNavBtn, { borderColor: p.line2, opacity: cardIndex <= 0 ? 0.35 : 1 }]}
-                            >
-                              <Text style={{ color: p.ink, fontSize: 13 }}>‹</Text>
-                            </Pressable>
-                            <Pressable
-                              accessibilityRole="button"
-                              disabled={cardIndex >= cards.length - 1}
-                              onPress={() => setCardIndex(i => Math.min(cards.length - 1, i + 1))}
-                              style={[styles.featureNavBtn, { borderColor: p.line2, opacity: cardIndex >= cards.length - 1 ? 0.35 : 1 }]}
-                            >
-                              <Text style={{ color: p.ink, fontSize: 13 }}>›</Text>
-                            </Pressable>
+                    {(() => {
+                      const activeCard = cards[Math.min(cardIndex, cards.length - 1)]
+                      return (
+                        <View style={[styles.featureCard, { backgroundColor: p.sidebar, borderColor: p.line2 }]}>
+                          <View style={[styles.featurePreview, { backgroundColor: p.main, borderBottomColor: p.line }]}>
+                            <View style={[styles.featurePreviewSurface, { backgroundColor: p.card, borderColor: p.line2 }]}>
+                              <View style={[styles.featurePreviewDot, { backgroundColor: p.accent }]} />
+                              <View style={styles.featurePreviewLines}>
+                                <View style={[styles.featurePreviewBar, { backgroundColor: p.line2, width: '68%' }]} />
+                                <View style={[styles.featurePreviewBar, { backgroundColor: p.line, width: '44%' }]} />
+                              </View>
+                            </View>
                           </View>
-                        ) : null}
-                      </View>
-                      {cards[Math.min(cardIndex, cards.length - 1)].summary ? (
-                        <Text style={[styles.featureSummary, { color: p.ink2 }]}>
-                          {cards[Math.min(cardIndex, cards.length - 1)].summary}
-                        </Text>
-                      ) : null}
-                    </View>
+                          <View style={styles.featureBody}>
+                            <View style={styles.featureTop}>
+                              <Text style={[styles.featureTitle, { color: p.ink }]}>{activeCard.title}</Text>
+                              {cards.length > 1 ? (
+                                <View style={styles.featureNav}>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={cardIndex <= 0}
+                                    onPress={() => setCardIndex(i => Math.max(0, i - 1))}
+                                    style={[styles.featureNavBtn, { borderColor: p.line2, opacity: cardIndex <= 0 ? 0.35 : 1 }]}
+                                  >
+                                    <Text style={{ color: p.ink, fontSize: 13 }}>‹</Text>
+                                  </Pressable>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={cardIndex >= cards.length - 1}
+                                    onPress={() => setCardIndex(i => Math.min(cards.length - 1, i + 1))}
+                                    style={[styles.featureNavBtn, { borderColor: p.line2, opacity: cardIndex >= cards.length - 1 ? 0.35 : 1 }]}
+                                  >
+                                    <Text style={{ color: p.ink, fontSize: 13 }}>›</Text>
+                                  </Pressable>
+                                </View>
+                              ) : null}
+                            </View>
+                            {activeCard.summary ? (
+                              <Text style={[styles.featureSummary, { color: p.ink2 }]}>
+                                {activeCard.summary}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      )
+                    })()}
                     {cards.length > 1 ? (
                       <View style={styles.featureDots}>
                         {cards.map((c, idx) => (
@@ -291,6 +310,40 @@ const styles = StyleSheet.create({
   featureCard: {
     borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  featurePreview: {
+    height: 76,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  featurePreviewSurface: {
+    width: '100%',
+    maxWidth: 240,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  featurePreviewDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+  },
+  featurePreviewLines: {
+    flex: 1,
+    gap: 6,
+  },
+  featurePreviewBar: {
+    height: 5,
+    borderRadius: 999,
+  },
+  featureBody: {
     paddingHorizontal: 14,
     paddingVertical: 12,
     gap: 6,

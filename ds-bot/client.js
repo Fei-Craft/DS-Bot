@@ -41323,7 +41323,21 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     deleteBot: (id) => after(call2("delete-bot", { id })),
     releasePrivate: (id) => after(call2("private-release", { id })),
     duplicateBot: (id) => after(call2("duplicate-bot", { id })),
-    setPrefs: (prefs) => after(call2("set-prefs", prefs)),
+    setPrefs: (prefs) => after(Promise.resolve(call2("set-prefs", prefs)).then((res) => {
+      if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
+        roster.set((state) => {
+          const nextPrefs = { ...state.prefs };
+          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true;
+          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded;
+          if (prefs.enterToSend === false) nextPrefs.enterToSend = false;
+          else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend;
+          if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false;
+          else if (prefs.memoryAutoRecall === true || prefs.memoryAutoRecall === null) delete nextPrefs.memoryAutoRecall;
+          return { ...state, prefs: nextPrefs };
+        });
+      }
+      return res;
+    })),
     // Plans only: what it returns is shown first and saved through the actions above.
     planSettings: (request2, signal) => call2("settings-intent", request2, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
@@ -112960,11 +112974,11 @@ function FallbackPreview() {
     (0, import_react117.createElement)("div", { className: "bt-rn-mini-orb" })
   );
 }
-var PREVIEW_RENDERERS = Object.freeze({
+var PREVIEW_RENDERERS = Object.freeze(Object.assign(/* @__PURE__ */ Object.create(null), {
   "settings-layout": SettingsLayoutPreview,
   "extensions-hub": ExtensionsHubPreview,
   "code-mode": CodeModePreview
-});
+}));
 function resolveActionBinding(action) {
   if (!action || action.type === "navigate") return null;
   if (!Object.prototype.hasOwnProperty.call(FEATURE_ACTION_REGISTRY, action.key)) return null;
@@ -112993,22 +113007,25 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
     };
   }, []);
   (0, import_react117.useEffect)(() => {
-    if (pending !== null && pending.value === liveValue) {
+    if (pending === null) return;
+    if (pending.value === liveValue || pending.settled && prefs !== pending.prefsAtCommit) {
       setPending(null);
     }
-  }, [pending, liveValue]);
+  }, [pending, liveValue, prefs]);
   const displayValue = pending !== null ? pending.value : liveValue;
   const canPersist = !readOnly && Boolean(binding) && typeof actions?.setPrefs === "function";
   const canNavigate = !readOnly && action?.type === "navigate" && typeof actions?.openSettings === "function";
   const commitValue = (nextValue) => {
     if (leaving || !active || saving || !canPersist || nextValue === displayValue) return;
     const previousPending = pending;
+    const commitToken = { value: nextValue, settled: false, prefsAtCommit: prefs };
     setError("");
-    setPending({ value: nextValue });
+    setPending(commitToken);
     setSaving(true);
     void Promise.resolve().then(() => binding.write(nextValue, actions)).then(() => {
       if (!mountedRef.current) return;
       setSaving(false);
+      setPending((cur) => cur === commitToken ? { ...cur, settled: true } : cur);
     }).catch(() => {
       if (!mountedRef.current) return;
       setPending(previousPending);
@@ -113032,7 +113049,7 @@ function FeatureCardSlide({ card, active, leaving, prefs, readOnly, actions, onC
     }
     return "";
   })();
-  const Preview2 = PREVIEW_RENDERERS[card.preview] ?? FallbackPreview;
+  const Preview2 = Object.prototype.hasOwnProperty.call(PREVIEW_RENDERERS, card.preview) ? PREVIEW_RENDERERS[card.preview] : FallbackPreview;
   const tabIndex = active ? void 0 : -1;
   return (0, import_react117.createElement)(
     "article",
@@ -114718,6 +114735,7 @@ function normalizeCardValue(raw) {
   let platforms;
   if (Array.isArray(raw.platforms)) {
     const picked = [...new Set(raw.platforms.filter((p) => typeof p === "string" && FEATURE_PLATFORM_SET.has(p.trim())).map((p) => p.trim()))];
+    if (raw.platforms.length > 0 && picked.length === 0) return void 0;
     if (picked.length > 0) platforms = picked;
   }
   const action = raw.action !== void 0 ? normalizeFeatureActionValue(raw.action) : void 0;

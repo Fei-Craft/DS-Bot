@@ -24,24 +24,12 @@ export interface MobileReleaseSponsorNote {
   setupLabel?: string
 }
 
-export interface MobileReleaseFeatureOption {
-  value: string
-  label: string
-  statusLabel?: string
-}
-
-export type MobileReleaseFeatureAction =
-  | { type: 'choice'; key: string; options: MobileReleaseFeatureOption[]; defaultValue?: string }
-  | { type: 'toggle'; key: string; onLabel?: string; offLabel?: string; defaultValue?: boolean }
-  | { type: 'navigate'; page: string; targetId?: string; label: string }
-
 export interface MobileReleaseFeatureCard {
   id: string
   title: string
   summary?: string
   preview: string
   platforms?: ('desktop' | 'plugin' | 'mobile')[]
-  action?: MobileReleaseFeatureAction
 }
 
 export interface MobileReleaseNotesEntry {

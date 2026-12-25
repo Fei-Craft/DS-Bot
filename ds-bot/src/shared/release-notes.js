@@ -315,6 +315,8 @@ function normalizeCardValue(raw) {
     const picked = [...new Set(raw.platforms
       .filter(p => typeof p === 'string' && FEATURE_PLATFORM_SET.has(p.trim()))
       .map(p => p.trim()))]
+    // Fail closed: an explicit non-empty platform list with no known platforms must not widen to all platforms.
+    if (raw.platforms.length > 0 && picked.length === 0) return undefined
     if (picked.length > 0) platforms = picked
   }
   const action = raw.action !== undefined ? normalizeFeatureActionValue(raw.action) : undefined

@@ -421,6 +421,10 @@ function normalizeCards(raw, label) {
     }
     if (item.action !== undefined) {
       card.action = normalizeFeatureAction(item.action, `${itemLabel}.action`)
+      // Mobile release-notes modal currently renders visual cards without interactive desktop actions.
+      if (!card.platforms || card.platforms.includes('mobile')) {
+        throw new Error(`${itemLabel}.action is only supported on desktop/plugin cards; scope platforms to ["desktop", "plugin"]`)
+      }
     }
     out.push(card)
   }

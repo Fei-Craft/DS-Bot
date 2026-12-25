@@ -1545,7 +1545,7 @@ test('validateReleaseNotes and filterReleaseCards validate interactive feature c
   assert.deepEqual(filterReleaseCards(picked.cards, 'desktop').map(c => c.id), ['settings-layout'])
   assert.deepEqual(filterReleaseCards(picked.cards, 'mobile').map(c => c.id), ['mobile-card'])
 
-  // Rejects duplicate card ids, duplicate choice values, unknown platforms, and jargon.
+  // Rejects duplicate card ids, duplicate choice values, unknown platforms, jargon, and action cards scoped to mobile.
   assert.throws(() => validateReleaseNotes([{
     version: '0.5.0', date: '2026-12-25',
     notes: { en: { items: ['ok'], cards: [
@@ -1557,6 +1557,7 @@ test('validateReleaseNotes and filterReleaseCards validate interactive feature c
     version: '0.5.0', date: '2026-12-25',
     notes: { en: { items: ['ok'], cards: [{
       id: 'bad-choice', title: 'Bad', preview: 'settings-layout',
+      platforms: ['desktop', 'plugin'],
       action: { type: 'choice', key: 'settingsLayout', options: [
         { value: 'same', label: 'A' },
         { value: 'same', label: 'B' },
@@ -1569,8 +1570,32 @@ test('validateReleaseNotes and filterReleaseCards validate interactive feature c
   }]), /unknown platform/)
   assert.throws(() => validateReleaseNotes([{
     version: '0.5.0', date: '2026-12-25',
+    notes: { en: { items: ['ok'], cards: [{
+      id: 'mobile-action', title: 'Desktop Action', preview: 'settings-layout',
+      action: { type: 'navigate', page: 'plugins', label: 'Open' },
+    }] } },
+  }]), /only supported on desktop\/plugin/)
+  assert.throws(() => validateReleaseNotes([{
+    version: '0.5.0', date: '2026-12-25',
     notes: { zh: { items: ['正常'], cards: [{ id: 'jargon', title: '升级', summary: '改用 SQLite 加速读取', preview: 'code-mode' }] } },
   }]), /internal technical jargon/)
+
+  // Runtime normalization fails closed when explicit platforms contain only unknown values.
+  const futureEntry = {
+    version: '0.5.0',
+    date: '2026-12-25',
+    notes: {
+      en: {
+        items: ['ok'],
+        cards: [
+          { id: 'web-only', title: 'Web Only', preview: 'settings-layout', platforms: ['web'] },
+          { id: 'all-plats', title: 'Universal', preview: 'code-mode' },
+        ],
+      },
+    },
+  }
+  const normalizedFuture = selectReleaseNotes(futureEntry, 'en')
+  assert.deepEqual(normalizedFuture.cards.map(c => c.id), ['all-plats'])
 })
 
 test('ReleaseNotesDialog renders swipeable feature card carousel, persists settingsLayout, rolls back on failure, and supports navigate & readOnly', withDom(async ({ dom, root }) => {
@@ -1608,7 +1633,7 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
             {
               id: 'unknown-action',
               title: 'Future setting',
-              preview: 'unknown-preview',
+              preview: 'constructor',
               action: { type: 'choice', key: 'nonExistentPref', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
             },
           ],
@@ -1622,23 +1647,33 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   const opened = []
   let closed = 0
   let failSave = false
+  let setExternalPrefs = null
   const actions = {
     setPrefs: async (patch) => {
       prefCalls.push(patch)
       if (failSave) throw new Error('disk full')
+      setExternalPrefs?.(prev => ({ ...prev, ...patch }))
     },
     openSettings: (page, targetId) => { opened.push([page, targetId]) },
   }
 
-  await act(async () => {
-    root.render(React.createElement(ReleaseNotesDialog, {
+  function StatefulDialogHost({ initialPrefs = { settingsExpanded: false }, readOnly = false, leaving = false }) {
+    const [prefs, setPrefs] = React.useState(initialPrefs)
+    setExternalPrefs = setPrefs
+    return React.createElement(ReleaseNotesDialog, {
       current: '0.5.0',
       releases: sampleReleases,
-      prefs: { settingsExpanded: false },
+      prefs,
       platform: 'desktop',
+      readOnly,
+      leaving,
       actions,
       onClose: () => { closed += 1 },
-    }))
+    })
+  }
+
+  await act(async () => {
+    root.render(React.createElement(StatefulDialogHost))
   })
 
   const dialog = dom.window.document.querySelector('.bt-rn-dialog')
@@ -1649,7 +1684,8 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   assert.equal(slides[1].getAttribute('aria-hidden'), 'true')
   assert.equal(slides[1].querySelector('button').tabIndex, -1, 'inactive slide buttons are removed from tab order')
 
-  // Unknown allowlist action key fails closed without rendering choice controls.
+  // Prototype preview key ("constructor") safely falls back to FallbackPreview and unknown action key fails closed.
+  assert.ok(slides[2].querySelector('.bt-rn-preview-fallback'), 'prototype preview key renders FallbackPreview safely')
   assert.equal(slides[2].querySelector('.bt-rn-card-seg'), null, 'unknown action key renders no controls')
 
   // Initial state reflects prefs.settingsExpanded === false -> intent mode.
@@ -1659,19 +1695,24 @@ test('ReleaseNotesDialog renders swipeable feature card carousel, persists setti
   assert.equal(intentBtn.getAttribute('aria-pressed'), 'true')
   assert.equal(legacyBtn.getAttribute('aria-pressed'), 'false')
 
-  // Clicking "Keep classic settings" morphs preview and persists settingsExpanded: true.
+  // Clicking "Keep classic settings" morphs preview, persists settingsExpanded: true, and reconciles with updated authoritative prefs.
   await act(async () => { legacyBtn.click() })
   await act(async () => { await Promise.resolve() })
   assert.deepEqual(prefCalls, [{ settingsExpanded: true }])
   assert.equal(preview.getAttribute('data-mode'), 'legacy')
   assert.equal(slides[0].querySelector('.bt-rn-card-status').textContent, 'Classic active')
 
-  // Save failure rolls back optimistic state to the previous confirmed mode and shows an inline error alert.
+  // Save failure rolls back optimistic state to authoritative prefs (legacy) and shows an inline error alert.
   failSave = true
   await act(async () => { intentBtn.click() })
   await act(async () => { await Promise.resolve() })
-  assert.equal(preview.getAttribute('data-mode'), 'legacy', 'reverts back to previous confirmed mode on save error')
+  assert.equal(preview.getAttribute('data-mode'), 'legacy', 'reverts back to authoritative prefs on save error')
   assert.ok(slides[0].querySelector('.bt-rn-card-error'), 'renders inline save error alert')
+
+  // Concurrent external prefs update after a settled write clears optimistic pending instead of sticking.
+  failSave = false
+  await act(async () => { setExternalPrefs({ settingsExpanded: false }) })
+  assert.equal(preview.getAttribute('data-mode'), 'intent', 'reflects external authoritative prefs change')
 
   // Next arrow switches carousel to slide 2 and navigate CTA closes dialog & opens Plugins.
   const nextBtn = dom.window.document.querySelector('.bt-rn-nav-next')
@@ -1811,3 +1852,38 @@ test('Overlays passes roster.prefs and plugin platform into ReleaseNotesDialog f
   await act(async () => { await Promise.resolve() })
   assert.deepEqual(prefCalls, [{ settingsExpanded: false }])
 }))
+
+test('teamActions.setPrefs updates local roster.prefs.settingsExpanded immediately after RPC success before pull finishes', async () => {
+  const { teamActions } = await import('../src/client/team-core/actions.js')
+  const roster = makeStore({ prefs: {}, byId: {}, roomsById: {} })
+  const ui = makeStore({})
+  let releaseAfter = null
+  const afterGate = new Promise((resolve) => { releaseAfter = resolve })
+  const actions = teamActions({
+    call: async () => ({ ok: true }),
+    after: async (promise) => {
+      const res = await promise
+      await afterGate
+      return res
+    },
+    partFor: id => id,
+    roster,
+    ui,
+    live: makeStore({}),
+    cards: makeStore({}),
+    heldCards: new Map(),
+    turnClock: makeStore({}),
+    panelFolded: () => false,
+    questionDrafts: { get: () => null, set: () => {}, clear: () => {} },
+    foldWrites: { note: () => {}, reconcile: s => s },
+    earlierMounted: new Set(),
+  })
+
+  const pending = actions.setPrefs({ settingsExpanded: true })
+  // Let call('set-prefs') resolve while after() is still blocked on pull.
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(roster.getSnapshot().prefs.settingsExpanded, true)
+  releaseAfter()
+  await pending
+})

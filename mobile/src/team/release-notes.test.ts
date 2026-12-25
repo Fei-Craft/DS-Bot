@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import type { ReactElement } from 'react'
 import ts from 'typescript'
 
-import type { MobileReleaseNotesEntry } from './release-notes.ts'
+import type { MobileReleaseFeatureCard, MobileReleaseNotesEntry } from './release-notes.ts'
 
 const requireHere = createRequire(import.meta.url)
 const { renderToStaticMarkup } = requireHere('react-dom/server') as {
@@ -421,6 +421,13 @@ test('ReleaseNotesModal filters out desktop-only feature cards and renders mobil
               preview: 'code-mode',
               platforms: ['mobile'],
             },
+            {
+              id: 'mobile-unsupported-action',
+              title: 'Unsupported Mobile Action',
+              preview: 'settings-layout',
+              platforms: ['mobile'],
+              action: { type: 'navigate', page: 'plugins', label: 'Open' },
+            } as unknown as MobileReleaseFeatureCard,
           ],
           items: ['General improvement'],
         },
@@ -436,6 +443,7 @@ test('ReleaseNotesModal filters out desktop-only feature cards and renders mobil
   renderToStaticMarkup(React.createElement(CaptureCards))
   const text = collectText(captured).join(' ')
   assert.doesNotMatch(text, /Desktop Settings Window/)
+  assert.doesNotMatch(text, /Unsupported Mobile Action/)
   assert.match(text, /Pocket Sync/)
   assert.match(text, /Stay synced on the go\./)
   mod.closeMobileReleaseNotes()
