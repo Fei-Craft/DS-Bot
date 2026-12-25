@@ -20,6 +20,8 @@
 //   看群 名 (read_group_chat) · 转告 名: 消息, also over several lines (message_bot) · 搜索：查询1 | 查询2 (web_search)
 //   进目录 路径 (working_directory with cd)
 //   代码模式烟测 (run_code prints CODE_MODE_OK through bash, if offered)
+//   脚本看图 (run_code shows a small image)
+// Tools that Code Mode keeps for scripts are called through run_code in every scenario.
 //   插话 名: 消息 (message_bot when "now") · 排队 名: 消息 (message_bot when "queue") · 叫停 名: 原因 (stop_bot)
 //   In a message from a Bot: 转告 名: 消息 (hands it on with message_bot) · 慢慢做 N (answers after N seconds)
 //   长文 N / long N (N×1000 characters) · 长任务 N [K] (N steps of K×1000, default 4)
@@ -52,7 +54,8 @@
 // Secret cards: 要密钥 [NAME] calls request_secret (default DEMO_TOKEN); once a key is
 // saved or allowed the Bot echoes it in its shell and quotes what the output showed it.
 // MOCK_WATCH=<value> adds "watchHit" to each log entry: whether that value is anywhere
-// in the model input. MOCK_LOG_TOOLS=1 records each request's tool names as toolNames.
+// in the model input. MOCK_LOG_TOOLS=1 records each request's tool names as toolNames;
+// MOCK_LOG_TOOLS=schemas records their whole definitions too, as toolSchemas.
 // Non-streaming requests with web_search_* tools are treated as native search, and
 // POST /api/web_search is an Ollama-shaped search API for the searchApis config.
 import { createServer } from 'node:http'
@@ -74,7 +77,8 @@ const LOG_CHARS = Number(process.env.MOCK_LOG_CHARS ?? 160)
 const WATCH = process.env.MOCK_WATCH ?? ''
 const REJECT_IMAGES = process.env.MOCK_REJECT_IMAGES === '1'
 // MOCK_LOG_TOOLS=1 records the request's tool names, to compare two Sessions' tool views.
-const LOG_TOOLS = process.env.MOCK_LOG_TOOLS === '1'
+const LOG_TOOLS = ['1', 'schemas'].includes(process.env.MOCK_LOG_TOOLS)
+const LOG_TOOL_SCHEMAS = process.env.MOCK_LOG_TOOLS === 'schemas'
 const BOOT_ID = Date.now().toString(36)
 let seq = 0
 
@@ -145,8 +149,40 @@ function planSettings(content) {
   return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
 }
 
+const systemOf = body => systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+
+// With Code Mode on, a request offers few tools; the prompt describes the others as functions
+// for a `run_code` script. The scenarios below know nothing of that: a call to such a tool
+// leaves here as a one-line script, and on the next request reads as the plain call again.
+const SCRIPTED_CALL = /^return await tools\.(\w+)\((.*)\)$/s
 function decide(body) {
-  const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  const offered = new Set((body.tools ?? []).map(entry => entry.name))
+  if (!offered.has('run_code')) return decideCalls(body)
+  const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
+  const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  const unwrapped = new Set()
+  const plain = block => {
+    const call = block.type === 'tool_use' && block.name === 'run_code' ? SCRIPTED_CALL.exec(block.input?.code ?? '') : null
+    if (call !== null) {
+      unwrapped.add(block.id)
+      return { ...block, name: call[1], input: JSON.parse(call[2]) }
+    }
+    if (block.type !== 'tool_result' || !unwrapped.has(block.tool_use_id)) return block
+    return { ...block, content: textOf(block.content).replace(/\n*\[Script completed · [^\n]*\]\s*$/, '') }
+  }
+  const messages = (body.messages ?? []).map(message => (Array.isArray(message.content) ? { ...message, content: message.content.map(plain) } : message))
+  const out = decideCalls({ ...body, messages, tools: [...body.tools, ...[...scripted].map(name => ({ name }))] })
+  // In place: the list can carry a delay or a stop reason of its own.
+  if (Array.isArray(out)) {
+    out.forEach((block, index) => {
+      if (block.type === 'tool_use' && scripted.has(block.name)) out[index] = tool('run_code', { code: `return await tools.${block.name}(${JSON.stringify(block.input)})`, description: block.name })
+    })
+  }
+  return out
+}
+
+function decideCalls(body) {
+  const system = systemOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
@@ -165,9 +201,25 @@ function decide(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  if (last?.role === 'user' && userText === '脚本看图') {
+    return [tool('run_code', { code: "image('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')" })]
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]
+      : [text('Code-mode is off.')]
+  }
+  if (last?.role === 'user' && userText === '后台脚本烟测') {
+    return tools.has('run_code')
+      ? [tool('run_code', {
+        code: [
+          '// @script: {"startInBackground": true}',
+          'await new Promise(r => setTimeout(r, 1200))',
+          'const r = await tools.bot_recall({ query: "smoke-bg" })',
+          'text("BG_SCRIPT_OK:" + (typeof r === "string" && r.includes("Nothing in your memory") ? "recall" : "bad:" + String(r).slice(0, 40)))',
+        ].join('\n'),
+        description: 'Background code-mode smoke',
+      })]
       : [text('Code-mode is off.')]
   }
   // A side-chat question (side.js). The first line is the marker; the reply is
@@ -242,6 +294,7 @@ function decide(body) {
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
+    if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, tools, messages, used.input.query, resultText))]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
     const openerAt = messages.findLastIndex(m => m.role === 'user' && !isResults(m) && /^长任务\s*\d+/.test(commandText(m.content)))
     if (openerAt !== -1 && used?.name === 'list_bots') {
@@ -442,7 +495,7 @@ function decide(body) {
     if ((ask = /^User: 忘掉\s*[:：]?\s*(.+)$/.exec(userLine)) && tools.has('bot_forget')) return leads ? [tool('bot_forget', { entry: ask[1].trim() })] : [text('[PASS]')]
     if ((ask = /^User: 回忆(?:\s+(.+))?$/.exec(userLine)) && tools.has('bot_recall')) return [tool('bot_recall', ask[1] ? { query: ask[1].trim() } : {})]
     // Group Sessions: the frozen brief is in the Session's first message, the lookup a tool.
-    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, messages, ask[1]))]
+    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [capabilityLookup(tools, ask[1]) ?? text(capabilityReport(me, tools, messages, ask[1]))]
     if ((ask = /查私聊\s*(\S*)/.exec(userLine))) return [tool('read_own_chat', ask[1] ? { query: ask[1] } : {})]
     if (/私聊聊了啥/.test(userLine)) {
       const all = messages.map(m => textOf(m.content)).join('\n')
@@ -570,7 +623,7 @@ function decide(body) {
   if ((order = /^查记录\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { query: order[1].trim() })]
   if ((order = /^查锚点\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { around: order[1].trim() })]
   if ((order = /^查第\s*(\d+)\s*段/.exec(userText))) return [tool('read_own_chat', { part: Number(order[1]) })]
-  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, messages, order[1]))]
+  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [capabilityLookup(tools, order[1]) ?? text(capabilityReport(me, tools, messages, order[1]))]
   if ((order = /^上下文里有\s*(\S+)/.exec(userText))) {
     const all = messages.slice(0, -1).map(m => textOf(m.content)).join('\n')
     return [text(all.includes(order[1]) ? `上下文里有「${order[1]}」。` : `上下文里没有「${order[1]}」。`)]
@@ -773,13 +826,34 @@ function memoryReview(request) {
   return { changes }
 }
 
-// The MCP tools in this request and the entries of the latest skill catalog, both limited
-// to names that contain `filter`.
-function capabilityReport(me, tools, messages, filter) {
-  const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
-  const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))
-    .filter(entry => entry && entry[1].includes(filter)).map(entry => `${entry[1]}（${entry[2]}）`)
-  const mcp = [...tools].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
+// Schemas of MCP tools are not sent with Code Mode on or while they load on demand, so look
+// them up first, the way a model would.
+function capabilityLookup(tools, filter) {
+  const name = ['tool_search', 'mcp_search'].find(entry => tools.has(entry))
+  return name && tool(name, { query: filter })
+}
+
+// The skills a model would know of: the latest full catalog with the later changes applied
+// (src/host/skill-catalog-diff.js writes both).
+function visibleSkills(messages) {
+  const skills = new Map()
+  const add = lines => { for (const [, name, description] of lines.matchAll(/^- `([^`]+)`: (.*)$/gm)) skills.set(name, description) }
+  for (const value of messages.flatMap(m => textBlocks(m.content))) {
+    for (const [, full, changes] of value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>|The available skill catalog changed relative to([\s\S]*?)<\/system-reminder>/g)) {
+      if (full !== undefined) skills.clear()
+      add(full ?? changes)
+      const removed = /^Removed skills[^:]*: (.*)$/m.exec(changes ?? '')?.[1] ?? ''
+      for (const [, name] of removed.matchAll(/`([^`]+)`/g)) skills.delete(name)
+    }
+  }
+  return skills
+}
+
+// The MCP tools in this request or found by the lookup, and the skills, both limited to
+// names that contain `filter`.
+function capabilityReport(me, tools, messages, filter, found = '') {
+  const skills = [...visibleSkills(messages)].filter(([name]) => name.includes(filter)).map(([name, description]) => `${name}（${description}）`)
+  const mcp = [...new Set([...tools, ...found.match(/mcp__[\w-]+/g) ?? []])].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`
 }
 
@@ -883,7 +957,7 @@ const server = createServer((req, res) => {
     // Hashes of the system prompt and tools show whether two Sessions share a cacheable prefix.
     const digest = value => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex').slice(0, 12)
     const watch = WATCH ? { watchHit: JSON.stringify([body.system, body.tools, body.messages]).includes(WATCH) } : {}
-    appendFileSync(LOG, JSON.stringify({ t: new Date().toISOString(), id, tokens, images, session: req.headers['x-deepseek-harness-session-id'] ?? null, ...watch, ...LOG_TOOLS ? { toolNames: (body.tools ?? []).map(entry => entry.name ?? entry.type) } : {}, ...search ? { nativeSearch: { model: body.model, tools: body.tools, auth: [req.headers['x-api-key'] ? 'x-api-key' : '', req.headers.authorization ? 'bearer' : ''].filter(Boolean) } } : {}, system: digest(body.system), tools: digest(body.tools), messages: body.messages?.length ?? 0, first: textOf(body.messages?.[0]?.content).slice(0, 60), last: textOf(body.messages?.at(-1)?.content).slice(0, LOG_CHARS), out: out.map(block => (block.type === 'text' && block.text.length > 200 ? { ...block, text: `${block.text.slice(0, 200)}…(${block.text.length})` } : block)) }) + '\n')
+    appendFileSync(LOG, JSON.stringify({ t: new Date().toISOString(), id, tokens, images, session: req.headers['x-deepseek-harness-session-id'] ?? null, ...watch, ...LOG_TOOLS ? { toolNames: (body.tools ?? []).map(entry => entry.name ?? entry.type) } : {}, ...LOG_TOOL_SCHEMAS ? { toolSchemas: body.tools ?? [], systemBytes: Buffer.byteLength(systemText(body.system)) } : {}, ...search ? { nativeSearch: { model: body.model, tools: body.tools, auth: [req.headers['x-api-key'] ? 'x-api-key' : '', req.headers.authorization ? 'bearer' : ''].filter(Boolean) } } : {}, system: digest(body.system), tools: digest(body.tools), messages: body.messages?.length ?? 0, first: textOf(body.messages?.[0]?.content).slice(0, 60), last: textOf(body.messages?.at(-1)?.content).slice(0, LOG_CHARS), out: out.map(block => (block.type === 'text' && block.text.length > 200 ? { ...block, text: `${block.text.slice(0, 200)}…(${block.text.length})` } : block)) }) + '\n')
     if (search) {
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' })
