@@ -2125,7 +2125,7 @@ test('a truncated group change list still resolves unique deliveries but not cha
   } finally { view.unmount() }
 })
 
-test('group relative and absolute paths agree only on complete path segments (#4455)', async () => {
+test('an unknown root never joins relative and absolute paths by suffix (#4455)', async () => {
   const opened = []
   const groupFiles = {
     changes: { files: [
@@ -2144,8 +2144,6 @@ test('group relative and absolute paths agree only on complete path segments (#4
   try {
     for (const chip of view.host.querySelectorAll('.dsb-file-ref')) await React.act(async () => { clickEl(chip) })
     assert.deepEqual(plain(opened), [
-      { path: '/work/src/summary.js', line: 7 },
-      { path: 'C:\\work\\lib\\win.js' },
       { path: 'ui/partial.js' },
     ])
   } finally { view.unmount() }
@@ -2162,6 +2160,22 @@ test('a known group root rules out an absolute namesake in a different project (
   }))
   try {
     assert.deepEqual(Array.from(view.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['/work/src/report.js'])
+  } finally { view.unmount() }
+})
+
+test('a known Windows root preserves the unique group target and line (#4455)', async () => {
+  const opened = []
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`win.js:7`', onOpenFile: target => opened.push(target),
+    groupFiles: {
+      workDir: 'C:\\work',
+      changes: { files: [{ path: 'lib/win.js' }] },
+      files: [{ path: 'C:\\work\\lib\\win.js' }],
+    },
+  }))
+  try {
+    await React.act(async () => { clickEl(view.host.querySelector('.dsb-file-ref')) })
+    assert.deepEqual(plain(opened), [{ path: 'C:\\work\\lib\\win.js', line: 7 }])
   } finally { view.unmount() }
 })
 

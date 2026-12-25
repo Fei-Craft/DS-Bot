@@ -282,9 +282,9 @@ export function groupFileMentions({ changes, files, workDir }) {
     if (absolute && relative) {
       const suffix = relative.key
       if (suffix.startsWith('~/') || suffix.split('/').includes('..')) continue
-      if (root !== undefined) {
-        if (absolute.key !== `${root}/${suffix}`) continue
-      } else if (!suffix.includes('/') || !absolute.key.endsWith(`/${suffix}`)) continue
+      // Without a shared root the relative path may belong to a different
+      // member workspace. A common suffix cannot establish file identity.
+      if (root === undefined || absolute.key !== `${root}/${suffix}`) continue
     }
     names.set(name, { path: (absolute ?? relative).path })
   }

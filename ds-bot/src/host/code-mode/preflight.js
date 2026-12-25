@@ -1,5 +1,6 @@
 import * as acorn from 'acorn'
 import { TOP_LEVEL_ONLY_TOOLS, adaptToolInputSchema, safeIdent } from './sdk-gen.js'
+import { stripTypeScriptSyntax } from './ts-strip.js'
 import {
   CLOSING_LINE,
   classifyJsValue,
@@ -20,15 +21,25 @@ const ACORN_LOC_SUFFIX_RE = /\s*\(\d+:\d+\)\s*$/
 function normalizeBindings(bindings) {
   const map = new Map()
   if (!bindings) return map
+  const register = (key, value) => {
+    map.set(key, value)
+    if (
+      typeof value?.toolName === 'string' &&
+      value.toolName.startsWith('mcp__') &&
+      !map.has(value.toolName)
+    ) {
+      map.set(value.toolName, value)
+    }
+  }
   if (bindings instanceof Map) {
     for (const [key, value] of bindings.entries()) {
-      map.set(value?.dotPath ?? key, value)
+      register(value?.dotPath ?? key, value)
     }
     return map
   }
   for (const binding of bindings) {
     if (binding && typeof binding.dotPath === 'string') {
-      map.set(binding.dotPath, binding)
+      register(binding.dotPath, binding)
     }
   }
   return map
@@ -172,6 +183,7 @@ export function preflightScript({
   toolSchemas,
   topLevelTools,
   unloadedPacks = [],
+  erased,
 } = {}) {
   const source = typeof code === 'string' ? code : ''
   const lines = source.replace(/\r\n/g, '\n').split('\n')
@@ -183,16 +195,20 @@ export function preflightScript({
     return { line, column, message, lineText }
   }
 
+  const { code: jsCode, error: stripError } = erased ?? stripTypeScriptSyntax(source)
+
   let ast
   try {
-    ast = acorn.parse(source, {
+    ast = acorn.parse(jsCode, {
       ecmaVersion: 'latest',
       sourceType: 'script',
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
       locations: true,
     })
-  } catch (error) {
+  } catch (parseError) {
+    // acorn stops at the first type annotation, so the stripper's error is the real one.
+    const error = stripError?.loc ? stripError : parseError
     const rawMsg = String(error?.message ?? 'Syntax error').replace(ACORN_LOC_SUFFIX_RE, '').trim()
     const diagMsg = MODULE_SYNTAX_RE.test(rawMsg)
       ? 'Module import/export syntax is not available in run_code scripts; use declared tools.* bindings instead.'
