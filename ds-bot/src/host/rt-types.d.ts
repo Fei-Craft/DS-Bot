@@ -126,6 +126,8 @@ export interface HostRuntime {
   aroundOwnChat: any
   /** @owner src/host/handoffs.js */
   askBackWork: any
+  /** @owner src/host/initiative.js */
+  askedByOwn: any
   /** @owner src/host/models.js */
   assembleLlm: any
   /** @owner src/host/store.js */

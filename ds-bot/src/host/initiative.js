@@ -134,7 +134,8 @@ export function install(rt) {
   const bootAt = Date.now()
   // When the user and each Bot last talked.
   const talkedAt = new Map()
-  // The turn in which a Bot was given what it takes care of, by Session.
+  // The turn in which a Bot was given what it takes care of, by Session, until something other
+  // than the rest of it opens a turn there.
   const givenIn = new Map()
   // The turn during which what it takes care of was changed, by Session.
   const changedIn = new Map()
@@ -170,6 +171,21 @@ export function install(rt) {
     return info.role === OWN_TIME || info.duty === true || (RETURNS.has(info.role) && sentByOwn(info.askWork ?? info.replyTo))
   }
 
+  // Whether this turn does what a Bot asked for in its own time, however many Bots it went through.
+  function askedByOwn(id) {
+    const entry = rt.live?.get(id)
+    if (entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
+    const db = rt.existingCoordDb?.()
+    const been = new Set()
+    let workId = entry.info?.coordWorkId
+    while (typeof workId === 'string' && !been.has(workId)) {
+      been.add(workId)
+      if (sentByOwn(workId)) return true
+      workId = db?.getWork(workId)?.parentWorkId
+    }
+    return false
+  }
+
   // Whether a turn of the Bot's own gave this to a teammate or a group: saved with the work.
   function sentByOwn(workId) {
     if (typeof workId !== 'string') return false
@@ -180,13 +196,18 @@ export function install(rt) {
   ctx.on('session/event', ({ id }, { type, data }) => {
     if (type === 'turn/end') {
       openedByOwn.delete(id)
-      givenIn.delete(id)
       changedIn.delete(id)
       endedAt.set(id, Date.now())
     } else if (type === 'job/registered') {
       if (data?.owner === id && startedItself(id)) launched.add(`job:${data.jobId}`)
     } else if (type === 'user/message') {
       const { source } = data ?? {}
+      // Tried again, gone on with after a failure or in a new part, it is still the same turn.
+      const from = [id, source?.handoffFrom].find(part => givenIn.has(part))
+      if (from !== undefined && givenIn.get(from) !== rt.live?.get(id)?.turn) {
+        givenIn.delete(from)
+        if (source?.byUser === true) givenIn.set(id, rt.live?.get(id)?.turn)
+      }
       const ended = source?.kind === 'tool-jobs' ? `job:${extractToolJobId(source, data.content)}`
         : source?.kind === 'subagent-settled' ? `helper:${source.senderSessionId}` : undefined
       if (ended === undefined) return
@@ -557,9 +578,14 @@ export function install(rt) {
       const pace = bot.pace ??= {}
       const own = ownTurn(id)
       const before = own ? (pace.look?.for === undefined ? undefined : pace.look) : returnOf(bot)
-      const turn = rt.live?.get(id)?.info
-      // What another Bot asks for, or a page or a mail says, does not undo what was set for someone else.
-      if (!own && before !== undefined && (turn?.role === 'request' || turn?.role === 'event') && rt.userInTurn?.(id) !== true && before.by !== turn.exchangeId) {
+      const live = rt.live?.get(id)
+      const turn = live?.info
+      // A scheduled reminder has no exchange. What it set can still be told from the rest.
+      const reminded = live?.turn !== undefined && turn === undefined && live.opened === true && rt.userInTurn?.(id) !== true
+      const by = reminded ? `turn ${live.turn}` : turn?.exchangeId
+      // What another Bot asks for, a page or a mail says or a reminder is about does not undo what
+      // was set for someone else.
+      if (!own && before !== undefined && (reminded || turn?.role === 'request' || turn?.role === 'event') && rt.userInTurn?.(id) !== true && before.by !== by) {
         refuse(`You already come back at ${clock(before.at)} for something else (${before.for}), and that stands. Do this then as well, or answer with how far it is.`)
       }
       const drop = () => {
@@ -590,8 +616,7 @@ export function install(rt) {
       if (own) pace.look = { ...(pace.look?.idle === undefined ? {} : { idle: pace.look.idle }), at, for: about }
       else {
         const imOrigin = rt.captureImOrigin?.(id)
-        // The exchange it is set in: that stays the same when the chat moves on in the middle.
-        const by = turn?.exchangeId
+        // `by`: the exchange it is set in, which stays the same when the chat moves on in the middle.
         pace.next = { at, for: about, setAt: now, ...(typeof by === 'string' ? { by } : {}), ...(imOrigin === undefined ? {} : { imOrigin }) }
       }
       await rt.save()
@@ -626,5 +651,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { startedItself, dutyOver, dutyEnded, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { startedItself, askedByOwn, dutyOver, dutyEnded, workedSince, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
 }
