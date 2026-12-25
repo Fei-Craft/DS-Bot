@@ -1933,6 +1933,7 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
 })
 
 test('errorText and useTeamLink surface friendly relay capacity copy and back off on dial failure and mid-session drops', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   assert.equal(errorTextFn(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })), 'The relay server is busy right now due to high traffic. Please try again later.')
   assert.equal(errorTextFn(new Error('RATE_LIMITED')), 'The relay server is busy right now due to high traffic. Please try again later.')
   assert.equal(errorTextFn(Object.assign(new Error('SERVER_FULL'), { code: 'SERVER_FULL' })), 'The relay server is currently at capacity. Please try again later.')
@@ -1941,26 +1942,6 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   assert.equal(errorTextFn(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })), 'Too many calls at once.')
   assert.equal(reconnectDelayMsFn(true, 0, false, true), rateLimitRetryMs)
   assert.equal(reconnectDelayMsFn(false, 0, false, true), rateLimitRetryMs)
-
-  const scheduled: { id: number; ms: number; run: () => void }[] = []
-  const origSetTimeout = globalThis.setTimeout
-  const origClearTimeout = globalThis.clearTimeout
-  let nextId = 1
-  const timers = new Map<number, { cleared: boolean }>()
-  ;(globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
-    const id = nextId++
-    timers.set(id, { cleared: false })
-    scheduled.push({ id, ms: ms ?? 0, run: fn })
-    return id
-  }
-  ;(globalThis as any).clearTimeout = (id: number) => {
-    const entry = timers.get(id)
-    if (entry) entry.cleared = true
-  }
-  t.after(() => {
-    globalThis.setTimeout = origSetTimeout
-    globalThis.clearTimeout = origClearTimeout
-  })
 
   // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off.
   let openAttempts = 0
@@ -1975,26 +1956,33 @@ test('errorText and useTeamLink surface friendly relay capacity copy and back of
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().online, true)
+  assert.equal(openAttempts, 1)
 
   h.dropLink(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' }))
   const dropped = h.render()
   assert.equal(dropped.online, false)
   assert.equal(dropped.error, 'The relay server is busy right now due to high traffic. Please try again later.')
-  const dropRetry = scheduled.find(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared)
-  assert.ok(dropRetry, 'mid-session RATE_LIMITED drop must schedule rate-limit backoff instead of 0ms reconnect')
+  t.mock.timers.tick(rateLimitRetryMs - 1)
+  await flushAsync()
+  assert.equal(openAttempts, 1, 'mid-session RATE_LIMITED drop must schedule rate-limit backoff instead of 0ms reconnect')
 
   // 2. Subsequent dial rejection with RATE_LIMITED keeps the friendly error and backoff.
-  scheduled.length = 0
-  dropRetry.run()
-  await new Promise(resolve => origSetTimeout(resolve, 20))
+  t.mock.timers.tick(1)
+  await flushAsync()
   assert.equal(openAttempts, 2)
   assert.equal(h.render().error, 'The relay server is busy right now due to high traffic. Please try again later.')
-  assert.ok(scheduled.some(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared), 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
+  t.mock.timers.tick(rateLimitRetryMs - 1)
+  await flushAsync()
+  assert.equal(openAttempts, 2, 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
+  t.mock.timers.tick(1)
+  await flushAsync()
+  assert.equal(openAttempts, 3, 'dial RATE_LIMITED rejection must retry after rateLimitRetryMs')
 })
 
 test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   for (const scenario of [
     {
       code: 'RATE_LIMITED',
@@ -2018,12 +2006,12 @@ test('useTeamLink preserves capacity and auth closeReason errors when link drops
     })
     t.after(h.cleanup)
     h.render()
-    await new Promise(resolve => setTimeout(resolve, 15))
+    await flushAsync()
 
     // Mirror RpcClient.handleTransportClose(): reject in-flight hello with TRANSPORT_CLOSED and fire onClose with closeReason.
     rejectHello(Object.assign(new Error('RPC hello ended because the link closed'), { code: 'TRANSPORT_CLOSED' }))
     h.dropLink(Object.assign(new Error(scenario.code), { code: scenario.code }))
-    await new Promise(resolve => setTimeout(resolve, 15))
+    await flushAsync()
 
     const view = h.render()
     assert.equal(view.online, false)
