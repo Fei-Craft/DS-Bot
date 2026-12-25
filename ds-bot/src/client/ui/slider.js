@@ -168,6 +168,7 @@ export function Slider({
           : (event.key === 'ArrowLeft' || event.key === 'ArrowDown' || event.key === 'PageDown')
             ? Math.max(0, safeIndex - 1)
             : Math.min(count - 1, safeIndex + 1)
+      if (nextIndex === safeIndex && event.key !== 'Home' && event.key !== 'End') return
       const next = stops[nextIndex]
       if (next) {
         onChange?.(next.value, next)

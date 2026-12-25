@@ -40,7 +40,7 @@ export const TEAM_ENDPOINTS = new Set([
   'pin-order', 'provider-detail', 'provider-key', 'provider-models', 'provider-remove', 'provider-save', 'provider-test',
   'providers', 'push-register', 'push-unregister', 'remove-agent',
   'repo-stars', 'recover-session', 'resume', 'resume-room-pause', 'resume-work',
-  'room-chat', 'room-progress', 'room-todo', 'run-stats',
+  'room-chat', 'room-model', 'room-progress', 'room-todo', 'run-stats',
   'schedule-create', 'schedule-delete', 'schedule-pause', 'schedule-run', 'schedules',
   'secret-allow', 'secret-cancel', 'secret-decrypt', 'secret-delete',
   'secret-encrypt', 'secret-refresh-external', 'secret-set', 'secret-store',
