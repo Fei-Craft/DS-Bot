@@ -761,7 +761,7 @@ export function install(rt) {
         return schedulesView()
       }
       if (service === null) throw invalid('Automation tasks are off in DSH')
-      if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string' || ownerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
         // Ids are Host-wide here, so the task must still deliver to the team Session named.
         if (await teamTask(body.id, body.sessionId) === undefined) throw invalid('No such task')
@@ -781,6 +781,7 @@ export function install(rt) {
       }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string') throw invalid('No such task')
       const active = body.active === true
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const entry = await teamTask(body.id, body.sessionId)
