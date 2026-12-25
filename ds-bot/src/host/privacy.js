@@ -41,10 +41,8 @@ const ATTACHMENT_READ_TOOLS = new Set([
   'read_document',
   'office_render',
   'office_convert',
-  'office_recalculate',
   'document_render',
   'document_convert',
-  'document_recalculate',
 ])
 const WRITE_TOOLS = ['write', 'edit', 'str_replace_editor']
 const SEARCH_TOOLS = ['glob', 'grep']
@@ -2715,21 +2713,18 @@ function parseShellFlow(text) {
   let buf = ''
   let hasToken = false
   let tokenRedir = false
-  let tokenRedirOut = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
   let nextRedir = false
-  let nextRedirOut = false
   let quote = null
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
   const flushToken = () => {
     if (!hasToken) return
-    current.push({ value: buf, redir: tokenRedir, redirOut: tokenRedirOut, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
     buf = ''
     hasToken = false
     tokenRedir = false
-    tokenRedirOut = false
     tokenQuoted = false
     tokenUnquotedHash = false
   }
@@ -2740,17 +2735,14 @@ function parseShellFlow(text) {
       current = []
     }
     nextRedir = false
-    nextRedirOut = false
   }
   const startToken = () => {
     if (!hasToken) {
       hasToken = true
       tokenRedir = nextRedir
-      tokenRedirOut = nextRedirOut
       tokenQuoted = false
       tokenUnquotedHash = false
       nextRedir = false
-      nextRedirOut = false
     }
   }
 
@@ -2848,14 +2840,11 @@ function parseShellFlow(text) {
         buf = ''
         hasToken = false
         tokenRedir = false
-        tokenRedirOut = false
       } else {
         flushToken()
       }
-      const isOut = ch === '>' || (ch === '<' && text[i + 1] === '>')
-      if (text[i + 1] === ch || text[i + 1] === '&' || (ch === '<' && text[i + 1] === '>') || (ch === '>' && text[i + 1] === '|')) i += 1
+      if (text[i + 1] === ch || text[i + 1] === '&') i += 1
       nextRedir = true
-      nextRedirOut = isOut
       continue
     }
     if (/\s/.test(ch)) {
@@ -4388,139 +4377,6 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
   return true
 }
 
-// Strict fail-closed allowlist of non-interactive shell commands that only read file
-// inputs to stdout and expose no file-writing flags, plus copy commands whose verified
-// source operands (never destination) may read a received attachment. Any unlisted
-// command, unknown flag, output redirection, inline script, or variable command stays closed.
-const SHELL_ATTACHMENT_READ_COMMANDS = new Set([
-  'cat', 'head', 'tail', 'wc', 'stat',
-  'sha256sum', 'shasum', 'md5', 'md5sum', 'cksum',
-  'hexdump', 'od', 'strings', 'cut', 'nl', 'diff', 'cmp',
-  'pdfinfo',
-  'get-content', 'gc', 'type', 'get-filehash',
-])
-const SHELL_ATTACHMENT_COPY_POSIX = new Set(['cp'])
-const SHELL_ATTACHMENT_COPY_PWSH = new Set(['copy-item', 'cpi'])
-const CP_SAFE_BOOL_FLAGS = new Set([
-  '-f', '-n', '-p', '-v', '-i', '-u', '-c', '-H', '-L', '-P',
-  '--force', '--no-clobber', '--preserve', '--verbose', '--update', '--reflink',
-])
-const PWSH_COPY_SAFE_BOOL_FLAGS = new Set(['-force', '-passthru', '-verbose'])
-const COPY_UNSAFE_OPERAND_RE = /[$`%*?{[]/
-const WIN_SWITCH_RE = /^\/-?[A-Za-z][A-Za-z0-9]?$/
-
-function shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName) {
-  const out = new Set()
-  // Reject wrapper-prefixed invocations (e.g. `xargs`, `env`, `sudo`) so argument-injecting
-  // wrappers can never alter operand count or flag positions at runtime.
-  if (cmdIdx !== 0 || cmdName === '') return out
-  const cmdRaw = tokens[cmdIdx]?.value ?? ''
-  if (/[$`%]/.test(cmdRaw)) return out
-  // Reject any output/read-write redirection or unquoted `#` comment token anywhere in the
-  // simple command so trailing comments cannot spoof positional operand counts.
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i].redirOut || tokens[i].unquotedHash) return out
-  }
-  if (SHELL_ATTACHMENT_READ_COMMANDS.has(cmdName)) {
-    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
-      out.add(i)
-    }
-    return out
-  }
-  if (SHELL_ATTACHMENT_COPY_POSIX.has(cmdName)) {
-    const operands = []
-    let hasTargetDir = false
-    let afterDoubleDash = false
-    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
-      const tok = tokens[i]
-      if (tok.redir) return new Set()
-      const v = tok.value
-      if (v === '' || COPY_UNSAFE_OPERAND_RE.test(v)) return new Set()
-      if (!afterDoubleDash && v === '--') {
-        afterDoubleDash = true
-        continue
-      }
-      if (!afterDoubleDash && v.startsWith('-') && v.length > 1) {
-        // Refuse to guess operand order when options follow positional arguments.
-        if (operands.length > 0) return new Set()
-        if (v === '-t' || v === '--target-directory') {
-          if (i + 1 >= tokens.length || tokens[i + 1].redir) return new Set()
-          const targetVal = tokens[i + 1].value
-          if (targetVal === '' || COPY_UNSAFE_OPERAND_RE.test(targetVal)) return new Set()
-          hasTargetDir = true
-          i += 1
-          continue
-        }
-        if (v.startsWith('--target-directory=') || v.startsWith('--reflink=') || v.startsWith('--preserve=')) {
-          if (v.startsWith('--target-directory=')) hasTargetDir = true
-          continue
-        }
-        if (CP_SAFE_BOOL_FLAGS.has(v)) continue
-        // Allow simple combined POSIX bool flags (e.g. -fp, -nv) from the safe set only.
-        if (/^-[fnpviucHLP]+$/.test(v)) continue
-        return new Set()
-      }
-      operands.push(i)
-    }
-    if (hasTargetDir) {
-      for (const idx of operands) out.add(idx)
-    } else if (operands.length >= 2) {
-      for (let k = 0; k < operands.length - 1; k += 1) out.add(operands[k])
-    }
-    return out
-  }
-  if (SHELL_ATTACHMENT_COPY_PWSH.has(cmdName)) {
-    const sources = []
-    const positional = []
-    let hasDest = false
-    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
-      const tok = tokens[i]
-      if (tok.redir) return new Set()
-      const v = tok.value
-      if (v === '' || COPY_UNSAFE_OPERAND_RE.test(v) || WIN_SWITCH_RE.test(v)) return new Set()
-      const lower = v.toLowerCase()
-      if (lower === '-path' || lower === '-literalpath') {
-        if (i + 1 >= tokens.length || tokens[i + 1].redir) return new Set()
-        const srcVal = tokens[i + 1].value
-        if (srcVal === '' || COPY_UNSAFE_OPERAND_RE.test(srcVal) || WIN_SWITCH_RE.test(srcVal)) return new Set()
-        sources.push(i + 1)
-        i += 1
-        continue
-      }
-      if (lower.startsWith('-path:') || lower.startsWith('-literalpath:')) {
-        sources.push(i)
-        continue
-      }
-      if (lower === '-destination') {
-        if (i + 1 >= tokens.length || tokens[i + 1].redir) return new Set()
-        const dstVal = tokens[i + 1].value
-        if (dstVal === '' || COPY_UNSAFE_OPERAND_RE.test(dstVal) || WIN_SWITCH_RE.test(dstVal)) return new Set()
-        hasDest = true
-        i += 1
-        continue
-      }
-      if (lower.startsWith('-destination:')) {
-        hasDest = true
-        continue
-      }
-      if (PWSH_COPY_SAFE_BOOL_FLAGS.has(lower)) continue
-      if (v.startsWith('-') && v.length > 1) return new Set()
-      positional.push(i)
-    }
-    if (hasDest) {
-      for (const idx of sources) out.add(idx)
-      for (const idx of positional) out.add(idx)
-    } else if (sources.length > 0 && positional.length >= 1) {
-      for (const idx of sources) out.add(idx)
-      for (let k = 0; k < positional.length - 1; k += 1) out.add(positional[k])
-    } else if (sources.length === 0 && positional.length >= 2) {
-      for (let k = 0; k < positional.length - 1; k += 1) out.add(positional[k])
-    }
-    return out
-  }
-  return out
-}
-
 function analyzeShellFlow(rawText, initialBase, vars, {
   initialBases,
   initialPrevBases,
@@ -4531,12 +4387,12 @@ function analyzeShellFlow(rawText, initialBase, vars, {
 } = {}) {
   const candidates = []
   const seen = new Set()
-  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false, allowAttachment = false) => {
+  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false) => {
     if (!raw || raw.length > 4096) return
-    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}\0${allowAttachment ? 1 : 0}`
+    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}`
     if (seen.has(key)) return
     seen.add(key)
-    candidates.push({ raw, baseDir, isGlob, isCdTarget, search, allowAttachment })
+    candidates.push({ raw, baseDir, isGlob, isCdTarget, search })
   }
 
   let cwdSet = new Set(initialBases !== undefined
@@ -4563,20 +4419,20 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, allowAttachment = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
     for (const expanded of meta.values) {
       const isGlob = SHELL_GLOB_RE.test(expanded)
-      addCandidate(expanded, baseDir, isGlob, false, search, allowAttachment && !isGlob && !search)
+      addCandidate(expanded, baseDir, isGlob, false, search)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
-        addCandidate('/**', baseDir, true, false, true, false)
+        addCandidate('/**', baseDir, true, false, true)
       }
     }
     if (meta.indeterminate && !skipIndeterminateGlob) {
-      addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search, false)
+      addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search)
     }
   }
 
@@ -4748,17 +4604,12 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       for (const nestedScript of extractInlineShellScripts(tokens)) {
         for (const baseDir of bases) {
           for (const nested of collectShellPathCandidates(nestedScript, baseDir, vars, { initialLocalVars: cmdVars, depth: depth + 1 })) {
-            // Inline shell wrappers (`bash -c`, `sh -c`, `pwsh -c`) never receive the
-            // read-only attachment exception; run the allowlisted read/copy command directly.
-            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, false)
+            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
           }
         }
       }
     }
 
-    const readOnlyAttachmentIndices = depth === 0 && cdInfo === null
-      ? shellReadOnlyAttachmentIndices(tokens, cmdIdx, cmdName)
-      : new Set()
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
@@ -4768,7 +4619,6 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       if (isCmdVerb && !/[/\\~%$=]|\.\./.test(val)) continue
       if (exempt.has(i) && !tok.redir && !/[/\\~%$]|\.\./.test(val)) continue
       const isRecursiveTarget = recursiveInfo.recursive && recursiveInfo.targetIndices.has(i)
-      const allowAttachment = !isRecursiveTarget && readOnlyAttachmentIndices.has(i)
       const skipIndeterminateGlob = isNonFileCmd && !tok.redir
 
       const isLeadingAssign = !tok.redir && (cmdIdx === -1 || i < cmdIdx) && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(val)
@@ -4784,11 +4634,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       if (/^-[A-Za-z][^A-Za-z0-9-]/.test(val) && /[/\\~%$.]/.test(val.slice(2))) {
         pieces.push(val.slice(2))
       }
-      const inlinePaths = codePathCandidates(val, vars, { includeBareFilenames: false })
+      for (const inlinePath of codePathCandidates(val, vars, { includeBareFilenames: false })) {
+        pieces.push(inlinePath)
+      }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, allowAttachment)
-        // Paths extracted from inline interpreter strings never get the attachment exception.
-        for (const inlinePath of inlinePaths) pushSubCands(inlinePath, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, false)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {
@@ -6382,10 +6232,7 @@ export function install(rt) {
           if (targetBot) refuse(targetBot)
         } else {
           for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
-            const readAttachment = cand.allowAttachment && !cand.search && !cand.isCdTarget
-              ? makeReadAttachment(resolved, cand.baseDir)
-              : undefined
-            const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo, readAttachment })
+            const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo })
             if (targetBot) refuse(targetBot)
           }
         }

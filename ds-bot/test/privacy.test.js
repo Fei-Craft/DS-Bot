@@ -4498,7 +4498,7 @@ test('PowerShell brace blocks close their branch so later same-drive variables s
   ]) await blocked(command)
 })
 
-test('Issue #3542: Bots read and copy own received attachments via file tools, Office tools, Code Mode, and shell even with active or archived private Bots', async (t) => {
+test('Issue #3542: Bots read own received attachments via file, image, OCR, Office render/convert, and Code Mode tools even with active or archived private Bots', async (t) => {
   const archivedDiary = { id: 'archived-priv-0001-4222-8333-444444444444', name: 'XiaoAi', workDir: '/tmp/archived-xiaoai', sessionIds: ['archived-priv-0001-4222-8333-444444444444'] }
   for (const mode of ['active-private', 'deleted-private-archive']) {
     const ownImgId = 'sha256:1111111111111111111111111111111111111111111111111111111111111111'
@@ -4548,7 +4548,7 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
     bAgent.session.eventAt = seq => events.find(e => e.seq === seq)
     bAgent.session.deriveEventMessage = ev => (ev?.type === 'user/message' ? ev.data : ev?.data?.message)
 
-    // 1. Direct read / image / OCR / view / Office tools on own received attachments succeed.
+    // 1. Direct read / image / OCR / view / Office read-only tools on own received attachments succeed.
     for (const [toolName, args] of [
       ['read', { file_path: ownFile }],
       ['read_image', { file_path: ownImg }],
@@ -4557,15 +4557,13 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
       ['str_replace_editor', { command: 'view', path: ownFile }],
       ['office_render', { input: ownFile }],
       ['office_convert', { input: ownFile, format: 'pdf' }],
-      ['office_recalculate', { input: ownFile, format: 'xlsx' }],
       ['document_render', { input: ownFile }],
       ['document_convert', { input: ownFile, format: 'pdf' }],
-      ['document_recalculate', { input: ownFile, format: 'xlsx' }],
     ]) {
       assert.deepEqual(await run(toolName, args, 'b', bAgent), { ran: true }, `${mode}: expected ${toolName} allowed`)
     }
 
-    // 2. Code Mode v3 (run_code) referencing own received attachments succeeds.
+    // 2. Code Mode v3 (run_code) referencing own received attachments succeeds (nested tools.* re-enter guardFiles).
     assert.deepEqual(
       await run('run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(ownFile)} })` }, 'b', bAgent),
       { ran: true },
@@ -4577,31 +4575,7 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
       `${mode}: run_code with own image attachment should pass`,
     )
 
-    // 3. Allowlisted shell read & copy-source commands on own received attachments succeed (Issue #3542 & images.js:63).
-    const dest = join(team, 'copied.png')
-    for (const command of [
-      `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}`,
-      `cp -fp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}`,
-      `cp -t ${JSON.stringify(team)} ${JSON.stringify(ownImg)}`,
-      `cat ${JSON.stringify(ownFile)}`,
-      `cat < ${JSON.stringify(ownFile)}`,
-      `head -n 5 ${JSON.stringify(ownFile)}`,
-      `wc -c ${JSON.stringify(ownFile)}`,
-      `stat ${JSON.stringify(ownFile)}`,
-      `sha256sum ${JSON.stringify(ownFile)}`,
-    ]) {
-      assert.deepEqual(await run('bash', { command }, 'b', bAgent), { ran: true }, `${mode}: expected bash allowed: ${command}`)
-    }
-    for (const command of [
-      `Copy-Item -Path ${JSON.stringify(ownImg)} -Destination ${JSON.stringify(dest)}`,
-      `Copy-Item ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}`,
-      `Get-Content ${JSON.stringify(ownFile)}`,
-      `Get-FileHash ${JSON.stringify(ownFile)}`,
-    ]) {
-      assert.deepEqual(await run('pwsh', { command }, 'b', bAgent), { ran: true }, `${mode}: expected pwsh allowed: ${command}`)
-    }
-
-    // 4. Native subagent inherits root Bot's attachment read visibility.
+    // 3. Native subagent inherits root Bot's attachment read visibility.
     const subAgent = {
       id: 'sub-b-1',
       session: {
@@ -4614,9 +4588,9 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
     }
     assert.deepEqual(await run('read_image', { file_path: ownImg }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent read_image`)
     assert.deepEqual(await run('run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(ownFile)} })` }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent run_code`)
-    assert.deepEqual(await run('bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent bash cp`)
 
-    // 5. Security boundaries remain strictly enforced.
+    // 4. Security boundaries remain strictly enforced (cross-Bot, directory, write/recalculate, and shell access).
+    const dest = join(team, 'copied.png')
     const privateDir = mode === 'active-private' ? diary : archivedDiary.workDir
     for (const [toolName, args, label] of [
       ['read_image', { file_path: otherImg }, 'other Bot attachment via read_image'],
@@ -4624,6 +4598,9 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
       ['office_render', { input: otherImg }, 'other Bot attachment via office_render'],
       ['office_render', { input: join(privateDir, 'notes.txt') }, 'private Bot workspace via office_render'],
       ['document_render', { input: join(privateDir, 'notes.txt') }, 'private Bot workspace via document_render'],
+      ['office_recalculate', { input: ownFile, format: 'xlsx' }, 'office_recalculate on own attachment'],
+      ['document_recalculate', { input: ownFile, format: 'xlsx' }, 'document_recalculate on own attachment'],
+      ['office_recalculate', { input: join(privateDir, 'notes.txt'), format: 'xlsx' }, 'private Bot workspace via office_recalculate'],
       ['write', { file_path: ownImg, content: 'x' }, 'write own attachment'],
       ['edit', { file_path: ownFile, old_string: 'a', new_string: 'b' }, 'edit own attachment'],
       ['str_replace_editor', { command: 'str_replace', path: ownFile }, 'str_replace own attachment'],
@@ -4637,48 +4614,11 @@ test('Issue #3542: Bots read and copy own received attachments via file tools, O
       ['bash', { command: `ls -ld ${JSON.stringify(dsh)}` }, 'ls dsh root'],
       ['bash', { command: `ls ${JSON.stringify(join(dsh, 'attachments'))}` }, 'ls attachments root'],
       ['bash', { command: `cat ${JSON.stringify(otherImg)}` }, 'cat other Bot attachment'],
-      ['bash', { command: `cp ${JSON.stringify(join(dsh, 'attachments', 'v1', 'objects', '11', '*'))} ${JSON.stringify(team)}` }, 'cp glob attachments'],
+      ['bash', { command: `./cat ${JSON.stringify(ownImg)}` }, 'spoofed ./cat binary on own attachment'],
+      ['bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'shell cp on own attachment stays fenced'],
       ['bash', { command: `rm ${JSON.stringify(ownImg)}` }, 'rm own attachment'],
-      ['bash', { command: `mv ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'mv own attachment'],
-      ['bash', { command: `echo x > ${JSON.stringify(ownImg)}` }, 'redirect overwrite own attachment'],
-      ['bash', { command: `echo x >> ${JSON.stringify(ownImg)}` }, 'redirect append own attachment'],
-      ['bash', { command: `cat ${JSON.stringify(ownImg)} > ${JSON.stringify(ownImg)}` }, 'cat redirect overwrite own attachment'],
-      ['bash', { command: `chmod +w ${JSON.stringify(ownImg)}` }, 'chmod own attachment'],
-      ['bash', { command: `truncate -s 0 ${JSON.stringify(ownImg)}` }, 'truncate own attachment'],
-      ['bash', { command: `tee ${JSON.stringify(ownImg)}` }, 'tee own attachment'],
-      ['bash', { command: `sed -i '' 's/a/b/' ${JSON.stringify(ownFile)}` }, 'sed -i own attachment'],
-      ['bash', { command: `sed -Ei 's/a/b/g' ${JSON.stringify(ownFile)}` }, 'sed -Ei combined short flag'],
-      ['bash', { command: `gawk -iinplace '{print}' ${JSON.stringify(ownFile)}` }, 'gawk -iinplace attached flag'],
-      ['bash', { command: `rsync --remove-source-files ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'rsync --remove-source-files'],
-      ['bash', { command: `rsync ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} -e sh` }, 'rsync trailing -e flag'],
-      ['bash', { command: `python3 -c "open('${ownImg}', 'w').write('x')"` }, 'inline python3 write'],
-      ['bash', { command: `node -e "require('fs').writeFileSync('${ownImg}', 'x')"` }, 'inline node write'],
-      ['bash', { command: `gzip ${JSON.stringify(ownFile)}` }, 'gzip in-place compress'],
-      ['bash', { command: `sort -o ${JSON.stringify(ownFile)} ${JSON.stringify(ownFile)}` }, 'sort -o overwrite'],
-      ['bash', { command: `ffprobe -o ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'ffprobe -o overwrite'],
-      ['bash', { command: `less -O ${JSON.stringify(ownFile)} ${JSON.stringify(dest)}` }, 'less -O log-file overwrite'],
-      ['bash', { command: `more ${JSON.stringify(ownFile)}` }, 'interactive pager more rejected'],
-      ['bash', { command: `identify -write ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'identify -write overwrite'],
-      ['bash', { command: `echo ${JSON.stringify(ownImg)} | xargs rm` }, 'echo pipe xargs rm'],
-      ['bash', { command: `cp ${JSON.stringify(dest)} ${JSON.stringify(ownImg)}` }, 'cp into own attachment'],
-      ['bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(ownImg)}` }, 'cp own attachment onto itself'],
-      ['bash', { command: `cp -t ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'cp -t own attachment'],
-      ['bash', { command: `cp -r ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'cp -r rejected'],
-      ['bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)} -f` }, 'cp trailing flag after operands rejected'],
-      ['bash', { command: `cp -f ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} #comment` }, 'cp trailing unquoted #comment spoof'],
-      ['bash', { command: `EMPTY=""; cp -f ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} $EMPTY` }, 'cp trailing empty var expansion spoof'],
-      ['bash', { command: `OPT=-f; cp ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} $OPT` }, 'cp trailing flag var expansion spoof'],
-      ['bash', { command: `echo -f | xargs -I % cp ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} %` }, 'xargs wrapper cp operand spoof'],
-      ['bash', { command: `dd if=/dev/zero of=${JSON.stringify(ownImg)}` }, 'dd of own attachment'],
-      ['bash', { command: `cat ${JSON.stringify(ownImg)} && rm ${JSON.stringify(ownImg)}` }, 'cat then rm own attachment'],
-      ['bash', { command: `bash -c "rm ${ownImg}"` }, 'nested bash -c rm own attachment'],
-      ['bash', { command: `bash -c "cp ${ownImg} ${dest}"` }, 'nested bash -c wrapper rejected'],
+      ['pwsh', { command: `Copy-Item -Path ${JSON.stringify(ownImg)} -Destination ${JSON.stringify(dest)}` }, 'pwsh Copy-Item on own attachment stays fenced'],
       ['pwsh', { command: `Remove-Item ${JSON.stringify(ownImg)}` }, 'pwsh Remove-Item own attachment'],
-      ['pwsh', { command: `Set-Content ${JSON.stringify(ownImg)} x` }, 'pwsh Set-Content own attachment'],
-      ['pwsh', { command: `Copy-Item -Path ${JSON.stringify(dest)} -Destination ${JSON.stringify(ownImg)}` }, 'pwsh Copy-Item into own attachment'],
-      ['pwsh', { command: `Copy-Item -Force ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} #comment` }, 'pwsh Copy-Item trailing #comment spoof'],
-      ['pwsh', { command: `copy ${JSON.stringify(dest)} ${JSON.stringify(ownImg)} /Y` }, 'cmd copy /Y switch spoof'],
-      ['pwsh', { command: `Copy-Item -Recurse ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'pwsh Copy-Item -Recurse rejected'],
     ]) {
       const res = await run(toolName, args, 'b', bAgent)
       assert.equal(res.ran, false, `${mode}: expected blocked: ${label}`)

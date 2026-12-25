@@ -12,14 +12,19 @@
 // inactive/missing task or room address NEVER falls back to a Bot's foreground DM.
 export const currentSession = bot => (typeof bot?.sessionId === 'string' && bot.sessionId !== '' ? bot.sessionId : bot?.id)
 
+const MAX_PARENT_SESSION_DEPTH = 32
+
 // A tool called by a child session speaks for the Bot at the root of its parent chain.
 export async function toolCallerBotId(rt, exec) {
   const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
   if (own !== undefined) return own
   let parent = exec.agent?.session?.header?.parentSession
-  const seen = new Set()
-  while (parent !== undefined && !seen.has(parent)) {
+  const seen = new Set(typeof exec.agent?.session?.id === 'string' && exec.agent.session.id !== '' ? [exec.agent.session.id] : [])
+  let depth = 0
+  while (typeof parent === 'string' && parent !== '' && !seen.has(parent) && depth < MAX_PARENT_SESSION_DEPTH) {
+    if (exec.signal?.aborted) return undefined
     seen.add(parent)
+    depth += 1
     const owner = rt.selfOf(parent)
     if (owner !== undefined) return owner
     const header = rt.readSessionHeader !== undefined

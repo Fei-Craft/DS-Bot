@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { HISTORY_PAGES_MAX } from '../src/host/constants.js'
-import { findReceivedAttachment, receivedAttachmentAtPath } from '../src/host/received-attachments.js'
+import { eventAttachmentBlocks, findReceivedAttachment, receivedAttachmentAtPath } from '../src/host/received-attachments.js'
+import { toolCallerBotId } from '../src/host/threads.js'
 
 function makeFixture(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-recv-att-')))
@@ -222,4 +223,38 @@ test('receivedAttachmentAtPath fails closed when fs maps host path differently',
     selfOf: () => 'b',
   }
   assert.equal(await receivedAttachmentAtPath(rt, { agent: { id: 'b', session } }, imgPath, 'b'), undefined)
+})
+
+test('eventAttachmentBlocks reads cold user/message under event.data.message and toolCallerBotId respects depth cap and abort signal', async () => {
+  const blocks = eventAttachmentBlocks({
+    type: 'user/message',
+    data: { message: { content: [{ type: 'file', attachment: { attachmentId: 'sha256:bb11', name: 'report.pdf' } }] } },
+  })
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].attachment.attachmentId, 'sha256:bb11')
+
+  // toolCallerBotId short-circuits when aborted.
+  let reads = 0
+  const abortedCtl = new AbortController()
+  abortedCtl.abort()
+  const abortedRt = {
+    selfOf: () => undefined,
+    readSessionHeader: async () => { reads += 1; return { parentSession: 'next' } },
+  }
+  assert.equal(await toolCallerBotId(abortedRt, {
+    agent: { id: 'child', session: { id: 'child', header: { parentSession: 'p0' } } },
+    signal: abortedCtl.signal,
+  }), undefined)
+  assert.equal(reads, 0)
+
+  // toolCallerBotId caps unbounded parent chains at 32 hops.
+  let hops = 0
+  const deepRt = {
+    selfOf: () => undefined,
+    readSessionHeader: async (id) => { hops += 1; return { parentSession: `${id}-up` } },
+  }
+  assert.equal(await toolCallerBotId(deepRt, {
+    agent: { id: 'child', session: { id: 'child', header: { parentSession: 'p0' } } },
+  }), undefined)
+  assert.equal(hops, 32)
 })

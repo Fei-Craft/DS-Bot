@@ -12,9 +12,9 @@ export function eventAttachmentBlocks(event, deriveSession) {
   try {
     message = typeof deriveSession?.deriveEventMessage === 'function'
       ? deriveSession.deriveEventMessage(event)
-      : (event.type === 'user/message' ? event.data : (event.data?.message ?? event.data))
+      : (event.data?.message ?? event.data)
   } catch {
-    message = event.type === 'user/message' ? event.data : (event.data?.message ?? event.data)
+    message = event.data?.message ?? event.data
   }
   const content = message?.content
   return Array.isArray(content) ? content : []
