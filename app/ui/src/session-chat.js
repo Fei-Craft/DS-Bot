@@ -7,7 +7,7 @@
 import { createElement as h, Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { BtwTurnTail } from '../../../ds-bot/src/client/btw.js'
-import { AgentActivityRow, Bubbles, EarlierParts, NewDivider, PartLine, ThinkingRow, ToolCell, isBotTool, unseenSince } from '../../../ds-bot/src/client/cells.js'
+import { AgentActivityRow, Bubbles, EarlierParts, NewDivider, PartLine, ReadAloudButton, ThinkingRow, ToolCell, isBotTool, unseenSince } from '../../../ds-bot/src/client/cells.js'
 import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, contentText, messageClock, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -34,8 +34,8 @@ import { AssistantImages, UserImageThumb } from './delivered-image.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
-import { CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventGroupRow, SessionEventRow, TurnErrorRow, TurnProcessBar, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
-import { buildSessionRowParts, compactSessionRows, extractTurnFacts, groupClassicTurnRows, resolvePendingInboxUsers } from './session-transcript.js'
+import { ClassicGroupedRows, CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventGroupRow, SessionEventRow, TurnErrorRow, TurnProcessBar, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
+import { buildSessionRowParts, compactSessionRows, extractTurnFacts, resolvePendingInboxUsers } from './session-transcript.js'
 import { CHAT_NODE_SLOT, SlotErrorBoundary, SlotOutlet, slots as defaultSlots, useSlotEntries } from './slots.js'
 import { UserMessageText, copyableUserText } from './user-text.js'
 
@@ -101,6 +101,50 @@ function estimateSessionLogBytes(log) {
 // Scoped per `feed` instance so different sessions/tests never share cached logs,
 // while switching Bots or visiting Settings and returning paints instantaneously.
 const feedSessionLogCaches = new WeakMap()
+// Per-session bounded LRU cache of measured committed row heights keyed by stable `row.key`,
+// paired with the container width at measurement time so long (>250 events), streaming, cold,
+// and incrementally updated sessions restore accurately without width-change pollution.
+const MAX_ROW_HEIGHT_SESSIONS = 100
+const MAX_ROW_HEIGHT_ENTRIES = 500
+const sessionRowHeights = new Map()
+const rowHeightsKey = (sessionId, modeKey = '') => `${sessionId}\u0000${modeKey}`
+
+function readCachedRowHeights(sessionId, width, modeKey = '') {
+  if (!sessionId || !(width > 0)) return null
+  const key = rowHeightsKey(sessionId, modeKey)
+  const entry = sessionRowHeights.get(key)
+  if (!entry || Math.abs(entry.width - width) > 1 || entry.modeKey !== modeKey) return null
+  sessionRowHeights.delete(key)
+  sessionRowHeights.set(key, entry)
+  return new Map(entry.map)
+}
+
+function writeCachedRowHeights(sessionId, width, measuredMap, modeKey = '') {
+  if (!sessionId || !(width > 0) || !measuredMap) return
+  const sessionKey = rowHeightsKey(sessionId, modeKey)
+  let entry = sessionRowHeights.get(sessionKey)
+  if (!entry || Math.abs(entry.width - width) > 1 || entry.modeKey !== modeKey) {
+    entry = { width, modeKey, map: new Map() }
+  } else {
+    entry.width = width
+    sessionRowHeights.delete(sessionKey)
+  }
+  for (const [key, height] of measuredMap) {
+    if (entry.map.has(key)) entry.map.delete(key)
+    entry.map.set(key, height)
+  }
+  while (entry.map.size > MAX_ROW_HEIGHT_ENTRIES) {
+    const oldest = entry.map.keys().next().value
+    if (oldest === undefined) break
+    entry.map.delete(oldest)
+  }
+  sessionRowHeights.set(sessionKey, entry)
+  while (sessionRowHeights.size > MAX_ROW_HEIGHT_SESSIONS) {
+    const oldest = sessionRowHeights.keys().next().value
+    if (oldest === undefined) break
+    sessionRowHeights.delete(oldest)
+  }
+}
 
 function getSessionLogCache(feed, fallbackRef) {
   if (feed && typeof feed === 'object') {
@@ -1059,11 +1103,10 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const pendingClaimed = row.pendingClaimed === true
   const steering = pendingSteering || (pendingClaimed && row.claimedFrom === 'next-step')
   const hasTime = Number.isFinite(row.time)
-  const sentAt = hasTime ? messageClock(row.time) : undefined
   const tooltipTime = hasTime ? row.time : (Number.isFinite(row.queuedAt) ? row.queuedAt : undefined)
   const timeTitle = tooltipTime !== undefined ? clockLabel(tooltipTime) : undefined
   const unreadLabel = pendingSteering ? t('Not read yet') : undefined
-  const metaText = unreadLabel ?? sentAt
+  const metaText = unreadLabel
   const pendingAttrs = {
     'data-steering': steering ? '' : undefined,
     'data-pending-steering': pendingSteering ? '' : undefined,
@@ -1072,7 +1115,6 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   const attachNode = h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors })
   const bubbleNode = (row.text !== '' || hasRest) ? h('div', {
     className: classic ? 'dsb-dsh-user-bubble' : 'bt-ubody',
-    title: timeTitle,
     'data-folded': folded || undefined,
     'data-text-interaction-source': row.text !== '' ? '' : undefined,
     onClick: tapTools,
@@ -1080,6 +1122,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   row.text !== '' ? (control ? h('div', { className: 'bt-fold-body' }, body) : body) : null,
   classic && row.text !== '' ? control : null,
   restBlocks) : null
+  const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   if (classic) {
     return h('div', {
       ref: container,
@@ -1087,8 +1130,9 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       'data-bt-flow-kind': 'user',
       'data-open': toolsOpen || undefined,
       ...pendingAttrs,
+      ...anchor,
     },
-    h('div', { className: 'dsb-dsh-user-stack' },
+    h('div', { className: 'dsb-dsh-user-stack', title: timeTitle },
       attachNode,
       bubbleNode,
       refLine,
@@ -1097,20 +1141,18 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
         'data-pending-steering-label': '',
         title: timeTitle,
       }, unreadLabel) : null),
-    (row.text !== '' || sentAt) ? h('div', { className: 'dsb-dsh-user-actions' },
-      sentAt ? h('span', { className: 'dsb-dsh-msg-time', title: timeTitle }, sentAt) : null,
-      row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
+    row.text !== '' ? h('div', { className: 'dsb-dsh-user-actions' },
+      h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' })) : null)
   }
   const tools = row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText }))
   const bubbleLine = userMessageBody(bubbleNode, tools)
-  const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   return h('div', {
     ref: container,
     className: 'bt-umsg',
     ...pendingAttrs,
     ...anchor,
   },
-  h('div', { className: 'bt-ustack' },
+  h('div', { className: 'bt-ustack', title: timeTitle },
     attachNode,
     row.text !== '' && control ? h('div', { className: 'bt-uhost' }, bubbleLine, control) : bubbleLine,
     refLine,
@@ -1124,9 +1166,8 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
 })
 
 function SpeakerHead({ bot, time }) {
-  return h('div', { className: 'bt-group-name' },
-    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+  return h('div', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
 const MAX_TURN_THINKING_CACHE = 500
@@ -1250,6 +1291,7 @@ const AssistantRow = memo(function AssistantRow({
       h('div', {
         ref: classicBodyRef,
         className: 'dsb-dsh-asst-body',
+        title: hasTime ? clockLabel(row.time) : undefined,
         'data-text-interaction-source': !row.streaming && hasTexts ? '' : undefined,
       },
       h(MarkdownImageSession.Provider, { value: sessionId },
@@ -1265,8 +1307,9 @@ const AssistantRow = memo(function AssistantRow({
         }))),
       imageNodes),
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
-      !inProcess && !row.streaming ? h('div', { className: 'dsb-dsh-asst-actions' },
+      !inProcess && !row.streaming && (hasTexts || showFeedback) ? h('div', { className: 'dsb-dsh-asst-actions' },
         hasTexts ? h(CopyTextButton, { text: combinedText, className: 'dsb-dsh-act-btn' }) : null,
+        hasTexts ? h(ReadAloudButton, { readKey: `classic:${sessionId}:${row.messageId ?? row.seq ?? row.attemptId ?? row.turn ?? 'row'}:${row.step ?? ''}`, text: combinedText, roster, actions, className: 'dsb-dsh-act-btn' }) : null,
         showFeedback ? h(ClassicFeedbackActions, {
           messageId: row.messageId,
           item: feedbackItem,
@@ -1275,8 +1318,7 @@ const AssistantRow = memo(function AssistantRow({
           readOnly: Boolean(readOnly || roster?.readOnly),
           onSelect: onSelectFeedback,
           onRetract: onRetractFeedback,
-        }) : null,
-        hasTime ? h('span', { className: 'dsb-dsh-msg-time dsb-dsh-asst-time', title: clockLabel(row.time) }, messageClock(row.time)) : null) : null) : null)
+        }) : null) : null) : null)
   }
   return h(Fragment, null,
     showSpeaker && flat && bot ? h(SpeakerHead, { bot, time: row.time }) : null,
@@ -1303,16 +1345,16 @@ const AssistantRow = memo(function AssistantRow({
       useUi,
       lang,
       fold: FOLD_HUGE,
-      time: flat || row.streaming || hasImages || row.suppressTime ? undefined : row.time,
+      time: flat || row.streaming || hasImages ? undefined : row.time,
+      tooltipTime: !row.streaming && Number.isFinite(row.time) ? row.time : undefined,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,
     })) : null,
-    imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
-      imageNodes,
-      !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)
-        ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
-        : null) : null)
+    imageNodes ? h('div', {
+      className: 'bt-astack dsb-asst-img-stack',
+      title: !row.streaming && Number.isFinite(row.time) ? clockLabel(row.time) : undefined,
+    }, imageNodes) : null)
 })
 
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
@@ -1579,7 +1621,7 @@ function FastSlotFallback({ render }) {
 
 function renderTranscriptRows(props) {
   const {
-    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true,
     sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1651,7 +1693,7 @@ function renderTranscriptRows(props) {
       }
     }
 
-    const pause = !classic && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
+    const pause = timeSeparators && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
     const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
     if (!silentTool && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silentTool) prevWasUser = row.kind === 'user'
@@ -1699,7 +1741,7 @@ function renderTranscriptRows(props) {
             wrapVirtualRow: null,
             firstUnreadKey: null,
           })
-          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster, sessionId, lang }, inner)
+          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }, inner)
         }
         case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang, classic })
         case 'turn-trigger': return h(TurnTriggerRow, { row, lang })
@@ -1787,33 +1829,6 @@ export function advanceReplyWatermark(state, sessionId, ready, rows, options = {
   return { next: { sessionId, maxSeq, reloadEpoch }, added }
 }
 
-function renderClassicGroupedRows(props) {
-  const segments = groupClassicTurnRows(props.rows)
-  return segments.flatMap((seg) => {
-    if (seg.kind === 'turn-process') {
-      const inner = renderTranscriptRows({ ...props, rows: seg.rows, inProcess: true })
-      if (inner.length === 0) return []
-      return [h(TurnProcessBar, { key: seg.key, group: seg }, inner)]
-    }
-    return renderTranscriptRows({ ...props, rows: [seg.row] })
-  })
-}
-
-function splitClassicTrailingOpenTurn(committed, live) {
-  if (!Array.isArray(live) || live.length === 0) return { settled: committed, trailing: [] }
-  const liveTurn = live.find(row => Number.isInteger(row?.turn))?.turn
-  if (!Number.isInteger(liveTurn)) return { settled: committed, trailing: [] }
-  let splitAt = committed.length
-  for (let i = committed.length - 1; i >= 0; i -= 1) {
-    const row = committed[i]
-    if (row?.turn === liveTurn) splitAt = i
-    else if (Number.isInteger(row?.turn) && row.turn !== liveTurn) break
-    else if (row?.kind === 'turn-tail') break
-  }
-  if (splitAt === committed.length) return { settled: committed, trailing: [] }
-  return { settled: committed.slice(0, splitAt), trailing: committed.slice(splitAt) }
-}
-
 function scanRowMeta(rows, end, classic, showThinking) {
   const speakers = new Set()
   let prevTime
@@ -1821,6 +1836,9 @@ function scanRowMeta(rows, end, classic, showThinking) {
   for (let i = 0; i < end; i += 1) {
     const row = rows[i]
     if (row.kind === 'part-start') { prevTime = undefined; prevWasUser = false; continue }
+    // Match classicRowMeta: SessionChangesRow hides async-empty changes rows, so they
+    // must not advance the classic timeline across a sliced/hydrated boundary.
+    if (classic && row.kind === 'changes') continue
     if ((row.kind === 'compaction' || row.kind === 'context') && !classic) continue
     let silent = false
     if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
@@ -1960,7 +1978,7 @@ export function computeVirtualOriginTop(scroller, flow) {
       continue
     }
     if (el.classList?.contains('dsb-vspacer') || el.classList?.contains('dsb-vrow')) break
-    if (!el.classList?.contains('bt-earlier') && !el.hasAttribute?.('data-bt-history-reloaded')) break
+    if (!el.classList?.contains('bt-earlier') && !el.hasAttribute?.('data-bt-history-reloaded') && !el.classList?.contains('bt-time-sep')) break
     if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue
     const r = el.getBoundingClientRect()
     if (r.height > 0 || r.width > 0) prefixBottom = r.bottom
@@ -2049,6 +2067,24 @@ export function captureViewportAnchor(scroller, flow) {
       }
     }
   }
+  // When transitioning from non-virtualized (<=VIRTUAL_THRESHOLD) to virtualized, rows do not
+  // yet carry `data-bt-vrow`; fall back to visible `[data-bt-message-id]` elements so the
+  // initial `topSpacer` insertion stays anchored to the reader's message.
+  if (typeof flow.querySelectorAll === 'function' && !flow.querySelector?.('[data-bt-vrow], .dsb-vrow')) {
+    for (const el of flow.querySelectorAll('[data-bt-message-id]')) {
+      const rect = el.getBoundingClientRect()
+      if (rect.height > 0 && rect.bottom > scrollerTop && rect.top < scrollerBottom) {
+        const viewportTop = rect.top - scrollerTop
+        return {
+          el,
+          docTop: scrollTop + viewportTop,
+          viewportTop,
+          scrollTop,
+          scrollHeight: scroller.scrollHeight || 0,
+        }
+      }
+    }
+  }
   return null
 }
 
@@ -2092,9 +2128,10 @@ export function SessionTranscript({
   log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, feed, readOnly = false, onOpenSubagent,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
-  thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
-  scrollerRef, following = true, followRef, beforeBreakFollowRef, reconcileAnchorRef,
-  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots,
+  thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false, forceEarlierParts = false,
+  scrollerRef, following = true, initialScrollTop, followRef, beforeBreakFollowRef, reconcileAnchorRef,
+  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null,
+  earlierRestoreRef = null, onEarlierState = null,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
@@ -2147,45 +2184,120 @@ export function SessionTranscript({
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
   const emptyShift = (sid = null) => ({ sessionId: sid, deltaPx: 0, applied: false })
   const emptyPrevTop = () => ({ sessionId: null, start: 0, topPx: 0, firstKey: null })
-  const measuredHeightsRef = useRef({ sessionId: null, map: new Map() })
+  const rowModeKey = `${classic ? 1 : 0}:${showThinking ? 1 : 0}`
+  const measuredHeightsRef = useRef({ sessionId: null, width: 0, modeKey: '', map: new Map(), needsHydrate: true })
   const pendingShrinkKeysRef = useRef(new Set())
   const heightsDirtyRef = useRef(false)
   const anchorRef = useRef(null)
+  const prevHeadRef = useRef({ sessionId: null, firstKey: null, len: 0 })
   const earlierPartsMountedRef = useRef(null)
   const pendingPrependShiftRef = useRef(emptyShift())
   const lastObservedWidthRef = useRef(0)
+  const hiddenWhileMountedRef = useRef(false)
+  const lastVisibleTopRef = useRef({ sessionId: null, top: 0 })
+  const mountedSessionRef = useRef(null)
+  const sessionVisitRef = useRef(0)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
-    measuredHeightsRef.current = { sessionId, map: new Map() }
+    measuredHeightsRef.current = { sessionId, width: 0, modeKey: rowModeKey, map: new Map(), needsHydrate: true }
     pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = false
     anchorRef.current = null
+    prevHeadRef.current = { sessionId, firstKey: null, len: 0 }
     earlierPartsMountedRef.current = null
     pendingPrependShiftRef.current = emptyShift(sessionId)
     lastObservedWidthRef.current = 0
+    hiddenWhileMountedRef.current = false
+    lastVisibleTopRef.current = { sessionId, top: 0 }
+    mountedSessionRef.current = null
+    sessionVisitRef.current += 1
+  } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
+    // Only assistant rows change height with `showThinking`; keep every other measured
+    // row so toggling it does not bounce the whole virtual window.
+    const keep = measuredHeightsRef.current.map
+    for (const row of [...rowParts.committed, ...rowParts.live]) {
+      if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+    }
+    measuredHeightsRef.current.modeKey = rowModeKey
+    pendingShrinkKeysRef.current = new Set()
+    heightsDirtyRef.current = true
   }
+  const sessionVisit = sessionVisitRef.current
   const [heightTick, setHeightTick] = useState(0)
-  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, scrollTop: 0, height: 0, flowTop: 0, scrollTopSynced: false })
+  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, visit: -1, scrollTop: 0, height: 0, flowTop: 0, scrollTopSynced: false })
   const syncViewportMetrics = (nextTop, nextHeight, nextFlowTop, nextSynced, force, topTol, sizeTol) => {
     setViewportMetrics(prev => (
-      prev.sessionId === sessionId
+      prev.visit === sessionVisitRef.current
         && !force
         && prev.scrollTopSynced === nextSynced
         && (following || Math.abs(prev.scrollTop - nextTop) < topTol)
         && Math.abs(prev.height - nextHeight) < sizeTol
         && Math.abs(prev.flowTop - nextFlowTop) < sizeTol
         ? prev
-        : { sessionId, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop, scrollTopSynced: nextSynced }
+        : { sessionId, visit: sessionVisitRef.current, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop, scrollTopSynced: nextSynced }
     ))
   }
-  const activeMetrics = viewportMetrics.sessionId === sessionId
+  const activeMetrics = viewportMetrics.visit === sessionVisit
     ? viewportMetrics
-    : { sessionId, scrollTop: 0, height: 0, flowTop: 0, scrollTopSynced: false }
+    : { sessionId, visit: sessionVisit, scrollTop: 0, height: 0, flowTop: 0, scrollTopSynced: false }
   const canVirtualize = !classic
     && !forceFullMount
     && totalCommitted > VIRTUAL_THRESHOLD
     && Boolean(scrollerRef)
     && typeof requestAnimationFrame === 'function'
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
+
+  // Only delay the initial mount. A transcript crossing the threshold later
+  // must keep its existing contents while the window is being measured.
+  const preparing = canVirtualize && !activeMetrics.height
+    && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
+  const [classicGroupingSettled, setClassicGroupingSettled] = useState(() => ClassicGroupedRows.isReady?.() ?? true)
+  const classicDeferring = classic && !classicGroupingSettled && !(ClassicGroupedRows.isReady?.() ?? true)
+  const initialScrollTopRef = useRef(initialScrollTop)
+  initialScrollTopRef.current = initialScrollTop
+  const initVirtualWindow = useCallback((node) => {
+    const height = node?.clientHeight || 0
+    const flow = node?.querySelector?.('[data-bt-flow]')
+    const width = (flow?.clientWidth || node?.clientWidth) || 0
+    if (!height || !width) return false
+    const cached = readCachedRowHeights(sessionId, width, rowModeKey)
+    if (cached) {
+      measuredHeightsRef.current = { sessionId, width, modeKey: rowModeKey, map: cached, needsHydrate: false }
+    } else if (width > 0) {
+      measuredHeightsRef.current.width = width
+      measuredHeightsRef.current.modeKey = rowModeKey
+      measuredHeightsRef.current.needsHydrate = false
+    }
+    const flowTop = flow ? computeVirtualOriginTop(node, flow) : 0
+    const scrollTop = Number.isFinite(initialScrollTopRef.current)
+      ? initialScrollTopRef.current
+      : (node.scrollTop || 0)
+    setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop, height, flowTop, scrollTopSynced: Number.isFinite(initialScrollTopRef.current) })
+    return true
+  }, [sessionId, rowModeKey])
+  useLayoutEffect(() => {
+    if (!preparing) return
+    const node = scrollerRef?.current
+    if (!node) return
+    initVirtualWindow(node)
+  }, [preparing, scrollerRef, initVirtualWindow])
+  const onDeferStateRef = useRef(onDeferState)
+  onDeferStateRef.current = onDeferState
+  const deferStateRef = useRef(null)
+  const lastReportedDeferRef = useRef(null)
+  const flushDeferState = useCallback(() => {
+    const next = deferStateRef.current
+    if (!next) return
+    const prev = lastReportedDeferRef.current
+    if (prev && prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] && prev[3] === next[3] && prev[4] === next[4]) {
+      return
+    }
+    lastReportedDeferRef.current = next
+    onDeferStateRef.current?.(next[0], next[1], next[2], next[3], next[4])
+  }, [])
+  useLayoutEffect(() => () => {
+    lastReportedDeferRef.current = null
+    onDeferStateRef.current?.(false, 0, 0, false, false)
+  }, [])
 
   const measureFlowRowsRef = useRef(null)
   const scheduleSyncRef = useRef(null)
@@ -2214,8 +2326,17 @@ export function SessionTranscript({
     if (!scroller) return undefined
     const flow = scroller.querySelector('[data-bt-flow]')
     let rafId = 0
+    const isHidden = () => scroller.clientHeight === 0 || scroller.clientWidth === 0
+    if (lastVisibleTopRef.current.sessionId !== sessionId) {
+      lastVisibleTopRef.current = {
+        sessionId,
+        top: activeMetrics.height > 0 ? activeMetrics.scrollTop : (isHidden() ? 0 : (scroller.scrollTop || 0)),
+      }
+    }
+    if (isHidden()) hiddenWhileMountedRef.current = true
     const anchorAlive = (a) => Boolean(a && (a.el?.isConnected || a.rowEl?.isConnected))
     const reconcileAnchorDrift = () => {
+      if (isHidden() || hiddenWhileMountedRef.current) return false
       const atEnd = Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
       if (!isFollowingTail(scroller) && anchorAlive(anchorRef.current)) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
@@ -2232,18 +2353,53 @@ export function SessionTranscript({
       return false
     }
     const sync = () => {
-      reconcileAnchorDrift()
+      if (isHidden()) {
+        hiddenWhileMountedRef.current = true
+        rafId = 0
+        return
+      }
+      if (preparing) {
+        rafId = 0
+        initVirtualWindow(scroller)
+        return
+      }
+      const wasHidden = hiddenWhileMountedRef.current
+      hiddenWhileMountedRef.current = false
+      const reconciled = wasHidden ? false : reconcileAnchorDrift()
+      const savedTop = lastVisibleTopRef.current.sessionId === sessionId ? lastVisibleTopRef.current.top : 0
+      if (wasHidden && !reconciled && !isFollowingTail(scroller) && (scroller.scrollTop || 0) === 0 && savedTop > 0) {
+        const maxScroll = Math.max(0, (scroller.scrollHeight || 0) - (scroller.clientHeight || 0))
+        const target = Math.min(savedTop, maxScroll)
+        if (target > 0.5) applyScrollDrift(scroller, target)
+      }
       // Re-measure rows whose shrink was deferred while `[data-bt-img-pending]` was mounted
       // before clearing `rafId`, so `measureMountedSlice()` does not enqueue a redundant rAF.
       if (pendingShrinkKeysRef.current.size > 0) measureFlowRowsRef.current?.()
       rafId = 0
       const nextHeight = scroller.clientHeight || 0
+      const nextWidth = (flow?.clientWidth || scroller.clientWidth) || 0
+      if (nextWidth > 0 && measuredHeightsRef.current.needsHydrate) {
+        if (measuredHeightsRef.current.map.size === 0) {
+          const cachedHeights = readCachedRowHeights(sessionId, nextWidth, rowModeKey)
+          if (cachedHeights) {
+            measuredHeightsRef.current = { sessionId, width: nextWidth, modeKey: rowModeKey, map: cachedHeights, needsHydrate: false }
+            heightsDirtyRef.current = true
+          } else {
+            measuredHeightsRef.current.width = nextWidth
+            measuredHeightsRef.current.modeKey = rowModeKey
+            measuredHeightsRef.current.needsHydrate = false
+          }
+        } else {
+          measuredHeightsRef.current.needsHydrate = false
+        }
+      }
       const nextTop = scroller.scrollTop || 0
       const nextFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
       const followingNow = isFollowingTail(scroller)
       const nextSynced = !followingNow
       const bumpHeights = heightsDirtyRef.current
       heightsDirtyRef.current = false
+      lastVisibleTopRef.current = { sessionId, top: nextTop }
       const hadPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
         && pendingPrependShiftRef.current.deltaPx !== 0
       if (hadPrependShift) pendingPrependShiftRef.current = emptyShift(sessionId)
@@ -2257,6 +2413,10 @@ export function SessionTranscript({
     }
     scheduleSyncRef.current = schedule
     const onFlowResize = () => {
+      if (isHidden()) {
+        hiddenWhileMountedRef.current = true
+        return
+      }
       const nextWidth = (flow ? flow.clientWidth : scroller.clientWidth) || 0
       const widthChanged = nextWidth > 0 && lastObservedWidthRef.current > 0 && Math.abs(nextWidth - lastObservedWidthRef.current) > 1
       if (nextWidth > 0) lastObservedWidthRef.current = nextWidth
@@ -2265,7 +2425,7 @@ export function SessionTranscript({
         pendingShrinkKeysRef.current.clear()
         heightsDirtyRef.current = true
       }
-      reconcileAnchorDrift()
+      if (!hiddenWhileMountedRef.current) reconcileAnchorDrift()
       if (!isLiveFollowingRef.current || widthChanged) measureFlowRowsRef.current?.()
       schedule()
     }
@@ -2276,6 +2436,11 @@ export function SessionTranscript({
       }
     }
     const onScrollerScroll = () => {
+      if (isHidden()) {
+        hiddenWhileMountedRef.current = true
+        return
+      }
+      lastVisibleTopRef.current = { sessionId, top: scroller.scrollTop || 0 }
       // Only read layout when an anchor is active; refreshing immediately (before rAF) ensures
       // a pre-rAF ResizeObserver expansion on a newly revealed row anchors to that row instead of
       // compensating it offscreen.
@@ -2308,7 +2473,7 @@ export function SessionTranscript({
     }
     if (beforeBreakFollowRef) beforeBreakFollowRef.current = captureBreakAnchor
     if (reconcileAnchorRef) reconcileAnchorRef.current = reconcileAnchorDrift
-    sync()
+    if (!preparing) sync()
     scroller.addEventListener('scroll', onScrollerScroll, { passive: true })
     if (flow) {
       flow.addEventListener('load', onMediaSettled, { capture: true, passive: true })
@@ -2332,7 +2497,7 @@ export function SessionTranscript({
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, scrollerRef, sessionId, following, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift])
+  }, [canVirtualize, scrollerRef, sessionId, rowModeKey, following, preparing, initVirtualWindow, followRef, beforeBreakFollowRef, reconcileAnchorRef, applyScrollDrift])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
   const wasVirtualActiveRef = useRef(virtualActive)
@@ -2369,7 +2534,8 @@ export function SessionTranscript({
       if (skipLeadingPartStartKey !== null && rows[i].key === skipLeadingPartStartKey) continue
       const est = estimateCommittedRowHeight(rows[i], { classic, showThinking, roster, sessionId, rooms: roster?.rooms })
       const real = measured.get(rows[i].key)
-      acc += real !== undefined ? real : est
+      // Structurally hidden rows (`est === 0`) must never retain stale non-zero cached heights.
+      acc += est === 0 ? 0 : (real !== undefined ? real : est)
     }
     offsets[n] = acc
     const firstKey = n > 0 ? rows[0].key : null
@@ -2404,11 +2570,12 @@ export function SessionTranscript({
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, maxTop) - 1))
       end = n
     } else {
-      // On the first render after breaking follow (`true -> false`), re-entering
-      // virtualization (`false -> true`), when `measuredHeightsRef` was mutated before `sync()`,
-      // or while `viewportMetrics` has not yet synced an unfollowed snapshot, read live scrollTop
-      // and virtual origin together so `relScroll` and `offsets` stay in the same coordinate frame.
-      const needsLiveMetrics = wasFollowingRef.current || enteringVirtual || heightsDirtyRef.current || !activeMetrics.scrollTopSynced
+      // On the first render after breaking follow (`true -> false`), when `measuredHeightsRef`
+      // was mutated before `sync()`, or while `viewportMetrics` has not yet synced an unfollowed
+      // snapshot (note: `initVirtualWindow` sets `scrollTopSynced: true` when restoring a cached
+      // `initialScrollTop`, so we do not overwrite it with `scroller.scrollTop = 0` on frame 1),
+      // read live scrollTop and virtual origin together so `relScroll` and `offsets` share one frame.
+      const needsLiveMetrics = wasFollowingRef.current || heightsDirtyRef.current || !activeMetrics.scrollTopSynced
       const scroller = scrollerRef?.current
       const liveFlow = needsLiveMetrics && scroller ? scroller.querySelector?.('[data-bt-flow]') : null
       const effectiveTop = needsLiveMetrics
@@ -2436,6 +2603,22 @@ export function SessionTranscript({
         }
       }
       end = Math.min(n, Math.max(minEnd, findOffsetEndIndex(offsets, bottom) + 1))
+      if (forceEarlierParts) {
+        const partStartIdx = rows.findIndex(row => row.kind === 'part-start')
+        if (partStartIdx >= 0 && (start > partStartIdx || end <= partStartIdx)) {
+          start = partStartIdx
+          let partEnd = start
+          let partVisible = 0
+          for (let i = start; i < n; i += 1) {
+            partEnd = i + 1
+            if (offsets[i + 1] > offsets[i]) {
+              partVisible += 1
+              if (partVisible >= VIRTUAL_MIN_ROWS) break
+            }
+          }
+          end = Math.min(n, partEnd)
+        }
+      }
     }
     return {
       start,
@@ -2445,13 +2628,46 @@ export function SessionTranscript({
       totalPx: acc,
       firstKey,
       livePrependDelta,
+      offsets,
     }
-  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick])
+  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
+  // Resolve a persisted scroll anchor to a scrollTop inside the current virtual row
+  // list. The anchor row may be in `displayCommitted` while far outside the mounted
+  // window, so callers cannot rely on finding it in the DOM until we position there.
+  const resolveRestoreAnchor = useCallback((anchor) => {
+    if (!anchor || !virtualActive || !virtualLayout?.offsets) return null
+    let index = -1
+    if (anchor.kind === 'vrow') {
+      if (anchor.msgSession && anchor.msgSession !== sessionId) return null
+      index = displayCommitted.findIndex(row => row.key === anchor.key)
+    } else if (anchor.kind === 'msg') {
+      if (anchor.session && anchor.session !== sessionId) return null
+      index = displayCommitted.findIndex(row => (
+        sessionEventMessageId(row.seq) === anchor.key
+        || (Array.isArray(row.seqs) && row.seqs.some(s => sessionEventMessageId(s) === anchor.key))
+        || row.key === anchor.key
+      ))
+    }
+    if (index < 0) return null
+    // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
+    // by `findAnchorElement`, so signal collapsed instead of paging or stalling on `positionAttempts`.
+    if (!(virtualLayout.offsets[index + 1] > virtualLayout.offsets[index])) return { found: false, collapsed: true }
+    const scroller = scrollerRef?.current
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    if (!scroller || !flow) return null
+    const rowSpan = Math.max(0, virtualLayout.offsets[index + 1] - virtualLayout.offsets[index])
+    const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
+    // Clamp negative intra-row offset to the current (possibly estimated) row span so an
+    // unmeasured tall row always mounts inside the virtual window before exact DOM positioning.
+    const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
+    return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - seekOffset }
+  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId])
+  if (resolveAnchorRef) resolveAnchorRef.current = resolveRestoreAnchor
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
   const rawMountedCount = tailWindow.sessionId === sessionId ? tailWindow.count : TAIL_MOUNT_SIZE
-  const hydrated = virtualActive || forceFullMount || rawMountedCount === Infinity || (totalCommitted > 0 && totalCommitted <= TAIL_MOUNT_THRESHOLD)
+  const hydrated = virtualActive || forceFullMount || !following || rawMountedCount === Infinity || (totalCommitted > 0 && totalCommitted <= TAIL_MOUNT_THRESHOLD)
   const mountedCount = hydrated ? Infinity : rawMountedCount
   const deferHead = !virtualActive
     && !hydrated
@@ -2464,15 +2680,27 @@ export function SessionTranscript({
       pendingShrinkKeysRef.current.clear()
       return
     }
-    if (scrollerRef?.current?.clientWidth === 0 || scrollerRef?.current?.clientHeight === 0) return
-    const flow = scrollerRef?.current?.querySelector?.('[data-bt-flow]')
+    const scroller = scrollerRef?.current
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!flow) {
       pendingShrinkKeysRef.current.clear()
       return
     }
-    const map = measuredHeightsRef.current.map
+    if (scroller.clientWidth === 0 || scroller.clientHeight === 0) return
+    const width = (flow.clientWidth || scroller.clientWidth) || 0
+    const bucket = measuredHeightsRef.current
+    const map = bucket.map
     const nextPending = new Set()
     let changed = false
+    let widthChanged = false
+    if (width > 0) {
+      if (bucket.width > 0 && Math.abs(bucket.width - width) > 1) {
+        map.clear()
+        widthChanged = true
+        changed = true
+      }
+      bucket.width = width
+    }
     for (let el = flow.firstElementChild; el; el = el.nextElementSibling) {
       const key = el.getAttribute('data-bt-vrow')
       if (!key) continue
@@ -2482,29 +2710,46 @@ export function SessionTranscript({
       // Do not overwrite a previously measured full height with a smaller loading-placeholder
       // height while async images inside this remounted row are still loading; retain only
       // currently mounted deferred keys so unmounted rows never leak into `sync()`.
-      if (prevH !== undefined && nextH < prevH && el.querySelector?.('[data-bt-img-pending]') !== null) {
+      if (prevH !== undefined && nextH < prevH && (
+        el.querySelector?.('[data-bt-img-pending]') !== null
+        || el.querySelector?.('.bt-earlier[aria-busy="true"]') !== null
+      )) {
         nextPending.add(key)
         continue
       }
       if (prevH === undefined || Math.abs(prevH - nextH) > 2) {
+        if (map.has(key)) map.delete(key)
         map.set(key, nextH)
         changed = true
       }
     }
     pendingShrinkKeysRef.current = nextPending
+    while (map.size > MAX_ROW_HEIGHT_ENTRIES) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+    if (width > 0 && (changed || widthChanged || !sessionRowHeights.has(rowHeightsKey(sessionId, rowModeKey)))) {
+      writeCachedRowHeights(sessionId, width, map, rowModeKey)
+    }
     if (changed) {
       heightsDirtyRef.current = true
       scheduleSyncRef.current?.()
     }
-  }, [virtualActive, scrollerRef])
+  }, [virtualActive, scrollerRef, sessionId, rowModeKey])
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
-    const syncMetricsNow = (wasFollowingRef.current && !following) || (!wasVirtualActiveRef.current && virtualActive)
-    wasFollowingRef.current = following
+    const syncMetricsNow = !preparing && ((wasFollowingRef.current && !following) || (!wasVirtualActiveRef.current && virtualActive))
+    // A restored slice starts at the saved offset, not a scroll-away from the tail.
+    wasFollowingRef.current = !preparing && following
     wasVirtualActiveRef.current = virtualActive
-    // Run `onTailHydrated` first so `dmChat.loadEarlier` (`keep.current`) restores scrollTop
-    // before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
-    const keepRestored = typeof onTailHydrated === 'function' && onTailHydrated() === true
+    if (!preparing && totalCommitted > 0) mountedSessionRef.current = sessionId
+    // Sync `dmVisibleRef` / `deferHeadRef` before `onTailHydrated` runs so empty-transcript
+    // auto-fill and scroll restore always read the committed frame's visibility and defer state.
+    flushDeferState()
+    // Run `onTailHydrated` first so cached scroll restore or `dmChat.loadEarlier` (`keep.current`)
+    // runs before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
+    const keepRestored = !preparing && !classicDeferring && typeof onTailHydrated === 'function' && onTailHydrated(virtualActive) === true
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
@@ -2532,15 +2777,28 @@ export function SessionTranscript({
       const scrollTopBefore = scroller ? scroller.scrollTop : 0
       const atEnd = !topChanged && scroller
         && Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
+      const hidden = Boolean(scroller && (scroller.clientHeight === 0 || scroller.clientWidth === 0))
       const hasAnchor = anchorRef.current && (anchorRef.current.el?.isConnected || anchorRef.current.rowEl?.isConnected)
       let anchored = keepRestored
-      if (!keepRestored && !followingNow && scroller && hasAnchor) {
+      if (!hidden && !keepRestored && !followingNow && scroller && hasAnchor) {
         const drift = computeAnchorDrift(anchorRef.current, scroller)
         if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
           applyScrollDrift(scroller, drift)
           anchored = true
         } else if (virtualLayout.livePrependDelta === 0) {
           anchored = true
+        }
+      }
+      if (virtualLayout.livePrependDelta > 0 && scroller) {
+        if (hidden) {
+          setHeightTick(tick => tick + 1)
+        } else {
+          const curTop = scroller.scrollTop || 0
+          const curH = scroller.clientHeight || 0
+          const curFlowTop = flow ? computeVirtualOriginTop(scroller, flow) : 0
+          // Always re-render once after prevHeadRef updates so livePrependDelta clears back to 0
+          // even when anchor restore keeps scrollTop within 1px of viewportMetrics.scrollTop.
+          setViewportMetrics({ sessionId, visit: sessionVisitRef.current, scrollTop: curTop, height: curH, flowTop: curFlowTop, scrollTopSynced: !followingNow })
         }
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx, firstKey: virtualLayout.firstKey }
@@ -2552,32 +2810,35 @@ export function SessionTranscript({
       ) {
         pendingPrependShiftRef.current = { ...pendingPrependShiftRef.current, applied: true }
       }
-      if (!followingNow && scroller && flow) {
-        anchorRef.current = captureViewportAnchor(scroller, flow)
-        const curOrigin = computeVirtualOriginTop(scroller, flow)
-        const hasPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
-          && pendingPrependShiftRef.current.deltaPx !== 0
-        if (hasPrependShift
-          || !activeMetrics.scrollTopSynced
-          || Math.abs((scroller.scrollTop || 0) - activeMetrics.scrollTop) >= 80
-          || Math.abs(curOrigin - activeMetrics.flowTop) >= 16) {
-          scheduleSyncRef.current?.()
+      if (!hidden) {
+        if (!followingNow && scroller && flow) {
+          anchorRef.current = captureViewportAnchor(scroller, flow)
+          const curOrigin = computeVirtualOriginTop(scroller, flow)
+          const hasPrependShift = pendingPrependShiftRef.current.sessionId === sessionId
+            && pendingPrependShiftRef.current.deltaPx !== 0
+          if (hasPrependShift
+            || !activeMetrics.scrollTopSynced
+            || Math.abs((scroller.scrollTop || 0) - activeMetrics.scrollTop) >= 80
+            || Math.abs(curOrigin - activeMetrics.flowTop) >= 16) {
+            scheduleSyncRef.current?.()
+          }
+        } else {
+          anchorRef.current = null
         }
-      } else {
-        anchorRef.current = null
       }
     } else {
       prevTopRef.current = emptyPrevTop()
       pendingPrependShiftRef.current = emptyShift()
       anchorRef.current = null
     }
-  }, [mountedCount, deferHead, onTailHydrated, virtualActive, following, followRef, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift])
+    prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classicDeferring, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
       return undefined
     }
-    if (!deferHead) return undefined
+    if (!deferHead || preparing) return undefined
     let cancelled = false
     let idleId = null
     let timerId = null
@@ -2607,7 +2868,7 @@ export function SessionTranscript({
       if (timerId !== null) clearTimeout(timerId)
       if (idleId !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
     }
-  }, [deferHead, hydrated, rawMountedCount, sessionId, mountedCount, totalCommitted])
+  }, [deferHead, preparing, hydrated, rawMountedCount, sessionId, mountedCount, totalCommitted])
   const { visibleCommitted, sliceSpeakers, slicePrevTime, slicePrevWasUser } = useMemo(() => {
     const start = virtualActive
       ? virtualLayout.start
@@ -2824,16 +3085,19 @@ export function SessionTranscript({
   }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
   const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
     && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
-  const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || visibleRowCount === 0
-  if (!deferHead && atVirtualStart && canShowTopEarlier) {
+  const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || forceEarlierParts || visibleRowCount === 0
+  if (!preparing && !deferHead && atVirtualStart && canShowTopEarlier) {
     earlierPartsMountedRef.current = sessionId
   }
-  const showTopEarlierParts = !deferHead
+  const showTopEarlierParts = !preparing && !deferHead
     && (atVirtualStart || earlierPartsMountedRef.current === sessionId)
     && canShowTopEarlier
-  if (typeof onDeferState === 'function') {
-    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || (!hasMore && inlineEarlierRowKey !== null))
-  }
+  const deferMountedCount = virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount
+  const deferHasEarlierBridge = showTopEarlierParts || (!hasMore && inlineEarlierRowKey !== null)
+  deferStateRef.current = [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing || classicDeferring]
+  useLayoutEffect(() => {
+    flushDeferState()
+  }, [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing, classicDeferring, flushDeferState])
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(displayCommitted, displayCommitted.length, classic, showThinking),
     [displayCommitted, classic, showThinking],
@@ -2892,6 +3156,10 @@ export function SessionTranscript({
     if (added > 0) actions.noteReplyArrival(sessionId, added)
   }, [classic, sessionId, log?.header, log?.cursor, quietSeq, reloadEpoch, rowParts.committed, actions])
 
+  const handleEarlierState = useCallback((state) => {
+    measureFlowRowsRef.current?.()
+    onEarlierState?.(state)
+  }, [onEarlierState])
   const earlierPartsProps = useMemo(() => ({
     sessionId,
     roster,
@@ -2902,7 +3170,10 @@ export function SessionTranscript({
     renderUserText: renderEarlierUserText,
     renderDeliverables: renderEarlierDeliverables,
     wrapBotReply: wrapEarlierBotReply,
-  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables])
+    restoreRef: earlierRestoreRef,
+    onRestoreState: handleEarlierState,
+    onProgrammaticScroll,
+  }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, handleEarlierState, onProgrammaticScroll])
   const baseRowProps = useMemo(() => ({
     canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
@@ -2922,41 +3193,42 @@ export function SessionTranscript({
   ])
   const rowProps = { ...baseRowProps, thinkingAt }
 
-  const classicSettledCacheRef = useRef({ source: null, len: -1, settled: null })
-  const classicSplit = useMemo(() => {
-    if (!classic) return null
-    const split = splitClassicTrailingOpenTurn(visibleCommitted, rowParts.live)
-    const cache = classicSettledCacheRef.current
-    if (cache.source === visibleCommitted && cache.len === split.settled.length && cache.settled !== null) {
-      return { settled: cache.settled, trailing: split.trailing }
-    }
-    classicSettledCacheRef.current = { source: visibleCommitted, len: split.settled.length, settled: split.settled }
-    return split
-  }, [classic, visibleCommitted, rowParts.live])
-  const committedTargetRows = classic ? classicSplit.settled : visibleCommitted
-
   // Committed and live rows must be siblings in one keyed list: a live tool call that
   // commits keeps the same component instance instead of unmounting into another subtree.
   // The committed elements are memoized without `thinkingAt`, so stream chunks and
   // reasoning clocks never repaint finished history.
-  const committedElements = useMemo(() => (classic ? renderClassicGroupedRows : renderTranscriptRows)({
+  const committedElements = useMemo(() => (classic ? [] : renderTranscriptRows({
     ...baseRowProps,
     thinkingAt: undefined,
-    rows: committedTargetRows,
+    rows: visibleCommitted,
     initialSpeakers: sliceSpeakers,
     initialPrevTime: slicePrevTime,
     initialPrevWasUser: slicePrevWasUser,
     wrapVirtualRow: virtualActive ? 'committed' : null,
     skipLeadingPartStartKey,
-  }), [baseRowProps, virtualActive, skipLeadingPartStartKey, committedTargetRows, sliceSpeakers, slicePrevTime, slicePrevWasUser])
+  })), [classic, baseRowProps, virtualActive, skipLeadingPartStartKey, visibleCommitted, sliceSpeakers, slicePrevTime, slicePrevWasUser])
   const liveElements = classic
-    ? (classicSplit.trailing.length === 0 && rowParts.live.length === 0
-      ? []
-      : renderClassicGroupedRows({
+    ? [h(ClassicGroupedRows, {
+      key: '__classic_rows',
+      // Classic rows render eagerly until turn grouping arrives (or after it fails).
+      fallback: () => renderTranscriptRows({
         ...rowProps,
-        rows: [...classicSplit.trailing, ...rowParts.live],
-        initialSpeakers: committedSpeakers,
-      }))
+        rows: [...visibleCommitted, ...rowParts.live],
+        initialSpeakers: sliceSpeakers,
+        initialPrevTime: slicePrevTime,
+        initialPrevWasUser: slicePrevWasUser,
+      }),
+      onGroupingReady: setClassicGroupingSettled,
+      visibleCommitted,
+      live: rowParts.live,
+      baseRowProps,
+      rowProps,
+      sliceSpeakers,
+      slicePrevTime,
+      slicePrevWasUser,
+      committedSpeakers,
+      renderRows: renderTranscriptRows,
+    })]
     : (rowParts.live.length === 0
       ? []
       : renderTranscriptRows({
@@ -3014,6 +3286,7 @@ export function SessionTranscript({
     onSubmit: handleSubmitFeedback,
   }) : null
 
+  if (preparing) return null
   return [
     ...(showTopEarlierParts ? [h(EarlierParts, { key: `earlier-parts:${bot?.id ?? sessionId}`, ...earlierPartsProps })] : []),
     ...projected,
