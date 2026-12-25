@@ -16,6 +16,8 @@ test('a model without a window counts as the default, and odd settings fall back
   // A reply that would take the whole window still leaves half of it.
   assert.equal(linesFor({ window: 100_000, reserve: 200_000 }).usable, 50_000)
   assert.equal(linesFor({ window: 100_000, reserve: 99_500 }).usable, 50_000)
+  // Small windows (< 1024) with zero output reserve keep their full declared size.
+  assert.equal(linesFor({ window: 512, reserve: 0 }).usable, 512)
   // A large reserve (> window / 2) that still leaves usable input room is subtracted
   // in full so check/hard stay below the real input cliff (#3491).
   assert.deepEqual(

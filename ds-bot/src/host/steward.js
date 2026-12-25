@@ -26,7 +26,7 @@ export function linesFor({ window, reserve, checkRatio, checkTokens, inputCeilin
   // budget (>= MIN_USABLE_WINDOW) so large reserves (> window / 2) do not lift
   // check/hard above the real input cliff into a 400 deadlock (#3491). Only an
   // out-of-bounds reserve that would consume the whole window falls back to half.
-  let usable = remaining >= MIN_USABLE_WINDOW ? remaining : Math.floor(declared / 2)
+  let usable = room === 0 || remaining >= MIN_USABLE_WINDOW ? remaining : Math.floor(declared / 2)
   if (Number.isInteger(inputCeiling) && inputCeiling >= MIN_USABLE_WINDOW && inputCeiling < usable) {
     usable = inputCeiling
   }
