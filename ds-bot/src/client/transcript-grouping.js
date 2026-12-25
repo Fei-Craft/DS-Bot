@@ -1,7 +1,7 @@
 // Unified expandable `EventGroup`, `RelayEvent`, `MemoryEvent`, and `GroupReplies`
 // components shared by DM `SessionTranscript`, `ChatRows`, and `ToolCell`.
 // Re-exports pure compaction helpers from `./transcript-compaction.js`.
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { ChangesCard } from './changes-card.js'
 import { goalEventText } from './goal-model.js'
@@ -9,7 +9,7 @@ import { t } from './i18n.js'
 import { ChevronDownIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { BotMark, toolState } from './mark.js'
 import { lruGet, lruSet } from './memo.js'
-import { SPRING_SHAPE, reducedMotion, useLinger } from './motion.js'
+import { SPRING_SLIDE, reducedMotion, useLinger, useMorph } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
@@ -320,7 +320,7 @@ function revealExpandedGroup(root) {
   if (typeof requestAnimationFrame === 'function') {
     raf = requestAnimationFrame(() => { if (!stopped) adjust() })
   }
-  const settleMs = reducedMotion() ? 60 : SPRING_SHAPE.duration + 120
+  const settleMs = reducedMotion() ? 60 : SPRING_SLIDE.duration + 80
   timer = setTimeout(() => {
     if (!stopped) adjust()
     stop()
@@ -330,12 +330,12 @@ function revealExpandedGroup(root) {
 
 export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, children }) {
   const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
-  const [shownBody] = useLinger(open, SPRING_SHAPE.duration)
-  const [expanded, setExpanded] = useState(open)
+  const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
-  const collapseRef = useRef(null)
+  const toggleRef = useRef(null)
   const scrollRef = useRef(null)
   const justOpenedRef = useRef(false)
+  const closingRef = useRef({ width: 0, headHeight: 28 })
   const list = Array.isArray(items) ? items : null
   const derived = list !== null && bots === undefined && preview === undefined
     ? summarizeEventGroup(list, { roster, sessionId })
@@ -350,10 +350,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
   const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === 'function' || typeof actions?.openExchange === 'function'))
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId
 
-  useLayoutEffect(() => {
-    if (open) void collapseRef.current?.offsetHeight
-    setExpanded(open)
-  }, [open])
+  useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true })
 
   useEffect(() => {
     if (!open || !justOpenedRef.current) return undefined
@@ -363,22 +360,43 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
 
   useScrollFade(scrollRef, { axis: 'y', active: open, syncKey: `${total}:${isChips}` })
 
-  const toggle = () => setOpen((prev) => {
-    const next = !prev
-    if (next) justOpenedRef.current = true
-    if (groupKey) {
-      if (next) {
-        expandedEventGroups.delete(groupKey)
-        expandedEventGroups.add(groupKey)
-        if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
-          expandedEventGroups.delete(expandedEventGroups.values().next().value)
-        }
-      } else {
-        expandedEventGroups.delete(groupKey)
+  const persistOpen = (next) => {
+    if (!groupKey) return
+    if (next) {
+      expandedEventGroups.delete(groupKey)
+      expandedEventGroups.add(groupKey)
+      if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
+        expandedEventGroups.delete(expandedEventGroups.values().next().value)
       }
+    } else {
+      expandedEventGroups.delete(groupKey)
     }
-    return next
-  })
+  }
+
+  const toggle = () => {
+    const next = !open
+    if (next) {
+      justOpenedRef.current = true
+    } else {
+      const morphW = Number.parseFloat(rootRef.current?.style?.getPropertyValue?.('--bt-morph-w') || '')
+      const width = (Number.isFinite(morphW) && morphW > 0 ? morphW : 0)
+        || scrollRef.current?.offsetWidth
+        || rootRef.current?.offsetWidth
+        || 0
+      const headHeight = toggleRef.current?.offsetHeight ?? 28
+      closingRef.current = { width, headHeight: headHeight > 0 ? headHeight : 28 }
+    }
+    persistOpen(next)
+    setOpen(next)
+  }
+
+  const onKeyDown = (event) => {
+    if (event.key !== 'Escape' || !open) return
+    event.preventDefault()
+    event.stopPropagation()
+    toggle()
+    toggleRef.current?.focus?.()
+  }
 
   const openChip = (chip) => {
     const bot = chip?.bot
@@ -390,41 +408,53 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     }
   }
 
+  const panelStyle = leaving && closingRef.current.width > 0
+    ? { '--bt-eg-close-w': `${closingRef.current.width}px`, '--bt-eg-head': `${closingRef.current.headHeight}px` }
+    : undefined
+
   return h('div', {
     ref: rootRef,
     className: className ? `bt-event-group ${className}` : 'bt-event-group',
     'data-align': align === 'start' ? 'start' : undefined,
     'data-open': open ? '' : undefined,
+    'data-leaving': leaving ? '' : undefined,
     'data-mode': isChips ? 'chips' : 'list',
     'data-event-count': String(total),
     ...dataAttrs,
+    onKeyDown,
   },
-  h('button', { type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
+  h('button', { ref: toggleRef, type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },
     shown.length > 0 ? h('span', { className: 'bt-event-group-marks', 'aria-hidden': true }, shown.map((bot, i) => h('span', { key: bot.id ?? bot.name ?? i, className: 'bt-event-group-mark' }, h(BotMark, { bot, size: 15 })))) : null,
     h('span', { className: 'bt-event-group-label' }, headline),
     labelPreview ? h('span', { className: 'bt-event-group-sep', 'aria-hidden': true }, '·') : null,
     labelPreview ? h('span', { className: 'bt-event-group-preview' }, labelPreview) : null,
     h('span', { className: 'bt-event-group-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
   shownBody
-    ? h('div', { ref: collapseRef, className: 'bt-event-group-collapse', 'data-open': expanded ? '' : undefined },
-      h('div', { className: 'bt-event-group-collapse-in' },
-        h('div', {
-          ref: scrollRef,
-          className: isChips ? 'bt-event-group-list bt-event-group-chips' : 'bt-event-group-list',
-          role: 'region',
-          'aria-label': headline,
-        },
-        isChips
-          ? batchChips.map(chip => h('button', {
-            key: chip.key,
-            type: 'button',
-            className: 'bt-event-chip',
-            title: chip.title,
-            onClick: () => openChip(chip),
-          },
-          h(BotMark, { bot: chip.bot, size: 15 }),
-          h('span', { className: 'bt-event-chip-name' }, chip.bot.name)))
-          : children)))
+    ? h('div', {
+      ref: (node) => { if (node && 'inert' in node) node.inert = leaving },
+      className: 'bt-event-group-panel',
+      'data-leaving': leaving ? '' : undefined,
+      'aria-hidden': leaving || undefined,
+      style: panelStyle,
+    },
+    h('div', {
+      ref: scrollRef,
+      className: isChips ? 'bt-event-group-list bt-event-group-chips' : 'bt-event-group-list',
+      role: 'region',
+      'aria-label': headline,
+    },
+    isChips
+      ? batchChips.map(chip => h('button', {
+        key: chip.key,
+        type: 'button',
+        className: 'bt-event-chip',
+        title: chip.title,
+        tabIndex: leaving ? -1 : undefined,
+        onClick: () => openChip(chip),
+      },
+      h(BotMark, { bot: chip.bot, size: 15 }),
+      h('span', { className: 'bt-event-chip-name' }, chip.bot.name)))
+      : children))
     : null)
 }
 
@@ -555,35 +585,116 @@ export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused 
 const MAX_SETTLED_ROWS = 120
 export const settledRows = new Map()
 
+// One poller per (actions, room) while any unsettled relay row is mounted: the room's
+// progress is one request per tick regardless of how many rows wait on it. The entry
+// is dropped (and its timer cleared) as soon as the last row unsubscribes.
+const roomProgressPolls = new WeakMap()
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true
+  const tick = async () => {
+    poll.timer = undefined
+    if (poll.stopped) return
+    let result
+    let ok = false
+    try {
+      result = await actions.roomProgress(sessionId)
+      ok = Array.isArray(result)
+    } catch { ok = false }
+    if (poll.stopped) return
+    if (ok) {
+      poll.delay = 1000
+      poll.last = result
+      poll.hasLast = true
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue
+        try { listener(result) } catch { /* one row's failure does not stop the room */ }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 30_000)
+    }
+    if (poll.stopped) return
+    const hidden = typeof document !== 'undefined' && document.hidden === true
+    poll.timer = setTimeout(tick, hidden ? Math.max(5000, poll.delay) : poll.delay)
+  }
+  void tick()
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== 'function') return () => {}
+  let bySession = roomProgressPolls.get(actions)
+  if (bySession === undefined) { bySession = new Map(); roomProgressPolls.set(actions, bySession) }
+  let poll = bySession.get(sessionId)
+  if (poll === undefined) {
+    poll = { listeners: new Set(), timer: undefined, delay: 1000, last: undefined, hasLast: false, started: false, stopped: false }
+    bySession.set(sessionId, poll)
+  }
+  poll.listeners.add(listener)
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll)
+  else if (poll.hasLast) listener(poll.last)
+  return () => {
+    if (!poll.listeners.delete(listener)) return
+    if (poll.listeners.size > 0) return
+    poll.stopped = true
+    clearTimeout(poll.timer)
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId)
+      if (bySession.size === 0) roomProgressPolls.delete(actions)
+    }
+  }
+}
+
+// Rows that name the same range and revision scope ask the host for the same slice
+// at the same time; share the in-flight promise only while subscribers stay active so
+// a restarted effect or remount never reuses a stale response from an earlier snapshot.
+const groupRowsInflight = new WeakMap()
+function groupRowsOnce(actions, sessionId, range, scopeKey = '') {
+  if (typeof actions?.groupRows !== 'function') {
+    return { promise: Promise.resolve(null), release() {} }
+  }
+  let byKey = groupRowsInflight.get(actions)
+  if (byKey === undefined) { byKey = new Map(); groupRowsInflight.set(actions, byKey) }
+  const key = `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}:${scopeKey}`
+  let entry = byKey.get(key)
+  const drop = () => {
+    if (byKey.get(key) === entry) {
+      byKey.delete(key)
+      if (byKey.size === 0) groupRowsInflight.delete(actions)
+    }
+  }
+  if (entry === undefined) {
+    const shared = Promise.resolve()
+      .then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor))
+      .finally(drop)
+    entry = { promise: shared, refs: 0 }
+    byKey.set(key, entry)
+  }
+  entry.refs += 1
+  let released = false
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return
+      released = true
+      entry.refs -= 1
+      if (entry.refs <= 0) drop()
+    },
+  }
+}
+
 export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage, EarlierUser, Shimmer, workPhrase } = parts
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
     if (done) return undefined
-    let stop = false
-    let timer
+    let disposed = false
     let seen = ''
-    let delay = 1000
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId)
-        if (stop) return
-        if (Array.isArray(result)) {
-          delay = 1000
-          const entry = result.find(item => item.callId === callId) ?? result[0]
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
-          if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
-        } else {
-          delay = Math.min(delay * 2, 30_000)
-        }
-      } catch {
-        if (stop) return
-        delay = Math.min(delay * 2, 30_000)
-      }
-      timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return
+      const entry = result.find(item => item.callId === callId) ?? result[0]
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
+      if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
     }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive)
+    return () => { disposed = true; unsubscribe() }
   }, [done, sessionId, callId])
   const resultText = done ? contentText(content) : ''
   const range = done ? relayRange(resultText) : undefined
@@ -610,9 +721,13 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
     let timer
     let seen = ''
     let delay = 1000
+    const pendingRows = new Set()
+    const scopeKey = quietKey === undefined ? '' : `quiet:${quietKey}`
     const tick = async () => {
+      const req = groupRowsOnce(actions, sessionId, range, scopeKey)
+      pendingRows.add(req)
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor)
+        const next = await req.promise
         if (stop) return
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1000
@@ -626,11 +741,19 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       } catch {
         if (stop) return
         delay = Math.min(delay * 2, 30_000)
+      } finally {
+        pendingRows.delete(req)
+        req.release()
       }
       timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
     }
     void tick()
-    return () => { stop = true; clearTimeout(timer) }
+    return () => {
+      stop = true
+      clearTimeout(timer)
+      for (const req of pendingRows) req.release()
+      pendingRows.clear()
+    }
   }, [rowsKey, quietKey])
   let replies = live.replies
   let broken = false
