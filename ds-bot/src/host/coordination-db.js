@@ -6335,12 +6335,14 @@ export function install(rt) {
     refreshCoordDb()
   }
   const offAdopted = rt.onAdopted?.(() => { refreshCoordDb() })
+  const offStoreSync = rt.onStoreSync?.(() => { refreshCoordDb() })
   let closeDone = false
   const closeStorage = () => {
     if (closeDone) return
     closeDone = true
     disposed = true
     offAdopted?.()
+    offStoreSync?.()
     closeHandle()
     lastError = null
     lastErrorIsReadOnly = null

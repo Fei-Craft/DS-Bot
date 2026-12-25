@@ -4530,7 +4530,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    keepGroupLine, dropGroupLines, groupRows, groupRowsView: rowsView, groupRelayReplies, groupSearch, projectRoomLine,
+    dropGroupLines, groupRows, groupRowsView: rowsView, groupRelayReplies, groupSearch, projectRoomLine,
     findRoomLedgerRpc, roomLedgerGen, pruneCommittedRoomInbox,
     isRoomIdentityCancelled: (roomOrSid, identity) => {
       const resolvedId = typeof roomOrSid === 'string'
@@ -4842,6 +4842,9 @@ export function install(rt) {
     || (work?.meta?.migratedFrom === 'state.roomBatches' && work.parentWorkId !== null && work.parentWorkId !== undefined)
   const isCallerWork = work => work?.meta?.kind === CALLER_WORK_KIND
     || (work?.meta?.migratedFrom === 'state.roomBatches' && (work.parentWorkId === null || work.parentWorkId === undefined))
+
+  const callerMatchesExchange = (work, exchangeId) => isCallerWork(work)
+    && (exchangeId === undefined || work.meta?.callerExchangeId === exchangeId)
 
   const roomClarification = (workId, kind) => writableDb()?.listInbox(workId, { unreadOnly: true, includeNotes: false, limit: Infinity })
     .find(message => message.kind === kind)
@@ -5232,17 +5235,21 @@ export function install(rt) {
       }
       // Cycle detection on pure reads, before anything is written. When no reusable caller
       // barrier exists yet, the caller's active room works still capture its wait chain.
-      const reusableCaller = parentWorkId !== undefined
-        ? undefined
-        : handle.listWorks({
-            botId: callerBotId,
-            kind: 'room_work',
-            roomId: room.id,
-            status: 'waiting',
-            limit: 20,
-          }).filter(w => isCallerWork(w)
-            && (callerExchangeId === undefined || w.meta?.callerExchangeId === callerExchangeId))[0]
-      const cycleCallerWorkId = parentWorkId ?? reusableCaller?.workId
+      // A queued relay can carry the previous turn's caller ID. Select the
+      // parent once, before cycle checks, and use it for both checks and writes.
+      // Nested room calls keep their real parent even across exchanges.
+      let parentWork = getRoomWork(parentWorkId)
+      if (isCallerWork(parentWork) && !callerMatchesExchange(parentWork, callerExchangeId)) parentWork = undefined
+      if (!parentWork) {
+        parentWork = handle.listWorks({
+          botId: callerBotId,
+          kind: 'room_work',
+          roomId: room.id,
+          status: 'waiting',
+          limit: 20,
+        }).find(work => callerMatchesExchange(work, callerExchangeId))
+      }
+      const cycleCallerWorkId = parentWork?.workId
       for (const { peer } of admitted) {
         if (waitsOnMember(handle, room.id, callerBotId, peer.id, cycleCallerWorkId !== undefined ? { callerWorkId: cycleCallerWorkId } : {})) {
           return { cycle: true, target: peer, parentWork: undefined }
@@ -5277,7 +5284,6 @@ export function install(rt) {
         return { cycle: false, duplicate: true, duplicates, parentWork: undefined, children: [], kickTargets }
       }
       const chainWork = ensureRoomChainWork(handle, room, callerBotId)
-      let parentWork = parentWorkId ? getRoomWork(parentWorkId) : (reusableCaller ?? undefined)
       if (parentWork === undefined) {
         const callerId = `rw_caller_${randomUUID()}`
         parentWork = handle.createWork({
@@ -5892,7 +5898,7 @@ export function install(rt) {
     // an open top-level `rw_caller_*` this member opened via `delegate_work` during this turn.
     if (info?.role === 'room' && info.askedBy === undefined) {
       const works = listActiveRoomWorks(owner.roomId, { botId: owner.botId })
-      return works.find(w => isCallerWork(w) && openChildWaitsOf(w.workId).length > 0)?.workId
+      return works.find(w => callerMatchesExchange(w, info.exchangeId) && openChildWaitsOf(w.workId).length > 0)?.workId
     }
     const works = listActiveRoomWorks(owner.roomId, { botId: owner.botId })
     return works.find(isCallWork)?.workId ?? works[0]?.workId
@@ -9497,10 +9503,30 @@ export function install(rt) {
     }
   }
 
+  const offAdoptMigration = rt.registerAdoptMigration?.(({ state: adoptedState, writer }) => {
+    if (!writer) return false
+    let changed = false
+    for (const room of Object.values(adoptedState.rooms)) {
+      if (!Array.isArray(room.log)) continue
+      const log = room.log.map(line => (typeof line.text === 'string' && line.length === undefined && typeof line.seq === 'number' ? keepGroupLine(room.id, line, line.text) : line))
+      if (log.some((line, index) => line !== room.log[index])) {
+        room.log = log
+        changed = true
+      }
+    }
+    return changed
+  })
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ roomId, botId, sessionId, reason }) => {
+    if (reason !== 'drop') return
+    rt.clearGroupPresented?.(roomId, botId)
+    if (sessionId !== undefined) rt.abortRoomWaiters?.(sessionId, { left: true })
+  })
   const DISPOSE_ROUND_WAIT_MS = 2_000
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    offAdoptMigration?.()
+    offRoomMemberDropped?.()
     roomReports.dispose?.()
     creatingGroupSessions.clear()
     presented.clear()
@@ -11549,7 +11575,11 @@ export function install(rt) {
     held.delete(sessionId)
   }
   rt.forgetHeldSteps = forgetHeldSteps
+  const offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    forgetHeldSteps(sessionId)
+  })
   ctx.effect(() => () => {
+    offSessionForgotten?.()
     for (const entry of held.values()) clearTimeout(entry.timer)
     held.clear()
   }, 'ds-bot: group step lines')
