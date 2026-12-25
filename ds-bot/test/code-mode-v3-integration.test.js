@@ -10,15 +10,17 @@
 //   - Default-ON layered activation via cordis.patch.yml
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as nodeTest } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
+import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isCoreMutablePromptSection } from '../src/host/cache-prefix.js'
+import { projectMessagesFromScriptRuns } from '../src/host/code-mode/projection.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 
 // Code Mode needs packages an older DSH host does not have; code-mode.test.js covers that case.
@@ -982,4 +984,44 @@ test('a script finishes the calls it did not await, and its closing line names w
   const unknown = await run(`${lead}return n.length`)
   assert.match(unknown, /of null/)
   assert.doesNotMatch(unknown, /at: /)
+})
+
+test('what a script printed and showed is still there after Code Mode is switched off', async (t) => {
+  const { root, session, register, runCall } = await bootLayered(t)
+  await root.plugin(LocalAttachmentStore, { dshHome: session.header.cwd })
+  register({
+    name: 'mcp__test__late',
+    description: 'Fails late',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { throw new Error('first line\nsecond line') },
+  })
+  const code = `text('two rows')\nimage('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')\ntools.mcp.test.late({})`
+  const { content } = await runCall('run_code', { code }, 'off-1')
+  assert.match(content.at(-1).text, /^\[Script completed · [^\n]*failed after the script returned: [^\n]*first line second line[^\n]*\]$/)
+  const user = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'human' } })
+  const projected = projectMessagesFromScriptRuns([
+    user('go'),
+    createAssistantMessage({ content: [{ type: 'tool-call', id: 'off-1', name: 'run_code', arguments: JSON.stringify({ code }) }] }),
+    createToolResultMessage({ callId: 'off-1', content, isError: false }),
+    user('and?'),
+  ], [])
+  assert.match(projected[1].content[0].text, /^\[Script output\] two rows\n\[failed after the script returned: [^\n]*first line second line[^\n]*\]$/)
+  const [label, shown] = projected[2].content
+  assert.equal(label.text, '[Shown by your script]')
+  assert.equal((await root.get('attachments').readImage(shown.attachment)).ref.width, 1)
+})
+
+test('a small cap keeps the path of the log whole or leaves it out', async (t) => {
+  const paths = []
+  for (const maxResultChars of [256, 400, 500, 600, 700, 1200]) {
+    const { runCall } = await bootLayered(t, { maxResultChars })
+    const { content } = await runCall('run_code', { code: `return { rows: Array.from({ length: 900 }, (_, i) => 'row ' + i) }` })
+    const text = content.map(block => block.text).join('\n')
+    assert.ok(Array.from(text).length <= maxResultChars)
+    const path = / · log: (.*)\]$/.exec(text)?.[1]
+    if (path !== undefined) assert.ok(existsSync(path), text)
+    paths.push(path)
+  }
+  assert.notEqual(paths.at(-1), undefined)
 })
