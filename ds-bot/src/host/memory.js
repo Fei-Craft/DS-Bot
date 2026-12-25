@@ -3191,7 +3191,10 @@ export function install(rt) {
     const budgets = [first, retry]
     const messages = [{ role: 'user', content: [{ type: 'text', text }] }]
     if (tag !== undefined) rt.tagUsage?.(messages, tag)
-    const cacheSessionId = stableCacheKey(tag?.cacheKey) ?? tag?.sessionId
+    const realSessionId = typeof tag?.sessionId === 'string' && tag.sessionId !== '' ? tag.sessionId : undefined
+    const cacheSessionId = rt.isPiAiProvider?.(route.provider) === true || realSessionId === undefined
+      ? (stableCacheKey(tag?.cacheKey) ?? realSessionId)
+      : realSessionId
     let lastKind = 'stop'
     for (let attempt = 0; attempt < budgets.length; attempt += 1) {
       signal?.throwIfAborted()

@@ -509,6 +509,8 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
   }))
   const delivered = []
   const llmService = {
+    listProviders: () => [{ id: 'openai-chatgpt', name: 'ChatGPT Plan' }],
+    listConfigurableProviders: () => [{ provider: 'openai-chatgpt', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-chatgpt'], declared: true }],
     stream: options => {
       const chain = ctx.listeners.get('llm/stream') ?? []
       const run = (index) => {
@@ -522,7 +524,7 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
     },
   }
   ctx = fakeContext({ services: { llm: llmService } })
-  ctx.llm = { ...ctx.llm, stream: llmService.stream }
+  ctx.llm = { ...ctx.llm, ...llmService }
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
   await rt.load()
   await rt.adoptLiveWork?.()
@@ -574,4 +576,181 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   assert.deepEqual({ owner: ownerRow?.owner, name: ownerRow?.name }, { owner: 'b1', name: 'Chief' })
+})
+
+test('cacheAffinitySession only rewrites active llm-pi-ai routes and preserves real sessionId for third-party, direct, dormant-catalog, and DeepSeek adapters', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.plugin(dshLlm.LlmRuntime)
+
+  // Mount real dsh-llm-pi-ai with one configured custom route (`my-gateway`) so
+  // pi-ai publishes all dormant catalog providers (`openai`, `anthropic`, ...)
+  // alongside `my-gateway` in `listConfigurableProviders()`, while only `my-gateway`
+  // exists in `settings` (`llm-pi-ai`).
+  const piAiRoutes = {
+    'my-gateway': {
+      displayName: 'My Gateway',
+      api: 'openai-completions',
+      baseURL: 'http://127.0.0.1:1/v1',
+      apiKeyEnv: 'MY_GATEWAY_KEY',
+      models: [{ id: 'm1', name: 'M1' }],
+    },
+  }
+  const piAiFiber = ctx.plugin(dshPiAi, { providers: structuredClone(piAiRoutes) })
+  ctx.provide('settings', {
+    configure: () => () => {},
+    describe: () => [{
+      ns: 'llm-pi-ai',
+      revision: 1,
+      value: { providers: structuredClone(piAiRoutes) },
+      user: { providers: structuredClone(piAiRoutes) },
+    }],
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Simulate:
+  // 1. Third-party adapter with its own settingsNs (`dsh-neartoken` under `ui-neartoken-provider`),
+  //    resolving per-session group preference (#136 / 0.18x vs fallback #2 / 0.35x).
+  // 2. Third-party adapter claiming a dormant pi-ai catalog name (`openai`) that is NOT configured in llm-pi-ai.
+  // 3. Direct adapter with no configurable-provider entry (`claude-code` / `dsh-oh-my-claude`).
+  // 4. Native DeepSeek adapters (`deepseek-account`, `deepseek-official`) whose extensions look up `ctx.sessions.get(sessionId)`.
+  const groupPreferences = new Map([['sess-promo', '#136']])
+  const delivered = []
+  class RecordingAdapter extends dshLlm.LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      delivered.push({
+        provider: options.provider,
+        purpose: options.purpose,
+        sessionId: options.sessionId,
+        group: groupPreferences.get(options.sessionId) ?? '#2',
+      })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  const recorder = new RecordingAdapter()
+  ctx.llm.registerAdapter(['neartoken', 'openai', 'claude-code', 'deepseek-account', 'deepseek-official'], recorder)
+  ctx.llm.registerConfigurableProviders([
+    { provider: 'neartoken', displayName: 'NearToken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
+    { provider: 'deepseek-account', displayName: 'DeepSeek Account', settingsNs: 'llm-deepseek-account', settingsPath: [] },
+    { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek-api-key', settingsPath: [] },
+  ])
+
+  const rt = {
+    ctx,
+    cacheAffinityOf: id => (id === 'sess-fork-child' ? 'sess-promo' : undefined),
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+
+  assert.equal(rt.isPiAiProvider('my-gateway'), true, 'configured llm-pi-ai route is recognized')
+  assert.equal(rt.isPiAiProvider('neartoken'), false, 'third-party plugin adapter is excluded')
+  assert.equal(rt.isPiAiProvider('openai'), false, 'dormant pi-ai catalog entry claimed by another adapter is excluded')
+  assert.equal(rt.isPiAiProvider('claude-code'), false, 'direct adapter without directory entry is excluded')
+  assert.equal(rt.isPiAiProvider('deepseek-account'), false, 'native DeepSeek account adapter is excluded')
+  assert.equal(rt.isPiAiProvider('deepseek-official'), false, 'native DeepSeek API-key adapter is excluded')
+
+  const send = async (provider, sessionId, purpose) => {
+    const req = Object.freeze({
+      provider,
+      model: 'm1',
+      sessionId,
+      ...(purpose === undefined ? {} : { purpose }),
+      messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    })
+    for await (const chunk of ctx.llm.stream(req)) assert.equal(chunk.type, 'finish')
+  }
+
+  // NearToken keeps real sessionId for main chat, forked child, and auxiliary purposes
+  // so group selection (#136), lineage lookup, service tier, and privacy masking all work.
+  await send('neartoken', 'sess-promo')
+  await send('neartoken', 'sess-fork-child')
+  await send('neartoken', 'sess-promo', 'session-title')
+  await send('neartoken', 'sess-promo', 'compaction')
+  await send('neartoken', 'sess-promo', 'handoff')
+  await send('neartoken', 'sess-promo', 'steward')
+  await send('neartoken', 'sess-promo', 'aside')
+  // Dormant-catalog collision, direct adapter, and native DeepSeek adapters all keep real sessionId.
+  await send('openai', 'sess-promo')
+  await send('claude-code', 'sess-promo')
+  await send('deepseek-account', 'sess-promo')
+  await send('deepseek-official', 'sess-promo')
+
+  assert.deepEqual(delivered, [
+    { provider: 'neartoken', purpose: undefined, sessionId: 'sess-promo', group: '#136' },
+    { provider: 'neartoken', purpose: undefined, sessionId: 'sess-fork-child', group: '#2' },
+    { provider: 'neartoken', purpose: 'session-title', sessionId: 'sess-promo', group: '#136' },
+    { provider: 'neartoken', purpose: 'compaction', sessionId: 'sess-promo', group: '#136' },
+    { provider: 'neartoken', purpose: 'handoff', sessionId: 'sess-promo', group: '#136' },
+    { provider: 'neartoken', purpose: 'steward', sessionId: 'sess-promo', group: '#136' },
+    { provider: 'neartoken', purpose: 'aside', sessionId: 'sess-promo', group: '#136' },
+    { provider: 'openai', purpose: undefined, sessionId: 'sess-promo', group: '#136' },
+    { provider: 'claude-code', purpose: undefined, sessionId: 'sess-promo', group: '#136' },
+    { provider: 'deepseek-account', purpose: undefined, sessionId: 'sess-promo', group: '#136' },
+    { provider: 'deepseek-official', purpose: undefined, sessionId: 'sess-promo', group: '#136' },
+  ])
+
+  // Dynamic invalidation: adding a route to llm-pi-ai enables cache affinity; removing disables it.
+  piAiRoutes['extra-gw'] = structuredClone(piAiRoutes['my-gateway'])
+  await piAiFiber.update({ providers: structuredClone(piAiRoutes) })
+  ctx.emit('settings/document-updated', 'llm-pi-ai', 2)
+  assert.equal(rt.isPiAiProvider('extra-gw'), true)
+  delete piAiRoutes['extra-gw']
+  await piAiFiber.update({ providers: structuredClone(piAiRoutes) })
+  ctx.emit('settings/document-updated', 'llm-pi-ai', 3)
+  assert.equal(rt.isPiAiProvider('extra-gw'), false)
+})
+
+test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-closed when discovery is unavailable', () => {
+  const listeners = new Map()
+  const configEntries = [{ options: { id: 'llm-custom', name: '@deepseek-ai/dsh-llm-pi-ai' } }]
+  const ctx = {
+    on(name, listener) {
+      if (!listeners.has(name)) listeners.set(name, [])
+      listeners.get(name).push(listener)
+    },
+    get: name => {
+      if (name === 'configEditor') return { entries: () => configEntries }
+      if (name === 'settings') {
+        return {
+          describe: () => [{
+            ns: 'llm-custom',
+            value: { providers: { 'custom-openai': { api: 'openai-responses' } } },
+          }],
+        }
+      }
+      return undefined
+    },
+    llm: {
+      listProviders: () => [{ id: 'custom-openai' }, { id: 'third-party' }],
+      listConfigurableProviders: () => [
+        { provider: 'custom-openai', settingsNs: 'llm-custom', settingsPath: ['providers', 'custom-openai'], declared: true },
+        { provider: 'third-party', settingsNs: 'ui-third-party', settingsPath: [] },
+      ],
+    },
+  }
+  const rt = { ctx, isLocalAgentRoute: () => false }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(rt.isPiAiProvider('custom-openai'), true, 'custom plugin id for dsh-llm-pi-ai is recognized')
+  assert.equal(rt.isPiAiProvider('third-party'), false, 'third-party plugin namespace stays excluded')
+
+  // Fail-closed when listConfigurableProviders is missing, throws, or empty;
+  // transient throws must not poison the cache once discovery recovers.
+  let throwOnce = true
+  ctx.llm = {
+    listProviders: () => [{ id: 'custom-openai' }],
+    listConfigurableProviders: () => {
+      if (throwOnce) { throwOnce = false; throw new Error('transient') }
+      return [{ provider: 'custom-openai', settingsNs: 'llm-custom', settingsPath: ['providers', 'custom-openai'], declared: true }]
+    },
+  }
+  assert.equal(rt.isPiAiProvider('custom-openai'), false, 'transient throw fails closed')
+  assert.equal(rt.isPiAiProvider('custom-openai'), true, 'recovers immediately once discovery succeeds')
+  ctx.llm = {}
+  assert.equal(rt.isPiAiProvider('custom-openai'), false)
+  ctx.llm = { listConfigurableProviders: () => [] }
+  assert.equal(rt.isPiAiProvider('custom-openai'), false)
 })

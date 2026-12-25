@@ -613,6 +613,7 @@ test('browser_task uses the Bot session model route when no test completion is i
   t.after(stop)
   const requests = []
   ctx.llm = {
+    listConfigurableProviders: () => [{ provider: 'mock-provider', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock-provider'], declared: true }],
     async *stream(request) {
       requests.push(request)
       yield { type: 'text-delta', index: 0, text: 'Session-routed response.' }

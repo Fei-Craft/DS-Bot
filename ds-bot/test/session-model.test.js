@@ -8,7 +8,7 @@ const header = {
   tools: [{ name: 'session-private-tool', description: 'not for browser_task', parameters: {} }],
 }
 
-function fixture(chunks, { attachments, inputModalities, textOnlyModels } = {}) {
+function fixture(chunks, { attachments, inputModalities, textOnlyModels, isPiAiProvider = () => true } = {}) {
   const requests = []
   const tags = []
   let modelInfoCalls = 0
@@ -31,6 +31,7 @@ function fixture(chunks, { attachments, inputModalities, textOnlyModels } = {}) 
   }
   const rt = {
     config: { textOnlyModels },
+    isPiAiProvider,
     tagUsage(messages, options) {
       tags.push(options)
       return messages

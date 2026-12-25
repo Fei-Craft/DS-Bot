@@ -69,6 +69,7 @@ function start() {
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listConfigurableProviders: () => [{ provider: 'deepseek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
       listModels: async () => [{ id: 'v4' }, { id: 'vision', inputModalities: ['text', 'image'] }],
       resolveModelInfo: async (_provider, model) => ({
         inputModalities: model === 'vision' ? ['text', 'image'] : ['text'],

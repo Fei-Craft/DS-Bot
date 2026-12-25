@@ -135,7 +135,7 @@ const ownChat = [
 // it says otherwise. `requireSession` turns down a request without a Session, as
 // some routes do.
 let rt
-function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies = [], config = {}, history = {}, reasoning = { efforts: [{ id: 'off' }, { id: 'high' }] }, models = ['v4'], defaultModel, modelMaxTokens, requireSession = false } = {}) {
+function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies = [], config = {}, history = {}, reasoning = { efforts: [{ id: 'off' }, { id: 'high' }] }, models = ['v4'], defaultModel, modelMaxTokens, requireSession = false, configurableProviders } = {}) {
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const services = defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: defaultModel }) } }
   const ctx = fakeContext({ services })
@@ -145,6 +145,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies =
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listConfigurableProviders: () => configurableProviders ?? [{ provider: 'deepseek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
       listModels: async () => models.map(id => ({ id })),
       resolveModelInfo: async () => ({ reasoning, ...(modelMaxTokens === undefined ? {} : { defaultMaxTokens: modelMaxTokens }) }),
       async* stream(request) {
@@ -3534,6 +3535,18 @@ test('a memory call isolates its cache session across chat parts while billing u
   for await (const chunk of meter(requests[0], async function* () { yield { type: 'usage', usage: { inputTokens: 30, outputTokens: 5 } } })) assert.equal(chunk.type, 'usage')
   const usage = (await call('usage', { timeZone: 'UTC' })).value
   assert.deepEqual(usage.rows.map(row => [usage.owners[row[1]].name, usage.kinds[row[3]], row[4] + row[7]]), [['Writer', 'memory', 35]])
+})
+
+test('a memory call on a non-pi-ai adapter preserves the Bot real sessionId', async (t) => {
+  const { call, requests, stop } = start({
+    requireSession: true,
+    configurableProviders: [{ provider: 'deepseek', settingsNs: 'ui-neartoken-provider', settingsPath: [] }],
+    replies: [JSON.stringify({ reply: 'Preserved.', changes: [] })],
+  })
+  t.after(() => stop())
+  const answer = await call('memory-ask', { botId: 'b2', text: 'Keep my session id?' })
+  assert.equal(answer.ok, true)
+  assert.equal(requests[0].sessionId, 'b2', 'non-pi-ai memory calls must keep the real Bot sessionId for per-session adapter routing')
 })
 
 function legacyGroupEvents(lines, { ptc = false } = {}) {

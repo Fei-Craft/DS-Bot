@@ -173,11 +173,14 @@ export function sessionComplete(ctx, exec, rt) {
     const requestMessages = typeof rt?.tagUsage === 'function'
       ? rt.tagUsage(converted.messages, { sessionId, kind: 'browser-task' })
       : converted.messages
+    const callSessionId = rt?.isPiAiProvider?.(header.config.provider) === true || sessionId === ''
+      ? cacheSessionId
+      : sessionId
     const callOptions = {
       ...header.config,
       messages: requestMessages,
       tools: driverTools(tools),
-      sessionId: cacheSessionId,
+      sessionId: callSessionId,
       signal: exec.signal,
     }
     const assembler = await (rt?.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt?.config?.llmRetryBackoff }))

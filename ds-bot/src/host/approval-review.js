@@ -1249,7 +1249,12 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   let verdict
   let evidenceIncomplete = false
   const ownerSessionId = owner.ownerSessionId ?? owner.sessionId ?? 'owner'
-  const reviewSessionId = stableCacheKey('approval', ownerSessionId, request.callId ?? owner.sessionId ?? 'review')
+  const realOwnerSessionId = typeof owner.sessionId === 'string' && owner.sessionId !== ''
+    ? owner.sessionId
+    : (typeof owner.ownerSessionId === 'string' && owner.ownerSessionId !== '' ? owner.ownerSessionId : undefined)
+  const reviewSessionId = rt.isPiAiProvider?.(route.provider) === true || realOwnerSessionId === undefined
+    ? stableCacheKey('approval', ownerSessionId, request.callId ?? owner.sessionId ?? 'review')
+    : realOwnerSessionId
   let messages = [createUserMessage({ content: [{ type: 'text', text: firstInput.text }], source: { kind: 'user' } })]
   let inputLength = firstInput.text.length
   for (;;) {

@@ -103,6 +103,7 @@ async function switchPart(t, { decision = 'switch', noteReplies = [], tokens = 1
     throw new Error(`unexpected request: purpose ${String(options.purpose)}`)
   }
   ctx.llm = {
+    listConfigurableProviders: () => [{ provider: 'deepseek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
     resolveModelInfo: async () => ({
       inputModalities: ['text'],
       context: { contextWindow: 128_000 },
@@ -317,7 +318,9 @@ test('cache affinity maps prefix-reusable handoff onto the session key and stewa
   const rewritten = []
   const ctx = {
     on(name, listener) { if (name === 'llm/stream') listeners.push(listener) },
-    llm: {},
+    llm: {
+      listConfigurableProviders: () => [{ provider: 'mock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'], declared: true }],
+    },
   }
   const rt = {
     ctx,
@@ -329,7 +332,7 @@ test('cache affinity maps prefix-reusable handoff onto the session key and stewa
   const listener = listeners.find(fn => fn.name === 'cacheAffinitySession')
   assert.ok(listener)
   const invoke = options => {
-    const request = { messages: [{ role: 'user', content: [] }], ...options }
+    const request = { provider: 'mock', messages: [{ role: 'user', content: [] }], ...options }
     if (isPrefixReusableCompaction(options)) markPrefixReusableCompaction(request)
     listener(request, () => { rewritten.push(request); return 'passed' })
     return request
@@ -487,6 +490,7 @@ test('handoff note with live image in history still passes through images.js for
     throw new Error(`unexpected request: purpose ${String(options.purpose)}`)
   }
   ctx.llm = {
+    listConfigurableProviders: () => [{ provider: 'deepseek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
     resolveModelInfo: async () => ({
       inputModalities: ['text'],
       context: { contextWindow: 128_000 },

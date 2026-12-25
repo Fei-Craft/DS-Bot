@@ -5,6 +5,8 @@ import { isPrefixReusableCompaction } from './cache-prefix.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
+const PI_AI_SETTINGS_NS = 'llm-pi-ai'
+const PI_AI_PLUGIN_NAMES = new Set(['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai'])
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
 
@@ -42,6 +44,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
         if (current?.user?.providers?.[CHATGPT_PROVIDER]) {
           await settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', CHATGPT_PROVIDER] }], current.revision)
           await credentials.unset(KEY_REF)
+          invalidatePiAiProviders()
           rt.dropCatalog()
         }
         return []
@@ -59,6 +62,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
           apiKeyEnv: KEY_REF, models: list, compat: { supportsDeveloperRole: true },
         }
         await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], section(settings)?.revision)
+        invalidatePiAiProviders()
         rt.dropCatalog()
       }
       if (previous) await write(models)
@@ -85,6 +89,140 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     if (!enabled) return unsupported()
     return synchronize(await chatgpt(), true)
   }
+  // Identify active routes owned by DSH's `llm-pi-ai` adapter. Only `llm-pi-ai`
+  // forwards `options.sessionId` purely as wire prompt-cache / affinity metadata;
+  // every other `LlmAdapter` (third-party adapters such as `dsh-neartoken` or
+  // `dsh-oh-my-claude`, direct adapters, and `dsh-llm-deepseek-*` with its
+  // session-log / package-inventory extensions) relies on `options.sessionId`
+  // being the genuine DSH SessionId per `@deepseek-ai/dsh-llm`'s contract.
+  const resolvePiAiNamespaces = () => {
+    const namespaces = new Set([PI_AI_SETTINGS_NS])
+    const collectEntries = entries => {
+      if (!entries || typeof entries[Symbol.iterator] !== 'function') return
+      for (const entry of entries) {
+        const pluginName = entry?.options?.name
+        const runtimeName = entry?.fiber?.runtime?.name
+        const id = entry?.options?.id
+        if (typeof id === 'string' && id !== '' && (PI_AI_PLUGIN_NAMES.has(pluginName) || runtimeName === PI_AI_SETTINGS_NS)) {
+          namespaces.add(id)
+        }
+      }
+    }
+    try {
+      const editor = serviceOf(rt.ctx, 'configEditor')
+      if (typeof editor?.entries === 'function') collectEntries(editor.entries())
+    } catch { /* ignore unavailable configEditor */ }
+    try {
+      const loader = serviceOf(rt.ctx, 'loader')
+      if (typeof loader?.entries === 'function') collectEntries(loader.entries())
+    } catch { /* ignore unavailable loader */ }
+    return namespaces
+  }
+  let piAiProvidersCache
+  let piAiProvidersSettings
+  let piAiProvidersLlm
+  const invalidatePiAiProviders = () => { piAiProvidersCache = undefined }
+  rt.ctx.on?.('llm/adapters-updated', invalidatePiAiProviders)
+  rt.ctx.on?.('settings/document-updated', invalidatePiAiProviders)
+  rt.ctx.on?.('loader/volatile-update', invalidatePiAiProviders)
+  const computePiAiProviders = () => {
+    const llm = rt.ctx?.llm
+    if (typeof llm?.listConfigurableProviders !== 'function') return { providers: new Set(), cacheable: true }
+    let entries
+    try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
+    if (!Array.isArray(entries) || entries.length === 0) return { providers: new Set(), cacheable: true }
+    const namespaces = resolvePiAiNamespaces()
+    const candidatesByNs = new Map()
+    for (const entry of entries) {
+      if (typeof entry?.provider !== 'string' || entry.provider === '') continue
+      if (!namespaces.has(entry.settingsNs)) continue
+      if (!Array.isArray(entry.settingsPath) || entry.settingsPath[0] !== 'providers' || entry.settingsPath[1] !== entry.provider) continue
+      let list = candidatesByNs.get(entry.settingsNs)
+      if (list === undefined) {
+        list = []
+        candidatesByNs.set(entry.settingsNs, list)
+      }
+      list.push(entry)
+    }
+    if (candidatesByNs.size === 0) return { providers: new Set(), cacheable: true }
+    const settings = serviceOf(rt.ctx, 'settings')
+    const hasSettings = typeof settings?.describe === 'function'
+    let described
+    let cacheable = true
+    if (hasSettings) {
+      try { described = settings.describe({ redactSecrets: true }) }
+      catch {
+        described = undefined
+        cacheable = false
+      }
+    }
+    const sectionsByNs = new Map()
+    if (Array.isArray(described)) {
+      for (const sec of described) {
+        if (typeof sec?.ns === 'string') sectionsByNs.set(sec.ns, sec)
+      }
+    }
+    let registeredProviders
+    if (typeof llm.listProviders === 'function') {
+      try {
+        const listed = llm.listProviders()
+        if (Array.isArray(listed)) {
+          registeredProviders = new Set(listed.map(item => item?.id).filter(id => typeof id === 'string'))
+        }
+      } catch {
+        registeredProviders = undefined
+        cacheable = false
+      }
+    }
+    const active = new Set()
+    for (const [ns, list] of candidatesByNs) {
+      const sec = sectionsByNs.get(ns)
+      if (sec !== undefined) {
+        // `value.providers` is the exact set of routes `dsh-llm-pi-ai` actively
+        // registers; dormant catalog entries stay excluded so a third-party
+        // adapter claiming a catalog name is never rewritten.
+        const providersMap = sec.value?.providers
+        if (providersMap !== null && typeof providersMap === 'object') {
+          for (const entry of list) {
+            if (!Object.hasOwn(providersMap, entry.provider)) continue
+            const profile = providersMap[entry.provider]
+            if (profile !== null && typeof profile === 'object'
+              && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
+              active.add(entry.provider)
+            }
+          }
+        }
+      } else if (!hasSettings) {
+        for (const entry of list) {
+          if (registeredProviders !== undefined ? registeredProviders.has(entry.provider) : entry.declared === true) {
+            active.add(entry.provider)
+          }
+        }
+      } else {
+        for (const entry of list) {
+          if (entry.declared === true
+            && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
+            active.add(entry.provider)
+          }
+        }
+      }
+    }
+    return { providers: active, cacheable }
+  }
+  const isPiAiProvider = provider => {
+    if (typeof provider !== 'string' || provider === '') return false
+    if (rt.isLocalAgentRoute?.(provider) === true) return false
+    const settings = serviceOf(rt.ctx, 'settings')
+    const llm = rt.ctx?.llm
+    if (piAiProvidersCache === undefined || piAiProvidersSettings !== settings || piAiProvidersLlm !== llm) {
+      const computed = computePiAiProviders()
+      if (!computed.cacheable) return computed.providers.has(provider)
+      piAiProvidersSettings = settings
+      piAiProvidersLlm = llm
+      piAiProvidersCache = computed.providers
+    }
+    return piAiProvidersCache.has(provider)
+  }
   // Route forked sessions onto their parent cache affinity root so providers that
   // partition prompt KV caches by session/cache key (such as OpenAI Responses /
   // ChatGPT plan) hit the parent's warm cache on step 1 instead of cold-starting.
@@ -105,7 +243,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     if (affinityOriginal.has(options)) return next()
     if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
     if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
-    if (rt.isLocalAgentRoute?.(options.provider) === true) return next()
+    if (!isPiAiProvider(options.provider)) return next()
     const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
     let cacheSessionId
     if (options.purpose === 'session-title') {
@@ -149,7 +287,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     }
     return next()
   })
-  Object.assign(rt, { chatgpt, chatgptSignIn, chatgptModels, isCacheAffinityRewritten, originalSessionId,
+  Object.assign(rt, { chatgpt, chatgptSignIn, chatgptModels, isPiAiProvider, isCacheAffinityRewritten, originalSessionId,
     chatgptCancel: () => call('chatgpt:cancel'),
     chatgptSignOut: async () => {
       const status = await call('chatgpt:sign-out')
