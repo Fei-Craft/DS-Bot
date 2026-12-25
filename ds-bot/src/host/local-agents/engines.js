@@ -982,6 +982,40 @@ export const sortEfforts = (efforts) => (Array.isArray(efforts) ? [...efforts] :
   .sort((a, b) => a.rank - b.rank || a.index - b.index)
   .map(entry => entry.effort)
 
+// Duplicate rows can describe different levels of the same model. Keep the
+// first label and any description, preferring a label over a bare effort id.
+export function mergeEfforts(efforts) {
+  const byId = new Map()
+  for (const effort of efforts) {
+    const first = byId.get(effort.id)
+    byId.set(effort.id, first === undefined ? effort : {
+      ...effort, ...first, name: first.name === first.id ? effort.name : first.name,
+    })
+  }
+  return sortEfforts([...byId.values()])
+}
+
+// DSH rejects the whole catalog on a repeated id or empty name. Wait until
+// all duplicates have had a chance to supply a label before using the id.
+export function mergeModels(models) {
+  const byId = new Map()
+  for (const model of models) {
+    const first = byId.get(model.id)
+    if (first === undefined) {
+      byId.set(model.id, model)
+      continue
+    }
+    const merged = { ...model, ...first }
+    if (!first.name?.trim()) merged.name = model.name ?? ''
+    if (model.reasoning) {
+      const efforts = mergeEfforts([...(first.reasoning?.efforts ?? []), ...(model.reasoning.efforts ?? [])])
+      merged.reasoning = { ...model.reasoning, ...first.reasoning, efforts }
+    }
+    byId.set(model.id, merged)
+  }
+  return Array.from(byId.values(), model => model.name?.trim() === '' ? { ...model, name: model.id } : model)
+}
+
 export { bareToolName }
 export const isMetaToolCall = (call) => {
   if (metaToolName(call?.name ?? call?.toolName) !== undefined) return true

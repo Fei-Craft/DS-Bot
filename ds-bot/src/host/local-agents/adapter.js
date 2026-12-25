@@ -18,7 +18,7 @@ import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
-import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
+import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, mergeModels, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
 
@@ -432,11 +432,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     const supportsImage = spec.kind !== 'acp' || this.engines.get(route)?.supportsImages?.() !== false
     const inputModalities = supportsImage ? ['text', 'image'] : ['text']
     const scoped = this.workspaceModelScope.getStore()
-    if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
-    const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
-    const used = (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
-    return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
-      .map(entry => ({ ...entry, inputModalities }))
+    const models = scoped?.route === route ? await scoped.models : [
+      { id: 'default', name: 'CLI default' },
+      ...(this.modelCache.get(route) ?? []),
+      ...(this.deps.usedModels?.(route) ?? []).map(id => ({ id, name: id })),
+    ]
+    return mergeModels(models).map(entry => ({ ...entry, provider: route, inputModalities }))
   }
 
   modelEpochOf(route) {
@@ -452,7 +453,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
     const current = this.modelEpochOf(route)
     if (epoch !== undefined && epoch !== current) return false
-    const discovered = (models ?? []).filter(model => model.id !== 'default')
+    const discovered = mergeModels((models ?? []).filter(model => model.id !== 'default'))
     if (discovered.length === 0) return false
     const scoped = this.specOf(route)?.modelScopedThoughtLevels
     const sameWorkspace = cwd === undefined || cwd === this.modelCatalogCwds.get(route)
