@@ -98,6 +98,8 @@ DS Bot 桌面应用右侧只有一个统一面板容器（`BotPanel`），顶部
 - `configForms` 由 DS Bot 现有的引擎设置宿主（`engine-settings-list` / `engine-settings-mutate`）提供，与 **设置 → 引擎** 共用命名空间和 revision 校验；`uiWorkspace.openSession` 跟随 DS Bot 的会话选中，而分叉、归档、置顶、目录选择等 DSH 专属写操作会以 `DSBOT_UNSUPPORTED` 明确拒绝；
 - 桌面兼容模式下的 `uiConversation` 只是注册表、绑定快照与图片解析门面，不提供 DS Bot 的聊天事件流或原生 DSH 会话装配，插件不应假设这些能力存在；`sessions.binding(id)` 返回轻量且身份稳定的 `{ sessionId }`，可直接传给 `uiConversation.binding(...)`；
 - 宿主提供的 `configForms` 会在有订阅时自动重新校验引擎设置快照（并在每次写入前刷新），因此在引擎设置页之外修改的设置（例如隐私页开关）也会同步收敛，不会让插件首次保存停留在旧 revision；
+- `dshCtx.inject(deps, cb)` 按依赖生命周期运行：`deps` 可以是服务名数组或对象键，缺少任一服务时回调保持等待；之后通过 `ctx.provide` 或运行时 `runtime.provide` 提供齐全才开始执行，提供者被替换时先清理再按新实现重跑。依赖消失、被覆盖或插件卸载时，会执行上一次回调返回的清理函数或 `dispose()`，并释放该次回调通过 `scope.effect`、`scope.provide`、`scope.on`/`once`、嵌套 `scope.inject` 建立的资源。回调可用 `scope['acme.service']` 或 `scope.get('acme.service')` 读取服务。
+- `inject` 是兼容桥的依赖生命周期子集，不是完整的 Cordis fiber：回调收到的是桥门面，不提供 `Config`、`intercept` 或 `isolate`；若回调返回 Promise，桥会在其兑现后接收返回的清理句柄；清理函数返回的 Promise 只统一捕获错误，不会阻塞下一次重跑；Cordis 的 generator / async-dispose 资源仍需插件自行适配清理。其余兼容边界见上文各项，不应假设未列出的原生 DSH 能力可用。
 - 兼容桥零冷启动体积开销，仅在检测到 `kind: 'dsh-client'` 插件时动态导入。
 
 ### 2.3 插件入口 `apply(ctx)` 运行时 API

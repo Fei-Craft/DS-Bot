@@ -21,6 +21,7 @@ const entryCode = `
   export { React }
   export { renderToStaticMarkup } from 'react-dom/server'
   export { createPluginRuntime, setExternalServicePreparer } from './ui/src/plugin-runtime.js'
+  export { createRetryablePreparer } from './ui/src/dsh-services-preparer.js'
   export {
     createSlotRegistry,
     CONVERSATION_INPUT_RIGHT_SLOT,
@@ -697,6 +698,135 @@ test('a DSH client plugin can use session services from inject and shell.overlay
   assert.equal(selections.length, 3)
 })
 
+test('dsh.client inject waits for late services and reruns with scoped cleanup', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  const events = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'late-inject-test',
+      factory: () => ({
+        apply(ctx) {
+          events.push('apply')
+          ctx.inject(['acme.service'], (scope) => {
+            const service = scope['acme.service']
+            assert.equal(scope.get('acme.service'), service)
+            assert.equal(scope.has('acme.service'), true)
+            assert.equal('acme.service' in scope, true)
+            events.push(`start:${service.name}`)
+            scope.effect(() => {
+              events.push(`effect:${service.name}`)
+              return () => events.push(`effect-cleanup:${service.name}`)
+            })
+            return () => events.push(`cleanup:${service.name}`)
+          })
+          ctx.effect(() => () => events.push('plugin-cleanup'))
+        },
+      }),
+    }),
+  })
+  const apply = await dshLoader.loadDshClientPlugin({ packageName: 'late-inject-test', url: '/test.js' }, { runtime })
+  const unload = runtime.use({ id: 'late-inject-test', apply })
+  const takeEvents = () => events.splice(0)
+  const a = { name: 'A' }
+  const b = { name: 'B' }
+  const c = { name: 'C' }
+  const d = { name: 'D' }
+  try {
+    assert.deepEqual(takeEvents(), ['apply'], 'a missing dependency must defer the callback without throwing')
+
+    const releaseA = runtime.provide('acme.service', a)
+    assert.deepEqual(takeEvents(), ['start:A', 'effect:A'])
+
+    const releaseB = runtime.provide('acme.service', b)
+    assert.deepEqual(takeEvents(), [
+      'cleanup:A', 'effect-cleanup:A',
+      'start:B', 'effect:B',
+    ], 'a newly provided implementation must replace the active dependency run')
+
+    releaseB()
+    assert.deepEqual(takeEvents(), [
+      'cleanup:B', 'effect-cleanup:B',
+      'start:A', 'effect:A',
+    ], 'disposing the override must restore and rerun against the previous provider')
+
+    releaseA()
+    assert.deepEqual(takeEvents(), ['cleanup:A', 'effect-cleanup:A'])
+    assert.deepEqual(takeEvents(), [])
+
+    const releaseC = runtime.provide('acme.service', c)
+    assert.deepEqual(takeEvents(), ['start:C', 'effect:C'])
+    unload()
+    assert.deepEqual(takeEvents(), ['plugin-cleanup', 'cleanup:C', 'effect-cleanup:C'])
+    releaseC()
+    runtime.provide('acme.service', d)
+    assert.deepEqual(takeEvents(), [], 'an unloaded consumer must not rerun for later providers')
+  } finally {
+    unload()
+  }
+})
+
+test('dsh.client ctx.provide activates waiting consumers and provider unload tears them down', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const runtime = mod.createPluginRuntime({ slots: mod.createSlotRegistry() })
+  const events = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url === '/late-consumer.js') {
+        await sandbox.__ModuleLoader__.load({
+          id: 'late-consumer',
+          factory: () => ({
+            apply(ctx) {
+              ctx.inject(['acme.late'], (scope) => {
+                const service = scope['acme.late']
+                events.push(`consumer:start:${service.name}`)
+                return () => events.push(`consumer:cleanup:${service.name}`)
+              })
+            },
+          }),
+        })
+      } else if (url === '/late-provider.js') {
+        await sandbox.__ModuleLoader__.load({
+          id: 'late-provider',
+          factory: () => ({
+            apply(ctx) {
+              events.push('provider:apply')
+              ctx.provide('acme.late', { name: 'A' })
+              ctx.effect(() => () => events.push('provider:effect-cleanup'))
+            },
+          }),
+        })
+      } else {
+        throw new Error(`unexpected plugin URL ${url}`)
+      }
+    },
+  })
+  try {
+    const consumerApply = await dshLoader.loadDshClientPlugin({ packageName: 'late-consumer', url: '/late-consumer.js' }, { runtime })
+    const unloadConsumer = runtime.use({ id: 'late-consumer', apply: consumerApply })
+    assert.deepEqual(events, [])
+
+    const providerApply = await dshLoader.loadDshClientPlugin({ packageName: 'late-provider', url: '/late-provider.js' }, { runtime })
+    const unloadProvider = runtime.use({ id: 'late-provider', apply: providerApply })
+    assert.deepEqual(events, ['provider:apply', 'consumer:start:A'])
+    events.length = 0
+
+    unloadProvider()
+    assert.deepEqual(events, ['provider:effect-cleanup', 'consumer:cleanup:A'])
+    events.length = 0
+
+    runtime.use({ id: 'late-provider-again', apply: providerApply })
+    assert.deepEqual(events, ['provider:apply', 'consumer:start:A'])
+    unloadConsumer()
+    assert.deepEqual(events, ['provider:apply', 'consumer:start:A', 'consumer:cleanup:A'])
+  } finally {
+    mod.resetExternalUiPluginsForTest()
+    runtime.dispose()
+  }
+})
+
 test('desktop session projections are synchronous, deduplicated, and isolated from internal state', async () => {
   const { mod } = loadBundleModule()
   const shown = mod.createSource(null)
@@ -923,6 +1053,36 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     workspaces: 'svc-workspaces',
   }])
   mod.resetExternalUiPluginsForTest()
+})
+
+test('DSH services preparer deduplicates concurrent work and forgets each rejected attempt', async () => {
+  const { mod } = loadBundleModule()
+  let calls = 0
+  let rejectFirst
+  const firstAttempt = new Promise((_resolve, reject) => { rejectFirst = reject })
+  const prepare = mod.createRetryablePreparer(() => {
+    calls += 1
+    if (calls === 1) return firstAttempt
+    if (calls === 2) throw new Error('services initializer failed')
+    return Promise.resolve(`ready-${calls}`)
+  })
+
+  const first = prepare()
+  assert.equal(prepare(), first, 'an in-flight import must be shared by concurrent callers')
+  rejectFirst(new Error('chunk fetch failed'))
+  await assert.rejects(first, /chunk fetch failed/)
+  assert.equal(calls, 1)
+
+  const second = prepare()
+  assert.notEqual(second, first)
+  await assert.rejects(second, /services initializer failed/)
+  assert.equal(calls, 2, 'a transient chunk failure must be retried on the next plugin sync')
+
+  const third = prepare()
+  assert.equal(prepare(), third, 'successful initialization stays cached')
+  assert.equal(await third, 'ready-3')
+  assert.equal(prepare(), third)
+  assert.equal(calls, 3)
 })
 
 test('third-party dsh.client plugin registers a native pinned sidebar item beneath the Main Bot', async () => {

@@ -671,8 +671,12 @@ export function createDshClientLoader({
   // Native DSH registries and config forms are owned by the calling plugin's
   // Cordis fiber. Bind disposers to that fiber per plugin so unloading a
   // third-party plugin releases its registrations and cannot poison reloads.
+  // Inside an inject callback, bind them to that activation instead so a
+  // dependency change tears down everything installed by the previous run.
+  let activeInjectionScope = null
   const trackDisposer = (ctx, dispose) => {
     if (typeof dispose !== 'function') return () => {}
+    if (activeInjectionScope?.active) return activeInjectionScope.register(dispose)
     ctx.effect(() => dispose)
     return dispose
   }
@@ -970,7 +974,175 @@ export function createDshClientLoader({
       }
     }
 
-    const dshCtx = {
+    const reportInjectionCleanupError = (error) => {
+      console.error(`ds-bot: third-party plugin "${ownerId}" (inject cleanup) failed`, error)
+      noteClientError?.(`dsh-plugin:${ownerId}:inject-cleanup`, error)
+    }
+    const reportInjectionRunError = (error) => {
+      console.error(`ds-bot: third-party plugin "${ownerId}" (inject) failed`, error)
+      noteClientError?.(`dsh-plugin:${ownerId}:inject`, error)
+    }
+
+    const createInjectionScope = () => {
+      let active = true
+      const cleanups = []
+      const invokeCleanup = (cleanup) => {
+        try {
+          const result = cleanup()
+          if (result && typeof result.then === 'function') {
+            Promise.resolve(result).catch(reportInjectionCleanupError)
+          }
+        } catch (error) {
+          reportInjectionCleanupError(error)
+        }
+      }
+      const register = (dispose) => {
+        if (typeof dispose !== 'function') return () => {}
+        if (!active) {
+          // A callback may provide a service that synchronously replaces one of
+          // its own dependencies. Never leak cleanup from that stale activation.
+          invokeCleanup(dispose)
+          return () => {}
+        }
+        let ran = false
+        const once = () => {
+          if (ran) return
+          ran = true
+          const index = cleanups.indexOf(once)
+          if (index >= 0) cleanups.splice(index, 1)
+          invokeCleanup(dispose)
+        }
+        cleanups.push(once)
+        return once
+      }
+      return {
+        get active() { return active },
+        register,
+        effect: (fn) => {
+          if (!active || typeof fn !== 'function') return () => {}
+          return register(fn())
+        },
+        dispose: () => {
+          if (!active) return
+          active = false
+          for (const cleanup of cleanups.slice().reverse()) cleanup()
+          cleanups.length = 0
+        },
+      }
+    }
+
+    function createInjectionFacade(scope) {
+      const lifecycle = withOverrides(dshCtx, {
+        effect: (fn, label) => scope.effect(fn, label),
+        provide: (name, value) => scope.active ? scope.register(dshCtx.provide(name, value)) : () => {},
+        inject: (deps, callback) => scope.active
+          ? createInjectionHandle(deps, callback, scope)
+          : { dispose: () => {} },
+        on: (event, listener) => scope.active ? scope.register(dshCtx.on(event, listener)) : () => {},
+        once: (event, listener) => scope.active ? scope.register(dshCtx.once(event, listener)) : () => {},
+      })
+      // Cordis exposes every injected service as a context property, including
+      // namespaced names such as ctx["acme.service"]. Keep the fixed getters
+      // above, but resolve unknown property reads through the same bridge.
+      return new Proxy(lifecycle, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && !Reflect.has(target, property)) return resolveService(property)
+          return Reflect.get(target, property, receiver)
+        },
+        has(target, property) {
+          return Reflect.has(target, property) || (typeof property === 'string' && resolveService(property) !== undefined)
+        },
+      })
+    }
+
+    const injectionWatchers = new Set()
+    const notifyInjectionWatchers = (name) => {
+      if (!fiberActive) return
+      for (const watcher of Array.from(injectionWatchers)) watcher.notify(name)
+    }
+    let observesRuntimeServices = false
+    if (typeof runtime?.subscribeServices === 'function') {
+      let unsubscribe = null
+      unsubscribe = runtime.subscribeServices((name) => { notifyInjectionWatchers(name) })
+      if (typeof unsubscribe === 'function') {
+        observesRuntimeServices = true
+        ctx.effect(() => () => { unsubscribe?.(); unsubscribe = null })
+      }
+    }
+
+    function createInjectionHandle(deps, callback, parentScope = null) {
+      const fn = typeof deps === 'function' ? deps : callback
+      if (typeof fn !== 'function') return { dispose: () => {} }
+      const names = typeof deps === 'string'
+        ? (deps === '' ? [] : [deps])
+        : (Array.isArray(deps)
+            ? [...new Set(deps.filter(name => typeof name === 'string' && name !== ''))]
+            : (deps && typeof deps === 'object' ? Object.keys(deps).filter(name => name !== '') : []))
+      const serviceAvailable = name => localServices.has(name) || resolveService(name) !== undefined
+      const isAffected = (name) => typeof name !== 'string' || name === ''
+        || names.some(dep => dep === name || dep.startsWith(`${name}.`))
+      let activeRun = null
+      let disposed = false
+
+      const stopActiveRun = () => {
+        if (!activeRun) return
+        const run = activeRun
+        activeRun = null
+        run.scope.dispose()
+      }
+      const startRun = (values) => {
+        const scope = createInjectionScope()
+        const run = { values, scope }
+        activeRun = run
+        const facade = createInjectionFacade(scope)
+        const previousScope = activeInjectionScope
+        activeInjectionScope = scope
+        let result
+        try {
+          result = runIsolated('inject', fn, facade)
+        } finally {
+          activeInjectionScope = previousScope
+        }
+        const installCleanup = (resolved) => {
+          if (typeof resolved === 'function') scope.register(resolved)
+          else if (resolved && typeof resolved.dispose === 'function') scope.register(() => resolved.dispose())
+        }
+        if (result && typeof result.then === 'function') {
+          Promise.resolve(result).then(installCleanup, reportInjectionRunError)
+        } else {
+          installCleanup(result)
+        }
+      }
+      const watcher = {
+        notify(name) {
+          if (disposed || !fiberActive || !isAffected(name)) return
+          if (!names.every(serviceAvailable)) {
+            stopActiveRun()
+            return
+          }
+          // A new provision token may carry the same value as the previous one.
+          // Tear down and rerun just like a Cordis fiber whose dependency uid changed.
+          stopActiveRun()
+          startRun(names.map(resolveService))
+        },
+      }
+      const dispose = () => {
+        if (disposed) return
+        disposed = true
+        injectionWatchers.delete(watcher)
+        stopActiveRun()
+      }
+      injectionWatchers.add(watcher)
+      if (parentScope) parentScope.register(dispose)
+      else ctx.effect(() => dispose)
+      if (!disposed && fiberActive && names.every(serviceAvailable)) {
+        startRun(names.map(resolveService))
+      }
+      return { dispose }
+    }
+
+    let dshCtx
+    dshCtx = {
       id: ctx.id,
       slots: ctx.slots,
       locale,
@@ -997,9 +1169,11 @@ export function createDshClientLoader({
       provide: (name, value) => {
         localServices.set(name, value)
         const disposeRuntime = ctx.provide?.(name, value)
+        if (!observesRuntimeServices) notifyInjectionWatchers(name)
         return ctx.effect(() => () => {
           if (localServices.get(name) === value) localServices.delete(name)
           disposeRuntime?.()
+          if (!observesRuntimeServices) notifyInjectionWatchers(name)
         })
       },
       reflect: {
@@ -1013,20 +1187,7 @@ export function createDshClientLoader({
         })
       },
       inject: (deps, callback) => {
-        const fn = typeof deps === 'function' ? deps : callback
-        if (typeof fn !== 'function') return { dispose: () => {} }
-        let disposed = false
-        let cleanup = null
-        const result = runIsolated('inject', fn, dshCtx)
-        if (typeof result === 'function') cleanup = result
-        else if (result && typeof result.dispose === 'function') cleanup = () => result.dispose()
-        const dispose = () => {
-          if (disposed) return
-          disposed = true
-          try { cleanup?.() } catch { /* ignore */ }
-        }
-        ctx.effect(() => dispose)
-        return { dispose }
+        return createInjectionHandle(deps, callback)
       },
       plugin: (subPlugin, subConfig) => {
         const applyFn = resolvePluginApply(subPlugin)
