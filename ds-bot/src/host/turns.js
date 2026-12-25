@@ -562,7 +562,7 @@ export function install(rt) {
 
   const noteSubagentStart = (parentId, childId, label, since = Date.now(), explicitWorkId) => {
     if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
-    if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId))) return
+    if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId) && !dispatchedSessionParent.has(parentId))) return
     subagentParent.set(childId, parentId)
     let map = subagentsByParent.get(parentId)
     if (map === undefined) subagentsByParent.set(parentId, map = new Map())
@@ -653,8 +653,9 @@ export function install(rt) {
   // so queued or late receipts never escape into unowned user-visible DM turns (#4620).
   // Mirrored to `state.stoppedDispatchedSessions` with bounded TTL so suppression survives restarts.
   const stoppedDispatchedSessions = new Set()
-  // Untracked foreground/user `create_session` helper IDs (and per-parent ID-less foreground timestamps)
-  // so foreground helper receipts never falsely satisfy tracked synthetic `call:*` waits.
+  // Untracked foreground/user `create_session` helper IDs (and per-parent ID-less foreground
+  // expiry timestamps) persisted with bounded TTL so foreground helper receipts never falsely
+  // satisfy tracked synthetic `call:*` waits even across host restarts.
   const foregroundDispatchedSessions = new Set()
   /** @type {Map<string, number>} */
   const foregroundOpaqueDispatches = new Map()
@@ -663,12 +664,12 @@ export function install(rt) {
 
   const stoppedDispatchedTtlMs = () => Math.max(dispatchedSessionTimeoutMs * 4, 60_000)
 
-  const rememberStoppedDispatched = (childSessionId) => {
-    if (typeof childSessionId !== 'string' || childSessionId === '') return
-    rememberStopped(stoppedDispatchedSessions, childSessionId)
+  const writePersistedIdBag = (bagKey, memSet, id, ttlMs) => {
+    if (typeof id !== 'string' || id === '') return
+    rememberStopped(memSet, id)
     const nowMs = Date.now()
-    const bag = (state.stoppedDispatchedSessions ??= {})
-    bag[childSessionId] = nowMs + stoppedDispatchedTtlMs()
+    const bag = (state[bagKey] ??= {})
+    bag[id] = nowMs + ttlMs
     for (const [key, exp] of Object.entries(bag)) {
       if (!Number.isFinite(exp) || exp <= nowMs) delete bag[key]
     }
@@ -680,47 +681,108 @@ export function install(rt) {
     if (rt.readOnly?.() === undefined) void rt.save().catch(() => {})
   }
 
-  const forgetStoppedDispatched = (childSessionId) => {
-    if (typeof childSessionId !== 'string' || childSessionId === '') return
-    stoppedDispatchedSessions.delete(childSessionId)
-    const bag = state.stoppedDispatchedSessions
-    if (bag && typeof bag === 'object' && Object.hasOwn(bag, childSessionId)) {
-      delete bag[childSessionId]
-      if (Object.keys(bag).length === 0) delete state.stoppedDispatchedSessions
+  const forgetPersistedIdBag = (bagKey, memSet, id) => {
+    if (typeof id !== 'string' || id === '') return
+    memSet.delete(id)
+    const bag = state[bagKey]
+    if (bag && typeof bag === 'object' && Object.hasOwn(bag, id)) {
+      delete bag[id]
+      if (Object.keys(bag).length === 0) delete state[bagKey]
       if (rt.readOnly?.() === undefined) void rt.save().catch(() => {})
     }
   }
 
-  const isStoppedDispatchedSession = (childSessionId) => {
-    if (typeof childSessionId !== 'string' || childSessionId === '') return false
-    if (stoppedDispatchedSessions.has(childSessionId)) return true
-    const bag = state.stoppedDispatchedSessions
+  const hasPersistedIdBag = (bagKey, memSet, id) => {
+    if (typeof id !== 'string' || id === '') return false
+    if (memSet.has(id)) return true
+    const bag = state[bagKey]
     if (!bag || typeof bag !== 'object') return false
-    const exp = bag[childSessionId]
+    const exp = bag[id]
     if (!Number.isFinite(exp)) return false
     if (exp <= Date.now()) {
-      delete bag[childSessionId]
+      delete bag[id]
       return false
     }
-    rememberStopped(stoppedDispatchedSessions, childSessionId)
+    rememberStopped(memSet, id)
     return true
   }
 
-  const hydrateStoppedDispatchedSessions = () => {
-    const bag = state.stoppedDispatchedSessions
-    if (!bag || typeof bag !== 'object') return
+  const hydratePersistedIdBag = (bagKey, memSet) => {
+    const bag = state[bagKey]
+    if (!bag || typeof bag !== 'object') return false
     const nowMs = Date.now()
     let pruned = false
     for (const [childId, exp] of Object.entries(bag)) {
       if (typeof childId === 'string' && childId !== '' && Number.isFinite(exp) && exp > nowMs) {
-        rememberStopped(stoppedDispatchedSessions, childId)
+        rememberStopped(memSet, childId)
       } else {
         delete bag[childId]
         pruned = true
       }
     }
-    if (Object.keys(bag).length === 0) delete state.stoppedDispatchedSessions
-    if (pruned && rt.readOnly?.() === undefined) void rt.save().catch(() => {})
+    if (Object.keys(bag).length === 0) delete state[bagKey]
+    return pruned
+  }
+
+  const rememberStoppedDispatched = childSessionId => writePersistedIdBag('stoppedDispatchedSessions', stoppedDispatchedSessions, childSessionId, stoppedDispatchedTtlMs())
+  const forgetStoppedDispatched = childSessionId => forgetPersistedIdBag('stoppedDispatchedSessions', stoppedDispatchedSessions, childSessionId)
+  const isStoppedDispatchedSession = childSessionId => hasPersistedIdBag('stoppedDispatchedSessions', stoppedDispatchedSessions, childSessionId)
+
+  const rememberForegroundDispatched = childSessionId => writePersistedIdBag('foregroundDispatchedSessions', foregroundDispatchedSessions, childSessionId, stoppedDispatchedTtlMs())
+  const forgetForegroundDispatched = childSessionId => forgetPersistedIdBag('foregroundDispatchedSessions', foregroundDispatchedSessions, childSessionId)
+  const isForegroundDispatchedSession = childSessionId => hasPersistedIdBag('foregroundDispatchedSessions', foregroundDispatchedSessions, childSessionId)
+
+  const rememberForegroundOpaqueDispatch = (parentSessionId) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return
+    const nowMs = Date.now()
+    const exp = nowMs + dispatchedSessionTimeoutMs
+    foregroundOpaqueDispatches.set(parentSessionId, exp)
+    const bag = (state.foregroundOpaqueDispatches ??= {})
+    bag[parentSessionId] = exp
+    for (const [key, val] of Object.entries(bag)) {
+      if (!Number.isFinite(val) || val <= nowMs) delete bag[key]
+    }
+    if (rt.readOnly?.() === undefined) void rt.save().catch(() => {})
+  }
+
+  const hasActiveForegroundOpaqueDispatch = (parentSessionId) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return false
+    const nowMs = Date.now()
+    const memExp = foregroundOpaqueDispatches.get(parentSessionId)
+    if (memExp !== undefined) {
+      if (memExp > nowMs) return true
+      foregroundOpaqueDispatches.delete(parentSessionId)
+    }
+    const bag = state.foregroundOpaqueDispatches
+    if (!bag || typeof bag !== 'object') return false
+    const exp = bag[parentSessionId]
+    if (!Number.isFinite(exp)) return false
+    if (exp <= nowMs) {
+      delete bag[parentSessionId]
+      return false
+    }
+    foregroundOpaqueDispatches.set(parentSessionId, exp)
+    return true
+  }
+
+  const hydrateStoppedDispatchedSessions = () => {
+    const prunedStopped = hydratePersistedIdBag('stoppedDispatchedSessions', stoppedDispatchedSessions)
+    const prunedForeground = hydratePersistedIdBag('foregroundDispatchedSessions', foregroundDispatchedSessions)
+    let prunedOpaque = false
+    const opaqueBag = state.foregroundOpaqueDispatches
+    if (opaqueBag && typeof opaqueBag === 'object') {
+      const nowMs = Date.now()
+      for (const [parentSid, exp] of Object.entries(opaqueBag)) {
+        if (typeof parentSid === 'string' && parentSid !== '' && Number.isFinite(exp) && exp > nowMs) {
+          foregroundOpaqueDispatches.set(parentSid, exp)
+        } else {
+          delete opaqueBag[parentSid]
+          prunedOpaque = true
+        }
+      }
+      if (Object.keys(opaqueBag).length === 0) delete state.foregroundOpaqueDispatches
+    }
+    if ((prunedStopped || prunedForeground || prunedOpaque) && rt.readOnly?.() === undefined) void rt.save().catch(() => {})
   }
 
   const configureDispatchedSessions = ({ timeoutMs, settleGraceMs } = {}) => {
@@ -838,17 +900,56 @@ export function install(rt) {
   }
 
   const suppressDispatchedChild = (parentSessionId, childSessionId, { cancelLive = true } = {}) => {
-    if (typeof childSessionId !== 'string' || childSessionId === '') return
+    if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
     rememberStoppedDispatched(childSessionId)
-    if (cancelLive) {
-      const childAgent = ctx.get?.('agents')?.get?.(childSessionId)
-      if (childAgent?.status === 'running' && typeof childAgent.cancel === 'function') {
-        try {
-          childAgent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
-        } catch {}
+    purgeDispatchedInboxReceipts(parentSessionId, [childSessionId])
+    if (!cancelLive || rt.isBotSession(childSessionId) || rt.roomOf(childSessionId) !== undefined) {
+      return undefined
+    }
+    const childAgent = ctx.get?.('agents')?.get?.(childSessionId)
+    // Cancel approvals, active or queued turns, and queued inbox items synchronously even
+    // when the disposable child is currently `idle` (holding a background job, subagent,
+    // approval, or queued inbox prompt).
+    try { rt.cancelApprovals?.(childSessionId) } catch {}
+    if (childAgent !== undefined) {
+      if (typeof childAgent.cancel === 'function') {
+        try { childAgent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }) } catch {}
+      }
+      if (childAgent.inbox !== undefined && typeof childAgent.inbox.remove === 'function') {
+        let clearedInbox = false
+        for (const list of [childAgent.inbox.nextStep ?? [], childAgent.inbox.nextTurn ?? []]) {
+          for (const msg of [...list]) {
+            if (typeof msg?.id === 'string' && childAgent.inbox.remove(msg.id) !== false) {
+              clearedInbox = true
+            }
+          }
+        }
+        if (clearedInbox && childAgent.session !== undefined) {
+          markSessionInboxDirty(childAgent.session)
+        }
       }
     }
-    purgeDispatchedInboxReceipts(parentSessionId, [childSessionId])
+    // Complete async teardown: stop descendant subagents, kill background jobs, flush
+    // cleared child inbox, and close the disposable session when the host exposes close().
+    return (async () => {
+      try { await stopSubagents(childSessionId) } catch {}
+      try { await stopSessionJobs(childSessionId, 'stopped', { agent: childAgent }) } catch {}
+      const liveChild = liveAgentInMemory(childSessionId) ?? childAgent
+      if (liveChild?.session !== undefined) {
+        try {
+          await ensureSessionInboxFlushed(ctx, liveChild.session, {
+            markDirty: false,
+            label: `cleared dispatched child inbox for ${childSessionId}`,
+          })
+        } catch {}
+      }
+      const sessionsSvc = serviceOf(ctx, 'sessions')
+      if (typeof sessionsSvc?.close === 'function') {
+        try { await sessionsSvc.close(childSessionId) } catch {}
+      } else if (typeof ctx.sessionController?.close === 'function') {
+        try { await ctx.sessionController.close(childSessionId) } catch {}
+      }
+    })()
   }
 
   const parentHasQueuedDispatchedReceipt = (parentSessionId, childSessionId) => {
@@ -999,7 +1100,10 @@ export function install(rt) {
       : undefined
     const childKey = cleanChildId ?? (rawChildId === undefined && typeof callId === 'string' && callId !== '' ? `call:${callId}` : undefined)
     if (childKey === undefined) return undefined
-    if (cleanChildId !== undefined) forgetStoppedDispatched(cleanChildId)
+    if (cleanChildId !== undefined) {
+      forgetStoppedDispatched(cleanChildId)
+      forgetForegroundDispatched(cleanChildId)
+    }
     // Check if a local DSH child already finished between `tool/call` and `tool/result`.
     const earlyOutcome = detectEndedLocalChildOutcome(cleanChildId, since)
     if (earlyOutcome === 'error' || earlyOutcome === 'aborted') {
@@ -1190,6 +1294,18 @@ export function install(rt) {
       renewDispatchedActivity(parentSessionId, record, event.time, { forcePersist: true })
       return true
     }
+    if (event.type === 'subagent/catalog') {
+      const subId = event.data?.childId
+      const label = typeof event.data?.label === 'string' ? event.data.label.trim() : undefined
+      noteSubagentStart(childSessionId, subId, label, event.time ?? Date.now(), record.workId)
+      renewDispatchedActivity(parentSessionId, record, event.time)
+      return true
+    }
+    if (event.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') {
+      noteSubagentEnd(event.data?.source?.senderSessionId)
+      renewDispatchedActivity(parentSessionId, record, event.time)
+      return true
+    }
     if (event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
       renewDispatchedActivity(parentSessionId, record, event.time)
       return true
@@ -1265,9 +1381,9 @@ export function install(rt) {
     if (typeof workId !== 'string' || workId === '' || workId.startsWith('fg:')) {
       if (typeof childSessionId === 'string' && childSessionId !== '') {
         forgetStoppedDispatched(childSessionId)
-        rememberStopped(foregroundDispatchedSessions, childSessionId)
+        rememberForegroundDispatched(childSessionId)
       } else {
-        foregroundOpaqueDispatches.set(parentSessionId, Date.now())
+        rememberForegroundOpaqueDispatch(parentSessionId)
       }
       return
     }
@@ -1335,8 +1451,7 @@ export function install(rt) {
         }
       }
       if (sourceWorkId !== undefined) return undefined
-      const opaqueAt = foregroundOpaqueDispatches.get(parentSessionId)
-      if (opaqueAt !== undefined && (Date.now() - opaqueAt) < dispatchedSessionTimeoutMs) return undefined
+      if (hasActiveForegroundOpaqueDispatch(parentSessionId)) return undefined
       for (const record of map.values()) {
         if (record.childSessionId === undefined) return record
       }
@@ -1350,7 +1465,7 @@ export function install(rt) {
       // Never let a known team Bot, group room, tracked DSH subagent, untracked foreground
       // helper session, or stopped/timed-out dispatched session match a synthetic wait, and
       // never fall through to body-text matching against a DIFFERENT concrete childSessionId.
-      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid) || foregroundDispatchedSessions.has(senderSid) || isStoppedDispatchedSession(senderSid)) {
+      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid) || isForegroundDispatchedSession(senderSid) || isStoppedDispatchedSession(senderSid)) {
         return undefined
       }
       return matchSyntheticRecord()
@@ -1420,12 +1535,15 @@ export function install(rt) {
         const item = removeDispatchedRecord(parentSid, record.childKey)
         if (item !== undefined) removed.push(item)
       }
+      const teardowns = []
       for (const record of removed) {
         stopped.push(record.childSessionId ?? record.childKey)
         if (record.childSessionId !== undefined) {
-          suppressDispatchedChild(parentSid, record.childSessionId)
+          const teardown = suppressDispatchedChild(parentSid, record.childSessionId)
+          if (teardown !== undefined) teardowns.push(teardown)
         }
       }
+      if (teardowns.length > 0) await Promise.allSettled(teardowns)
       if (notify) {
         for (const record of removed) {
           if (!record.workId) continue

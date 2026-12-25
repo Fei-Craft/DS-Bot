@@ -2418,3 +2418,131 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   assert.equal(host2.rt.coordDb.getWork(wGId).meta?.dispatchedSessions, undefined, 'hydrateDispatchedSessions must NOT re-persist synchronously settled child into SQLite')
   await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wGId).workRef, reason: 'cleanup' }, 'a')
 })
+
+test('#4620-R25: persisted foreground helpers stay excluded after restart, and cancel/timeout tears down idle child jobs/inbox/subagents/sessions', async (t) => {
+  // 1) Foreground helper ID + opaque foreground window survive host restart so neither can
+  //    hijack a hydrated synthetic `call:*` wait on the same Bot session.
+  const host1 = await start(team(), { keepHome: true })
+  const sharedHome = host1.home
+  t.after(() => rmSync(sharedHome, { recursive: true, force: true }))
+  const h1Followups = () => (host1.agents.get('b')?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
+
+  // Foreground user turn calls `create_session` -> gets `fg-persist-helper-1`.
+  host1.emit('b', 'turn/start', { turn: 1 })
+  host1.emit('b', 'user/message', { content: [{ type: 'text', text: 'Run quick helper' }], source: { kind: 'user' } })
+  host1.emit('b', 'tool/call', { callId: 'fg-p1', name: 'create_session', arguments: '{"title":"fg-helper"}' })
+  host1.emit('b', 'tool/result', { message: { toolCallId: 'fg-p1', content: [{ type: 'text', text: '{"session_id":"fg-persist-helper-1"}' }] } })
+  host1.emit('b', 'assistant/message', assistantText('Started foreground helper.'))
+  host1.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.ok(host1.rt.state.foregroundDispatchedSessions?.['fg-persist-helper-1'] > Date.now(), 'foreground helper ID must be persisted in state')
+
+  // Tracked `#W1` creates an opaque synthetic `call:c-restart-syn` wait.
+  await host1.tool('delegate_work', { to: 'Writer', goal: 'Synthetic wait across restart vs foreground helper', deliver_to: 'me' }, 'a')
+  await settled(() => h1Followups().length >= 1)
+  const w1Msg = h1Followups()[0]
+  const w1Id = w1Msg.source.coordWorkId
+  host1.emit('b', 'turn/start', { turn: 2 })
+  host1.emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  host1.emit('b', 'tool/call', { callId: 'c-restart-syn', name: 'create_session', arguments: '{"title":"tracked-opaque"}' })
+  host1.emit('b', 'tool/result', { message: { toolCallId: 'c-restart-syn', content: [{ type: 'text', text: '{"ok":true}' }] } })
+  host1.emit('b', 'assistant/message', assistantText('Waiting on tracked opaque child.'))
+  host1.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(host1.rt.coordDb.getWork(w1Id).status, 'waiting')
+  await host1.rt.save()
+  await host1.stop({ removeHome: false })
+
+  // Restart host on same home and hydrate both dispatched waits and persisted foreground helpers.
+  const host2 = await start(null, { home: sharedHome, keepHome: true })
+  t.after(() => host2.stop({ removeHome: false }))
+  host2.rt.hydrateDispatchedSessions()
+  assert.equal(host2.rt.hasDispatchedSessions('b', w1Id), true)
+
+  // Receipt from `fg-persist-helper-1` after restart must NOT hijack `#W1`'s synthetic wait.
+  host2.emit('b', 'turn/start', { turn: 3 })
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Foreground helper finished after restart.' }],
+    source: { kind: 'session-receipt', senderSessionId: 'fg-persist-helper-1' },
+  })
+  assert.equal(host2.rt.hasDispatchedSessions('b', w1Id), true, 'persisted foreground helper must NOT hijack hydrated synthetic wait after restart')
+  assert.equal(host2.rt.coordDb.getWork(w1Id).status, 'waiting')
+  host2.emit('b', 'assistant/message', assistantText('Noted foreground helper.'))
+  host2.emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+  // 2) Full teardown of an IDLE dispatched child holding queued inbox, background job,
+  //    descendant subagent, approval, and closeable session on both cancel_work and timeout.
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(w1Id).workRef, reason: 'cleanup' }, 'a')
+  const h2Followups = () => (host2.agents.get('b')?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
+  const killedJobs = []
+  const closedSessions = []
+  const cancelledApprovals = []
+  const origGet = host2.ctx.get
+  host2.ctx.get = (name) => {
+    if (name === 'jobs') {
+      return {
+        list: sid => (sid === 'idle-child-cancel' ? [{ id: 'job-c1', status: 'running' }] : (sid === 'idle-child-timeout' ? [{ id: 'job-t1', status: 'running' }] : [])),
+        async kill(jobId, sid, reason) { killedJobs.push({ jobId, sid, reason }); return 'killed' },
+      }
+    }
+    if (name === 'sessions') {
+      return {
+        async close(sid) { closedSessions.push(sid) },
+      }
+    }
+    return origGet(name)
+  }
+  const origRunningJobs = host2.rt.runningJobs
+  host2.rt.runningJobs = sid => (sid === 'idle-child-cancel' ? [{ id: 'job-c1', status: 'running' }] : (sid === 'idle-child-timeout' ? [{ id: 'job-t1', status: 'running' }] : (origRunningJobs?.(sid) ?? [])))
+  const origCancelApprovals = host2.rt.cancelApprovals
+  host2.rt.cancelApprovals = (sid, opts) => { cancelledApprovals.push(sid); return origCancelApprovals?.(sid, opts) }
+
+  // 2a) cancel_work tears down an IDLE child with queued inbox, background job, approval, subagent, and session.close().
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Teardown idle child on cancel_work', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().length >= 1)
+  const w2Msg = h2Followups().at(-1)
+  const w2Id = w2Msg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 4 })
+  host2.emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-idle-cancel', name: 'create_session', arguments: '{"title":"idle-child-cancel"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-idle-cancel', content: [{ type: 'text', text: '{"session_id":"idle-child-cancel"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on idle-child-cancel.'))
+  host2.emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+
+  const idleChild = host2.agentOf('idle-child-cancel')
+  idleChild.status = 'idle'
+  idleChild.inbox.nextTurn.push({ id: 'child-queued-1', content: [{ type: 'text', text: 'Next queued step' }], source: { kind: 'user' } })
+  host2.emit('idle-child-cancel', 'subagent/catalog', { childId: 'grandchild-sub-1', label: 'gc' })
+  const grandchild = host2.agentOf('grandchild-sub-1')
+  grandchild.status = 'running'
+
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(w2Id).workRef, reason: 'user cancel' }, 'a')
+  await settled(() => closedSessions.includes('idle-child-cancel'))
+  assert.ok(idleChild.calls.some(([k]) => k === 'cancel'), 'idle child agent.cancel() must be invoked on cancel_work')
+  assert.equal(idleChild.inbox.nextTurn.length, 0, 'idle child queued inbox must be drained on cancel_work')
+  assert.ok(killedJobs.some(j => j.sid === 'idle-child-cancel' && j.jobId === 'job-c1'), 'idle child background job must be killed on cancel_work')
+  assert.ok(cancelledApprovals.includes('idle-child-cancel'), 'idle child pending approvals must be cancelled on cancel_work')
+  assert.ok(grandchild.calls.some(([k]) => k === 'cancel'), 'idle child descendant subagent must be cancelled on cancel_work')
+  assert.ok(closedSessions.includes('idle-child-cancel'), 'disposable child session must be closed on cancel_work')
+
+  // 2b) Inactivity timeout also tears down an IDLE child with queued inbox and background job.
+  host2.rt.configureDispatchedSessions({ timeoutMs: 40, settleGraceMs: 10 })
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Teardown idle child on timeout', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && m.source.coordWorkId !== w2Id))
+  const w3Msg = h2Followups().findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w2Id)
+  const w3Id = w3Msg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 5 })
+  host2.emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-idle-to', name: 'create_session', arguments: '{"title":"idle-child-timeout"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-idle-to', content: [{ type: 'text', text: '{"session_id":"idle-child-timeout"}' }] } })
+  const timeoutChild = host2.agentOf('idle-child-timeout')
+  timeoutChild.status = 'idle'
+  timeoutChild.inbox.nextTurn.push({ id: 'child-timeout-queued-1', content: [{ type: 'text', text: 'Queued timeout step' }], source: { kind: 'user' } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on idle-child-timeout.'))
+  host2.emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+
+  await settled(() => closedSessions.includes('idle-child-timeout') && killedJobs.some(j => j.sid === 'idle-child-timeout' && j.jobId === 'job-t1'))
+  assert.ok(timeoutChild.calls.some(([k]) => k === 'cancel'), 'idle child agent.cancel() must be invoked on timeout')
+  assert.equal(timeoutChild.inbox.nextTurn.length, 0, 'idle child queued inbox must be drained on timeout')
+  assert.ok(killedJobs.some(j => j.sid === 'idle-child-timeout' && j.jobId === 'job-t1'), 'idle child background job must be killed on timeout')
+  assert.ok(cancelledApprovals.includes('idle-child-timeout'), 'idle child pending approvals must be cancelled on timeout')
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(w3Id).workRef, reason: 'cleanup' }, 'a')
+})
