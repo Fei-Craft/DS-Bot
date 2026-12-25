@@ -196,8 +196,10 @@ const hintOf = (challenge) => {
 // boolean either way. In the bare test harness the primitives module is not real, so the copy
 // falls back to the same navigator.clipboard contract directly instead of throwing.
 const copyText = (text) => {
-  if (typeof writeClipboard === 'function') return Promise.resolve(writeClipboard(text)).then(ok => ok !== false, () => false)
   try {
+    if (typeof writeClipboard === 'function') {
+      return Promise.resolve(writeClipboard(text)).then(ok => ok !== false, () => false)
+    }
     const writing = navigator?.clipboard?.writeText?.(text)
     if (writing === undefined) return Promise.resolve(false)
     return Promise.resolve(writing).then(() => true, () => false)
@@ -208,31 +210,41 @@ const copyText = (text) => {
 
 // One copy action for the login panel: copies the exact original text, shows a check with
 // "Copied" for a moment, and says so when the clipboard refuses. The label switches back
-// after a short delay; the timer is dropped when the panel unmounts. In compact form only the
-// icon shows until the copy answers.
+// after a short delay; the timer is dropped when the panel unmounts or the copy target
+// changes. In compact form only the icon shows until the copy answers.
 function CopyButton({ text, label, className, compact = false }) {
-  const [state, setState] = useState('idle')
+  const [feedback, setFeedback] = useState(null)
   const timer = useRef(null)
-  // `op` numbers every copy run for this button. Unmounting invalidates all in-flight
-  // writes at once (their resolve handler no longer matches the generation), and rapid
-  // clicks resolving out of order can never let an older outcome overwrite a newer one:
-  // only the run that is still the latest may paint its feedback or arm the reset timer.
+  // `op` numbers every copy run for this button. Unmounting or changing `text` invalidates
+  // all in-flight writes at once (their resolve handler no longer matches the generation),
+  // and rapid clicks resolving out of order can never let an older outcome overwrite a newer
+  // one: only the run that is still the latest may paint its feedback or arm the reset timer.
   const op = useRef(0)
-  useEffect(() => () => {
+  const state = feedback !== null && feedback.text === text ? feedback.kind : 'idle'
+  useEffect(() => {
     op.current += 1
     clearTimeout(timer.current)
-  }, [])
+    timer.current = null
+    setFeedback(current => (current === null || current.text === text ? current : null))
+    return () => {
+      op.current += 1
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [text])
   const copy = () => {
     // A new click is itself a new generation: it outdates every in-flight write this
     // button already started, so back-to-back copies can never interleave their feedback.
     const run = ++op.current
-    void copyText(text).then((ok) => {
+    const target = text
+    void copyText(target).then((ok) => {
       if (run !== op.current) return
-      setState(ok ? 'copied' : 'failed')
+      setFeedback({ text: target, kind: ok ? 'copied' : 'failed' })
       clearTimeout(timer.current)
       timer.current = setTimeout(() => {
         if (run !== op.current) return
-        setState('idle')
+        timer.current = null
+        setFeedback(null)
       }, ok ? 1800 : 2400)
     })
   }

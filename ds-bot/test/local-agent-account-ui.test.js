@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 
-async function load() {
+async function load({ primitives } = {}) {
   const code = await loadClientBundle(`
     export { AccountRow, accountGroups, safeAuthUrl, signedInOf } from './src/client/local-agent-accounts.js'
   `)
@@ -14,6 +14,7 @@ async function load() {
   const require = (id) => {
     if (id === 'react') return harness.React
     if (id === 'react-dom') return { createPortal: el => el }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives' && primitives) return primitives
     return harness.React
   }
   new Function('module', 'exports', 'require', code)(mod, mod.exports, require)
@@ -1276,5 +1277,204 @@ test('device-code login keeps the one-time code copyable and the wait state shar
   assert.ok(cancelBtn, 'the cancel way out shares the same bottom bar')
   const pulse = find(foot, node => String(node.props?.className ?? '').includes('bt-la-pulse'))
   assert.ok(pulse, 'the wait state carries the pulse indicator')
+  harness.unmount()
+})
+
+test('writeClipboard synchronous throw, async rejection, and false return all report Copy failed without unhandled rejections', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => { process.off('unhandledRejection', onUnhandled) })
+
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: 'https://claude.ai/oauth/authorize', expiresAt: Date.now() + 60_000, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+
+  const cases = [
+    { name: 'synchronous throw', writeClipboard: () => { throw new TypeError('clipboard.writeText is not a function') } },
+    { name: 'async rejection', writeClipboard: () => Promise.reject(new Error('Permission denied')) },
+    { name: 'false resolution', writeClipboard: () => Promise.resolve(false) },
+  ]
+  for (const scenario of cases) {
+    const { harness, AccountRow } = await load({ primitives: { writeClipboard: scenario.writeClipboard } })
+    const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+    let tree = render()
+    buttonByText(tree, 'Sign in').props.onClick()
+    tree = render()
+    await flush()
+    tree = render()
+    assert.doesNotThrow(() => {
+      buttonByText(tree, 'Copy link').props.onClick()
+    }, `${scenario.name}: clicking Copy link must never throw synchronously`)
+    await flush(6)
+    tree = render()
+    const failedBtn = buttonByText(tree, 'Copy failed')
+    assert.ok(failedBtn, `${scenario.name}: reports Copy failed`)
+    assert.equal(failedBtn.props['data-copied'], undefined, `${scenario.name}: never sets data-copied`)
+    assert.equal(buttonByText(tree, 'Copied'), undefined, `${scenario.name}: never falsely marks Copied`)
+    harness.unmount()
+  }
+
+  // Positive control through the writeClipboard primitive path.
+  const written = []
+  const { harness, AccountRow } = await load({
+    primitives: { writeClipboard: async text => { written.push(text); return true } },
+  })
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  buttonByText(tree, 'Copy link').props.onClick()
+  await flush(6)
+  tree = render()
+  assert.deepEqual(written, ['https://claude.ai/oauth/authorize'])
+  assert.equal(buttonByText(tree, 'Copied')?.props?.['data-copied'], '')
+  harness.unmount()
+
+  await flush(4)
+  assert.deepEqual(unhandled, [], 'no unhandled promise rejections from any clipboard failure mode')
+})
+
+test('upgrading the challenge URL resets stale Copied feedback, clears its timer, and drops in-flight writes for the old URL', async (t) => {
+  const loopbackUrl = 'http://127.0.0.1:5317/auth?session=1'
+  const externalUrl = 'https://claude.ai/oauth/authorize?session=1&upgraded=1'
+  const secondExternalUrl = 'https://claude.ai/oauth/authorize?session=2&upgraded=2'
+
+  // Capture the 2000ms status poll and track 1800ms feedback reset timers deterministically
+  // so the URL upgrade lands well before the 1800ms Copied window would naturally expire.
+  let pollTick = null
+  const realSetInterval = globalThis.setInterval
+  const realClearInterval = globalThis.clearInterval
+  const fakeIntervals = new Map()
+  let nextIntervalId = 1
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    if (ms === 2000) {
+      const id = { fakeInterval: nextIntervalId++ }
+      fakeIntervals.set(id, fn)
+      pollTick = fn
+      return id
+    }
+    return realSetInterval(fn, ms, ...rest)
+  }
+  globalThis.clearInterval = (id) => {
+    if (fakeIntervals.has(id)) {
+      if (fakeIntervals.get(id) === pollTick) pollTick = null
+      fakeIntervals.delete(id)
+      return
+    }
+    return realClearInterval(id)
+  }
+  const feedbackTimers = []
+  const clearedTimers = new Set()
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realSetTimeout(fn, ms, ...rest)
+    if (ms === 1800 || ms === 2400) feedbackTimers.push({ id, ms })
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    clearedTimers.add(id)
+    return realClearTimeout(id)
+  }
+  t.after(() => {
+    globalThis.setInterval = realSetInterval
+    globalThis.clearInterval = realClearInterval
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  })
+
+  const writes = []
+  let deferNextWrite = false
+  let releaseDeferred = null
+  const { harness, AccountRow } = await load({
+    primitives: {
+      writeClipboard: (text) => {
+        writes.push(text)
+        if (deferNextWrite) {
+          deferNextWrite = false
+          return new Promise((resolve) => { releaseDeferred = resolve })
+        }
+        return Promise.resolve(true)
+      },
+    },
+  })
+
+  const expiresAt = Date.now() + 60_000
+  let currentUrl = loopbackUrl
+  installFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'code', url: currentUrl, expiresAt, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-status') {
+      return { flow: 'code', url: currentUrl, expiresAt, acceptsCode: true, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const account = {
+    route: 'local-claude-code', isGlobal: true, title: 'Global', name: 'Claude Code', version: '2.0.0',
+    signIn: 'claude', signedIn: false, available: true, canLogin: true, canLogout: false,
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, { account, grouped: true, readOnly: false }))
+  let tree = render()
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush()
+  tree = render()
+  assert.equal(typeof pollTick, 'function', 'status poll is registered while waiting')
+
+  // 1. Copy the initial loopback URL and confirm Copied state + active feedback timer.
+  buttonByText(tree, 'Copy link').props.onClick()
+  await flush(6)
+  tree = render()
+  assert.deepEqual(writes, [loopbackUrl])
+  assert.equal(buttonByText(tree, 'Copied')?.props?.['data-copied'], '', 'loopback copy enters Copied state')
+  assert.equal(feedbackTimers.length, 1, 'feedback timer is armed for the loopback copy')
+  const firstTimerId = feedbackTimers[0].id
+  assert.equal(clearedTimers.has(firstTimerId), false, 'feedback timer is still pending before URL upgrade')
+
+  // 2. Poll upgrades the challenge URL from loopback HTTP to external HTTPS mid-feedback.
+  currentUrl = externalUrl
+  pollTick()
+  await flush(8)
+  tree = render()
+  assert.equal(find(tree, node => node.type === 'a')?.props?.href, externalUrl, 'panel adopts the upgraded HTTPS URL')
+  assert.equal(buttonByText(tree, 'Copied'), undefined, 'stale Copied feedback clears immediately when URL upgrades')
+  const resetCopyBtn = buttonByText(tree, 'Copy link')
+  assert.ok(resetCopyBtn, 'button returns to idle Copy link label for the upgraded URL')
+  assert.equal(resetCopyBtn.props['data-copied'], undefined, 'data-copied clears on URL upgrade')
+  assert.equal(clearedTimers.has(firstTimerId), true, 'the old feedback reset timer is cleared on URL upgrade')
+
+  // Re-rendering once more confirms cleared feedback stays idle even if the URL later reverts.
+  tree = render()
+  assert.equal(buttonByText(tree, 'Copied'), undefined, 'idle state persists after effect cleanup')
+
+  // 3. Clicking Copy link on the upgraded URL copies the new HTTPS URL, and an in-flight write
+  //    from that URL must be dropped if the URL changes again before the write resolves.
+  deferNextWrite = true
+  buttonByText(tree, 'Copy link').props.onClick()
+  assert.deepEqual(writes, [loopbackUrl, externalUrl], 'copy targets the upgraded HTTPS URL')
+  const timersBeforeSecondUpgrade = feedbackTimers.length
+  currentUrl = secondExternalUrl
+  pollTick()
+  await flush(8)
+  tree = render()
+  releaseDeferred(true)
+  await flush(8)
+  tree = render()
+  assert.equal(buttonByText(tree, 'Copied'), undefined, 'an in-flight write for the previous URL must not mark the new URL as Copied')
+  assert.ok(buttonByText(tree, 'Copy link'), 'button stays at Copy link for the newest URL')
+  assert.equal(feedbackTimers.length, timersBeforeSecondUpgrade, 'dropped in-flight write must not arm a reset timer')
   harness.unmount()
 })

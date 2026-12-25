@@ -97013,8 +97013,10 @@ var hintOf = (challenge) => {
   }
 };
 var copyText = (text) => {
-  if (typeof import_dsh_client_ui_primitives.writeClipboard === "function") return Promise.resolve((0, import_dsh_client_ui_primitives.writeClipboard)(text)).then((ok) => ok !== false, () => false);
   try {
+    if (typeof import_dsh_client_ui_primitives.writeClipboard === "function") {
+      return Promise.resolve((0, import_dsh_client_ui_primitives.writeClipboard)(text)).then((ok) => ok !== false, () => false);
+    }
     const writing = navigator?.clipboard?.writeText?.(text);
     if (writing === void 0) return Promise.resolve(false);
     return Promise.resolve(writing).then(() => true, () => false);
@@ -97023,22 +97025,32 @@ var copyText = (text) => {
   }
 };
 function CopyButton2({ text, label, className, compact: compact2 = false }) {
-  const [state, setState] = (0, import_react93.useState)("idle");
+  const [feedback, setFeedback] = (0, import_react93.useState)(null);
   const timer3 = (0, import_react93.useRef)(null);
   const op = (0, import_react93.useRef)(0);
-  (0, import_react93.useEffect)(() => () => {
+  const state = feedback !== null && feedback.text === text ? feedback.kind : "idle";
+  (0, import_react93.useEffect)(() => {
     op.current += 1;
     clearTimeout(timer3.current);
-  }, []);
+    timer3.current = null;
+    setFeedback((current2) => current2 === null || current2.text === text ? current2 : null);
+    return () => {
+      op.current += 1;
+      clearTimeout(timer3.current);
+      timer3.current = null;
+    };
+  }, [text]);
   const copy2 = () => {
     const run2 = ++op.current;
-    void copyText(text).then((ok) => {
+    const target = text;
+    void copyText(target).then((ok) => {
       if (run2 !== op.current) return;
-      setState(ok ? "copied" : "failed");
+      setFeedback({ text: target, kind: ok ? "copied" : "failed" });
       clearTimeout(timer3.current);
       timer3.current = setTimeout(() => {
         if (run2 !== op.current) return;
-        setState("idle");
+        timer3.current = null;
+        setFeedback(null);
       }, ok ? 1800 : 2400);
     });
   };
