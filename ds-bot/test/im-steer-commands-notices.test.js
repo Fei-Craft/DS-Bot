@@ -563,6 +563,21 @@ test('IM turn error and output-token truncation notices: Bot DM, Group, redactio
   assert.ok(s.fake.sent.every(m => !m.text.includes('[cut off at the model\'s output limit')), 'raw internal bracket note is replaced cleanly')
   assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('**Writer**:') && /rate-limited|busy/i.test(m.text)), 'IM-originated group member failure notice forwards to IM group')
 
+  // Quantified turns.js bracket cutoff markers (`X of Y output tokens`) also upgrade cleanly without leaking raw brackets.
+  s.fake.sent.length = 0
+  s.rt.roomProgress.set('r1', { roomId: 'r1' })
+  try {
+    await s.rt.postRoomStep('grp-r1-b', {}, 'partial 2\n\n[cut off at the model\'s output limit: 4096 of 6553 output tokens; the answer is not complete]')
+    await s.rt.postRoomStep('grp-r1-b', {}, '[cut off at the model\'s output limit: 6553 of 6553 output tokens before it wrote anything]')
+  } finally {
+    s.rt.roomProgress.delete('r1')
+  }
+  await s.rt.imWhenIdle()
+  assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text === '**Writer**: partial 2'), 'quantified partial group reply strips raw marker cleanly')
+  assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('**Writer**:') && /output token limit \(4,096 \/ 6,553 tokens\)/i.test(m.text)), 'quantified partial marker upgrades using embedded token counts')
+  assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('**Writer**:') && /before writing a reply \(6,553 \/ 6,553 tokens\)/i.test(m.text)), 'quantified empty marker upgrades using embedded token counts')
+  assert.ok(s.fake.sent.every(m => !m.text.includes('[cut off at the model\'s output limit')), 'quantified raw bracket notes never leak to IM')
+
   // Web/Desktop input into the group cuts off IM origin so subsequent room failures NEVER leak to IM.
   s.fake.sent.length = 0
   s.emitEvent('r1', 'turn/start', { turn: 2 })

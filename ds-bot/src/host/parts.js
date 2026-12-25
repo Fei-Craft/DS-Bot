@@ -24,14 +24,13 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
-import { isImageUrlRejection } from './overload.js'
 import {
   assessPruneCacheImpact,
   calibratedRetainTokens,
@@ -42,11 +41,14 @@ import {
   shouldPruneForCache,
   unmarkPrefixReusableCompaction,
 } from './cache-prefix.js'
+import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSkillContent } from './cold-cache-compactor.js'
+import { installSkillCatalogDiff } from './skill-catalog-diff.js'
+import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
-import { serviceOf } from './services.js'
+import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { pageThinkingMs } from './thinking.js'
@@ -462,6 +464,10 @@ export function resolveHeldBackStartupDelayMs(raw) {
 
 export function install(rt) {
   const { ctx, config, state } = rt
+  if (config.losslessTokenCompaction !== false) {
+    installToolResultNormalizer(rt)
+    installSkillCatalogDiff(rt)
+  }
 
   const RECENT_TOKENS = config.handoffRecentTokens ?? 16_384
   const RECENT_LINE_MAX = 4_000
@@ -663,8 +669,9 @@ export function install(rt) {
     })
   }
 
-  // Resolves the target model's context window (preferring the Bot's newly selected
-  // model on an engine/model switch so the handoff package fits the destination window).
+  // Resolves the target model's usable input window (preferring the Bot's newly
+  // selected model on an engine/model switch and accounting for output reserve
+  // and learned inputCeiling so the handoff package fits the destination budget).
   async function targetWindowTokensOf(bot, session, fallbackWindow) {
     const ref = bot === undefined ? undefined : await Promise.resolve(rt.desiredModel?.(bot)).catch(() => undefined)
     const target = splitRef(ref)
@@ -672,7 +679,9 @@ export function install(rt) {
       const current = session?.requestHeader?.()?.config
       const sameLocal = current?.provider === target.provider && current?.model === target.model && localPart(session)
       const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: target }, { route: target }).catch(() => undefined)
-      if (Number.isInteger(resolved?.window) && resolved.window > 0) return resolved.window
+      if (Number.isInteger(resolved?.window) && resolved.window > 0) {
+        return linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
+      }
     }
     return Number.isInteger(fallbackWindow) && fallbackWindow > 0 ? fallbackWindow : undefined
   }
@@ -805,11 +814,35 @@ export function install(rt) {
     controller.abort(new Error('user input arrived during idle compaction'))
     return true
   }
+  const isFreshUserGroupRelay = (sessionId, message) => {
+    const source = message?.source
+    if (source == null || source.kind !== SOURCE_KIND || source.form !== 'relay' || source.role !== 'room' || source.userOriginated !== true) {
+      return false
+    }
+    if (typeof source.roomId !== 'string' || source.roomId.trim() === '') return false
+    if (typeof source.exchangeId !== 'string' || source.exchangeId.trim() === '') return false
+    if (rt.groupOwners?.get?.(sessionId)?.roomId !== source.roomId) return false
+    if (source.silent === true
+      || source.handoff === true
+      || source.resume === true
+      || source.resumed === true
+      || source.resumedUpstream === true
+      || source.deferred === true
+      || source.retried === true
+      || source.abandoned === true
+      || source.replayed === true) {
+      return false
+    }
+    if (textOf(message?.content) === PAUSE_NOTE) return false
+    return true
+  }
   ctx.on?.('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !idleCompactions.has(id)) return
     const kind = message?.source?.kind
-    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule') cancelIdleCompaction(id)
+    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule' || isFreshUserGroupRelay(id, message)) {
+      cancelIdleCompaction(id)
+    }
   })
   ctx.effect?.(() => () => {
     for (const controller of idleCompactions.values()) {
@@ -1428,6 +1461,7 @@ export function install(rt) {
       const status = current?.status ?? current?.failure?.status
       const message = String(current?.message ?? current?.failure?.message ?? current ?? '')
       if (isImageUrlRejection(current?.failure ?? current, message)) return false
+      if (status === 429 || httpStatusOfError(current?.failure ?? current, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
       if (!isOutputConfigLimitMessage(message) && (code === OVERFLOW || code === REQUEST_TOO_LARGE || status === 413 || TOO_LARGE.test(message) || isContextWindowExceededError(message) || isContextOverflowMessage(message) || isRequestTooLargeMessage(current, message))) return true
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
@@ -1643,10 +1677,11 @@ export function install(rt) {
       }
       return plan
     }
-    // Which attempts actually carried `reasoningEffort: 'off'` on the wire. Only those
-    // failures prove anything about the level — a 400 on any other effort is the
-    // request's own shape, and retrying past 'off' for it heals nothing (#4057).
-    const effortAsked = { off: false }
+    // Which attempts actually carried `reasoningEffort: 'off'` and which explicit
+    // `maxTokens` went out on the wire. Only those failures prove anything about the
+    // level (#4057), and learning a combined 400 must know the effective `maxTokens`
+    // sent so a handoff cap never pollutes the global default reserve.
+    const effortAsked = { off: false, maxTokens: undefined }
     return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false, skipOff = false } = {}) => {
       const { effort, limit, window } = await planned(compactInput, skipOff)
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
@@ -1662,6 +1697,7 @@ export function install(rt) {
       // configured one; a stepped-down ask goes out at the planned level.
       effortAsked.off = keepPrefix ? route.reasoningEffort === 'off' : effort === 'off'
       const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
+      effortAsked.maxTokens = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : undefined
       const stripped = dropTools ? stripToolBlocks(messages, route, session.id) : messages
       const history = compactInput
         ? fitHistoryForOutput(stripped, { route, window, targetOutput: maxTokens, prompt, minimalSystem: 'You are writing a concise internal handoff note for this conversation.' })
@@ -1759,10 +1795,16 @@ export function install(rt) {
       } catch (error) {
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
-          const currentLines = !compactInput
-            ? await contextRuntime.linesForSession?.(session, { route, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+          const sentMaxTokens = Number.isInteger(effortAsked?.maxTokens) && effortAsked.maxTokens > 0
+            ? effortAsked.maxTokens
             : undefined
-          contextRuntime.learnWindowCeiling?.(route, {
+          const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== route.maxTokens
+            ? { ...route, maxTokens: sentMaxTokens }
+            : route
+          const currentLines = !compactInput
+            ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+            : undefined
+          contextRuntime.learnWindowCeiling?.(learnRoute, {
             error,
             code: error?.code ?? error?.failure?.code,
             status: error?.status ?? error?.statusCode ?? error?.failure?.status ?? error?.failure?.statusCode,
@@ -2083,9 +2125,10 @@ export function install(rt) {
       const wanted = splitRef(ref)
       if (wanted !== undefined && routes.every(one => one.provider !== wanted.provider || one.model !== wanted.model)) routes.push({ ...wanted, sameRoute: false })
     }
-    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` on
-    // the wire — the only failures that prove the level itself unanswerable (#4057).
+    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` and
+    // which explicit `maxTokens` went out on the wire.
     let askedOff = false
+    let sentMaxTokens
     const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort, skipOff = false } = {}) => {
       const dropTools = withoutTools || compactInput
       const knownOffRefusal = Boolean(one?.provider && one?.model && rt.offRefusalOf?.(one.provider, one.model) !== undefined)
@@ -2101,6 +2144,7 @@ export function install(rt) {
         const { sameRoute: _sameRoute, ...preserved } = one
         // The preserved ask goes out at the session's configured effort verbatim.
         askedOff = one.reasoningEffort === 'off'
+        sentMaxTokens = Number.isInteger(routeMaxTokens) && routeMaxTokens > 0 ? routeMaxTokens : undefined
         callOptions = {
           ...preserved,
           provider: one.provider,
@@ -2121,6 +2165,7 @@ export function install(rt) {
         const windowCap = Number.isInteger(plan.window) && plan.window > 0 ? Math.max(512, Math.floor(plan.window * 0.25)) : NOTE_RETRY_MAX_TOKENS
         const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, plan.limit, windowCap)
         const callMaxTokens = shorter ? retryBudget : routeMaxTokens
+        sentMaxTokens = Number.isInteger(callMaxTokens) && callMaxTokens > 0 ? callMaxTokens : undefined
         const stripped = dropTools && !trimmed ? stripToolBlocks([...head, ...tail], one, session.id) : [...head, ...tail]
         const baseHistory = compactInput && !trimmed
           ? fitHistoryForOutput(stripped, { route: one, window: plan.window, targetOutput: callMaxTokens ?? retryBudget, prompt: effectivePrompt, minimalSystem: 'You are writing a concise internal checkpoint summary for this conversation.' })
@@ -2168,6 +2213,7 @@ export function install(rt) {
       let routeEpoch
       try {
         askedOff = false
+        sentMaxTokens = undefined
         routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
         let res = await callOnce(one, { routeMaxTokens })
         if (res.finish !== 'max-tokens' && (res.summary === '' || res.finish === 'tool-calls') && input.tools?.length > 0) {
@@ -2209,10 +2255,13 @@ export function install(rt) {
         for (;;) {
           const sizeFailure = isSizeError(failure)
           if (sizeFailure && one?.provider && one?.model) {
+            const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== one.maxTokens
+              ? { ...one, maxTokens: sentMaxTokens }
+              : one
             const currentLines = !compacted
-              ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+              ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
               : undefined
-            contextRuntime.learnWindowCeiling?.(one, {
+            contextRuntime.learnWindowCeiling?.(learnRoute, {
               error: failure,
               code: failure?.code ?? failure?.failure?.code,
               status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
@@ -2381,6 +2430,10 @@ export function install(rt) {
     }
     if (rt.hasSubagents?.(id) === true) {
       reasons.push('running-subagents')
+      hasLiveActivity = true
+    }
+    if (rt.hasDispatchedSessions?.(id) === true) {
+      reasons.push('dispatched-sessions')
       hasLiveActivity = true
     }
     if (rt.waitsForApproval?.(id) === true) {
@@ -6453,40 +6506,141 @@ export function install(rt) {
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
     // Cold-cache opportunistic cleanup: when a session wakes up after its KV
-    // cache has already expired, reclaiming old oversized tool outputs and
-    // earlier-turn images incurs zero extra cache-invalidation penalty and
-    // directly shrinks the cold reload.
+    // cache has already expired, reclaiming stale reloadable skills, superseded
+    // duplicate file reads, old oversized tool outputs, and earlier-turn images
+    // incurs zero extra cache-invalidation penalty and directly shrinks the cold reload.
     if (
       !readOnly()
       && payload.step === 1
       && lines !== undefined
       && tokens !== undefined
       && !localPart(agent.session)
-      && tokens >= Math.floor(lines.check * 0.5)
       && lastSessionUsage(agent.session) !== undefined
       && !isSessionPrefixWarm(agent.session)
     ) {
       try {
         const cutoff = protectedPruneCutoff(agent.session)
-        if (cutoff !== undefined) {
-          const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
-          if (Number.isFinite(offloaded) && offloaded > 0) {
-            const afterImages = tokensOf(agent.session)
-            if (afterImages !== undefined) {
-              tokens = afterImages
-              lowerPartBase(agent.id, afterImages)
+        if (config.losslessTokenCompaction !== false && cutoff !== undefined) {
+          const groupName = place.roomId !== undefined ? rt.roomOf(place.roomId)?.name : undefined
+          const taskId = rt.taskOwners?.get(agent.id)?.taskId
+          const scopeParts = taskId !== undefined
+            ? (rt.partsOfTask?.(place.botId, taskId) ?? [])
+            : place.roomId !== undefined
+              ? rt.partsOf(place.botId, place.roomId)
+              : partsOfThread(place.botId, agent.id)
+          const partIndex = scopeParts.findIndex(part => part?.sessionId === agent.id)
+          const partNumber = partIndex >= 0 ? partIndex + 1 : (scopeParts.length > 0 ? scopeParts.length : undefined)
+          // Verify live model-invocable skill contents byte-for-byte before archiving so
+          // skills edited on disk, unloaded, or switched to user-only while the session
+          // was idle are never replaced with a stale or uncallable `skill("...")` stub.
+          const candidateSkillNames = collectCandidateSkillNames(agent.session, { beforeSeq: cutoff })
+          const liveSkillContents = new Map()
+          const serviceOf = (name) => {
+            try {
+              const viaGet = typeof ctx.get === 'function' ? ctx.get(name) : undefined
+              if (viaGet !== undefined) return viaGet
+            } catch {}
+            try { return ctx[name] } catch { return undefined }
+          }
+          const toolsSvc = serviceOf('tools')
+          const skillsSvc = serviceOf('skills')
+          const wdSvc = serviceOf('workingDirectory')
+          const skillTool = typeof toolsSvc?.get === 'function' ? toolsSvc.get('skill', agent) : undefined
+          const skillToolAvailable = typeof toolsSvc?.get !== 'function' || skillTool !== undefined
+          if (
+            candidateSkillNames.size > 0
+            && skillToolAvailable
+            && typeof skillsSvc?.snapshot === 'function'
+            && typeof skillsSvc?.get === 'function'
+          ) {
+            try {
+              const cwd = typeof wdSvc?.ensure === 'function'
+                ? await wdSvc.ensure(agent, payload.signal)
+                : (typeof wdSvc?.get === 'function'
+                    ? wdSvc.get(agent.session)
+                    : agent.session.header?.cwd)
+              const lookup = { cwd, signal: payload.signal, scope: agent }
+              const snap = await skillsSvc.snapshot(lookup)
+              if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
+              if (snap?.complete === true && Array.isArray(snap.skills)) {
+                const reloadableNames = snap.skills
+                  .filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string' && candidateSkillNames.has(s.name))
+                  .map(s => s.name)
+                for (const skillName of reloadableNames) {
+                  try {
+                    const def = await skillsSvc.get(skillName, lookup)
+                    if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
+                    if (def === undefined || def.name !== skillName || def.invocation?.modelInvocable !== true || typeof def.content !== 'string') {
+                      continue
+                    }
+                    let rendered
+                    if (typeof skillTool?.output?.render === 'function') {
+                      const hasResourceBase = def.resourceBase !== null && typeof def.resourceBase === 'object'
+                      const value = {
+                        name: def.name,
+                        provider: def.provider,
+                        ...(hasResourceBase ? { resourceBase: { ...def.resourceBase } } : {}),
+                        content: def.content,
+                      }
+                      const blocks = skillTool.output.render({ name: def.name }, value)
+                      if (Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block?.type === 'text' && typeof block.text === 'string')) {
+                        rendered = blocks.map(block => block.text).join('')
+                      }
+                    } else {
+                      rendered = renderCanonicalSkillContent(def)
+                    }
+                    if (typeof rendered === 'string' && rendered !== '') {
+                      liveSkillContents.set(skillName, rendered)
+                    }
+                  } catch (err) {
+                    if (payload.signal?.aborted) throw err
+                  }
+                }
+              }
+            } catch (err) {
+              if (payload.signal?.aborted) throw err
             }
           }
+          const semantic = compactColdCacheSurface(agent.session, {
+            beforeSeq: cutoff,
+            meter: ctx.get?.('tokenMeter'),
+            fallbackMessageTokens,
+            recallScope: { groupName, taskId, partNumber },
+            matchesCurrentSkillContent: (skillName, archivedText) => liveSkillContents.get(skillName) === archivedText,
+            turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
+            signal: payload.signal,
+          })
+          if (semantic.replaced.length > 0) {
+            await ctx.sessions.flush(agent.session)
+            const afterSemantic = tokensOf(agent.session)
+            if (afterSemantic !== undefined) {
+              tokens = afterSemantic
+              lowerPartBase(agent.id, afterSemantic)
+            }
+            ctx.logger?.info?.('ds-bot: cold-cache lossless compaction replaced %d node(s) in %s (~%d tokens, %d chars saved)', semantic.replaced.length, agent.id, semantic.savedTokens, semantic.savedChars)
+          }
         }
-        const pruner = prunerOf(agent)
-        const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
-        if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
-          const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
-          if (reclaimed.pruned > 0) {
-            const afterCold = tokensOf(agent.session)
-            if (afterCold !== undefined) {
-              tokens = afterCold
-              lowerPartBase(agent.id, afterCold)
+        if (tokens >= Math.floor(lines.check * 0.5)) {
+          if (cutoff !== undefined) {
+            const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
+            if (Number.isFinite(offloaded) && offloaded > 0) {
+              const afterImages = tokensOf(agent.session)
+              if (afterImages !== undefined) {
+                tokens = afterImages
+                lowerPartBase(agent.id, afterImages)
+              }
+            }
+          }
+          const pruner = prunerOf(agent)
+          const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
+          if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
+            const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
+            if (reclaimed.pruned > 0) {
+              const afterCold = tokensOf(agent.session)
+              if (afterCold !== undefined) {
+                tokens = afterCold
+                lowerPartBase(agent.id, afterCold)
+              }
             }
           }
         }
@@ -6782,8 +6936,7 @@ export function install(rt) {
     }
   }
 
-  ctx.on('agent/request-error', async (payload, next) => {
-    const failure = payload.failure
+  onAgentRequestFailure(ctx, async (payload, next, { failure }) => {
     if (!STUCK_CODES.includes(failure?.code)) return next()
     const decided = await next()
     if (decided !== undefined || payload.signal?.aborted) return decided
@@ -6804,6 +6957,7 @@ export function install(rt) {
   async function overflowed(agent, failure) {
     if (isContentModerationFailure(failure) || isImageUrlRejection(failure)) return false
     const message = String(failure?.message ?? '')
+    if (httpStatusOfError(failure, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
     if (isOutputConfigLimitMessage(message)) return false
     if (failure?.code === OVERFLOW || failure?.code === REQUEST_TOO_LARGE) return true
     const normalized = failure === undefined || failure === null ? undefined : normalizeFailureCode(failure)
@@ -6816,9 +6970,9 @@ export function install(rt) {
     return lines !== undefined && tokens !== undefined && tokens >= lines.hard
   }
 
-  ctx.on('agent/request-error', async (payload, next) => {
+  onAgentRequestFailure(ctx, async (payload, next, { failure }) => {
     if (payload.signal?.aborted) return next()
-    const code = payload.failure?.code
+    const code = failure?.code
     if (code === 'LOCAL_AGENT_SESSION_LOST') {
       await rt.load()
       const { agent } = payload
@@ -6837,7 +6991,7 @@ export function install(rt) {
     // turn with HTTP 400 for orphan tool_use / missing tool_result / mismatched tool_call_id.
     // Runs ahead of dsh-llm-retry so broken payloads are never retried blindly, and bounds
     // recovery to 1 attempt per turn via toolHistoryRecovered to prevent infinite loops.
-    if (isOrphanToolUseError(payload.failure)) {
+    if (isOrphanToolUseError(failure)) {
       await rt.load()
       const { agent } = payload
       if (!rt.isBotSession(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || localPart(agent.session)) return next()
@@ -6858,27 +7012,27 @@ export function install(rt) {
         rt.warn(
           'ds-bot: %s still rejected for orphan tool_use / mismatched tool_result after clean-part recovery (%s); stopping recovery to avoid a loop',
           agent.id,
-          String(payload.failure?.message ?? payload.failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
+          String(failure?.message ?? failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
         )
         return undefined
       }
       rt.warn(
         'ds-bot: %s rejected for orphan tool_use / mismatched tool_result (%s); rotating to a clean fresh part',
         agent.id,
-        String(payload.failure?.message ?? payload.failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
+        String(failure?.message ?? failure?.code ?? 'INVALID_REQUEST').slice(0, 200),
       )
       const entry = rt.liveOf(agent.id)
       const started = startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], toolHistoryRepair: true, hard: true })
       if (started !== false) entry.switched = true
       return undefined
     }
-    const normalizedCode = payload.failure === undefined || payload.failure === null ? code : normalizeFailureCode(payload.failure)
+    const normalizedCode = failure === undefined || failure === null ? code : normalizeFailureCode(failure)
     if (code !== OVERFLOW && code !== REQUEST_TOO_LARGE && code !== 'INVALID_REQUEST'
       && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE) return next()
     await rt.load()
     const { agent } = payload
-    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || !await overflowed(agent, payload.failure)) return next()
-    if (isSizeError(payload.failure)) {
+    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || !await overflowed(agent, failure)) return next()
+    if (isSizeError(failure)) {
       const route = agent.session?.requestHeader?.()?.config
       if (route?.provider && route?.model) {
         const captured = inFlightRouteEpoch.get(agent.id)
@@ -6886,10 +7040,10 @@ export function install(rt) {
         const currentLines = await contextLines(agent.session).catch(() => undefined)
         const isLocal = localPart(agent.session)
         contextRuntime.learnWindowCeiling?.(route, {
-          error: payload.failure,
-          code: payload.failure?.code,
-          status: payload.failure?.status ?? payload.failure?.statusCode,
-          message: payload.failure?.message,
+          error: failure,
+          code: failure?.code,
+          status: failure?.status ?? failure?.statusCode,
+          message: failure?.message,
           lastInputTokens: isLocal ? undefined : tokensOf(agent.session),
           currentHard: currentLines?.hard,
           currentWindowSource: currentLines?.source,
@@ -7646,6 +7800,70 @@ export function install(rt) {
       } else if (options.taskView === true && source?.kind === SOURCE_KIND && source.role === 'request') {
         const body = safeText(stripRelayHeader(textOf(event.data.content)))
         if (body !== '') stamp(event, { kind: 'task-brief', name: source.senderName ?? null, text: body, time: event.time })
+      } else if (
+        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true && source.silent !== true)
+        || (source?.kind === 'event' && source.deferred !== true && source.silent !== true)
+      ) {
+        const text = safeText(textOf(event.data.content))
+        const projectEventSource = (raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+          const out = {
+            ...(typeof raw.kind === 'string' && raw.kind !== '' ? { kind: raw.kind } : {}),
+            ...(typeof raw.id === 'string' && raw.id !== '' ? { id: safeText(raw.id) } : {}),
+            ...(typeof raw.name === 'string' && raw.name !== '' ? { name: safeText(raw.name) } : {}),
+            ...(typeof raw.actor === 'string' && raw.actor !== '' ? { actor: safeText(raw.actor) } : {}),
+            ...(typeof raw.actorTrusted === 'boolean' ? { actorTrusted: raw.actorTrusted } : {}),
+          }
+          return Object.keys(out).length > 0 ? out : undefined
+        }
+        const projectNestedEnvelope = (raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+          const out = {}
+          if (typeof raw.id === 'string' && raw.id !== '') out.id = raw.id
+          if (typeof raw.watchId === 'string' && raw.watchId !== '') out.watchId = raw.watchId
+          if (typeof raw.eventType === 'string' && raw.eventType !== '') out.eventType = safeText(raw.eventType)
+          if (typeof raw.trust === 'string' && raw.trust !== '') out.trust = raw.trust
+          if (typeof raw.title === 'string' && raw.title !== '') out.title = safeText(raw.title)
+          if (typeof raw.summary === 'string' && raw.summary !== '') out.summary = safeText(raw.summary)
+          if (raw.body !== undefined && raw.body !== null) {
+            out.body = rt.redactGroupVault?.(partId, raw.body) ?? raw.body
+          }
+          const nestedSrc = projectEventSource(raw.source)
+          if (nestedSrc !== undefined) out.source = nestedSrc
+          return Object.keys(out).length > 0 ? out : undefined
+        }
+        const projectedSource = projectEventSource(source.source)
+        const projectedEvent = projectNestedEnvelope(source.event)
+        const projectedEnvelope = projectNestedEnvelope(source.envelope)
+        stamp(event, {
+          kind: 'event',
+          role: 'event',
+          text,
+          ...(typeof source.eventId === 'string' && source.eventId !== '' ? { eventId: source.eventId } : {}),
+          ...(typeof source.watchId === 'string' && source.watchId !== '' ? { watchId: source.watchId } : {}),
+          ...(typeof source.watchKind === 'string' && source.watchKind !== '' ? { watchKind: source.watchKind } : {}),
+          ...(typeof source.watchName === 'string' && source.watchName !== '' ? { watchName: safeText(source.watchName) } : {}),
+          ...(typeof source.subId === 'string' && source.subId !== '' ? { subId: source.subId } : {}),
+          ...(typeof source.sourceKind === 'string' && source.sourceKind !== '' ? { sourceKind: source.sourceKind } : {}),
+          ...(typeof source.sourceId === 'string' && source.sourceId !== '' ? { sourceId: safeText(source.sourceId) } : {}),
+          ...(typeof source.sourceName === 'string' && source.sourceName !== '' ? { sourceName: safeText(source.sourceName) } : {}),
+          ...(typeof source.actor === 'string' && source.actor !== '' ? { actor: safeText(source.actor) } : {}),
+          ...(typeof source.actorTrusted === 'boolean' ? { actorTrusted: source.actorTrusted } : {}),
+          ...(typeof source.eventType === 'string' && source.eventType !== '' ? { eventType: safeText(source.eventType) } : {}),
+          ...(typeof source.threadKey === 'string' && source.threadKey !== '' ? { threadKey: safeText(source.threadKey) } : {}),
+          ...(typeof source.entityKey === 'string' && source.entityKey !== '' ? { entityKey: safeText(source.entityKey) } : {}),
+          ...(typeof source.trust === 'string' && source.trust !== '' ? { trust: source.trust } : {}),
+          ...(typeof source.title === 'string' && source.title !== '' ? { title: safeText(source.title) } : {}),
+          ...(typeof source.summary === 'string' && source.summary !== '' ? { summary: safeText(source.summary) } : {}),
+          ...(source.body !== undefined && source.body !== null ? { body: rt.redactGroupVault?.(partId, source.body) ?? source.body } : {}),
+          ...(typeof source.roomId === 'string' && source.roomId !== '' ? { roomId: source.roomId } : {}),
+          ...(typeof source.mandate === 'string' && source.mandate !== '' ? { mandate: safeText(source.mandate) } : {}),
+          ...(source.speculative === true ? { speculative: true } : {}),
+          ...(projectedSource !== undefined ? { source: projectedSource } : {}),
+          ...(projectedEvent !== undefined ? { event: projectedEvent } : {}),
+          ...(projectedEnvelope !== undefined ? { envelope: projectedEnvelope } : {}),
+          time: event.time,
+        })
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
         stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
@@ -8581,7 +8799,7 @@ export function install(rt) {
     // must never recreate the deleted Bot's plaintext preview file.
     deletingBots.add(botId)
     pendingTailSnapshots.delete(botId)
-    tailWriteSeq.set(botId, (tailWriteSeq.get(botId) ?? 0) + 1)
+    tailWriteSeq.delete(botId)
     const bot = rt.botOf?.(botId)
     const ids = new Set([
       botId,
@@ -8668,6 +8886,7 @@ export function install(rt) {
     return Promise.allSettled(inFlight).finally(() => {
       tailsDisposed = true
       deletingBots.clear()
+      tailWriteSeq.clear()
     })
   }
   const projectionLatestTurn = async (sessionId) => {

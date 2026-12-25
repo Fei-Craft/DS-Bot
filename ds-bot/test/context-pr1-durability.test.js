@@ -1007,7 +1007,7 @@ function makeSwitchFixture({ fail = {}, home: reuse } = {}) {
   })
 
   const rt = createRuntime(ctx, { home })
-  const preStep = (sessionId, messages = [], step = 2) => ctx.listeners.get('agent/pre-step').at(-1)(
+  const preStep = (sessionId, messages = [], step = 2) => ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))(
     { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   const stop = async ({ keep = false } = {}) => {
@@ -1350,7 +1350,7 @@ test('retrying a failed forward flush deduplicates admitted transferId while kee
   const delegateTool = host.rt.teamTools.find(d => d.name === 'delegate_work')
   assert.ok(delegateTool, 'delegate_work tool registered on runtime')
 
-  await delegateTool.execute({ to: 'Writer', goal: 'check invoice A', when: 'queue' }, { agent: { id: 'a' } })
+  await delegateTool.execute({ to: 'Writer', goal: 'check invoice A', when: 'queue', deliver_to: 'me' }, { agent: { id: 'a' } })
   const bAgent = host.agentOf('b')
   const original = bAgent.inbox.nextTurn.find(m => (m.content?.[0]?.text ?? '').includes('check invoice A'))
   assert.ok(original, 'original request queued on Writer old part')
