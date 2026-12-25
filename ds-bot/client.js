@@ -482,6 +482,7 @@ var init_zh = __esm({
       URL: "URL",
       "Skill instructions": "技能说明",
       "New skill": "新技能",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "此 Bot 当前无权修改该技能。可拒绝更新，或在权限恢复后重试。",
       "Awaiting approval": "等待批准",
       Added: "新增",
       Modified: "已修改",
@@ -4938,6 +4939,7 @@ var init_ja = __esm({
       "URL": "URL",
       "Skill instructions": "スキルの指示",
       "New skill": "新しいスキル",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "この Bot はこのスキルを編集できません。更新を拒否するか、権限が戻ってから再試行してください。",
       "Awaiting approval": "承認待ち",
       "Added": "追加",
       "Modified": "変更",
@@ -9658,6 +9660,7 @@ var init_ko = __esm({
       URL: "URL",
       "Skill instructions": "스킬 지침",
       "New skill": "새 스킬",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "이 Bot은 이 스킬을 수정할 수 없습니다. 업데이트를 거절하거나 권한이 복원되면 다시 시도하세요.",
       "Awaiting approval": "승인 대기 중",
       Added: "추가됨",
       Modified: "수정됨",
@@ -14421,6 +14424,7 @@ var init_es = __esm({
       URL: "URL",
       "Skill instructions": "Instrucciones de la habilidad",
       "New skill": "Nueva habilidad",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Este Bot no puede editar esta habilidad. Rechaza la actualización o vuelve a intentarlo cuando se restablezca el acceso.",
       "Awaiting approval": "Esperando aprobación",
       Added: "Añadido",
       Modified: "Modificado",
@@ -19182,6 +19186,7 @@ var init_fr = __esm({
       "URL": "URL",
       "Skill instructions": "Instructions de la compétence",
       "New skill": "Nouvelle compétence",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Ce Bot ne peut pas modifier cette compétence. Refusez la mise à jour ou réessayez une fois les droits rétablis.",
       "Awaiting approval": "En attente d’approbation",
       "Added": "Ajouté",
       "Modified": "Modifié",
@@ -23902,6 +23907,7 @@ var init_de = __esm({
       URL: "URL",
       "Skill instructions": "Skill-Anweisungen",
       "New skill": "Neuer Skill",
+      "This Bot cannot edit this skill. Decline the update or retry after access is restored.": "Dieser Bot darf diesen Skill nicht bearbeiten. Lehne die Änderung ab oder versuche es erneut, sobald der Zugriff wieder möglich ist.",
       "Awaiting approval": "Wartet auf Freigabe",
       Added: "Hinzugefügt",
       Modified: "Geändert",
@@ -30897,6 +30903,46 @@ function shareField(nextVal, prevVal) {
   if (prevVal === void 0) return nextVal;
   return deepEqual(nextVal, prevVal) ? prevVal : nextVal;
 }
+function shareMap(next, prev) {
+  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out = {};
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i];
+    if (Object.hasOwn(prev, key)) {
+      const kept = deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      out[key] = kept;
+      if (allSame && !Object.is(kept, prev[key])) allSame = false;
+    } else {
+      out[key] = next[key];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
+}
+function shareScopedMap(next, prev, mapKeys) {
+  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out = {};
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i];
+    if (Object.hasOwn(prev, key)) {
+      const kept = mapKeys.has(key) ? shareMap(next[key], prev[key]) : deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      out[key] = kept;
+      if (allSame && !Object.is(kept, prev[key])) allSame = false;
+    } else {
+      out[key] = next[key];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
+}
 function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return [];
   if (!Array.isArray(prevList) || !prevById) return nextList;
@@ -33874,16 +33920,16 @@ function createTeamStore({
   const update = createSource({ available: false, phase: "idle" });
   const questionDrafts = createQuestionDrafts({ storage });
   const memoryNews = createSource({});
-  let memoryNewsKey;
+  let lastMemoryNews;
   const noteMemoryNews = (next) => {
-    const key = JSON.stringify(next);
-    if (key === memoryNewsKey) return;
-    const opening = memoryNewsKey === void 0;
-    memoryNewsKey = key;
+    if (lastMemoryNews !== void 0 && deepEqual(next, lastMemoryNews)) return false;
+    const opening = lastMemoryNews === void 0;
+    lastMemoryNews = next;
     memoryNews.set((state) => Object.fromEntries(Object.entries(next).map(([id, entry]) => [
       id,
       state[id]?.at === entry.at ? state[id] : { ...entry, seen: opening ? 0 : Date.now() }
     ])));
+    return true;
   };
   const partFor = (id) => partForRoster(roster.getSnapshot(), id);
   const seenKey = (id) => seenKeyOf(roster.getSnapshot(), id);
@@ -34151,6 +34197,20 @@ function createAvatarRefCache(call2) {
 
 // src/client/team-core/pull.js
 init_i18n();
+var WORK_MAP_KEYS = /* @__PURE__ */ new Set(["bots", "agents", "rooms", "delegations", "waiting", "turns", "steered", "canBackground"]);
+var COMPUTER_MAP_KEYS = /* @__PURE__ */ new Set(["bots", "asks", "holds"]);
+function hasNonTailRosterDiff(changed, prevTails) {
+  const keys = Object.keys(changed);
+  if (keys.length === 0) return false;
+  if (keys.some((key) => key !== "botTails")) return true;
+  const nextTails = changed.botTails;
+  if (!nextTails || typeof nextTails !== "object") return true;
+  if (!prevTails || typeof prevTails !== "object") return true;
+  for (const id of Object.keys(nextTails)) {
+    if (!Object.hasOwn(prevTails, id)) return true;
+  }
+  return false;
+}
 var LIVE_ROSTER_FIELDS = [
   { key: "readOnly", mode: "nullable", fallback: null },
   { key: "secretStore", mode: "json", fallback: {} },
@@ -34224,6 +34284,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
     const known = roster.getSnapshot();
@@ -34240,29 +34301,62 @@ function createTeamPull({
     const prevLiveKey = appliedRosterLiveKey;
     const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
     if (value.liveKey !== void 0) liveKey = value.liveKey;
+    let nonTailLiveChanged = false;
     if (!liveSame) {
-      if (value.activity !== void 0 && !deepEqual(value.activity, activity.getSnapshot())) {
-        activity.set(value.activity);
+      if (value.activity !== void 0) {
+        const prevActivity = activity.getSnapshot();
+        const nextActivity = shareMap(value.activity, prevActivity);
+        if (nextActivity !== prevActivity) {
+          activity.set(nextActivity);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.work !== void 0 && !deepEqual(value.work, work.getSnapshot())) {
-        work.set(value.work);
+      if (value.work !== void 0) {
+        const prevWork = work.getSnapshot();
+        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
+        if (nextWork !== prevWork) {
+          work.set(nextWork);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.computerLive !== void 0 && !deepEqual(value.computerLive, computer.getSnapshot())) {
-        computer.set(value.computerLive);
+      if (value.computerLive !== void 0) {
+        const prevComputer = computer.getSnapshot();
+        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
+        if (nextComputer !== prevComputer) {
+          computer.set(nextComputer);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.memoryNews !== void 0) store.noteMemoryNews(value.memoryNews);
-      onLiveValue?.(value);
+      if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
+        nonTailLiveChanged = true;
+      }
+      let nextLiveValue = value;
+      if (value.sessionQueues !== void 0) {
+        const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
+        if (nextQueues !== lastSessionQueues) {
+          lastSessionQueues = nextQueues;
+          nonTailLiveChanged = true;
+        }
+        nextLiveValue = { ...value, sessionQueues: nextQueues };
+      } else {
+        lastSessionQueues = void 0;
+      }
+      onLiveValue?.(nextLiveValue);
     }
     const current2 = roster.getSnapshot();
     const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
     const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
     if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
+      let rosterUrgent = false;
       if (!rosterLiveSame) {
         const changed = diffLiveRosterFields(value, current2);
-        if (Object.keys(changed).length > 0 && current2.ready) roster.set({ ...current2, ...changed });
+        if (Object.keys(changed).length > 0 && current2.ready) {
+          rosterUrgent = hasNonTailRosterDiff(changed, current2.botTails);
+          roster.set({ ...current2, ...changed });
+        }
         if (value.liveKey !== void 0 && current2.ready) appliedRosterLiveKey = value.liveKey;
       }
-      return liveChanged;
+      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34271,13 +34365,17 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
+      let rosterUrgent = false;
       const latestRosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
       if (!latestRosterLiveSame) {
         const changed = diffLiveRosterFields(value, latest);
-        if (Object.keys(changed).length > 0) roster.set({ ...latest, ...changed });
+        if (Object.keys(changed).length > 0) {
+          rosterUrgent = hasNonTailRosterDiff(changed, latest.botTails);
+          roster.set({ ...latest, ...changed });
+        }
         if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       }
-      return liveChanged;
+      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34297,6 +34395,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
 }
@@ -110496,7 +110595,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         (0, import_react113.createElement)(
           "div",
           { className: "bt-settings-head-end" },
-          dsh && shown === "general" ? (0, import_react113.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
+          typeof dsh?.renderSlot === "function" && shown === "general" ? (0, import_react113.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
           showSectionGuide ? (0, import_react113.createElement)("button", {
             type: "button",
             className: "bt-icon-btn bt-tour-trigger",
@@ -115921,6 +116020,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
       showBody: open
     }, change);
   }
+  const blocked = proposal.approvalBlocked === true;
   const oldDetail = update && typeof proposal.previous?.description === "string" && proposal.previous.description !== proposal.description ? proposal.previous.description : void 0;
   return (0, import_react123.createElement)(DeepView, {
     wide: true,
@@ -115933,13 +116033,14 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
-    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), t("Awaiting approval")),
+    badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
     footer: (0, import_react123.createElement)(DeepViewActions, {
       actions: [
         { key: "decline", label: t("Decline"), variant: "secondary", className: "bt-learning-decline", disabled: busy, onClick: () => void runAnswer(false) },
-        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy, onClick: () => void runAnswer(true) }
+        { key: "approve", label: t("Approve"), icon: (0, import_react123.createElement)(CheckIcon), variant: "primary", className: "bt-learning-approve", disabled: busy || blocked, onClick: () => void runAnswer(true) }
       ]
     })
   }, change);
@@ -133602,6 +133703,13 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null
+  });
+  const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -133626,7 +133734,7 @@ ${rules.join("\n")}` : rules.join("\n");
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow("settings.launcher", { priority: BOT_PRIORITY, inject: face2 }, AccountLauncher),
-    () => shadow("shell.overlay", { id: "bot", order: 50, inject: face2 }, Overlays),
+    () => shadow("shell.overlay", { id: "bot", order: 50, inject: overlayFace }, Overlays),
     () => shadow("shell.overlay", { id: "bot-signin", order: 55, inject: face2 }, DeepSeekSignIn),
     () => shadow("shell.overlay", { id: "bot-toast", order: 60, inject: face2 }, ErrorToast)
   ];
