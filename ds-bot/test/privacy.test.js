@@ -5,6 +5,7 @@ import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
+import { VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
@@ -4660,5 +4661,139 @@ test('real unquoted POSIX brace expansions remain blocked across privacy guards'
     const res = await run(toolName, { command, workdir: team }, 'b', agent)
     assert.equal(res.ran, false, `expected blocked in large workspace: ${toolName} ${command}`)
     assert.match(res.error, /API token/)
+  }
+})
+
+test('PR #4632 R2 #1: unquoted POSIX backslash line continuations and escapes inside brace expansions remain blocked', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    'cat {sta\\\nte,state}.json',
+    'cat {sec\\\nrets,secrets}.json',
+    'cat {state,zz\\ x}.json',
+    "cat {state,zz\\'x}.json",
+    'cat {state,zz\\"x}.json',
+    'cat {state,zz\\;x}.json',
+    'cat {state,zz\\(x}.json',
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (#1 backslash escape): bash ${command}`)
+  }
+})
+
+test('PR #4632 R2 #2: comma-split plain path fragments inside brace lists still undergo exact path checks', async (t) => {
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    const res = await run('bash', { command: 'cat {a,../secrets.json,b}' }, 'b', agent)
+    assert.equal(res.ran, false, 'expected guardHostDataFiles to block ../secrets.json inside brace comma list')
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    const res = await run('bash', { command: `cat {a,../${diaryDirName}/notes.txt,b}` }, 'b', agent)
+    assert.equal(res.ran, false, 'expected guardFiles to block private Bot path inside brace comma list')
+  }
+})
+
+test('PR #4632 R2 #3: unclosed braces combined with repeated command substitutions stay linear', async (t) => {
+  const { run, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+  const heapBefore = process.memoryUsage().heapUsed
+  const started = performance.now()
+  const res1 = await run('bash', { command: `echo ${'{'.repeat(1500)}${'$(a)x'.repeat(1500)}` }, 'b', agent)
+  const elapsed1 = performance.now() - started
+  const heapDeltaMb = (process.memoryUsage().heapUsed - heapBefore) / (1024 * 1024)
+  assert.equal(res1.ran, true)
+  assert.ok(heapDeltaMb < 40, `expected linear memory (< 40MB) for K=M=1500 unclosed braces + substitutions, got +${heapDeltaMb.toFixed(1)}MB in ${elapsed1.toFixed(1)}ms`)
+  const started2 = performance.now()
+  const res2 = await run('bash', { command: `echo ${'{,'.repeat(5000)}${'}'.repeat(5000)}` }, 'b', agent)
+  const elapsed2 = performance.now() - started2
+  assert.equal(res2.ran, true)
+  assert.ok(elapsed2 < 200, `expected linear parse time (< 200ms) for nested comma braces, got ${elapsed2.toFixed(1)}ms`)
+})
+
+test('PR #4632 R2 #4: parenthesis inside ${...} parameter expansion does not corrupt quote pairing', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  const res = await run('bash', { command: 'echo "$(echo 0${x:-(})" ; cat state.json' }, 'b', agent)
+  assert.equal(res.ran, false, 'expected cat state.json after ${x:-(} inside $(...) to be blocked')
+})
+
+test('PR #4632 R2 #5: nested braces inside ${...} parameter expansion are not marked as brace globs', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    "printf '%s\\n' ${UNSET_XYZ:-{mcp,other}}",
+    "printf '%s\\n' ${JSON:-{\"a\":1,\"b\":2}}",
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (#5 nested inside param expansion): ${command}`)
+  }
+})
+
+test('PR #4632 R2 #6: pwsh script blocks containing nested POSIX shell calls still block brace expansions', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const command of [
+    "Invoke-Command { bash -c 'cat {mcp,other}.json' }",
+    "ForEach-Object { bash -c 'cat ../{mcp,other}.json' }",
+    "Start-Job { sh -c 'cat {state,other}.json' }",
+  ]) {
+    const res = await run('pwsh', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked (#6 pwsh script block): ${command}`)
+  }
+})
+
+test('PR #4632 R2 #7: cmd /c and cmd /k do not enable POSIX brace expansion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const [toolName, command] of [
+    ['pwsh', 'cmd /c echo {a,b}'],
+    ['bash', "cmd /c 'echo {a,b}'"],
+    ['pwsh', 'cmd /k echo {a,b}'],
+  ]) {
+    const res = await run(toolName, { command }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `expected allowed (#7 cmd literal braces): ${toolName} ${command}`)
+  }
+})
+
+test('PR #4632 R2 #8: vault_shell on Windows follows pwsh dialect and disables POSIX brace expansion', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  try {
+    for (const command of ['Write-Output {a,b}', '1 | ForEach-Object {1..3}']) {
+      const res = await run(VAULT_SHELL_TOOL, { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (#8 win32 vault_shell): ${command}`)
+    }
+  } finally {
+    if (origPlatform) Object.defineProperty(process, 'platform', origPlatform)
   }
 })
