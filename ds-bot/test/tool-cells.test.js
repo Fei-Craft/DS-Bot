@@ -1621,3 +1621,33 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(render('note')))
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
+
+test('#4558: PresentedFiles exposes reveal, open-external, save, and context menu handler on deliverable cards', async () => {
+  const notices = []
+  const opened = []
+  const reveals = []
+  const replies = [
+    {
+      botId: 'writer',
+      text: 'Delivered.',
+      presented: [{ path: '/work/report.md', description: 'Summary', sessionId: 'member-s1', seq: 4, index: 1 }],
+    },
+  ]
+  const out = show(call('group_relay', 'direct', { content: { replies } }), {
+    sessionId: 'room',
+    openFile: path => { opened.push(path); return Promise.resolve() },
+    actions: {
+      revealFolder: target => { reveals.push(target); return Promise.resolve() },
+      notice: msg => notices.push(msg),
+    },
+  })
+  const card = find(out, node => node.props?.className === 'dsb-deliverable')
+  assert.ok(card, 'deliverable card renders')
+  assert.equal(typeof card.props.onContextMenu, 'function', 'deliverable card binds onContextMenu')
+  const actionButtons = findAll(card, node => node.type === 'button' && typeof node.props?.['data-deliverable-action'] === 'string')
+  assert.deepEqual(actionButtons.map(node => node.props['data-deliverable-action']), ['reveal', 'open-external', 'save'])
+
+  let prevented = false
+  card.props.onContextMenu({ preventDefault: () => { prevented = true }, clientX: 40, clientY: 60 })
+  assert.equal(prevented, true, 'right-click prevents browser default menu when no text is selected')
+})

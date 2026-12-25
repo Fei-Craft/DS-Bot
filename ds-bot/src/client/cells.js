@@ -776,7 +776,7 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
   const safeFiles = Array.isArray(files) ? files.filter(file => file !== null && typeof file === 'object') : []
   const fileList = presentedFiles(safeFiles).filter(file => file !== null && typeof file === 'object')
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0
-  const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions }) : null
+  const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions, sessionId: quoteSession }) : null
   return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },
     h('span', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined, style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
       room?.admin === safeBot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,

@@ -804,6 +804,51 @@ test('DeliverablesRow collapses past 4 items and exposes Reveal in Folder and Op
     await flush(15)
     assert.ok(openCalls.some(c => c.action === 'reveal' && c.path === 'out/file-1.txt'))
     assert.ok(openCalls.some(c => c.action === 'open' && c.path === 'out/file-1.txt'))
+
+    // Right-click opens shared .dsb-deliverable-menu with Open, Reveal, Open externally, and Copy path.
+    const firstCard = view.host.querySelector('.dsb-deliverable')
+    const copied = []
+    const prevClipboard = sandbox.navigator.clipboard
+    sandbox.navigator.clipboard = { writeText: async (text) => { copied.push(text) } }
+    try {
+      const ctxEvent = makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })
+      React.act(() => { firstCard.dispatchEvent(ctxEvent) })
+      assert.equal(ctxEvent.defaultPrevented, true, 'contextmenu prevents browser default when nothing is selected')
+      const menu = dom.document.body.querySelector('.dsb-deliverable-menu')
+      assert.ok(menu, 'deliverable context menu renders in portal')
+      const menuActions = [...menu.querySelectorAll('[data-deliverable-menu-action]')].map(el => el.getAttribute('data-deliverable-menu-action'))
+      assert.deepEqual(menuActions, ['open', 'reveal', 'open-external', 'copy-path'])
+
+      // Escape closes the menu.
+      React.act(() => { dom.window.dispatchEvent(makeEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'Escape closes menu')
+
+      // Copy path writes exact file path and closes the menu.
+      React.act(() => { firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
+      const copyItem = dom.document.body.querySelector('[data-deliverable-menu-action="copy-path"]')
+      assert.ok(copyItem)
+      React.act(() => { clickEl(copyItem) })
+      await flush(10)
+      assert.deepEqual(copied, ['out/file-1.txt'])
+      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'selecting item closes menu')
+
+      // Reveal in folder from menu invokes workspace-open reveal.
+      openCalls.length = 0
+      React.act(() => { firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
+      const revealItem = dom.document.body.querySelector('[data-deliverable-menu-action="reveal"]')
+      assert.ok(revealItem)
+      React.act(() => { clickEl(revealItem) })
+      await flush(15)
+      assert.ok(openCalls.some(c => c.action === 'reveal' && c.path === 'out/file-1.txt'))
+
+      // Outside mousedown dismisses the menu.
+      React.act(() => { firstCard.dispatchEvent(makeEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 90 })) })
+      assert.ok(dom.document.body.querySelector('.dsb-deliverable-menu'))
+      React.act(() => { dom.window.dispatchEvent(makeEvent('mousedown', { bubbles: true })) })
+      assert.equal(dom.document.body.querySelector('.dsb-deliverable-menu'), null, 'outside mousedown closes menu')
+    } finally {
+      sandbox.navigator.clipboard = prevClipboard
+    }
   } finally {
     view.unmount()
   }

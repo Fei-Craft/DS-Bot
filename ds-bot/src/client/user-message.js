@@ -8,7 +8,8 @@ import { useSessionMentions } from './session-mentions.js'
 import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { call } from './api.js'
 import { BotMark } from './mark.js'
-import { CheckIcon, CloseIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, ImageIcon } from './icons.js'
+import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, EyeIcon, FileIcon, FolderIcon, HideIcon, ImageIcon } from './icons.js'
+import { DeliverableContextMenu, OpenExternalFileIcon, copyDeliverablePath, isRemoteBrowser } from './ui/file-menu.js'
 import { DeepViewFileRows } from './ui/file-rows.js'
 import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
@@ -334,9 +335,11 @@ async function savePresentedFile(target) {
 
 // The files a Bot presented in a group, rendered via the unified DeepViewFileRows
 // block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
-export function PresentedFiles({ files, openFile, actions }) {
+export function PresentedFiles({ files, openFile, actions, sessionId }) {
+  const [menu, setMenu] = useState(null)
   if (!files?.length) return null
   const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
+  const remote = isRemoteBrowser()
   const items = files.map((file, index) => {
     const name = file.name || presentedFileName(file.path)
     const meta = file.description ?? ui.fileExtension?.(name)?.toUpperCase().slice(0, 8)
@@ -346,6 +349,9 @@ export function PresentedFiles({ files, openFile, actions }) {
     const target = typeof file.sessionId === 'string' && file.sessionId !== '' && Number.isInteger(file.seq) && Number.isInteger(file.index)
       ? { sessionId: file.sessionId, seq: file.seq, index: file.index }
       : null
+    const fileSessionId = typeof file.sessionId === 'string' && file.sessionId !== ''
+      ? file.sessionId
+      : (typeof sessionId === 'string' && sessionId !== '' ? sessionId : null)
     return {
       key: `${file.path}:${index}`,
       name,
@@ -355,6 +361,7 @@ export function PresentedFiles({ files, openFile, actions }) {
       canOpen: canOpen || target !== null,
       raw: file,
       target,
+      fileSessionId,
     }
   })
   const open = (item) => {
@@ -371,12 +378,93 @@ export function PresentedFiles({ files, openFile, actions }) {
       .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
       .catch(() => { actions?.notice?.(t('Could not save this file')) })
   }
-  return h(DeepViewFileRows, {
-    className: 'bt-pfiles',
-    files: items,
-    collapseAt: 0,
-    onOpen: open,
-  })
+  const revealInFolder = (item) => {
+    if (!item.path) return
+    if (item.fileSessionId) {
+      void call('workspace-open', { sessionId: item.fileSessionId, path: item.path, action: 'reveal' })
+        .catch(() => {
+          if (typeof actions?.revealFolder === 'function') actions.revealFolder({ path: item.path, sessionId: item.fileSessionId })
+          else actions?.notice?.(t('Could not reveal this file'))
+        })
+      return
+    }
+    actions?.revealFolder?.({ path: item.path })
+  }
+  const openExternal = (item) => {
+    if (!item.fileSessionId || !item.path) return
+    void call('workspace-open', { sessionId: item.fileSessionId, path: item.path, action: 'open' })
+      .catch(() => { actions?.notice?.(t('Could not open this file')) })
+  }
+  const saveItem = (item) => {
+    if (!item.target) return
+    void savePresentedFile(item.target).catch(() => { actions?.notice?.(t('Could not save this file')) })
+  }
+  const rowActions = (item) => {
+    const canReveal = !remote && Boolean(item.fileSessionId || typeof actions?.revealFolder === 'function')
+    const canOpenExternal = !remote && Boolean(item.fileSessionId)
+    return [
+      canReveal
+        ? {
+            key: 'reveal',
+            dataAction: 'reveal',
+            label: t('Reveal in folder'),
+            icon: h(FolderIcon),
+            onClick: () => revealInFolder(item),
+          }
+        : null,
+      canOpenExternal
+        ? {
+            key: 'open-external',
+            dataAction: 'open-external',
+            label: t('Open externally'),
+            icon: h(OpenExternalFileIcon),
+            onClick: () => openExternal(item),
+          }
+        : null,
+      item.target !== null
+        ? {
+            key: 'save',
+            dataAction: 'save',
+            label: t('Save'),
+            icon: h(DownloadIcon),
+            onClick: () => saveItem(item),
+          }
+        : null,
+    ]
+  }
+  const onContextMenu = (item, _index, event) => {
+    const canReveal = !remote && Boolean(item.fileSessionId || typeof actions?.revealFolder === 'function')
+    const canOpenExternal = !remote && Boolean(item.fileSessionId)
+    const primary = [
+      item.canOpen ? { key: 'open', icon: FileIcon, label: t('Open'), onClick: () => open(item) } : null,
+      canReveal ? { key: 'reveal', icon: FolderIcon, label: t('Reveal in folder'), onClick: () => revealInFolder(item) } : null,
+      canOpenExternal ? { key: 'open-external', icon: OpenExternalFileIcon, label: t('Open externally'), onClick: () => openExternal(item) } : null,
+      item.target !== null ? { key: 'save', icon: DownloadIcon, label: t('Save'), onClick: () => saveItem(item) } : null,
+    ].filter(Boolean)
+    const menuItems = [
+      ...primary,
+      primary.length > 0 && item.path ? { sep: true } : null,
+      item.path ? { key: 'copy-path', icon: CopyIcon, label: t('Copy path'), onClick: () => copyDeliverablePath(item.path, actions) } : null,
+    ].filter(Boolean)
+    if (menuItems.length === 0) return
+    setMenu({
+      x: event?.clientX ?? 0,
+      y: event?.clientY ?? 0,
+      name: item.name,
+      trigger: event?.currentTarget ?? null,
+      items: menuItems,
+    })
+  }
+  return h(Fragment, null,
+    h(DeepViewFileRows, {
+      className: 'bt-pfiles',
+      files: items,
+      collapseAt: 0,
+      onOpen: open,
+      actions: rowActions,
+      onContextMenu,
+    }),
+    menu ? h(DeliverableContextMenu, { menu, onClose: () => setMenu(null) }) : null)
 }
 
 function CopyButton({ text }) {
