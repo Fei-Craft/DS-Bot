@@ -4301,6 +4301,7 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const mgr = createCatalogManager({
     cachePath: join(home, 'cache.json'),
+    dnsLookup: async () => [{ address: '185.199.108.133', family: 4 }],
     env: {
       DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
       HTTPS_PROXY: `http://dsbot:my-secret@127.0.0.1:${port}`,
