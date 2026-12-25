@@ -26,7 +26,7 @@ const entryCode = `
   export { mathFromMarkdown as dshMathFromMarkdown } from 'mdast-util-math'
   export { gfm as dshGfm } from 'micromark-extension-gfm'
   export { math as dshMath } from 'micromark-extension-math'
-  export { cjkFriendlyStrong as dshCjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/markdown/cjkFriendlyStrong.ts'
+  export { cjkFriendlyStrong as dshCjkFriendlyStrong } from '@deepseek-ai/dsh-client-ui-primitives/src/client/markdown/cjkFriendlyStrong.ts'
   export { parseFileTarget, parseLocalFileHref, isInlineCodeFilePath, extractUserFileRefs, extractProseFileRefs, matchFileMention } from './ui/src/file-references.js'
   export { UserMessageText, tokenizeUserText, copyableUserText } from './ui/src/user-text.js'
   export { SessionTranscript } from './ui/src/session-chat.js'

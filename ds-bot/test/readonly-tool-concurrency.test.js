@@ -96,7 +96,11 @@ function makePipeline(rt, overrides = {}) {
     logger: { warn() {} },
     get: () => undefined,
   }
-  return new ToolExecutionPipeline(ctx)
+  const source = {
+    get: (name) => byName.get(name),
+    reject: () => undefined,
+  }
+  return new ToolExecutionPipeline(ctx, source)
 }
 
 const call = (id, name, args = {}) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) })

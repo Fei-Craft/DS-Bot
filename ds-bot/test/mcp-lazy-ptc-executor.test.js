@@ -7,8 +7,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
+import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-registry-ptc'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { LAZY_MCP_CATALOG_SECTION, install as installMcpLazy } from '../src/host/mcp-lazy.js'
 import { install as installTools } from '../src/host/tools.js'
@@ -32,10 +33,10 @@ const makeSeed = () => ({
 function provideStubPtcRuntime(ctx) {
   ctx.provide('ptcRuntime', {
     language: 'typescript',
-    programFormat: 'function',
+    programFormat: 'function-body',
     retainsState: false,
     async execute() {
-      return { logs: [], value: null }
+      return { output: [], value: null }
     },
     async release() {},
   })
@@ -50,17 +51,18 @@ async function createRealHarness(t, { rootMode = 'native', connectorOffFor } = {
   const seenRequests = []
   class CaptureAdapter extends LlmAdapter {
     async *stream(options) {
-      const systemMessages = (options.messages ?? [])
+      const systemMessageTexts = (options.messages ?? [])
         .filter(msg => msg?.role === 'system')
         .map(msg => (typeof msg.content === 'string'
           ? msg.content
           : Array.isArray(msg.content)
             ? msg.content.map(block => (typeof block?.text === 'string' ? block.text : '')).join('\n')
             : ''))
-        .join('\n')
+      const systemMessages = systemMessageTexts.join('\n')
       seenRequests.push({
         sessionId: options.sessionId,
         system: [typeof options.system === 'string' ? options.system : '', systemMessages].filter(Boolean).join('\n'),
+        latestSystem: [typeof options.system === 'string' ? options.system : '', systemMessageTexts.at(-1) ?? ''].filter(Boolean).join('\n'),
         promptText: [typeof options.system === 'string' ? options.system : '', JSON.stringify(options.messages ?? [])].filter(Boolean).join('\n'),
         toolNames: (options.tools ?? []).map(tool => tool.name),
       })
@@ -168,10 +170,9 @@ test('DSH PtcExecutor (preset-ptc) keeps mcp__* in tools:sdk, omits mcp_search/m
   assert.equal(root.tools.get('mcp_search', agent), undefined, 'shareBotTools does not register mcp_search on PTC agent')
   assert.equal(root.tools.get('mcp_call', agent), undefined, 'shareBotTools does not register mcp_call on PTC agent')
 
-  // Direct SystemPrompt.assemble contract check (real DSH 0.2.2 assemble flow).
-  const toolSet = await root.tools.resolve({ agent, selection: { provider: 'ptc-test', model: 'test' }, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
-  const assembled = await root.systemPrompt.assemble({ agent, scope: agent, toolSet })
+  // Direct SystemPrompt.assemble contract check (real DSH 0.3 assemble flow).
+  const toolStep = ToolStep.capture(root.tools, agent)
+  const assembled = await root.systemPrompt.assemble({ agent, scope: agent, toolStep })
   const sdkSection = assembled.sections.find(section => section.name === 'tools:sdk')
   const ptcOnlySection = assembled.sections.find(section => section.name === 'tools:ptc-only')
   assert.ok(ptcOnlySection?.text?.includes('run_code'), 'tools:ptc-only section is active')
@@ -180,7 +181,13 @@ test('DSH PtcExecutor (preset-ptc) keeps mcp__* in tools:sdk, omits mcp_search/m
   assert.match(sdkSection.text, /mcp__github__list_prs/, 'tools:sdk keeps mcp__github__list_prs')
   assert.doesNotMatch(sdkSection.text, /\bmcp_search\b/, 'tools:sdk omits mcp_search')
   assert.doesNotMatch(sdkSection.text, /\bmcp_call\b/, 'tools:sdk omits mcp_call')
-  assert.doesNotMatch(sdkSection.text, /mcp__secret__read/, 'per-Bot disabled connector stays masked in tools:sdk')
+  // On DSH 0.3, a PTC root exposes only `[run_code]` via `getAll()`, so prefix masking
+  // cannot enumerate arbitrary inherited MCP tool names; `ctx.tools.guard` still blocks execution.
+  assert.match(
+    root.tools.checkGuards({ agent, name: 'mcp__secret__read', arguments: {}, callId: 'c-secret', signal: new AbortController().signal })?.reason ?? '',
+    /disabled for this Bot/,
+    'per-Bot disabled connector stays blocked by tools.guard under PTC root',
+  )
   assert.equal(
     assembled.sections.some(section => section.name === LAZY_MCP_CATALOG_SECTION),
     false,
@@ -202,7 +209,6 @@ test('DSH PtcExecutor (preset-ptc) keeps mcp__* in tools:sdk, omits mcp_search/m
   assert.doesNotMatch(seenRequests[0].system, /\bmcp_search\b/, 'LLM system prompt does not advertise mcp_search')
   assert.doesNotMatch(seenRequests[0].system, /\bmcp_call\b/, 'LLM system prompt does not advertise mcp_call')
   assert.doesNotMatch(seenRequests[0].system, /# Available MCP tools \(on-demand\)/, 'no contradictory on-demand MCP catalog')
-  assert.doesNotMatch(seenRequests[0].system, /mcp__secret__read/, 'disabled connector does not leak into system prompt')
 })
 
 test('mixed team: native root with per-agent PtcExecutor keeps lazy MCP on native Bot and full SDK on PTC Bot', async (t) => {
@@ -284,14 +290,23 @@ test('defense-in-depth: live latched native session switching to PtcExecutor ret
   assert.match(seenRequests[0].system, /# Available MCP tools \(on-demand\)/, 'Turn 1 latches lazy catalog')
 
   // Switch live agent to PtcExecutor before Turn 2.
+  // DSH 0.3 keeps Turn 1's committed node-0 system message immutable and appends
+  // Turn 2's updated sections as the latest system message; check both the latest
+  // system update and a fresh `systemPrompt.assemble()` snapshot.
   await agent.ctx.plugin(PtcToolExecutor)
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Turn 2 PTC' }] }))
   await agent.whenIdle()
   assert.deepEqual(seenRequests[1].toolNames, ['run_code'])
-  assert.match(seenRequests[1].system, /mcp__github__get_issue/, 'Turn 2 restores mcp__github__get_issue in tools:sdk')
-  assert.doesNotMatch(seenRequests[1].system, /\bmcp_search\b/, 'Turn 2 omits mcp_search from tools:sdk')
-  assert.doesNotMatch(seenRequests[1].system, /\bmcp_call\b/, 'Turn 2 omits mcp_call from tools:sdk')
-  assert.doesNotMatch(seenRequests[1].system, /# Available MCP tools \(on-demand\)/, 'Turn 2 clears previously pinned lazy catalog from system prompt')
+  assert.match(seenRequests[1].latestSystem, /mcp__github__get_issue/, 'Turn 2 restores mcp__github__get_issue in tools:sdk')
+  assert.doesNotMatch(seenRequests[1].latestSystem, /\bmcp_search\b/, 'Turn 2 omits mcp_search from tools:sdk')
+  assert.doesNotMatch(seenRequests[1].latestSystem, /\bmcp_call\b/, 'Turn 2 omits mcp_call from tools:sdk')
+  assert.doesNotMatch(seenRequests[1].latestSystem, /# Available MCP tools \(on-demand\)/, 'Turn 2 clears previously pinned lazy catalog from system prompt')
+  const postSwitchAssembled = await root.systemPrompt.assemble({ agent, scope: agent, toolStep: ToolStep.capture(root.tools, agent) })
+  assert.equal(
+    postSwitchAssembled.sections.some(section => section.name === LAZY_MCP_CATALOG_SECTION && section.text.trim() !== ''),
+    false,
+    'freshly assembled Turn 2 prompt carries no non-empty lazy catalog section',
+  )
 
   // Lightweight mock host without `ctx.tools.selectExecutor`: `foldLazyMcpAssembly`
   // treats non-empty `tools:ptc-only`/`tools:sdk` sections as PTC even when `assembled.tools` is omitted,

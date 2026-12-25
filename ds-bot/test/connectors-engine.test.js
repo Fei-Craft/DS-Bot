@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
 
 const execFileP = promisify(execFile)
 
@@ -1736,20 +1737,17 @@ test('an expired remote MCP session transparently re-initializes in the gateway 
   const tools = new Map()
   const ready = new Map()
   let unregisterCount = 0
+  const mcp = new Context()
+  mcp.provide('tools', {
+    register(tool) {
+      tools.set(tool.name, tool)
+      return () => { unregisterCount++; tools.delete(tool.name) }
+    },
+  })
   ctx.plugin = (mounted, config) => {
-    const disposers = []
-    const fiber = { uid: 1 }
-    const child = {
-      root: ctx, fiber, get() {}, logger: ctx.logger, on() {}, inject() {},
-      effect(fn) { disposers.push(fn()) },
-      tools: { register(tool) { tools.set(tool.name, tool); return () => { unregisterCount++; tools.delete(tool.name) } } },
-    }
-    const startup = mounted.apply(child, mounted.Config(config))
-    ready.set(config.serverName, startup)
-    return {
-      await: () => startup,
-      async dispose() { fiber.uid = null; for (const dispose of disposers.reverse()) await dispose() },
-    }
+    const fiber = mcp.plugin(mounted, config)
+    ready.set(config.serverName, fiber.await())
+    return fiber
   }
   const sessions = new Map()
   const calls = []
@@ -1796,6 +1794,7 @@ test('an expired remote MCP session transparently re-initializes in the gateway 
   })
   t.after(async () => {
     await ctx.dispose()
+    await mcp.fiber.dispose()
     upstream.closeAllConnections()
     await new Promise(resolve => upstream.close(resolve))
     rmSync(home, { recursive: true, force: true })

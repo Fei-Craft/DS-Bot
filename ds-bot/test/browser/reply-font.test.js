@@ -1,8 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { chromium } from 'playwright-core'
 import { allThemes, themeCss } from '../../src/client/themes.js'
@@ -13,29 +11,28 @@ import { QUEUE_CSS } from '../../src/client/queue-dock.js'
 import { FONT_DIR } from '../../src/host/fonts.js'
 import { REPLY_FAMILY } from '../../src/shared/reply-fonts.js'
 
-// DSH's own style sheets, from the DSH this checkout tests against: the Web front end
-// (the Markdown rules) and the theme package's token sheets, which it ships as strings.
-const packageDir = name => dirname(fileURLToPath(import.meta.resolve(`@deepseek-ai/${name}/package.json`)))
-const assets = join(packageDir('dsh-web-frontend'), 'dist', 'assets')
-const frontendCss = readdirSync(assets).filter(file => file.endsWith('.css')).map(file => readFileSync(join(assets, file), 'utf8')).join('\n')
-const themeSource = readFileSync(join(packageDir('dsh-client-ui-theme'), 'lib', 'client.js'), 'utf8')
-// The bundle keeps each sheet in a `var <name>_css_default` string; builds differ in quotes
-// and spacing. The literal is evaluated alone, as a string, after checking it interpolates nothing.
-const tokenSheet = (name) => {
-  const literal = themeSource.match(new RegExp(`var ${name}\\s*=\\s*(\`(?:[^\`\\\\]|\\\\.)*\`|"(?:[^"\\\\]|\\\\.)*")`))?.[1]
-  assert.ok(literal, `DSH theme sheet ${name}`)
-  assert.ok(!literal.includes('${'), `DSH theme sheet ${name} is a plain string`)
-  const css = runInNewContext(literal)
-  assert.equal(typeof css, 'string')
-  return css
+// Module registration exposes the shipped styles without running the plugin factories.
+const moduleCss = (name, paths) => {
+  const url = new URL(import.meta.resolve(`@deepseek-ai/${name}/client`))
+  const sheets = new Map()
+  runInNewContext(readFileSync(url, 'utf8'), {
+    window: { __ModuleLoader__: { load({ meta }) {
+      for (const [path, sheet] of Object.entries(meta?.().stylesheets ?? {})) sheets.set(path, sheet)
+    } } },
+  })
+  return paths.map(path => {
+    const sheet = sheets.get(path)
+    assert.ok(sheet, `DSH stylesheet ${name}/${path}`)
+    const css = sheet.text({ asset: reference => reference })
+    assert.equal(typeof css, 'string')
+    return css
+  }).join('\n')
 }
-const tokensCss = [tokenSheet('base_css_default'), tokenSheet('gradient_shadow_text_css_default')].join('\n')
+const tokensCss = moduleCss('dsh-client-ui-theme', ['src/styles/base.css', 'src/styles/gradient-shadow-text.css'])
 assert.match(tokensCss, /--dsw-font-markdown-base:/)
-// The hashed class names of this DSH build, found by the rules that define them: the
-// Markdown renderer draws its text with the base token (another `_markdown_` class only
-// colors a file icon).
-const markdown = frontendCss.match(/\.(_markdown_\w+?_\d+)\{[^}]*font:var\(--dsw-font-markdown-base\)/)?.[1]
-const tableScroll = frontendCss.match(/\.(_tableScroll_[\w]+?_\d+) td\{/)?.[1]
+const markdownCss = moduleCss('dsh-client-ui-primitives', ['src/client/markdown/MarkdownText.module.css'])
+const markdown = markdownCss.match(/\.([\w-]+)\{[^}]*font:var\(--dsw-font-markdown-base\)/)?.[1]
+const tableScroll = markdownCss.match(/\.([\w-]+) td\{[^}]*font:var\(--dsw-font-markdown-table\)/)?.[1]
 
 const reply = `<div class="${markdown}">
   <p id="p">Hello 你好，世界 <strong id="strong">粗体 bold</strong> <em id="em">italic 斜体</em> <code id="code">inline()</code></p>
@@ -43,7 +40,7 @@ const reply = `<div class="${markdown}">
   <div class="${tableScroll}"><table><tr><th id="th">表头</th></tr><tr><td id="td">单元格 cell</td></tr></table></div>
   <pre id="pre"><code>const x = 1</code></pre>
 </div>`
-const page = (css) => `<!doctype html><html lang="zh-CN"><head><style>${tokensCss}</style><style>${frontendCss}</style><style>${css}</style></head>
+const page = (css) => `<!doctype html><html lang="zh-CN"><head><style>${tokensCss}</style><style>${markdownCss}</style><style>${css}</style></head>
 <body><div class="bt-bubble">${reply}<span class="bt-fold"><span class="bt-fold-note" id="note">显示全部 · Show all</span></span></div><div class="bt-model-dock"><div class="bt-bubble" id="greeting">你好，我是 Bot。Pick a model</div></div><div class="${markdown}"><p id="outside">Not a reply 不是回复</p></div></body></html>`
 
 async function launchBrowser() {

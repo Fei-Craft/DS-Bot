@@ -500,6 +500,17 @@ export function install(rt) {
   // selected executor's declared prompt sections detects PTC without booting
   // the PTC runtime or breaking lightweight mocks that omit `selectExecutor`.
   const isPtcExecutorActive = (scope) => {
+    // DSH 0.3 `PtcToolRegistry` exposes `run_code` (and not DS Bot's `wait_for_script`)
+    // via O(1) `get()` without enumerating `getAll()` or booting the PTC runtime.
+    if (typeof ctx.tools?.get === 'function' && typeof ctx.tools?.definitions !== 'function') {
+      try {
+        if (ctx.tools.get('run_code', scope) !== undefined && ctx.tools.get('wait_for_script', scope) === undefined) {
+          return true
+        }
+      } catch {
+        // Fall through to DSH 0.2.2 `selectExecutor` probe.
+      }
+    }
     if (typeof ctx.tools?.selectExecutor !== 'function') return false
     try {
       const executor = ctx.tools.selectExecutor(scope)

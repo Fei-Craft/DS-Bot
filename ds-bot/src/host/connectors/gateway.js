@@ -202,7 +202,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, onUnauthorized, sessionRecovery, reportExpiredToolCall = false, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -582,6 +582,18 @@ export function createGateway({ credential, readOnly, onUnauthorized, sessionRec
       return
     }
     if (upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
+    if (reportExpiredToolCall && upstream.statusCode === 404 && matchesSession && session.init !== undefined && !session.closing
+      && rpc?.id != null && rpc.method === 'tools/call') {
+      // DSH retries an HTTP 404 on a new session. The gateway owns that session
+      // recovery, and cannot assume the upstream tool ran no side effects.
+      upstream.resume()
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        jsonrpc: '2.0', id: rpc.id,
+        error: { code: -32000, message: `The ${id} connector session expired during the tool call. Its outcome is unknown.` },
+      }))
+      return
+    }
     if (rpc?.method === 'initialize' && req.headers['mcp-session-id'] === undefined && upstream.statusCode === 200) {
       const idHeader = upstream.headers['mcp-session-id']
       const prev = sessions.get(id)

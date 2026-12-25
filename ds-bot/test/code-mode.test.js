@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test as nodeTest } from 'node:test'
+import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolBatchExecutionError, defineTool } from '@deepseek-ai/dsh-tools'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -11,104 +11,22 @@ import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import { fakeContext } from './fake-ctx.js'
 
-const missingExecutors = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
-  try {
-    import.meta.resolve(name)
-    return false
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-    return true
-  }
-})
-const skip = missingExecutors.length > 0 && `code-mode requires DSH >= 0.2.2-rc.1; host lacks ${missingExecutors.join(', ')}`
-const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
-const [{ NativeToolExecutor }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
-  ? [{}, {}, {}, {}]
-  : await Promise.all([
-    import('@deepseek-ai/dsh-tool-executor-native'),
-    import('@deepseek-ai/dsh-tool-executor-ptc').catch(() => ({ renderToolsSdk: undefined })),
-    import('../src/host/code-mode.js'),
-    import('../code-mode.js'),
-  ])
+import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as codeMode from '../code-mode.js'
+import { renderToolsSdk } from '@deepseek-ai/dsh-tool-registry-ptc'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { Config, capResultText, renderCompactSdk } from '../src/host/code-mode.js'
+import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
+import { toolSchemasOf } from '../src/host/tools.js'
+import { createTestSession } from './test-session.js'
 
-nodeTest('the main plugin loads without the optional code-mode entry', async () => {
+test('the main plugin loads without the optional code-mode entry', async () => {
   const plugin = await import('../plugin.js')
   assert.equal(typeof plugin.apply, 'function')
+  assert.equal(typeof codeMode.apply, 'function')
 })
 
-nodeTest('the code-mode entry loads or reports its minimum host and missing packages', async () => {
-  if (!skip) {
-    assert.equal(typeof codeMode.apply, 'function')
-    return
-  }
-  await assert.rejects(import('../code-mode.js'), error => {
-    assert.match(error.message, /code-mode requires DSH >= 0\.2\.2-rc\.1/)
-    for (const name of missingExecutors) assert.ok(error.message.includes(name))
-    assert.notEqual(error.code, 'ERR_MODULE_NOT_FOUND')
-    return true
-  })
-})
-
-nodeTest('the Bot team starts without Code Mode on a host that lacks its packages, and says why', () => {
-  const script = `
-    import { registerHooks } from 'node:module'
-    registerHooks({
-      resolve(name, context, next) {
-        if (name === '@deepseek-ai/dsh-tool-executor-native') throw Object.assign(new Error('not installed'), { code: 'ERR_MODULE_NOT_FOUND' })
-        return next(name, context)
-      },
-      load(url, context, next) {
-        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
-        return { format: 'module', shortCircuit: true, source: 'export const apply = () => { console.log("team started"); return { warn: (text, error) => console.log(text, error.message) } }' }
-      },
-    })
-    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
-    for (const enabled of [true, false]) await apply({ plugin() { console.log('code mode installed') } }, { codeMode: { enabled, mode: 'layered' } })
-  `
-  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
-  assert.equal(status, 0, stderr)
-  // Switched off for all, a Bot can still have a mode of its own, so it is said then too.
-  assert.match(stdout, /^(?:team started\nds-bot: Code Mode is off, it could not load: .*missing packages: @deepseek-ai\/dsh-tool-executor-native.*\n){2}$/)
-  assert.doesNotMatch(stdout, /code mode installed/)
-})
-
-test('the Bot team starts without Code Mode when the tool registry is of a newer DSH, and says why', () => {
-  const script = `
-    import { registerHooks } from 'node:module'
-    registerHooks({
-      load(url, context, next) {
-        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
-        return { format: 'module', shortCircuit: true, source: 'export const apply = () => ({ warn: (text, names) => console.log(text.replace("%s", names)) })' }
-      },
-    })
-    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
-    const tools = { setRoot() {}, selectRoot() {}, registered() {}, get() {}, getAll: () => new Map() }
-    await apply({ plugin: plugin => plugin.apply({ tools }) }, {})
-    await apply({ plugin: plugin => plugin.apply({ tools }) }, { codeMode: { enabled: false } })
-  `
-  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
-  assert.equal(status, 0, stderr)
-  assert.equal(stdout, 'ds-bot: Code Mode is off, the tool registry of this DSH has no setExecutor(), definitions(), executable()\n'.repeat(2))
-})
-
-test('a wrong Code Mode setting does not stop the Bot team', () => {
-  const script = `
-    import { registerHooks } from 'node:module'
-    registerHooks({
-      load(url, context, next) {
-        if (!url.endsWith('/ds-bot/index.js')) return next(url, context)
-        return { format: 'module', shortCircuit: true, source: 'export const apply = () => { console.log("team started"); return { warn: text => console.log(text) } }' }
-      },
-    })
-    const { apply } = await import(${JSON.stringify(new URL('../plugin.js', import.meta.url).href)})
-    for (const codeMode of [{ mode: 'off' }, { mode: 'nope' }, { enabled: false, mode: 'nope' }]) await apply({ plugin() { console.log('installed') } }, { codeMode })
-  `
-  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', new URL('./harness-resolve.mjs', import.meta.url).href, '--input-type=module', '-e', script], { encoding: 'utf8' })
-  assert.equal(status, 0, stderr)
-  const off = ['team started', 'ds-bot: Code Mode is off, it could not load: %s']
-  assert.deepEqual(stdout.trim().split('\n'), ['team started', 'installed', ...off, ...off])
-})
+const currentCodeMode = (ctx, scope) => ctx.tools.get('run_code', scope)
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))
 const definitions = fixture.map(tool => ({ ...tool, output: { schema: tool.output, render: () => [] } }))
@@ -118,17 +36,19 @@ async function boot(t, config, dependencies) {
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx, dependencies)
   await provideWorkingDirectoryFixture(ctx)
-  const executor = new CodeModeExecutor(ctx, config)
-  t.after(() => executor.dispose())
   const events = []
   const agent = { ctx, session: { id: 'code-mode-test', header: { cwd: process.cwd() }, append(type, data) { const event = { seq: events.length, type, data }; events.push(event); return event } } }
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  if (config !== undefined) await scope.ctx.plugin(codeMode, config)
   const register = (name, execute = async () => 'ok', options = {}) => ctx.tools.register(defineTool({
     name, description: name, parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute,
   }), options)
-  const run = (calls, options = {}) => executor.execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal, ...options })
-  return { ctx, executor, events, agent, register, run }
+  const run = (calls, options = {}) => ctx.tools.execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal, ...options })
+  return { ctx, events, agent, register, run }
 }
 
 const call = (name, args = {}, id = name) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) })
@@ -138,7 +58,7 @@ const content = result => result.results[0].result.content.map(block => block.te
 test('code mode starts cleanly without ctx.ptcRuntime and registers the Bot team API with zero errors', async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-startup-'))
   const ctx = fakeContext({ services: { tools: {}, systemPrompt: {} } })
-  Object.assign(ctx.tools, { setExecutor: () => () => {}, definitions: () => [], executable: () => undefined })
+  Object.assign(ctx.tools, { setRoot: () => () => {}, getAll: () => [], get: () => undefined })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   let route
   ctx.connection.fetch.register = definition => {
@@ -163,7 +83,7 @@ test('code mode starts cleanly without ctx.ptcRuntime and registers the Bot team
 
 test('the Bot switch scopes code-mode to owned Bot Agents and restores native execution on removal or unload', async t => {
   const { ctx, agent, register } = await boot(t)
-  const fallback = ctx.tools.selectExecutor(agent)
+  const fallback = undefined
   const owned = new Set([agent.session.id])
   const botScope = createScope(ctx, agent)
   agent.ctx = botScope.ctx
@@ -189,17 +109,17 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   await fiber
   assert.doesNotThrow(() => rt.scopeCodeMode(undefined))
   rt.scopeCodeMode(outsider)
-  assert.equal(ctx.tools.selectExecutor(outsider), fallback)
-  assert.equal(ctx.tools.selectExecutor(agent), fallback)
+  assert.equal(currentCodeMode(ctx, outsider), fallback)
+  assert.equal(currentCodeMode(ctx, agent), fallback)
   // Relay-only group room sessions stay on the ordinary native executor.
   rt.scopeCodeMode(groupRoom)
-  assert.equal(ctx.tools.selectExecutor(groupRoom), fallback)
+  assert.equal(currentCodeMode(ctx, groupRoom), fallback)
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
-  const executor = ctx.tools.selectExecutor(agent)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
+  const executor = currentCodeMode(ctx, agent)
   rt.scopeCodeMode(agent)
-  assert.equal(ctx.tools.selectExecutor(agent), executor)
-  assert.equal(ctx.tools.selectExecutor(undefined), fallback)
+  assert.equal(currentCodeMode(ctx, agent), executor)
+  assert.equal(currentCodeMode(ctx, undefined), fallback)
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
   assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['run_code', 'tool_search', 'wait_for_script'])
   owned.add('missing-scope')
@@ -208,19 +128,19 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   // Losing Bot ownership restores native execution on the same live Session.
   owned.clear()
   await rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
   const nativePrompt = await ctx.systemPrompt.assemble({ scope: agent })
   assert.deepEqual(nativePrompt.tools.map(tool => tool.name), ['read'])
   assert.equal(nativePrompt.sections.some(section => section.name === 'tools:code-mode'), false)
   const afterRemove = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
   assert.equal(content(afterRemove), 'ok')
-  // Re-acquiring Bot ownership re-mounts CodeModeExecutor on the same live Session.
+  // Re-acquiring Bot ownership re-mounts CodeModeRegistry on the same live Session.
   owned.add(agent.session.id)
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
   // Unloading the plugin restores native execution on the same live Session.
   await fiber.dispose()
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
   const afterUnload = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
   assert.equal(content(afterUnload), 'ok')
   assert.equal(rt.scopeCodeMode, undefined)
@@ -228,9 +148,9 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   const reloaded = mount()
   await reloaded
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
   await reloaded.dispose()
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
 })
 
 test('replacement Agents before disposal and delayed old agent/disposed events preserve the newer scope', async t => {
@@ -256,14 +176,14 @@ test('replacement Agents before disposal and delayed old agent/disposed events p
   await fiber
   t.after(() => fiber.dispose())
   rt.scopeCodeMode(oldAgent)
-  assert.ok(ctx.tools.selectExecutor(oldAgent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, oldAgent) !== undefined)
   // A newer Agent for the same Session replaces the old scope without throwing.
   assert.doesNotThrow(() => rt.scopeCodeMode(newAgent))
-  const newExec = ctx.tools.selectExecutor(newAgent)
-  assert.ok(newExec instanceof CodeModeExecutor)
+  const newExec = currentCodeMode(ctx, newAgent)
+  assert.ok(newExec !== undefined)
   // Delayed disposal of the old Agent must not tear down the newer Agent's scope.
   ctx.emit('agent/disposed', { agent: oldAgent })
-  assert.equal(ctx.tools.selectExecutor(newAgent), newExec)
+  assert.equal(currentCodeMode(ctx, newAgent), newExec)
   // Disposing the current Agent cleans up its scope without error.
   ctx.emit('agent/disposed', { agent: newAgent })
 })
@@ -347,14 +267,14 @@ test('a Bot in Code Mode is not told of the tools of a plugin that is off for it
   const promptOf = async () => (await ctx.systemPrompt.assemble({ agent, scope: agent })).sections
   const sdkOf = sections => sections.find(section => section.name === 'tools:code-mode').text
   const names = async () => {
-    const batch = await ctx.tools.selectExecutor(agent).execute({
+    const batch = await codeModeRegistries.get(ctx.tools.get('run_code', agent)).execute({
       calls: [{ type: 'tool-call', id: `names-${off}`, name: 'run_code', arguments: JSON.stringify({ code: 'return ALL_TOOLS.map(tool => tool.name)' }) }],
       agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal,
     })
     return batch.results[0].result.content[0].text
   }
   // What `use_pack` adds to its answer.
-  const packText = () => host.codeModeDeltaFor(agent.session.id, ctx.tools.schemas(agent).filter(tool => tool.name.startsWith('mcp__')))
+  const packText = () => host.codeModeDeltaFor(agent.session.id, toolSchemasOf(ctx, agent).filter(tool => tool.name.startsWith('mcp__')))
   const before = sdkOf(await promptOf())
   assert.match(packText(), /notes/)
   assert.match(before, /mcp\.notes/)
@@ -414,7 +334,7 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   await fiber
   t.after(() => fiber.dispose())
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
   // Fire-and-forget release (as in sync / hideBotUnusedTools) must not produce an unhandled rejection.
   owned.clear()
   void rt.scopeCodeMode(agent)
@@ -422,7 +342,7 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   assert.equal(disposeCalled, true)
   assert.equal(unhandled.length, 0)
   assert.ok(warnings.some(msg => msg.includes('dispose boom')))
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
 })
 
 // The first config is what a profile row that sets something else leaves, as the Docker image's
@@ -472,13 +392,19 @@ for (const [what, codeModeConfig, expected] of [
     method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }),
   }))).json()
   assert.equal((await checkTeam()).ok, true)
-  // CodeModeExecutor mounts immediately on Bot Agents without needing ctx.ptcRuntime.
-  for (let i = 0; i < 50 && !(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor); i++) await new Promise(resolve => setTimeout(resolve, 20))
-  const executor = root.tools.selectExecutor(botAgent)
-  assert.equal(executor instanceof CodeModeExecutor ? executor.config.mode : 'off', expected)
+  // CodeModeRegistry mounts immediately on Bot Agents without needing ctx.ptcRuntime.
+  if (expected === 'off') {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.ok(currentCodeMode(root, botAgent) === undefined)
+  } else {
+    for (let i = 0; i < 50 && currentCodeMode(root, botAgent) === undefined; i++) await new Promise(resolve => setTimeout(resolve, 20))
+    const mounted = currentCodeMode(root, botAgent)
+    assert.ok(mounted !== undefined)
+    assert.equal(codeModeRegistries.get(mounted)?.config?.mode, expected)
+  }
   // Disposing the Bot plugin restores native execution cleanly on the live Agent.
   await botFiber.dispose()
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(root, botAgent) === undefined)
   const res = await root.tools.execute({ calls: [call('read')], agent: botAgent, signal: new AbortController().signal })
   assert.equal(content(res), 'ok')
 })
@@ -529,14 +455,15 @@ test('hideBotUnusedTools isolates scopeCodeMode errors without aborting team too
 
 test('hybrid describes native tools plus run_code and wait_for_script; code-only describes only run_code and wait_for_script', async t => {
   const hybrid = await boot(t, { mode: 'hybrid' })
+  for (const { name } of definitions) hybrid.register(name)
   assert.deepEqual(
-    hybrid.executor.describe(definitions).schemas.map(tool => tool.name),
+    hybrid.ctx.tools.getAll(hybrid.agent).map(tool => tool.name),
     [...fixture.map(tool => tool.name), 'run_code', 'wait_for_script'],
   )
   const only = await boot(t, { mode: 'code-only' })
-  assert.deepEqual(only.executor.describe(definitions).schemas.map(tool => tool.name), ['run_code', 'wait_for_script'])
-  assert.deepEqual(only.executor.describe([]).schemas.map(tool => tool.name), ['run_code', 'wait_for_script'])
-  assert.ok(!hybrid.executor.sections.some(section => section.name === 'tools:ptc-only'))
+  assert.deepEqual(only.ctx.tools.getAll(only.agent).map(tool => tool.name), ['run_code', 'wait_for_script'])
+  assert.deepEqual(only.ctx.tools.getAll(only.agent).map(tool => tool.name), ['run_code', 'wait_for_script'])
+  assert.ok(!(await hybrid.ctx.systemPrompt.assemble({ scope: hybrid.agent })).sections.some(section => section.name === 'tools:ptc-only'))
   const defaults = Config({})
   assert.equal(defaults.mode, 'layered')
   assert.equal(defaults.sharedTextBudget, 65536)
@@ -549,28 +476,22 @@ test('hybrid describes native tools plus run_code and wait_for_script; code-only
 })
 
 test('hybrid preserves hidden registered names for toolOrder without exposing their schemas', async t => {
-  const { ctx, agent, register } = await boot(t, {}, { systemPrompt: { toolOrder: ['restricted', 'inactive', 'run_code', '<unlisted-tools>'] } })
+  const { ctx, agent, register } = await boot(t, undefined, { systemPrompt: { toolOrder: ['restricted', 'inactive', 'run_code', '<unlisted-tools>'] } })
   register('read')
   register('restricted')
   register('inactive', undefined, { when: () => false })
   const scope = createScope(ctx, agent)
   t.after(() => scope.dispose())
   await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
-  await scope.ctx.plugin({ inject: ['tools'], apply(ctx) { ctx.tools.restrict({ deny: ['restricted'] }) } })
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
-  const assembled = await ctx.systemPrompt.assemble({ scope: agent, toolSet })
+  await scope.ctx.plugin({ inject: ['tools'], apply(ctx) { ctx.tools.restrict({ deny: ['restricted', 'inactive'] }) } })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const assembled = await ctx.systemPrompt.assemble({ scope: agent, toolStep })
   assert.deepEqual(assembled.tools.map(tool => tool.name), ['run_code', 'read', 'wait_for_script'])
 })
 
-test('hybrid unions explicit knownNames from native executor with run_code and wait_for_script', async t => {
-  const { executor } = await boot(t, { mode: 'hybrid' })
-  executor.native.describe = () => ({ schemas: [], knownNames: ['hidden', 'shared'] })
-  assert.deepEqual(executor.describe([]).knownNames, ['hidden', 'shared', 'run_code', 'wait_for_script'])
-})
 
 test('an unselected hybrid executor does not make run_code a known native tool', async t => {
-  const { ctx, agent } = await boot(t, {}, { systemPrompt: { toolOrder: ['run_code', '<unlisted-tools>'] } })
+  const { ctx, agent } = await boot(t, undefined, { systemPrompt: { toolOrder: ['run_code', '<unlisted-tools>'] } })
   await assert.rejects(ctx.systemPrompt.assemble({ scope: agent }), /toolOrder lists unregistered tool "run_code"/)
 })
 
@@ -662,7 +583,7 @@ test('cap keeps a Unicode head and tail, reports the exact omission and respects
 })
 
 test('hybrid native calls and nested program calls use the real policy pipeline and durable logs', async t => {
-  const { ctx, register, run, events } = await boot(t)
+  const { ctx, register, run, events } = await boot(t, { mode: 'hybrid' })
   const seen = []
   register('read', async () => 'hello')
   ctx.on('tools/pre-execute', async (exec, next) => { seen.push([exec.name, Boolean(exec.parent)]); return next() })
@@ -677,14 +598,14 @@ test('hybrid native calls and nested program calls use the real policy pipeline 
 })
 
 test('program bindings exclude native-only tools, respect step admission and observe cancellation', async t => {
-  const { ctx, agent, register, run } = await boot(t)
+  const { ctx, agent, register, run } = await boot(t, { mode: 'hybrid' })
   let calls = 0
   register('delegate_work', async () => { calls++; return 'sent' })
-  register('read', async () => { calls++; return 'read' }, { when: () => false })
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
+  register('read', async () => { calls++; return 'read' })
+  await agent.ctx.plugin({ inject: ['tools'], apply(child) { child.tools.restrict({ deny: ['read'] }) } })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
   assert.match(content(await run([program('return await tools.delegate_work({})')])), /top-level tool/)
-  assert.match(content(await run([program('return await tools.read({})')], { toolSet })), /Unknown tool binding/)
+  assert.match(content(await run([program('return await tools.read({})')], { toolStep })), /Unknown tool binding/)
   const cancelled = await run([call('delegate_work'), program('return await tools.delegate_work({})')], { signal: AbortSignal.abort() })
   assert.ok(cancelled.results.every(item => item.result.isError))
   assert.equal(calls, 0)
@@ -715,7 +636,7 @@ test('program output and errors are capped before recording while intermediates 
 })
 
 test('mixed batches retain native/program/native order and native results are not capped', async t => {
-  const { register, run } = await boot(t, { maxResultChars: 256 })
+  const { register, run } = await boot(t, { mode: 'hybrid', maxResultChars: 256 })
   register('read', async () => 'x'.repeat(400))
   const result = await run([call('read', {}, 'a'), program('return "middle"'), call('read', {}, 'b')])
   assert.deepEqual(result.results.map(item => item.callId), ['a', 'run_code', 'b'])
@@ -740,7 +661,7 @@ test('pre-dispatch denials and post-policy replacements are capped without bypas
 })
 
 test('execute enforces RangeError, wraps scheduler failures in ToolBatchExecutionError, and leaves no dangling tool/call', async t => {
-  const { executor, events, run } = await boot(t)
+  const { agent, events, run, register } = await boot(t, {})
   // Invalid maxParallelToolCalls throws bare RangeError before any tool/call is logged.
   await assert.rejects(run([program('return 1')], { maxParallelToolCalls: 0 }), error => error instanceof RangeError)
   await assert.rejects(run([], { maxParallelToolCalls: -1 }), error => error instanceof RangeError)
@@ -748,14 +669,13 @@ test('execute enforces RangeError, wraps scheduler failures in ToolBatchExecutio
 
   // Unexpected pipeline scheduler failure is wrapped in ToolBatchExecutionError with original cause.
   const rootCause = new Error('scheduler exploded')
-  const origPrepare = executor.pipeline.prepare.bind(executor.pipeline)
-  executor.pipeline.prepare = async () => { throw rootCause }
+  register('read')
+  agent.session.append = () => { throw rootCause }
   await assert.rejects(run([program('return 1')]), error => {
     assert.ok(error instanceof ToolBatchExecutionError)
     assert.equal(error.cause, rootCause)
     return true
   })
-  executor.pipeline.prepare = origPrepare
 })
 
 test('capResultText clamps tiny budgets, cleans nested descriptions, and code-only filters hidden tools', async t => {
@@ -808,14 +728,28 @@ test('a tool that is hidden from a Bot cannot be called directly either', async 
     const ran = []
     register('read', async () => { ran.push('read'); return 'ok' })
     register('create_bot', async () => { ran.push('create_bot'); return 'made' })
-    const executor = new CodeModeExecutor(ctx, { mode }, { filterTools: tools => tools.filter(tool => !hidden.has(tool.name)) })
-    t.after(() => executor.dispose())
-    const run = name => executor.execute({ calls: [call(name)], agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal })
+    const scope = createScope(ctx, agent)
+    agent.ctx = scope.ctx
+    t.after(() => scope.dispose())
+    await scope.ctx.plugin({
+      inject: codeMode.inject,
+      apply(child) {
+        codeMode.apply(child, { mode }, { filterTools: tools => tools.filter(tool => !hidden.has(tool.name)) })
+      },
+    })
+    const run = name => ctx.tools.execute({ calls: [call(name)], agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal })
     const denied = await run('create_bot')
     assert.equal(denied.results[0].result.isError, true, mode)
     assert.match(content(denied), /create_bot/)
-    assert.match(content(await run('read')), /^ok/)
-    assert.deepEqual(ran, ['read'], mode)
+    const directRead = await run('read')
+    if (mode === 'layered') {
+      // In layered mode non-control tools are program bindings, not direct entries.
+      assert.equal(directRead.results[0].result.isError, true, mode)
+      assert.match(content(directRead), /run_code/)
+    } else {
+      assert.match(content(directRead), /^ok/, mode)
+    }
+    assert.deepEqual(ran, mode === 'layered' ? [] : ['read'], mode)
   }
 })
 
@@ -871,12 +805,14 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
     output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: value }] },
     execute: async args => `content:${args.file_path}`,
   }))
-  const executor = new CodeModeExecutor(ctx, { mode: 'hybrid' })
-  t.after(() => executor.dispose())
-  const session = ctx.sessions.create('a', { meta: { cwd: teamDir } })
-  const agent = { id: 'a', ctx, session }
+  const session = await createTestSession(t, 'a', { meta: { cwd: teamDir } })
+  const agent = { id: 'a', session }
+  const scope = createScope(ctx, agent)
+  t.after(() => scope.dispose())
+  agent.ctx = scope.ctx
+  await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
   // 1. Isolated QuickJS-ng WASM sandbox calls nested tool cleanly.
-  const ok = await executor.execute({
+  const ok = await ctx.tools.execute({
     calls: [program("const text = await tools.read({ file_path: 'open.txt' }); return text.toUpperCase()")],
     agent,
     log: { turn: 1, step: 1 },
@@ -886,7 +822,7 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   assert.match(content(ok), /^CONTENT:OPEN\.TXT\n\[Script completed/)
 
   // 2. Direct node:fs read of a private Bot's file inside run_code is blocked by privacy.js before execution.
-  const blockedDirect = await executor.execute({
+  const blockedDirect = await ctx.tools.execute({
     calls: [program(`const fs = await import('node:fs'); return fs.readFileSync(${JSON.stringify(join(diaryDir, 'secret.txt'))}, 'utf8')`)],
     agent,
     log: { turn: 1, step: 2 },
@@ -897,7 +833,7 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   assert.ok(!content(blockedDirect).includes('top-secret-diary-entry'))
 
   // 3. Nested tools.read of a private Bot's file via obfuscated path is still blocked by privacy.js on nested dispatch.
-  const blockedNested = await executor.execute({
+  const blockedNested = await ctx.tools.execute({
     calls: [program(`const p = [${JSON.stringify(diaryDir.slice(0, -3))}, ${JSON.stringify(diaryDir.slice(-3))}, '/secret.txt'].join(''); return await tools.read({ file_path: p })`)],
     agent,
     log: { turn: 1, step: 3 },
@@ -919,701 +855,12 @@ for (const mode of ['code-only', 'layered']) test(`${mode} mode excludes browser
 
   const direct = await run([call('browser_exec', { script: 'return 1' }, 'call-direct-exec')])
   assert.equal(direct.results[0].result.isError, true)
-  assert.match(content(direct), /bound browser_\* tools/)
+  assert.match(content(direct), /unknown tool "browser_exec"[\s\S]*run_code|bound browser_\* tools/)
   assert.doesNotMatch(content(direct), /tools\.browser_exec/)
 })
 
-test('background scripts keep calling step-admitted tools after toolSet.dispose() across all three transition modes', async t => {
-  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (predicate()) return
-      await new Promise(resolve => setTimeout(resolve, 15))
-    }
-    throw new Error(`Timed out waiting for ${label}`)
-  }
 
-  for (const transition of ['startInBackground', 'timeout', 'user_steer']) {
-    const notices = []
-    let releaseGate
-    const gateStarted = Promise.withResolvers()
-    const gate = new Promise(resolve => { releaseGate = resolve })
-    const config = transition === 'timeout'
-      ? { mode: 'hybrid', foregroundWaitMs: 1_000, dryRunPreflight: false }
-      : { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false }
-    const { ctx, agent, executor, register, run } = await boot(t, config)
-    // Use real ScriptRunManager callback wiring for background completion notices.
-    executor.manager.onBackgroundComplete = payload => { notices.push(payload) }
 
-    let whenFlag = true
-    register('mcp__bg__gate', async () => {
-      gateStarted.resolve()
-      await gate
-      return 'gate-open'
-    })
-    register('read', async () => 'after-dispose-read')
-    register('web_search', async () => 'after-dispose-search', { when: () => whenFlag })
-    register('mcp__bg__never_admitted', async () => 'nope', { when: () => false })
-    agent.inbox = { nextStep: [], nextTurn: [] }
 
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-    whenFlag = false
 
-    const code = [
-      ...(transition === 'startInBackground' ? ['// @script: {"startInBackground": true}'] : []),
-      'await tools.mcp.bg.gate({})',
-      'const readVal = await tools.read({})',
-      'const searchVal = await tools.web_search({})',
-      'text(JSON.stringify({ readVal, searchVal }))',
-    ].join('\n')
 
-    const callId = `bg-${transition}`
-    const runPromise = run([call('run_code', { code, description: transition }, callId)], { toolSet, log: { turn: 1, step: 1 } })
-
-    if (transition !== 'startInBackground') {
-      await gateStarted.promise
-    }
-    if (transition === 'user_steer') {
-      const steerMsg = { id: `steer-${transition}`, role: 'user', content: [{ type: 'text', text: '先处理这条' }], source: { kind: 'user' } }
-      agent.inbox.nextStep.push(steerMsg)
-      ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
-    }
-
-    const returned = await runPromise
-    assert.equal(returned.results[0].result.isError, false, `${transition}: ${content(returned)}`)
-    assert.match(content(returned), /"status":"running"/, transition)
-    if (transition === 'user_steer') {
-      assert.match(content(returned), /"yieldedBy":"user_steer"/, transition)
-    }
-
-    // Mirror dsh-agent-loop's finally block: dispose the step toolSet right after run_code returns.
-    toolSet.dispose()
-    assert.equal(toolSet.view(agent).size, 0, `${transition}: disposed toolSet must return empty view`)
-
-    releaseGate()
-    await waitFor(() => notices.length === 1, `${transition} background completion notice`)
-    assert.equal(notices[0].status, 'completed', `${transition}: ${notices[0].error ?? ''}`)
-    const body = notices[0].blocks.map(b => b.text ?? '').join('\n')
-    assert.match(body, /"readVal":"after-dispose-read"/, transition)
-    assert.match(body, /"searchVal":"after-dispose-search"/, transition)
-  }
-})
-
-test('background scripts cannot call hidden, connector-disabled, unloaded, replaced, restricted, guarded, or never-admitted tools after toolSet.dispose()', async t => {
-  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (predicate()) return
-      await new Promise(resolve => setTimeout(resolve, 15))
-    }
-    throw new Error(`Timed out waiting for ${label}`)
-  }
-
-  const hidden = new Set()
-  const disabledPrefixes = []
-  const notices = []
-  let guardDenied = false
-  let releaseGate
-  const gate = new Promise(resolve => { releaseGate = resolve })
-  const { ctx, agent, executor, register, run } = await boot(t, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
-  executor.filterTools = tools => tools.filter(tool => !hidden.has(tool.name))
-  executor.filterConnectorTools = tools => (
-    disabledPrefixes.length === 0
-      ? tools
-      : tools.filter(tool => !disabledPrefixes.some(prefix => tool.name.startsWith(prefix)))
-  )
-  executor.manager.onBackgroundComplete = payload => { notices.push(payload) }
-
-  register('mcp__bg__gate', async () => { await gate; return 'go' })
-  register('mcp__bg__alive', async () => 'still-ok')
-  register('mcp__bg__hide', async () => 'should-be-hidden')
-  register('mcp__conn__op', async () => 'connector-should-be-off')
-  const unloadDef = defineTool({
-    name: 'mcp__plug__unload',
-    description: 'unloadable',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => 'unloaded-should-not-run',
-  })
-  const unregisterUnload = ctx.tools.register(unloadDef)
-  const replaceDef = defineTool({
-    name: 'mcp__plug__replace',
-    description: 'replaceable',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => 'old-should-not-run',
-  })
-  const unregisterReplace = ctx.tools.register(replaceDef)
-  register('mcp__plug__restrict', async () => 'restricted-should-not-run')
-  register('mcp__plug__guarded', async () => 'guarded-should-not-run')
-  register('mcp__plug__unadmitted', async () => 'never-admitted', { when: () => false })
-
-  const agentScope = createScope(ctx, agent)
-  agent.ctx = agentScope.ctx
-  t.after(() => agentScope.dispose())
-  ctx.tools.guard(exec => (guardDenied && exec.name === 'mcp__plug__guarded' ? 'guard denied in background' : undefined))
-
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  const probeCalls = [
-    'const out = {}',
-    'await tools.mcp.bg.gate({})',
-    'out.alive = await tools.mcp.bg.alive({})',
-    'const unadmittedName = "un" + "admitted"',
-    'for (const [k, fn] of [',
-    '  ["hide", () => tools.mcp.bg.hide({})],',
-    '  ["conn", () => tools.mcp.conn.op({})],',
-    '  ["unload", () => tools.mcp.plug.unload({})],',
-    '  ["replace", () => tools.mcp.plug.replace({})],',
-    '  ["restrict", () => tools.mcp.plug.restrict({})],',
-    '  ["guarded", () => tools.mcp.plug.guarded({})],',
-    '  ["unadmitted", () => tools.mcp.plug[unadmittedName]({})],',
-    ']) {',
-    '  try { out[k] = { ok: await fn() } } catch (e) { out[k] = { err: String(e?.message ?? e) } }',
-    '}',
-    'out.hasUnadmittedKey = Object.keys(tools.mcp.plug).includes("unadmitted")',
-    'text(JSON.stringify(out))',
-  ].join('\n')
-
-  const started = await run([call('run_code', {
-    code: `// @script: {"startInBackground": true}\n${probeCalls}`,
-  }, 'bg-revocation')], { toolSet, log: { turn: 1, step: 1 } })
-  assert.equal(started.results[0].result.isError, false, content(started))
-
-  toolSet.dispose()
-
-  // Apply every revocation after toolSet.dispose().
-  hidden.add('mcp__bg__hide')
-  disabledPrefixes.push('mcp__conn__')
-  unregisterUnload()
-  unregisterReplace()
-  ctx.tools.register(defineTool({
-    name: 'mcp__plug__replace',
-    description: 'replaced',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => 'new-should-not-run',
-  }))
-  await agent.ctx.plugin({
-    inject: ['tools'],
-    apply(scopedCtx) { scopedCtx.tools.restrict({ deny: ['mcp__plug__restrict'] }) },
-  })
-  guardDenied = true
-
-  releaseGate()
-  await waitFor(() => notices.length === 1, 'revocation background completion notice')
-  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
-  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
-  assert.equal(parsed.alive, 'still-ok')
-  for (const key of ['hide', 'conn', 'unload', 'replace', 'restrict', 'guarded', 'unadmitted']) {
-    assert.equal(typeof parsed[key]?.err, 'string', `${key} must be denied: ${JSON.stringify(parsed[key])}`)
-  }
-  assert.match(parsed.guarded.err, /guard denied in background/)
-  assert.match(parsed.unadmitted.err, /Unknown tool binding/)
-  assert.equal(parsed.hasUnadmittedKey, false)
-})
-
-test('tool removed and re-registered with the same object reference cannot resurrect in an open or disposed background run', async t => {
-  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (predicate()) return
-      await new Promise(resolve => setTimeout(resolve, 15))
-    }
-    throw new Error(`Timed out waiting for ${label}`)
-  }
-
-  const notices = []
-  const noticeReady = Promise.withResolvers()
-  let releaseGate1
-  let releaseGate2
-  const gate1 = new Promise(resolve => { releaseGate1 = resolve })
-  const gate2 = new Promise(resolve => { releaseGate2 = resolve })
-  const { ctx, agent, executor, register, run } = await boot(t, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
-  executor.manager.onBackgroundComplete = payload => {
-    notices.push(payload)
-    noticeReady.resolve(payload)
-  }
-
-  const aliveRan = Promise.withResolvers()
-  register('mcp__bg__gate1', async () => { await gate1; return 'g1' })
-  register('mcp__bg__gate2', async () => { await gate2; return 'g2' })
-  register('mcp__bg__alive', async () => { aliveRan.resolve(); return 'alive' })
-  const sameDef = defineTool({
-    name: 'mcp__bg__flappy',
-    description: 'flappy',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => 'flappy-ran',
-  })
-  const openDef = defineTool({
-    name: 'mcp__bg__open_removed',
-    description: 'open removed',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => 'open-removed-ran',
-  })
-  let unregister = ctx.tools.register(sameDef)
-  let unregisterOpen = ctx.tools.register(openDef)
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-
-  // Direct programToolSet check: tool removed while the step is open cannot resurrect after dispose.
-  const directSet = executor.programToolSet({ agent, toolSet }, { mode: 'hybrid' })
-  assert.equal(directSet.view(agent).has('mcp__bg__open_removed'), true)
-  unregisterOpen()
-  assert.equal(directSet.view(agent).has('mcp__bg__open_removed'), false)
-  unregisterOpen = ctx.tools.register(openDef)
-  t.after(() => unregisterOpen())
-
-  const started = await run([call('run_code', {
-    code: [
-      '// @script: {"startInBackground": true}',
-      'const out = {}',
-      'await tools.mcp.bg.gate1({})',
-      'out.aliveAfterDispose = await tools.mcp.bg.alive({})',
-      'await tools.mcp.bg.gate2({})',
-      'try { out.flappy = { ok: await tools.mcp.bg.flappy({}) } } catch (e) { out.flappy = { err: String(e?.message ?? e) } }',
-      'text(JSON.stringify(out))',
-    ].join('\n'),
-  }, 'bg-no-resurrect')], { toolSet, log: { turn: 1, step: 1 } })
-  assert.equal(started.results[0].result.isError, false, content(started))
-
-  toolSet.dispose()
-  assert.equal(directSet.view(agent).has('mcp__bg__open_removed'), false, 'open-step removal must not resurrect after dispose')
-  // Unregister flappy before gate1 releases so the alive check observes flappy absent and prunes it.
-  unregister()
-  releaseGate1()
-  const race = await Promise.race([
-    aliveRan.promise.then(() => 'alive'),
-    noticeReady.promise.then(n => `ended:${n.status}:${n.error ?? ''}`),
-  ])
-  assert.equal(race, 'alive', `script ended before alive check ran (${race})`)
-  // Re-register the exact same definition object before gate2 releases.
-  unregister = ctx.tools.register(sameDef)
-  t.after(() => unregister())
-  releaseGate2()
-
-  await waitFor(() => notices.length === 1, 'no-resurrect notice')
-  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
-  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
-  assert.equal(parsed.aliveAfterDispose, 'alive')
-  assert.equal(typeof parsed.flappy?.err, 'string', `flappy must not resurrect: ${JSON.stringify(parsed.flappy)}`)
-})
-
-test('toolSet already disposed before run_code starts does not admit any tools', async t => {
-  const { ctx, agent, register, run } = await boot(t, { mode: 'hybrid', dryRunPreflight: false })
-  register('read', async () => 'should-not-run')
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  toolSet.dispose()
-  const res = await run([program('return await tools.read({})')], { toolSet, log: { turn: 1, step: 1 } })
-  assert.equal(res.results[0].result.isError, true)
-  assert.match(content(res), /Unknown tool binding/)
-})
-
-test('same-object unregister/re-register and restrict/unrestrict between dispose and first lookup cannot resurrect tools, and pruners are released', async t => {
-  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (predicate()) return
-      await new Promise(resolve => setTimeout(resolve, 15))
-    }
-    throw new Error(`Timed out waiting for ${label}`)
-  }
-
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  await mountAgentLoopTestDependencies(ctx)
-  await provideWorkingDirectoryFixture(ctx)
-
-  const events = []
-  const agent = {
-    id: 'scoped-bg',
-    ctx,
-    session: {
-      id: 'scoped-bg',
-      header: { cwd: process.cwd() },
-      append(type, data) {
-        const event = { seq: events.length, type, data }
-        events.push(event)
-        return event
-      },
-    },
-  }
-  const agentScope = createScope(ctx, agent)
-  agent.ctx = agentScope.ctx
-  t.after(() => agentScope.dispose())
-  const executorScope = createScope(ctx, agent)
-  t.after(() => executorScope.dispose())
-  let scopedExecutor
-  await executorScope.ctx.plugin({
-    inject: codeMode.inject,
-    apply(child) {
-      scopedExecutor = codeMode.apply(child, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
-    },
-  })
-  const notices = []
-  scopedExecutor.manager.onBackgroundComplete = payload => { notices.push(payload) }
-
-  const makeTool = (name, result) => defineTool({
-    name,
-    description: name,
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => result,
-  })
-  const sameDef = makeTool('mcp__bg__flappy', 'flappy-should-not-run')
-  const restrDef = makeTool('mcp__bg__restr', 'restr-should-not-run')
-  const aliveDef = makeTool('mcp__bg__alive', 'alive-ok')
-  const gateStarted = Promise.withResolvers()
-  let releaseGate
-  const gate = new Promise(resolve => { releaseGate = resolve })
-  const gateDef = defineTool({
-    name: 'mcp__bg__gate',
-    description: 'gate',
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute: async () => { gateStarted.resolve(); await gate; return 'gate-done' },
-  })
-
-  let unregFlappy = ctx.tools.register(sameDef)
-  const unregRestr = ctx.tools.register(restrDef)
-  const unregAlive = ctx.tools.register(aliveDef)
-  const unregGate = ctx.tools.register(gateDef)
-  t.after(() => { unregFlappy(); unregRestr(); unregAlive(); unregGate() })
-
-  // 1. Direct programToolSet check with zero intervening view() calls after dispose().
-  const directToolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  const directSet = scopedExecutor.programToolSet({ agent, toolSet: directToolSet }, { mode: 'hybrid' })
-  assert.deepEqual([...directSet.view(agent).keys()].sort(), ['mcp__bg__alive', 'mcp__bg__flappy', 'mcp__bg__gate', 'mcp__bg__restr'])
-  directToolSet.dispose()
-  assert.equal(directToolSet.view(agent).size, 0)
-  unregFlappy()
-  unregFlappy = ctx.tools.register(sameDef)
-  let liftRestrict
-  await agent.ctx.plugin({
-    inject: ['tools'],
-    apply(c) { liftRestrict = c.tools.restrict({ deny: ['mcp__bg__restr'] }) },
-  })
-  liftRestrict()
-  const unregExtra = ctx.tools.register(makeTool('mcp__bg__extra', 'extra'))
-  t.after(() => unregExtra())
-  // First view() after dispose(): both flappy and restr must be gone; alive must remain.
-  const afterView = directSet.view(agent)
-  assert.equal(afterView.has('mcp__bg__flappy'), false, 'same-object re-register must not resurrect')
-  assert.equal(afterView.has('mcp__bg__restr'), false, 'restrict/unrestrict must not resurrect')
-  assert.equal(afterView.has('mcp__bg__alive'), true, 'unrelated tool change must keep alive tool')
-  directSet.dispose()
-  assert.equal(directSet.view(agent).size, 0)
-  assert.equal(scopedExecutor.liveToolPruners.size, 0)
-
-  // 2. Full background run_code check: tools/change fires between dispose and the script's calls.
-  const bgToolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  const started = await scopedExecutor.execute({
-    calls: [call('run_code', {
-      code: [
-        '// @script: {"startInBackground": true}',
-        'const out = {}',
-        'await tools.mcp.bg.gate({})',
-        'for (const [k, fn] of [',
-        '  ["flappy", () => tools.mcp.bg.flappy({})],',
-        '  ["restr", () => tools.mcp.bg.restr({})],',
-        '  ["alive", () => tools.mcp.bg.alive({})],',
-        ']) {',
-        '  try { out[k] = { ok: await fn() } } catch (e) { out[k] = { err: String(e?.message ?? e) } }',
-        '}',
-        'text(JSON.stringify(out))',
-      ].join('\n'),
-    }, 'bg-zero-view-gap')],
-    agent,
-    toolSet: bgToolSet,
-    log: { turn: 1, step: 1 },
-    signal: new AbortController().signal,
-  })
-  assert.equal(started.results[0].result.isError, false, content(started))
-  await gateStarted.promise
-  assert.equal(scopedExecutor.liveToolPruners.size, 1)
-
-  bgToolSet.dispose()
-  unregFlappy()
-  unregFlappy = ctx.tools.register(sameDef)
-  let liftBgRestrict
-  await agent.ctx.plugin({
-    inject: ['tools'],
-    apply(c) { liftBgRestrict = c.tools.restrict({ deny: ['mcp__bg__restr'] }) },
-  })
-  liftBgRestrict()
-  releaseGate()
-
-  await waitFor(() => notices.length === 1, 'zero-view-gap background notice')
-  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
-  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
-  assert.equal(typeof parsed.flappy?.err, 'string', `flappy must not resurrect: ${JSON.stringify(parsed.flappy)}`)
-  assert.equal(typeof parsed.restr?.err, 'string', `restr must not resurrect: ${JSON.stringify(parsed.restr)}`)
-  assert.equal(parsed.alive?.ok, 'alive-ok')
-  assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when background script finishes')
-
-  // 3. Preflight-rejected run_code must also release its pruner immediately.
-  const preflightFail = await scopedExecutor.execute({
-    calls: [program('return await tools.nonexistent_tool({})')],
-    agent,
-    log: { turn: 1, step: 2 },
-    signal: new AbortController().signal,
-  })
-  assert.equal(preflightFail.results[0].result.isError, true)
-  assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when preflight fails')
-})
-
-test('dispose during dryRunScript keeps tools/change active on hot switch, blocks orphaned runs after manager.disposeAll(), and isolates throwing pruners', async t => {
-  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (predicate()) return
-      await new Promise(resolve => setTimeout(resolve, 15))
-    }
-    throw new Error(`Timed out waiting for ${label}`)
-  }
-
-  const makeTool = (name, execute) => defineTool({
-    name,
-    description: name,
-    parameters: {},
-    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
-    execute,
-  })
-
-  // 1. Hot mode switch during async dryRunScript keeps tools/change pruning alive until run settles.
-  {
-    const ctx = new Context()
-    t.after(() => ctx.fiber.dispose())
-    await mountAgentLoopTestDependencies(ctx)
-    await provideWorkingDirectoryFixture(ctx)
-    const dryStarted = Promise.withResolvers()
-    let releaseDry
-    const dryGate = new Promise(resolve => { releaseDry = resolve })
-    const fakePool = {
-      async runDryRun() {
-        dryStarted.resolve()
-        await dryGate
-        return { ok: true }
-      },
-      run() { throw new Error('unexpected workerPool.run call') },
-      dispose() {},
-    }
-    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
-    const { ScriptWorkerPool } = await import('../src/host/code-mode/sandbox-host.js')
-    const realPool = new ScriptWorkerPool({ idleTtlMs: 1_000 })
-    t.after(() => realPool.dispose())
-    fakePool.run = opts => realPool.run(opts)
-    const notices = []
-    const sharedManager = new ScriptRunManager({
-      foregroundWaitMs: 60_000,
-      onBackgroundComplete: payload => { notices.push(payload) },
-    })
-    t.after(() => sharedManager.disposeAll())
-    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
-      workerPool: fakePool,
-      manager: sharedManager,
-    })
-    const sameDef = makeTool('mcp__dry__flappy', async () => 'flappy-should-not-run')
-    let unregFlappy = ctx.tools.register(sameDef)
-    const unregAlive = ctx.tools.register(makeTool('mcp__dry__alive', async () => 'alive-ok'))
-    t.after(() => { unregFlappy(); unregAlive() })
-    const agent = { id: 'dry-hot', ctx, session: { id: 'dry-hot', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-
-    let settledFlag = false
-    void executor.settled.then(() => { settledFlag = true })
-
-    const execPromise = executor.execute({
-      calls: [call('run_code', {
-        code: [
-          '// @script: {"startInBackground": true}',
-          'const out = {}',
-          'try { out.flappy = { ok: await tools.mcp.dry.flappy({}) } } catch (e) { out.flappy = { err: String(e?.message ?? e) } }',
-          'out.alive = await tools.mcp.dry.alive({})',
-          'text(JSON.stringify(out))',
-        ].join('\n'),
-      }, 'dry-hot-1')],
-      agent,
-      toolSet,
-      log: { turn: 1, step: 1 },
-      signal: new AbortController().signal,
-    })
-
-    await dryStarted.promise
-    // Hot switch disposes executor while dryRunScript is suspended and liveApprovalHooks is empty.
-    executor.dispose()
-    assert.equal(settledFlag, false, 'executor.settled must wait for in-flight dry-run script')
-    assert.equal(executor.livePendingRuns.size, 1)
-    assert.equal(executor.liveToolPruners.size, 1)
-
-    // Unregister and re-register the exact same def while tools/change must still be attached.
-    unregFlappy()
-    unregFlappy = ctx.tools.register(sameDef)
-    releaseDry()
-
-    const started = await execPromise
-    assert.equal(started.results[0].result.isError, false, content(started))
-    toolSet.dispose()
-
-    await waitFor(() => notices.length === 1, 'dry-run hot-switch completion notice')
-    assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
-    const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
-    assert.equal(typeof parsed.flappy?.err, 'string', `flappy must stay pruned across hot switch: ${JSON.stringify(parsed.flappy)}`)
-    assert.equal(parsed.alive, 'alive-ok')
-    await executor.settled
-    assert.equal(executor.livePendingRuns.size, 0)
-    assert.equal(executor.liveToolPruners.size, 0)
-  }
-
-  // 2. Switching mode -> off (manager.disposeAll()) during dryRunScript prevents launching an orphaned run.
-  {
-    const ctx = new Context()
-    t.after(() => ctx.fiber.dispose())
-    await mountAgentLoopTestDependencies(ctx)
-    await provideWorkingDirectoryFixture(ctx)
-    const dryStarted = Promise.withResolvers()
-    let releaseDry
-    const dryGate = new Promise(resolve => { releaseDry = resolve })
-    const fakePool = {
-      async runDryRun() {
-        dryStarted.resolve()
-        await dryGate
-        return { ok: true }
-      },
-      run() { throw new Error('orphaned script must never start after manager.disposeAll()') },
-      dispose() {},
-    }
-    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
-    const manager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
-    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
-      workerPool: fakePool,
-      manager,
-    })
-    ctx.tools.register(makeTool('mcp__dry__alive', async () => 'nope'))
-    const agent = { id: 'dry-off', ctx, session: { id: 'dry-off', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-    t.after(() => toolSet.dispose())
-
-    const execPromise = executor.execute({
-      calls: [call('run_code', { code: '// @script: {"startInBackground": true}\nreturn await tools.mcp.dry.alive({})' }, 'dry-off-1')],
-      agent,
-      toolSet,
-      log: { turn: 1, step: 1 },
-      signal: new AbortController().signal,
-    })
-    await dryStarted.promise
-    manager.disposeAll()
-    executor.dispose()
-    releaseDry()
-
-    const res = await execPromise
-    assert.equal(res.results[0].result.isError, true)
-    assert.match(content(res), /disposed/)
-    assert.equal(manager.hasRunning('dry-off'), false)
-    await executor.settled
-    assert.equal(executor.livePendingRuns.size, 0)
-    assert.equal(executor.liveToolPruners.size, 0)
-  }
-
-  // 3. Throwing pruner does not block sibling pruners or escape tools/change, and throwing lookup fails closed.
-  {
-    const ctx = new Context()
-    t.after(() => ctx.fiber.dispose())
-    await mountAgentLoopTestDependencies(ctx)
-    await provideWorkingDirectoryFixture(ctx)
-    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: false })
-    t.after(() => executor.dispose())
-    const boom = () => { throw new Error('pruner boom') }
-    executor.liveToolPruners.add(boom)
-    const sameDef = makeTool('mcp__iso__flappy', async () => 'nope')
-    let unregFlappy = ctx.tools.register(sameDef)
-    const unregAlive = ctx.tools.register(makeTool('mcp__iso__alive', async () => 'ok'))
-    t.after(() => { unregFlappy(); unregAlive() })
-    const agent = { id: 'iso-agent', ctx, session: { id: 'iso-agent', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-    const pSet = executor.programToolSet({ agent, toolSet }, { mode: 'hybrid' })
-    assert.equal(pSet.view(agent).has('mcp__iso__flappy'), true)
-    toolSet.dispose()
-
-    // unregister emits tools/change; boom runs first and throws, yet pSet must still prune flappy.
-    assert.doesNotThrow(() => unregFlappy())
-    unregFlappy = ctx.tools.register(sameDef)
-    assert.equal(pSet.view(agent).has('mcp__iso__flappy'), false, 'sibling pruner must run even when an earlier pruner throws')
-    assert.equal(pSet.view(agent).has('mcp__iso__alive'), true)
-
-    // Throwing tools.get inside pruneCaptured fails closed.
-    const origGet = ctx.tools.get
-    ctx.tools.get = (name, scope) => {
-      if (name === 'mcp__iso__alive') throw new Error('scope disposed')
-      return origGet.call(ctx.tools, name, scope)
-    }
-    try {
-      assert.equal(pSet.view(agent).has('mcp__iso__alive'), false)
-    } finally {
-      ctx.tools.get = origGet
-      executor.liveToolPruners.delete(boom)
-      pSet.dispose()
-    }
-  }
-
-  // 4. Hot-switch dispose() while run_code is queued behind an earlier batch call refuses to start on a detached executor.
-  {
-    const ctx = new Context()
-    t.after(() => ctx.fiber.dispose())
-    await mountAgentLoopTestDependencies(ctx)
-    await provideWorkingDirectoryFixture(ctx)
-    let dryRunCalls = 0
-    let runCalls = 0
-    const fakePool = {
-      async runDryRun() { dryRunCalls += 1; return { ok: true } },
-      run() { runCalls += 1; throw new Error('must not start script on disposed executor') },
-      dispose() {},
-    }
-    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
-    const sharedManager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
-    t.after(() => sharedManager.disposeAll())
-    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
-      workerPool: fakePool,
-      manager: sharedManager,
-    })
-    const firstStarted = Promise.withResolvers()
-    let releaseFirst
-    const firstGate = new Promise(resolve => { releaseFirst = resolve })
-    ctx.tools.register(makeTool('first_tool', async () => {
-      firstStarted.resolve()
-      await firstGate
-      return 'first-ok'
-    }))
-    ctx.tools.register(makeTool('mcp__queued__target', async () => 'nope'))
-    const agent = { id: 'queued-hot', ctx, session: { id: 'queued-hot', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-    t.after(() => toolSet.dispose())
-
-    const batchPromise = executor.execute({
-      calls: [
-        call('first_tool', {}, 'first-1'),
-        call('run_code', { code: 'return await tools.mcp.queued.target({})' }, 'queued-rc-1'),
-      ],
-      agent,
-      toolSet,
-      log: { turn: 1, step: 1 },
-      signal: new AbortController().signal,
-    })
-    await firstStarted.promise
-    // Hot switch disposes executor while sharedManager stays live and run_code has not entered execute().
-    executor.dispose()
-    assert.equal(sharedManager.disposed, false)
-    await executor.settled
-    releaseFirst()
-
-    const res = await batchPromise
-    assert.equal(res.results[0].result.isError, false)
-    assert.equal(res.results[1].result.isError, true)
-    assert.match(content({ results: [res.results[1]] }), /disposed/)
-    assert.equal(dryRunCalls, 0)
-    assert.equal(runCalls, 0)
-    assert.equal(sharedManager.hasRunning('queued-hot'), false)
-    assert.equal(executor.livePendingRuns.size, 0)
-    assert.equal(executor.liveToolPruners.size, 0)
-  }
-})

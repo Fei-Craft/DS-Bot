@@ -24,7 +24,7 @@ import weixinPlatform from '../src/host/im/platforms/weixin.js'
 import { failureText } from '../src/client/turn-error.js'
 import { fakeContext } from './fake-ctx.js'
 
-// Matches the real DSH `@deepseek-ai/dsh-tool-executor-ptc` `tool/ptc-dispatch` event
+// Matches the real DSH `@deepseek-ai/dsh-tool-registry-ptc` `tool/ptc-dispatch` event
 // contract: `{ rootCallId, parentCallId, subCallId, name, arguments, isError,
 // error?: info, content }` — `error` is the durable `{name, code}` info of the child
 // call's failure, exactly as `tool/result` carries it.
@@ -818,7 +818,7 @@ test('#3003: a run_code CODE_RUN_FAILED echoing child user refusals stays neutra
   const botId = (await call('state', {})).value.mainBotId
   const sid = rt.chatOf(botId)
 
-  // Real contract (@deepseek-ai/dsh-tool-executor-ptc): a child refusal inside the
+  // Real contract (@deepseek-ai/dsh-tool-registry-ptc): a child refusal inside the
   // script is thrown back into it, so the outer run_code tool/result then fails with
   // code CODE_RUN_FAILED. The refusal was the user's decision, not the program's
   // failure: the outer result must stay neutral like its child.

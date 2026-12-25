@@ -8,17 +8,18 @@ import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolBash from '@deepseek-ai/dsh-tool-bash'
-import * as toolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
+import * as toolExecutorNative from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import * as toolPwsh from '@deepseek-ai/dsh-tool-pwsh'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as codeMode from '../code-mode.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
+import { CodeModeRegistry } from '../src/host/code-mode.js'
+import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
 import { install as installSteer } from '../src/host/steer.js'
 
 const missingDeps = [
-  '@deepseek-ai/dsh-tool-executor-native',
+  '@deepseek-ai/dsh-tool-registry-native',
   '@deepseek-ai/dsh-tool-bash',
   '@deepseek-ai/dsh-jobs-local',
   '@deepseek-ai/dsh-tool-jobs',
@@ -70,6 +71,7 @@ const makeStream = () => {
 async function startNestedShellHarness(t, { backgroundAfterSec = 30, mode = 'hybrid', shellPlugin = toolBash, toolName = 'bash' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-steer-nested-'))
   const ctx = new Context()
+  ctx.provide('sessionProjections', { register: () => () => {} })
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(toolExecutorNative)
@@ -297,8 +299,9 @@ async function startNestedShellHarness(t, { backgroundAfterSec = 30, mode = 'hyb
   await cmFiber
   rt.scopeCodeMode(agent)
 
-  const executor = ctx.tools.selectExecutor(agent)
-  assert.ok(executor instanceof CodeModeExecutor)
+  const runCodeTool = ctx.tools.get('run_code', agent)
+  const executor = codeModeRegistries.get(runCodeTool)
+  assert.ok(executor instanceof CodeModeRegistry)
 
   t.after(async () => {
     for (const proc of spawned) {
@@ -321,7 +324,7 @@ async function startNestedShellHarness(t, { backgroundAfterSec = 30, mode = 'hyb
     return msg
   }
 
-  const runCalls = (calls, signal = new AbortController().signal) => executor.execute({
+  const runCalls = (calls, signal = new AbortController().signal) => ctx.tools.execute({
     calls,
     agent,
     log: { turn: 1, step: 1 },

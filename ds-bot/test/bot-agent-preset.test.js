@@ -463,7 +463,7 @@ test('the composition inventory marks PTC even when its id does not say so', asy
   t.after(host.stop)
   host.presetService.defaultId = 'standard'
   host.presetService.compositionInventory = async () => [
-    { id: 'composer', rows: [{ moduleName: '@deepseek-ai/dsh-tool-executor-ptc', enabled: true }] },
+    { id: 'composer', rows: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc', enabled: true }] },
     { id: 'programming', rows: [] },
   ]
   await host.call('state')

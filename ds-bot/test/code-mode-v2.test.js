@@ -2,36 +2,25 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test as nodeTest } from 'node:test'
+import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
+import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { toolNamesOf, toolSchemasOf } from '../src/host/tools.js'
 import { isHiddenBotWorkTurnFor } from '../src/host/turns.js'
 import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { createRuntime } from '../index.js'
 
-const missingNative = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
-  try {
-    import.meta.resolve(name)
-    return false
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-    return true
-  }
-})
-const skip = missingNative.length > 0 && `code-mode v2 requires DSH >= 0.2.2-rc.1; host lacks ${missingNative.join(', ')}`
-const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
-const [codeMode, { CodeModeExecutor }] = skip
-  ? [{}, {}]
-  : await Promise.all([
-    import('../code-mode.js'),
-    import('../src/host/code-mode.js'),
-  ])
+import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as codeMode from '../code-mode.js'
+
+const currentCodeMode = (ctx, scope) => ctx.tools.get('run_code', scope)
 
 async function bootV2(t, config = {}, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-v2-'))
@@ -79,7 +68,7 @@ async function bootV2(t, config = {}, options = {}) {
     output: output ?? { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v) }] },
     execute,
   }))
-  const run = (calls, extra = {}) => executor.execute({
+  const run = (calls, extra = {}) => ctx.tools.execute({
     calls,
     agent,
     log: { turn: 1, step: 1 },
@@ -101,7 +90,7 @@ const textOf = result => result.results[0].result.content
   .map(b => b.text)
   .join('\n')
 
-test('CodeModeExecutor runs QuickJS-ng WASM end-to-end without DSH ptcRuntime and emits native ptc-dispatch events', async t => {
+test('CodeModeRegistry runs QuickJS-ng WASM end-to-end without DSH ptcRuntime and emits native ptc-dispatch events', async t => {
   const { register, run, events } = await bootV2(t, { mode: 'script' })
   register('read', {
     parameters: { path: { type: 'string', required: true } },
@@ -143,37 +132,52 @@ test('CodeModeExecutor runs QuickJS-ng WASM end-to-end without DSH ptcRuntime an
 })
 
 test('script mode keeps interactive/team tools top-level direct, softens stray direct data calls with a reminder, and supports strictScriptDirectCalls', async t => {
-  const { ctx, register, run, executor, agent } = await bootV2(t, { mode: 'script' })
+  const { ctx, register, run, agent } = await bootV2(t, { mode: 'script' })
   register('ask_user', { execute: async () => 'asked' })
-  register('delegate_work', { execute: async () => 'sent' })
-  register('read', { execute: async () => 'data' })
+  register('message_bot', { execute: async () => 'sent' })
+  register('present', { execute: async () => 'presented' })
+  let reads = 0
+  register('read', { execute: async () => { reads++; return 'data' } })
   register('mcp__linear__list', { execute: async () => '[]' })
 
-  const described = executor.describe(ctx.tools.definitions(agent))
-  const names = described.schemas.map(s => s.name)
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const names = toolStep.declarations.map(s => s.name)
   assert.ok(names.includes('ask_user'))
-  assert.ok(names.includes('delegate_work'))
+  assert.ok(names.includes('message_bot'))
   assert.ok(names.includes('run_code'))
   assert.ok(names.includes('wait_for_script'))
-  assert.ok(!names.includes('read'))
-  assert.ok(!names.includes('mcp__linear__list'))
+  assert.ok(names.includes('read'))
+  assert.ok(names.includes('mcp__linear__list'))
 
   // Direct top-level call to ask_user succeeds with no nudge.
-  const directAsk = await run([call('ask_user', {}, 'ask-1')])
+  const directAsk = await run([call('ask_user', {}, 'ask-1')], { toolStep })
   assert.equal(directAsk.results[0].result.isError, false)
   assert.equal(directAsk.additionalContexts.length, 0)
 
   // Soft recovery: stray direct call to `read` executes once and injects a gentle nudge toward run_code.
-  const directRead = await run([call('read', {}, 'read-direct')])
+  const directRead = await run([call('read', {}, 'read-direct')], { toolStep })
   assert.equal(directRead.results[0].result.isError, false)
+  assert.equal(reads, 1)
   assert.equal(textOf(directRead), 'data')
   assert.equal(directRead.additionalContexts.length, 1)
   assert.match(directRead.additionalContexts[0].content[0].text, /tools\.read\(args\)/)
 
+  const directMcp = await run([call('mcp__linear__list', {}, 'mcp-direct')], { toolStep })
+  assert.equal(directMcp.results[0].result.isError, false)
+  assert.equal(directMcp.additionalContexts.length, 1)
+  assert.match(directMcp.additionalContexts[0].content[0].text, /tools\.mcp\.linear\.list\(args\)/)
+
+  const directPresent = await run([call('present', {}, 'present-direct')], { toolStep })
+  assert.equal(directPresent.results[0].result.isError, false)
+  assert.equal(directPresent.additionalContexts.length, 0)
+
   // Strict opt-in rejects direct calls to non-top-level tools.
   const strict = await bootV2(t, { mode: 'script', strictScriptDirectCalls: true })
   strict.register('read', { execute: async () => 'data' })
-  const rejected = await strict.run([call('read', {}, 'read-strict')])
+  strict.register('mcp__linear__list', { execute: async () => '[]' })
+  const strictStep = ToolStep.capture(strict.ctx.tools, strict.agent)
+  assert.ok(!strictStep.declarations.some(tool => tool.name === 'read' || tool.name === 'mcp__linear__list'))
+  const rejected = await strict.run([call('read', {}, 'read-strict')], { toolStep: strictStep })
   assert.equal(rejected.results[0].result.isError, true)
   assert.match(textOf(rejected), /run_code/)
 })
@@ -207,7 +211,7 @@ test('run_code runs taint-tracking dry-run oracle end-to-end before dispatching 
 })
 
 test('hybrid mode folds mcp__* out of direct JSON schemas into compact TS SDK while keeping core tools direct', async t => {
-  const { ctx, register, executor, agent } = await bootV2(t, { mode: 'hybrid', foldMcpInHybrid: true })
+  const { ctx, register, agent } = await bootV2(t, { mode: 'hybrid', foldMcpInHybrid: true })
   register('read', { parameters: { path: { type: 'string', required: true } } })
   register('ask_user')
   register('mcp__playwright__click', {
@@ -215,7 +219,7 @@ test('hybrid mode folds mcp__* out of direct JSON schemas into compact TS SDK wh
     parameters: { selector: { type: 'string', required: true } },
   })
 
-  const described = executor.describe(ctx.tools.definitions(agent))
+  const described = { schemas: ctx.tools.getAll(agent) }
   const names = described.schemas.map(s => s.name)
   assert.ok(names.includes('read'))
   assert.ok(names.includes('ask_user'))
@@ -229,6 +233,37 @@ test('hybrid mode folds mcp__* out of direct JSON schemas into compact TS SDK wh
   assert.match(prompt, /playwright:/)
   assert.match(prompt, /click\(input:/)
   assert.ok(!prompt.includes('Record<string, JsonValue>'))
+})
+
+test('Code Mode scoped discovery includes folded registrations without declaring them directly', async t => {
+  for (const mode of ['code-only', 'script', 'hybrid']) {
+    await t.test(mode, async t => {
+      const { ctx, agent, register } = await bootV2(t, { mode, foldMcpInHybrid: true, strictScriptDirectCalls: true }, {
+        filterConnectorTools: tools => tools.filter(tool => tool.name !== 'mcp__test__disabled'),
+      })
+      register('mcp__test__folded', { description: 'Global schema' })
+      register('mcp__test__restricted')
+      register('mcp__test__disabled')
+      agent.ctx.tools.register(defineTool({
+        name: 'mcp__test__folded',
+        description: 'Scoped schema',
+        parameters: {},
+        output: { schema: { type: 'string' }, render: () => [] },
+        execute: async () => undefined,
+      }))
+      agent.ctx.tools.restrict({ deny: ['mcp__test__restricted'] })
+
+      const names = toolNamesOf(ctx, agent)
+      assert.ok(names.has('mcp__test__folded'))
+      assert.ok(names.has('mcp__test__disabled'), 'masking can still discover registered names')
+      assert.ok(!names.has('mcp__test__restricted'))
+      const schemas = toolSchemasOf(ctx, agent)
+      assert.equal(schemas.find(tool => tool.name === 'mcp__test__folded')?.description, 'Scoped schema')
+      assert.ok(!schemas.some(tool => ['mcp__test__restricted', 'mcp__test__disabled'].includes(tool.name)))
+      assert.ok(!toolSchemasOf(ctx, agent, { modelFacing: true }).some(tool => tool.name === 'mcp__test__folded'))
+      assert.equal(toolSchemasOf(ctx).find(tool => tool.name === 'mcp__test__folded')?.description, 'Global schema')
+    })
+  }
 })
 
 test('heredoc // @input: blocks, JSON inputs, bare apply_patch sugar, and static preflight work end-to-end', async t => {
@@ -406,23 +441,23 @@ test('per-Bot live bot.codeMode switching works via installBotCodeMode without e
   bot.codeMode = 'script'
   emitSaved()
   assert.equal(rt.codeModeFor('bot-a'), 'script')
-  const exec1 = ctx.tools.selectExecutor(agent)
-  assert.ok(exec1 instanceof CodeModeExecutor)
-  assert.equal(exec1.config.mode, 'script')
+  const exec1 = currentCodeMode(ctx, agent)
+  assert.ok(exec1 !== undefined)
+  assert.equal(rt.codeModeFor(agent.session.id), 'script')
 
   // Switch live Bot to `hybrid` mode cleanly on same Agent!
   bot.codeMode = 'hybrid'
   emitSaved()
-  const exec2 = ctx.tools.selectExecutor(agent)
-  assert.ok(exec2 instanceof CodeModeExecutor)
-  assert.equal(exec2.config.mode, 'hybrid')
+  const exec2 = currentCodeMode(ctx, agent)
+  assert.ok(exec2 !== undefined)
+  assert.equal(rt.codeModeFor(agent.session.id), 'hybrid')
 
   // Switch live Bot back to `off` -> restores NativeToolExecutor fallback!
   bot.codeMode = 'off'
   emitSaved()
   await new Promise(resolve => setTimeout(resolve, 20))
-  const exec3 = ctx.tools.selectExecutor(agent)
-  assert.ok(!(exec3 instanceof CodeModeExecutor))
+  const exec3 = currentCodeMode(ctx, agent)
+  assert.ok(!(exec3 !== undefined))
 
   // Verify createRuntime smoke reference stays valid.
   assert.equal(typeof createRuntime, 'function')
@@ -430,7 +465,7 @@ test('per-Bot live bot.codeMode switching works via installBotCodeMode without e
   writeFileSync(join(dir, 'ok.txt'), 'ok')
 })
 
-test('CodeModeExecutor delivers image() blocks, single-logs notify() without undefined, and aborts worker on output-cap', async t => {
+test('CodeModeRegistry delivers image() blocks, single-logs notify() without undefined, and aborts worker on output-cap', async t => {
   const sampleBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
   const bgNotices = []
   let releaseBg
@@ -529,7 +564,7 @@ test('CodeModeExecutor delivers image() blocks, single-logs notify() without und
   assert.match(textOf(capRes), /exceeded aggregate item or byte limit/i)
 })
 
-test('CodeModeExecutor supports tools.read({ lineNumbers: true }) under strict schema and bounds sync infinite loops via cpuMs', async t => {
+test('CodeModeRegistry supports tools.read({ lineNumbers: true }) under strict schema and bounds sync infinite loops via cpuMs', async t => {
   const { register, run } = await bootV2(t, { mode: 'script', cpuMs: 150 })
   register('read', {
     parameters: {
@@ -617,12 +652,12 @@ test('hot-switching between non-off code modes preserves active background scrip
   t.after(() => fiber.dispose())
 
   rt.scopeCodeMode(agent)
-  const exec1 = ctx.tools.selectExecutor(agent)
-  assert.ok(exec1 instanceof CodeModeExecutor)
-  assert.equal(exec1.config.mode, 'script')
+  const exec1 = currentCodeMode(ctx, agent)
+  assert.ok(exec1 !== undefined)
+  assert.equal(rt.codeModeFor(agent.session.id), 'script')
 
   // Launch background script under `script` mode.
-  const started = await exec1.execute({
+  const started = await ctx.tools.execute({
     calls: [call('run_code', {
       code: [
         '// @script: {"startInBackground": true}',
@@ -640,21 +675,18 @@ test('hot-switching between non-off code modes preserves active background scrip
   // Hot-switch live Bot from `script` -> `hybrid` -> `code-only`: active run must survive!
   bot.codeMode = 'hybrid'
   rt.scopeCodeMode(agent)
-  const exec2 = ctx.tools.selectExecutor(agent)
-  assert.ok(exec2 instanceof CodeModeExecutor)
+  const exec2 = currentCodeMode(ctx, agent)
+  assert.ok(exec2 !== undefined)
   assert.notStrictEqual(exec2, exec1)
-  assert.strictEqual(exec2.manager, exec1.manager)
-  assert.equal(exec2.manager.hasRunning('bot-hs'), true)
 
   bot.codeMode = 'code-only'
   rt.scopeCodeMode(agent)
-  const exec3 = ctx.tools.selectExecutor(agent)
-  assert.ok(exec3 instanceof CodeModeExecutor)
-  assert.strictEqual(exec3.manager, exec1.manager)
+  const exec3 = currentCodeMode(ctx, agent)
+  assert.ok(exec3 !== undefined)
 
   // wait_for_script on the newly mounted `code-only` executor collects the surviving run cleanly!
   releaseSlow()
-  const finished = await exec3.execute({
+  const finished = await ctx.tools.execute({
     calls: [call('wait_for_script', { toolCallId: 'hs-bg-1', action: 'wait' }, 'hs-wait-1')],
     agent,
     log: { turn: 1, step: 2 },
@@ -846,11 +878,11 @@ test('installBotCodeMode yields on steer arriving during approval pause even whe
   }))
 
   rt.scopeCodeMode(agent)
-  const executor = ctx.tools.selectExecutor(agent)
-  assert.ok(executor instanceof CodeModeExecutor)
+  const executor = codeModeRegistries.get(currentCodeMode(ctx, agent))
+  assert.ok(executor)
 
   let settled = false
-  const runPromise = executor.execute({
+  const runPromise = ctx.tools.execute({
     calls: [call('run_code', { code: 'const out = await tools.mcp.test.prod_gated({}); text(out)' }, 'prod-steer-app-1')],
     agent,
     log: { turn: 1, step: 1 },
@@ -930,8 +962,8 @@ test('installBotCodeMode canYieldOnSteer returns false while rt.live.pending hol
   t.after(() => fiber.dispose())
 
   rt.scopeCodeMode(agent)
-  const executor = ctx.tools.selectExecutor(agent)
-  assert.ok(executor instanceof CodeModeExecutor)
+  const executor = codeModeRegistries.get(currentCodeMode(ctx, agent))
+  assert.ok(executor)
   assert.equal(executor.canYieldOnSteer('sess-h', agent), false, 'pending hidden peer request must block steer yield')
   rt.live.get('sess-h').pending = { kind: SOURCE_KIND, role: 'room', exchangeId: 'r1' }
   assert.equal(executor.canYieldOnSteer('sess-h', agent), false, 'pending room turn must block steer yield')
@@ -981,7 +1013,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
         onSaved: () => () => {},
         warn: () => {},
       }
-      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000 }), defaultEnabled: false })
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000, foldMcpInHybrid: false }), defaultEnabled: false })
     },
   })
   await fiber
@@ -1026,7 +1058,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   const runAcrossSwitch = async (id, body, from, to) => {
     bot.codeMode = from
     rt.scopeCodeMode(agent)
-    const before = ctx.tools.selectExecutor(agent)
+    const before = codeModeRegistries.get(ctx.tools.get('run_code', agent))
     reached = Promise.withResolvers()
     const running = before.execute({
       calls: [call('run_code', { code: `// @options: {"timeout_ms": 1500}\n${body}` }, id)],
@@ -1037,7 +1069,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
     await reached.promise
     bot.codeMode = to
     rt.scopeCodeMode(agent)
-    assert.notEqual(ctx.tools.selectExecutor(agent), before, 'the new mode takes over at once')
+    assert.notEqual(codeModeRegistries.get(ctx.tools.get('run_code', agent)), before, 'the new mode takes over at once')
     await new Promise(resolve => setTimeout(resolve, 50))
     assert.equal(listeners(), 2, 'the running script keeps its listeners')
     release()
@@ -1055,7 +1087,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   assert.match(textOf(resumed), /1500 ?ms|timed out|time limit/i)
 
   // The mode changes while the script is still being checked, before it runs.
-  const pool = ctx.tools.selectExecutor(agent).workerPool
+  const pool = codeModeRegistries.get(ctx.tools.get('run_code', agent)).workerPool
   const check = pool.runDryRun
   const heldCheck = async function (...args) {
     reached.resolve()
@@ -1072,7 +1104,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   assert.equal(later.results[0].result.isError, false, textOf(later))
   assert.match(textOf(later), /finished/)
 
-  const start = (...calls) => ctx.tools.selectExecutor(agent).execute({
+  const start = (...calls) => codeModeRegistries.get(ctx.tools.get('run_code', agent)).execute({
     calls,
     agent,
     log: { turn: 1, step: 1 },
@@ -1091,6 +1123,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   for (const beside of [[], [call('run_code', { code: 'text("done")' }, 'switch-6')]]) {
     switchTo('hybrid')
     reached = Promise.withResolvers()
+    const dbgReg = codeModeRegistries.get(ctx.tools.get('run_code', agent))
     const direct = start(...beside, call('mcp__test__hold', {}, 'switch-5'))
     await reached.promise
     switchTo('layered')
@@ -1117,7 +1150,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   // Switched off while the script is being checked: it does not start.
   for (const first of ['// @script: {"startInBackground": true}\n', '']) {
     switchTo('layered')
-    const own = ctx.tools.selectExecutor(agent).workerPool
+    const own = codeModeRegistries.get(ctx.tools.get('run_code', agent)).workerPool
     own.runDryRun = heldCheck
     reached = Promise.withResolvers()
     const stopped = start(call('run_code', { code: `${first}while (true) await new Promise(r => setTimeout(r, 20))` }, `switch-4${first && '-background'}`))

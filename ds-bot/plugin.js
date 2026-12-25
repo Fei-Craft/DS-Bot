@@ -35,9 +35,10 @@ export async function apply(ctx, config = {}) {
       name: 'ds-bot-code-mode-scopes',
       inject: codeMode.inject,
       apply(child) {
-        // A profile can keep the executor package of DSH 0.2.2 next to a newer registry, which
-        // takes its tools another way. Then the import works, but nothing could be mounted.
-        const missing = ['setExecutor', 'definitions', 'executable'].filter(name => typeof child.tools[name] !== 'function')
+        // DS Bot's Code Mode mounts a NativeToolRegistry root through DSH 0.3 `tools.setRoot()`
+        // and serves its entries from `getAll()`/`get()`. An older host (0.2.2 `setExecutor()`
+        // executor packages) lacks these, so nothing could be mounted.
+        const missing = ['setRoot', 'getAll', 'get'].filter(name => typeof child.tools?.[name] !== 'function')
         if (missing.length > 0) {
           rt.warn('ds-bot: Code Mode is off, the tool registry of this DSH has no %s', missing.map(name => `${name}()`).join(', '))
           return

@@ -722,7 +722,7 @@ test('native cwd: a committed directory-change event invalidates the review', as
   const { ask, listeners, agents, rt, waitManual, waitForCalls } = setupV2(t, { hold })
   const result = ask()
   await waitForCalls()
-  listeners.get('session/event')(agents.b.session, { type: 'working-directory/change', data: { cwd: resolve('different') } })
+  listeners.get('session/event')(agents.b.session, { type: 'workspace-root/change', data: { cwd: resolve('different') } })
   release()
   const entry = await waitManual()
   rt.answerApproval(entry.id, 'reject')
@@ -830,7 +830,7 @@ for (const root of ['b', 'g']) for (const kind of ['reply', 'native-question', '
       s.agents[ancestor].inbox = { nextStep: [], nextTurn: [] }
     } else if (kind === 'native-question') {
       s.listeners.get('tools/result')({ agent: s.agents[ancestor], name: 'ask_user_question', callId: 'q' })
-    } else s.listeners.get('session/event')(s.agents[ancestor].session, { type: 'working-directory/change', data: { cwd: resolve('elsewhere') } })
+    } else s.listeners.get('session/event')(s.agents[ancestor].session, { type: 'workspace-root/change', data: { cwd: resolve('elsewhere') } })
     release()
     const entry = await s.waitManual()
     s.rt.answerApproval(entry.id, 'reject')

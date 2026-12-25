@@ -7,6 +7,9 @@ import { LlmRuntime, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import { Config as PiAiConfig } from '@deepseek-ai/dsh-llm-pi-ai'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { install as installModels } from '../src/host/models.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
 import * as providersHost from '../src/host/providers.js'
@@ -297,7 +300,9 @@ test('local OpenAI-compatible routes keep images inline in PNG/JPEG instead of W
   const validated = PiAiConfig(section.value).providers.get()
   assert.equal(validated['mini-local'].requestImageMaxBytes, 4 * 1024 * 1024)
   assert.equal(validated['lan-box'].requestImageMaxBytes, 2 * 1024 * 1024)
-  assert.equal(validated['relay'].requestImageMaxBytes, 1024 * 1024)
+  // DSH 0.3's schema no longer injects the historical 1 MiB field default; the
+  // pi-ai runtime keeps the same 1 MiB inline default when the field is unset.
+  assert.equal(validated['relay'].requestImageMaxBytes, undefined)
 })
 
 test('a local custom route saved without a protocol still keeps images inline (#3964)', async () => {
@@ -581,7 +586,16 @@ test('schema-expanded inherited defaults never masquerade as explicit image budg
       models: [{ id: 'qwen-vl' }],
     },
   }
-  const expandedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+  const parsedBase = PiAiConfig({ providers: structuredClone(rawInheritedProviders) }).providers.get()
+  // DSH 0.2's schema expanded the 1 MiB default into `base`; DSH 0.3 leaves the
+  // field unset. Model the historical expanded shape so provenance stays covered.
+  const expandedBase = {
+    ...parsedBase,
+    'mini-local': {
+      ...parsedBase['mini-local'],
+      ...(parsedBase['mini-local']?.requestImageMaxBytes === undefined ? { requestImageMaxBytes: 1024 * 1024 } : {}),
+    },
+  }
   assert.equal(expandedBase['mini-local'].requestImageMaxBytes, 1024 * 1024)
   const build = () => {
     const stack = dsh({
@@ -2017,8 +2031,10 @@ test('every built-in preset model satisfies real dsh-compaction-basic budget on 
     measure: () => ({ totalTokens: 100, nodes: [] }),
     estimateMessage: message => TokenMeter.prototype.estimateMessage(message),
   })
-  root.provide('sessions', { flush: async () => {} })
   await root.plugin(LlmRuntime)
+  await root.plugin(SessionStore)
+  await root.plugin(PersistedSessionDataService)
+  await root.plugin(SessionProjectionRegistry)
   await root.plugin(PiAiPlugin, { providers: builtProfiles })
   await root.plugin(BasicCompactionEngine)
   await new Promise(resolve => root.inject(['llm', 'compaction'], resolve))
@@ -2038,7 +2054,7 @@ test('every built-in preset model satisfies real dsh-compaction-basic budget on 
   for (const [provider, profile] of Object.entries(builtProfiles)) {
     for (const model of profile.models) {
       try {
-        await root.waterfall('agent/request', { agent, signal }, () => ({ provider, model: model.id }))
+        await root.waterfall('agent/pre-step', { agent, signal, modelSelection: { provider, model: model.id } }, () => ({ provider, model: model.id }))
       } catch (error) {
         failures.push(`${provider}/${model.id} (W=${model.contextWindow}, maxTokens=${model.maxTokens}): ${error?.code ?? ''} ${error?.message ?? error}`)
       }

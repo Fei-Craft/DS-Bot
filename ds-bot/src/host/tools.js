@@ -4,8 +4,10 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
+import { codeModeRegistries } from './code-mode/registry-view.js'
 import { sameToolDefinition } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
@@ -96,6 +98,11 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
         if (tools.selectExecutor(agent)?.nonEnumerableToolSurface === true) return true
       } catch {}
     }
+    if (typeof tools?.selectRoot === 'function') {
+      try {
+        if (tools.selectRoot(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
   }
   if (!Array.isArray(entries)) return false
   // A DSH native PTC root serves `run_code` as its sole model-facing entry.
@@ -116,51 +123,67 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
   return false
 }
 
-function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
+function rawToolEntriesOf(ctx, agent, { preferDefinitions = false, modelFacing = false } = {}) {
   const tools = ctx?.tools
   // On DSH <= 0.2.2, `tools.schemas(agent)` calls `definitions(agent).map(projectToolSchema)`
   // which deep-clones every parameter schema (`snapshotJsonValue` / `walkJsonValue`). When a
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
-  const useDefinitionsFirst = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
+  const fromModelSurface = typeof tools?.getAll === 'function'
+  const enumerate = typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+    : preferDefinitions && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
-  const useSchemas = !useDefinitionsFirst && typeof tools?.schemas === 'function'
-  const useGetAll = !useDefinitionsFirst && !useSchemas && typeof tools?.getAll === 'function'
-  const enumerate = useDefinitionsFirst ? () => tools.definitions(agent)
-    : useSchemas ? () => tools.schemas(agent)
-      : useGetAll ? () => tools.getAll(agent)
-        : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
-          : undefined
+    ? () => tools.definitions(agent)
+    : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
+      : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
+        : undefined
   if (enumerate === undefined) return undefined
   let entries
   try {
     entries = enumerate()
+    if (!Array.isArray(entries)) return undefined
+    if (!modelFacing) {
+      const registry = codeModeRegistries.get(entries.find(entry => entry?.name === 'run_code'))
+      if (registry !== undefined) {
+        const registrations = registry.registrations(agent)
+        const visible = preferDefinitions ? registrations : registry.visibleTools(registrations)
+        const declaredNames = new Set(entries.map(entry => entry.name))
+        return [...entries, ...visible.filter(entry => !declaredNames.has(entry.name))]
+      }
+    }
   } catch {
     return undefined
   }
-  if (!Array.isArray(entries)) return undefined
+  if (modelFacing) {
+    // Model-facing declarations are exactly what the selected root returns; only a native
+    // PTC root (sole `run_code`) hides its underlying tools (#2553). DS Bot's Code Mode root
+    // enumerates its direct tools alongside `run_code`/`wait_for_script`/`tool_search`.
+    if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+    return entries
+  }
   // A PTC/Code-Mode-rooted host folds underlying registered tools behind `run_code`
-  // (either sole `run_code` or layered/hybrid/script multi-tool top-level surface):
-  // the underlying tools never enumerate in bulk, so masking and bridging decisions
-  // must treat this as non-enumerable (undefined) — or every bridged and blind-denied
-  // tool falls away (#2553).
-  if (isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface: useGetAll })) return undefined
+  // (either sole `run_code` or multi-tool top-level surface): the underlying tools never
+  // enumerate in bulk, so masking and bridging decisions must treat this as non-enumerable
+  // (undefined) — or every bridged and blind-denied tool falls away (#2553).
+  if (isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface })) return undefined
   return entries
 }
 
-// The model-facing tool schemas an Agent is served, enumerated through whichever
+// The tool schemas an Agent is served, enumerated through whichever
 // API the host's tools service offers: `tools.schemas(scope)` on DSH up to
 // 0.2.2, `tools.getAll(scope)` since 0.2.3-alpha.1 renamed it (the entries of
 // the root the scope selects), `tools.definitions(scope)` as the last resort.
+// For our own Code Mode root, also include visible program bindings unless
+// the caller is assembling the model's direct tool declarations.
 // getAll() entries are full definitions; only the model-facing schema fields
 // are projected, as `projectToolSchema()` does inside DSH. `undefined` means the
 // host offers no enumeration — or it refused this read (e.g. a PTC-rooted host
 // whose root is not selected yet) — not that the Agent serves no tools; callers
 // that mask by enumeration must then decide how to fail, never crash with
 // `ctx.tools.schemas is not a function` (#2553).
-export function toolSchemasOf(ctx, agent) {
-  const entries = rawToolEntriesOf(ctx, agent)
+export function toolSchemasOf(ctx, agent, { modelFacing = false } = {}) {
+  const entries = rawToolEntriesOf(ctx, agent, { modelFacing })
   if (entries === undefined) return undefined
   // Only entries with a string name mean anything to the masking callers, and
   // the projected schema is detached from the host's live definition: callers
@@ -2723,6 +2746,8 @@ export function install(rt) {
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
   })
+  // setHosts is installed below, after this effect. The cleanup runs on unload.
+  let disposeToolHosts = () => {}
   ctx.effect(() => () => {
     disposed = true
     reapplyScheduled = false
@@ -2731,6 +2756,9 @@ export function install(rt) {
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) unscope(id)
     }, { notify: false })
+    try { disposeToolHosts() } catch (error) {
+      rt.warn('ds-bot: connector tool host was not released: %s', error)
+    }
   }, 'ds-bot: scoped team tools')
 
   const retryBotTools = (agent, held) => {
@@ -2871,6 +2899,22 @@ export function install(rt) {
   const matchesConnectorPrefix = (name, prefixes) =>
     typeof name === 'string' && prefixes.some(prefix => prefix && name.startsWith(prefix))
   const isConnectorDeniedTool = (botId, name) => matchesConnectorPrefix(name, connectorPrefixesFor(botId))
+  if (typeof ctx.tools.setHosts === 'function') {
+    const denied = (scope, name) => {
+      const id = scope?.session?.id ?? scope?.id
+      return id !== undefined && rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)
+    }
+    const dispose = ctx.tools.setHosts(new class extends NativeToolRegistry {
+      get(name, scope) {
+        return denied(scope, name) ? undefined : super.get(name, scope)
+      }
+
+      getAll(scope) {
+        return super.getAll(scope).filter(tool => !denied(scope, tool.name))
+      }
+    }())
+    if (typeof dispose === 'function') disposeToolHosts = dispose
+  }
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
@@ -3419,6 +3463,9 @@ export function install(rt) {
               if (scoped.get(id) !== held) continue
               try { rt.refreshShellShadows?.(held.agent) } catch (error) { rt.warn('ds-bot: shell shadow refresh failed: %s', error) }
               if (held.shadowOnly) continue
+              if (held.tools === true && !held.relay && held.scopeKey !== scopeKeyOf(id, held.agent)) {
+                try { shareBotTools(held.agent) } catch (error) { rt.warn('ds-bot: scoped tool sync failed: %s', error) }
+              }
               applyAgentMasks(held.agent, held, { isolateErrors: true })
             }
           } while (reapplyQueued && !isContextDisposing())
@@ -3511,7 +3558,21 @@ export function install(rt) {
       reapplyQueued = true
       return
     }
-    if (scoped.size > 0) syncMaskAddedGlobalTools()
+    if (scoped.size > 0) {
+      syncMaskAddedGlobalTools()
+      // A root switch (e.g. native <-> PTC) emits `tools/change` synchronously before
+      // the next turn's `tools:sdk` section renders; drop/add scope-keyed team tools
+      // immediately when a Bot's `scopeKey` flips without enumerating all tools or
+      // emitting uncoalesced notifications during a registration burst.
+      withToolMutation(undefined, () => {
+        for (const [id, held] of Array.from(scoped.entries())) {
+          if (held.agent === undefined || held.shadowOnly || held.relay || held.tools !== true || isAgentInactive(held.agent)) continue
+          if (held.scopeKey !== scopeKeyOf(id, held.agent)) {
+            try { shareBotTools(held.agent) } catch (error) { rt.warn('ds-bot: scoped tool sync failed: %s', error) }
+          }
+        }
+      }, { notify: false })
+    }
     scheduleReapplyToolMasks()
   })
   ctx.tools.guard((exec) => {
@@ -3628,6 +3689,10 @@ export function install(rt) {
     const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
     const held = scoped.get(id)
     const dropStaleLazyMeta = !lazyMcp && (held?.added?.has('mcp_search') === true || held?.added?.has('mcp_call') === true)
+    // On DSH 0.3, `PtcToolRegistry.renderSdk` reads live registrations on `agent.ctx.tools`
+    // during section evaluation (before `scopeTeamTools`'s `system-prompt/assemble` hook runs),
+    // so remove stale lazy-MCP meta tools here before `tools:sdk` is rendered.
+    if (dropStaleLazyMeta) hideBotUnusedTools(scope)
     const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
@@ -3779,8 +3844,8 @@ export function install(rt) {
       } else {
         const pending = [...held.unlisted]
         held.unlisted.clear()
-        const schemas = toolSchemasOf(ctx, agent)
-        if (!isNonEnumerableToolRoot(ctx, agent, assembled.tools, { fromModelSurface: true }) && schemas !== undefined) {
+        const schemas = toolSchemasOf(ctx, agent, { modelFacing: true })
+        if (!(assembled.tools.length === 1 && assembled.tools[0].name === 'run_code') && schemas !== undefined) {
           try {
             const wanted = new Set(pending)
             const current = new Map(schemas.filter(schema => wanted.has(schema.name)).map(schema => [schema.name, schema]))

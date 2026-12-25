@@ -621,22 +621,24 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   assert.equal(ran030, true)
   assert.deepEqual(res030.content, [{ type: 'text', text: 'pong-030' }])
 
-  // 4. Strict step admission: DSH 0.2.2 `exec.toolSet` excluding a live MCP tool must be refused
-  //    in both mcp_call and mcp_search.
-  const emptyToolSet = { dispose() {}, view: () => new Map() }
+  // 4. Strict step admission: excluding a live MCP tool via active step (`exec.toolSet` on
+  //    DSH 0.2.2, `exec.toolStep` on DSH 0.3) must be refused in both mcp_search and mcp_call.
+  const emptyStep = typeof root030.tools.executable === 'function'
+    ? { toolSet: { dispose() {}, view: () => new Map() } }
+    : { toolStep: { agent: { id: 'a' }, declarations: [], declares: () => false } }
   const mcpSearch022 = rt030.teamTools.find(def => def.name === 'mcp_search')
   const searchExcluded022 = await mcpSearch022.execute(
     { server: 'github' },
-    { callId: 'c-022-search-denied', agent: { id: 'a', session: { id: 'a' } }, toolSet: emptyToolSet, signal: new AbortController().signal },
+    { callId: 'c-022-search-denied', agent: { id: 'a', session: { id: 'a' } }, ...emptyStep, signal: new AbortController().signal },
   )
-  assert.match(searchExcluded022, /No MCP tools are currently available/, 'mcp_search honors DSH 0.2.2 exec.toolSet')
+  assert.match(searchExcluded022, /No MCP tools are currently available/, 'mcp_search honors active step admission')
   await assert.rejects(
     () => origExec(
       { name: 'mcp__github__ping', arguments: {} },
-      { callId: 'c-022-denied', agent: { id: 'a', session: { id: 'a' } }, toolSet: emptyToolSet, signal: new AbortController().signal },
+      { callId: 'c-022-denied', agent: { id: 'a', session: { id: 'a' } }, ...emptyStep, signal: new AbortController().signal },
     ),
     /is not available for this Bot/,
-    'mcp_call must not bypass an excluding DSH 0.2.2 toolSet',
+    'mcp_call must not bypass an excluding active step',
   )
   await root030.fiber.dispose()
 

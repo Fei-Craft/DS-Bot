@@ -108,7 +108,7 @@ A clear bug report, root-cause trace, or well-reasoned idea is often as valuable
 
 You need:
 
-- Node.js `22.19` or later (or `24` and later).
+- Node.js `24.22.3` or later (or `26.13.1` or later).
 - Git.
 - For the test bench only: pnpm `11` and a checkout of DeepSeek Harness at the DSH version that the plugin is tested with.
 
@@ -131,7 +131,7 @@ For the test bench, add the DeepSeek Harness checkout next to the plugin folder 
 ```sh
 cd ..
 git clone https://github.com/deepseek-ai/deepseek-harness.git
-git -C deepseek-harness checkout dsh-v0.2.2-rc.5
+git -C deepseek-harness checkout dsh-v0.3.0-rc.2
 (cd deepseek-harness && pnpm install)
 ```
 
@@ -187,7 +187,7 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint; the path filter covers `ds-bot/`, `link/`, and the source launcher `start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, `telemetry`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Draft PRs run in **draft light** mode: only `changes` and `scan` execute while heavy/release jobs are skipped, and **Test result** intentionally fails with a prompt to mark the PR ready before merging. Add the `ci/run-draft` label to a draft PR to run the full matrix via `.github/workflows/run-draft.yml`; the label remains active on subsequent pushes (`synchronize`) and `reopened` events while the PR stays a draft. Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
+CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint; the path filter covers `ds-bot/`, `link/`, and the source launcher `start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, `telemetry`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Draft PRs run in **draft light** mode: only `changes` and `scan` execute while heavy/release jobs are skipped, and **Test result** intentionally fails with a prompt to mark the PR ready before merging. Add the `ci/run-draft` label to a draft PR to run the full matrix via `.github/workflows/run-draft.yml`; the label remains active on subsequent pushes (`synchronize`) and `reopened` events while the PR stays a draft. Cross-platform Windows, Node 26, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
 
 ```sh
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
