@@ -679,9 +679,14 @@ const eventText = text => h('div', { className: 'bt-event' }, text)
 
 function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
   if (whole && bots.length === 1) {
+    // A whole line without an onOpen target (the deleted Bot no longer exists) is plain
+    // text: a focusable button that does nothing on click or Enter would read as
+    // interactive to keyboards and screen readers.
+    const line = h('span', null, prefix), mark = h(BotMark, { bot: bots[0], size: 16 }), name = h('span', { className: 'bt-event-name' }, bots[0].name)
+    if (!onOpen) return h('div', { className: 'bt-event' }, line, mark, name)
     return h('div', { className: 'bt-event' },
       h('button', { type: 'button', className: 'bt-event-whole', title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
-        h('span', null, prefix), h(BotMark, { bot: bots[0], size: 16 }), h('span', { className: 'bt-event-name' }, bots[0].name)))
+        line, mark, name))
   }
   const parts = []
   parts.push(h('span', { key: 'p' }, prefix))
