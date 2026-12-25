@@ -5579,3 +5579,38 @@ test('an answered offloaded position in a delta-bearing history keeps the delive
   assert.match(input, /was delivered to you as an image on its original turn/, 'the answered position keeps the delivered wording')
   assert.doesNotMatch(input, /omitted/i)
 })
+
+test('Codex publishes a completed assistant item once, not its start snapshot or replay (#4562)', () => {
+  const engine = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = engine.threadFor('s1')
+  thread.threadId = 't1'
+  const pushed = []
+  thread.push = event => pushed.push(event)
+  const notify = (method, item, turnId = 'u1') => engine.onNotice(method, { threadId: 't1', turnId, item })
+  const reply = { type: 'agentMessage', id: 'm1', text: 'Final answer' }
+  notify('item/started', { ...reply, text: 'Partial' })
+  notify('item/completed', reply)
+  notify('item/completed', { ...reply, type: 'agent_message' })
+  assert.deepEqual(pushed, [{ type: 'text', turnId: 'u1', text: 'Final answer' }])
+  // Equal text is intentional when the item or turn differs. An empty
+  // completion must not reserve an id before a usable response arrives.
+  notify('item/completed', { ...reply, id: 'm2', text: '' })
+  notify('item/completed', { ...reply, id: 'm2' })
+  notify('item/completed', reply, 'u2')
+  notify('item/completed', reply)
+  assert.deepEqual(pushed.map(event => event.turnId), ['u1', 'u1', 'u2'])
+})
+
+test('Codex message IDs are local to the thread and missing IDs never collapse equal replies (#4562)', () => {
+  const engine = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  for (const id of ['one', 'two']) {
+    const thread = engine.threadFor(id)
+    thread.threadId = id
+    const pushed = []
+    thread.push = event => pushed.push(event.text)
+    for (const itemId of ['i1', 'i1', undefined, undefined]) {
+      engine.onNotice('item/completed', { threadId: id, turnId: 'u1', item: { type: 'agent_message', id: itemId, text: 'OK' } })
+    }
+    assert.deepEqual(pushed, ['OK', 'OK', 'OK'])
+  }
+})
