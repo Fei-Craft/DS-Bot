@@ -961,14 +961,14 @@ export function install(rt) {
     try {
       await service('sessions')?.flush?.(handle.agent.session)
     } catch (error) {
-      await handle.dispose().catch(() => {})
+      await Promise.resolve(handle.dispose()).catch(() => {})
       throw error
     }
     if (workspace !== undefined) {
       try {
         await workspace.attachSession(sessionId)
       } catch (error) {
-        await handle.dispose().catch(() => {})
+        await Promise.resolve(handle.dispose()).catch(() => {})
         throw new RemoteError(
           'session/workspace-attach-failed',
           `session "${sessionId}" was created but could not attach to workspace "${workspace.id}": ${String(error)}`,
@@ -1089,14 +1089,14 @@ export function install(rt) {
         }
         await service('sessions')?.flush?.(handle.agent.session)
       } catch (error) {
-        await handle.dispose().catch(() => {})
+        await Promise.resolve(handle.dispose()).catch(() => {})
         throw error
       }
       if (workspace !== undefined) {
         try {
           await workspace.attachSession(childId)
         } catch (error) {
-          await handle.dispose().catch(() => {})
+          await Promise.resolve(handle.dispose()).catch(() => {})
           throw new RemoteError(
             'session/workspace-attach-failed',
             `session "${childId}" was forked but could not attach to workspace "${workspace.id}": ${String(error)}`,
@@ -1123,6 +1123,7 @@ export function install(rt) {
     if (rt.hasPendingApproval?.(sessionId) === true || rt.waitsForApproval?.(sessionId) === true) return true
     if (state?.switching?.[sessionId] !== undefined || rt.isSwitchingPart?.(sessionId) === true || rt.isCheckingContext?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) return true
     if (rt.hasSubagents?.(sessionId) === true) return true
+    if (rt.hasDispatchedSessions?.(sessionId) === true) return true
     if (typeof rt.runningJobs === 'function' && rt.runningJobs(sessionId).length > 0) return true
     const taskOwner = rt.taskOwners?.get?.(sessionId)
     if (taskOwner !== undefined) {

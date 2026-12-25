@@ -32,6 +32,7 @@ import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND } from './constants.js'
+import { warnPersistenceError } from './errors.js'
 import { isActiveTask, openSessions } from './threads.js'
 import { replaceFile, replaceFileSync, syncDir, syncFile, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { assembleLlmStream } from './models.js'
@@ -136,6 +137,7 @@ export function install(rt) {
       memoryNews: () => ({}),
       memoryReviews: () => 0,
       learningMemoryLines: async () => [],
+      botMemoryEntryCount: async () => 0,
     })
     return
   }
@@ -1179,7 +1181,7 @@ export function install(rt) {
     return changes
   }
 
-  async function publish({ op, scope, steps, row, signal, pin }) {
+  async function publish({ op, scope, steps, row, signal, pin, beforeCommit }) {
     const lease = captureWriteLease('memory')
     const roomId = scope.startsWith('group:') ? scope.slice(6) : roomIdOf(row.session)
     if (roomId !== undefined) {
@@ -1213,10 +1215,14 @@ export function install(rt) {
     const pendingFile = pendingPath(root)
     const pendingDir = resolve(dirname(pendingFile))
     const pendingParent = dirname(pendingDir)
-    const pendingCreated = await writeText(pendingFile, text, signal === undefined ? undefined : () => {
-      signal.throwIfAborted()
-      if (!reviewOn()) throw new DOMException('Automatic memory review is off', 'AbortError')
-    }, lease)
+    const commitGuard = signal === undefined && beforeCommit === undefined ? undefined : () => {
+      if (signal !== undefined) {
+        signal.throwIfAborted()
+        if (!reviewOn()) throw new DOMException('Automatic memory review is off', 'AbortError')
+      }
+      beforeCommit?.()
+    }
+    const pendingCreated = await writeText(pendingFile, text, commitGuard, lease)
     const pendingDirs = new Set()
     collectMemoryDirs(pendingDirs, pendingDir)
     if (pendingParent !== pendingDir) pendingDirs.add(pendingParent)
@@ -1281,6 +1287,7 @@ export function install(rt) {
   // A change that was interrupted is finished when the host starts, and orphaned
   // snapshots from settled tasks or retired segments are pruned once loaded.
   let snapshotPruneStopped = false
+  let offSessionReleased
   /** @type {Set<Promise<unknown>>} */
   const activePrunes = new Set()
   // Per-session-stem serialization for snapshot `.md` / `.seen` disk mutations so
@@ -1298,6 +1305,8 @@ export function install(rt) {
     const timer = setInterval(() => void pruneInBackground(), SNAPSHOT_PRUNE_MS)
     timer.unref?.()
     return async () => {
+      offSessionReleased?.()
+      offSessionReleased = undefined
       snapshotPruneStopped = true
       clearInterval(timer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
@@ -1795,7 +1804,7 @@ export function install(rt) {
       windows.delete(bot.id)
       return
     }
-    windows.set(bot.id, linesFor({ window: resolved.window, reserve: resolved.reserve }).usable)
+    windows.set(bot.id, linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable)
   }
   const windowUsable = bot => windows.get(bot.id)
   const windowTokens = (bot) => {
@@ -2064,7 +2073,9 @@ export function install(rt) {
     if (snapshotOps.has(stem)) {
       void withSnapshotWrite(sessionId, async () => {
         if (canWriteNow() && seenTimes.get(sessionId) === time) {
-          await writeText(seenPath(sessionId), time).catch(() => {})
+          await writeText(seenPath(sessionId), time).catch((error) => {
+            warnPersistenceError(rt, `saving memory place for ${sessionId}`, error)
+          })
         }
       })
     }
@@ -2140,7 +2151,9 @@ export function install(rt) {
               void withSnapshotWrite(sessionId, async () => {
                 if (canWriteNow() && frozen.get(sessionId) === snap.text) {
                   missingSnapshots.delete(path)
-                  await writeText(path, snap.text).catch(() => {})
+                  await writeText(path, snap.text).catch((error) => {
+                    warnPersistenceError(rt, `saving memory snapshot for ${sessionId}`, error)
+                  })
                 }
               })
             }
@@ -2154,6 +2167,7 @@ export function install(rt) {
     return memoryRulesSection(bot)
   }
   const renewGen = new Map()
+  let nextRenewGen = 0
   async function sectionForAsync(sessionId) {
     if (sessionId === undefined) return ''
     const bot = rt.botOf(rt.selfOf(sessionId))
@@ -2189,16 +2203,42 @@ export function install(rt) {
   }
   const noChangeMemoryUpdates = new Map()
   const MAX_NO_CHANGE_UPDATES = 512
-  // The Session's next render freezes the memory as it is then.
-  function renewMemory(sessionId) {
-    if (sessionId === undefined) return
-    renewGen.set(sessionId, (renewGen.get(sessionId) ?? 0) + 1)
+  function clearSessionMemoryCaches(sessionId) {
     frozen.delete(sessionId)
     ownSnapshots.delete(sessionId)
     seenTimes.delete(sessionId)
-    noChangeMemoryUpdates.delete(sessionId)
     seenAtIds.delete(sessionId)
     groupSeen.delete(sessionId)
+    noChangeMemoryUpdates.delete(sessionId)
+    missingSnapshots.delete(snapshotPath(sessionId))
+  }
+  function releaseSessionMemory(sessionId, { reason } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    clearSessionMemoryCaches(sessionId)
+    if (reason === 'idle-unload') return
+    const stem = safeId(sessionId)
+    if (!activeSnapshotWrites.has(stem)) {
+      renewGen.delete(sessionId)
+      return
+    }
+    // An async snapshot read/write is in flight for this session: bump `renewGen`
+    // immediately so any in-flight `sectionForAsync()` aborts instead of repopulating
+    // `frozen`, then drop the generation fence once the queued ops drain.
+    const fence = ++nextRenewGen
+    renewGen.set(sessionId, fence)
+    return queueSnapshotOp(stem, () => {
+      if (renewGen.get(sessionId) === fence) {
+        clearSessionMemoryCaches(sessionId)
+        renewGen.delete(sessionId)
+      }
+    })
+  }
+  offSessionReleased = rt.onSessionReleased?.(releaseSessionMemory)
+  // The Session's next render freezes the memory as it is then.
+  function renewMemory(sessionId) {
+    if (sessionId === undefined) return
+    renewGen.set(sessionId, ++nextRenewGen)
+    clearSessionMemoryCaches(sessionId)
     try { unlinkSync(snapshotPath(sessionId)) } catch { /* none saved */ }
     try { unlinkSync(seenPath(sessionId)) } catch { /* none saved */ }
     const stem = safeId(sessionId)
@@ -2246,7 +2286,7 @@ export function install(rt) {
   const canPruneSnapshots = () => !snapshotPruneStopped && rt.hasLoaded?.() !== false && rt.readOnly() === undefined
     && (rt.teamWriteAccess === undefined || rt.teamWriteAccess() !== undefined)
   function pruneSnapshotMaps(live) {
-    for (const map of [frozen, ownSnapshots, seenTimes, seenAtIds, groupSeen]) {
+    for (const map of [frozen, ownSnapshots, seenTimes, seenAtIds, groupSeen, noChangeMemoryUpdates, renewGen]) {
       for (const sid of map.keys()) {
         const stem = safeId(sid)
         if (!live.has(stem) && !activeSnapshotWrites.has(stem)) map.delete(sid)
@@ -2336,7 +2376,9 @@ export function install(rt) {
           if (snapshotOps.has(stem)) {
             void withSnapshotWrite(sessionId, async () => {
               if (canWriteNow() && frozen.get(sessionId) === ownFullLegacy) {
-                await writeText(path, ownFullLegacy).catch(() => {})
+                await writeText(path, ownFullLegacy).catch((error) => {
+                  warnPersistenceError(rt, `saving memory snapshot for ${bot.name}`, error)
+                })
               }
             })
           }
@@ -3138,14 +3180,24 @@ export function install(rt) {
   }))
 
   // A Bot's memory calls run on what the Bot runs on: a local agent Bot's on its own
-  // CLI and model (see botShot).
-  async function modelFor(bot, reviewRoute) {
+  // CLI and model (see botShot). Also returns `authorizedProvider` derived from the
+  // Bot's own configured model (before any silent catalog fallback in `desiredModel`)
+  // so callers omit newly-added workspace/profile references whenever a review override
+  // or fallback routes to a different provider.
+  async function resolveShotRoute(bot, reviewRoute) {
+    const configured = splitRef(bot?.model) ?? splitRef(bot?.appliedModel)
     const own = splitRef(await rt.desiredModel(bot))
-    if (reviewRoute !== undefined && !rt.isLocalAgentRoute?.(own?.provider)) return reviewRoute
+    const localOwn = rt.isLocalAgentRoute?.(own?.provider) === true
+    if (reviewRoute !== undefined && !localOwn) {
+      const authorizedProvider = configured?.provider ?? splitRef(await rt.defaultModel())?.provider
+      return { route: reviewRoute, authorizedProvider }
+    }
     const route = own ?? splitRef(await rt.defaultModel())
     if (route === undefined) throw new Error('No model is available. Add one in Settings > Models.')
-    return route
+    const authorizedProvider = configured?.provider ?? route.provider
+    return { route, authorizedProvider }
   }
+  const modelFor = async (bot, reviewRoute) => (await resolveShotRoute(bot, reviewRoute)).route
   const modelTimeoutMs = config.memoryModelTimeoutMs ?? MODEL_TIMEOUT_MS
   // The panel's model calls belong to the Bot or group whose memory they serve;
   // without the tag the meter would file them under "other". Auxiliary memory calls
@@ -3211,7 +3263,7 @@ export function install(rt) {
           if (fenced) probe = fenced[1].trim()
         }
         if (probe.startsWith('{') && probe.endsWith('}')) {
-          try { JSON.parse(probe); validJson = true } catch {}
+          try { JSON.parse(probe); validJson = true } catch { /* non-JSON probe */ }
         }
         if (!validJson) reply = stripReasoning(rawReply).trim()
       }
@@ -3228,38 +3280,69 @@ export function install(rt) {
   // A served model can still refuse the call (a key without access, say), and
   // desiredModel only falls back for models that are not served; so a failed call
   // is tried once more on the profile default.
-  async function botShot(bot, system, text, tag, { reviewRoute, signal } = {}) {
-    const route = await modelFor(bot, reviewRoute)
+  async function botShot(bot, system, text, tag, { reviewRoute, signal, crossProviderText, onCrossProvider, forbidCrossProvider = false } = {}) {
+    const { route, authorizedProvider } = await resolveShotRoute(bot, reviewRoute)
     signal?.throwIfAborted()
+    const payloadFor = (target) => {
+      const different = authorizedProvider === undefined || target?.provider !== authorizedProvider
+      if (different) {
+        if (forbidCrossProvider) {
+          onCrossProvider?.()
+          const skipped = new Error('Skipped cross-provider auxiliary request')
+          skipped.code = 'MEMORY_CROSS_PROVIDER_SKIPPED'
+          throw skipped
+        }
+        if (crossProviderText !== undefined) {
+          onCrossProvider?.()
+          return crossProviderText
+        }
+      }
+      return text
+    }
     // A local agent CLI answers in a one-off read-only session; a fallback never
-    // leaves the Bot's run mode.
+    // leaves the Bot's run mode. Pass `promptForRoute` so quota failover to another
+    // account selects the cross-provider payload (or aborts when forbidden) per attempt.
     if (rt.isLocalAgentRoute?.(route.provider) === true) {
-      const reply = String(await rt.localAgentAsk(tag?.sessionId ?? rt.chatOf?.(bot.id) ?? bot.id, { route: route.provider, model: route.model, system, prompt: text, kind: tag?.kind ?? 'memory', signal: shotSignal(signal) }) ?? '').trim()
+      const promptForRoute = (crossProviderText !== undefined || forbidCrossProvider)
+        ? actualRoute => payloadFor({ provider: actualRoute })
+        : undefined
+      const initialPrompt = payloadFor(route)
+      const reply = String(await rt.localAgentAsk(tag?.sessionId ?? rt.chatOf?.(bot.id) ?? bot.id, {
+        route: route.provider,
+        model: route.model,
+        system,
+        prompt: initialPrompt,
+        ...(promptForRoute === undefined ? {} : { promptForRoute }),
+        kind: tag?.kind ?? 'memory',
+        signal: shotSignal(signal),
+      }) ?? '').trim()
       // As on a model: an empty answer is no answer, so nothing saved is replaced by it.
       if (reply === '') throw new Error(`${route.provider}/${route.model} wrote nothing; no answer was written`)
       return reply
     }
-    if (reviewRoute !== undefined) return oneShot(route, system, text, tag, signal)
+    if (reviewRoute !== undefined) return oneShot(route, system, payloadFor(route), tag, signal)
     try {
-      return await oneShot(route, system, text, tag, signal)
+      return await oneShot(route, system, payloadFor(route), tag, signal)
     } catch (error) {
       signal?.throwIfAborted()
+      if (error?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') throw error
       const fallback = splitRef(await rt.defaultModel())
       if (fallback === undefined || (fallback.provider === route.provider && fallback.model === route.model)) throw error
       try {
-        return await oneShot(fallback, system, text, tag, signal)
+        return await oneShot(fallback, system, payloadFor(fallback), tag, signal)
       } catch (again) {
         signal?.throwIfAborted()
+        if (again?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') throw again
         const said = failure => failure?.message ?? String(failure)
         throw new Error(`${route.provider}/${route.model}: ${said(error)}; ${fallback.provider}/${fallback.model}: ${said(again)}`)
       }
     }
   }
 
-  const reviewShot = (bot, system, text, tag, signal) => {
+  const reviewShot = (bot, system, text, tag, signal, options = {}) => {
     const route = splitRef(state.prefs.memoryReviewModel)
     const reviewRoute = route?.model && !rt.isLocalAgentRoute?.(route.provider) ? route : undefined
-    return botShot(bot, system, text, tag, { reviewRoute, signal })
+    return botShot(bot, system, text, tag, { ...options, reviewRoute, signal })
   }
 
   /** @type {Map<string, {hash:string, text:string, at:number}>} */
@@ -3946,7 +4029,35 @@ export function install(rt) {
 
   const { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview } = installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, fileName, today, writeText, settled, loadScope, loadScopeAsync, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, reviewShot, languageNow, taskOwnerOf, groupMemoryMask })
 
-  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, groupMemoryMask, readdGuarded: readdGuardedAsync })
+  async function teamCoreLinesAsync(budget = 3_000) {
+    if (budget <= 0) return []
+    const day = today()
+    const teamMain = await sectionReadAsync(join(dirOf(TEAM), MAIN))
+    if (teamMain.failed !== undefined || teamMain.text === '') return []
+    const lines = []
+    let used = 0
+    for (const entry of parseMemory(teamMain.text).entries) {
+      if (isExpired(entry, day)) continue
+      // Only permanent (non-expiring) team core entries can serve as authoritative
+      // dedup/retirement sources; a temporary `until` entry will expire and must
+      // never cause a Bot's permanent memory to be retired.
+      if (String(entry.meta?.until ?? '').trim() !== '') continue
+      const cost = entry.text.length + 3
+      if (used + cost > budget) break
+      lines.push(entry.text)
+      used += cost
+    }
+    return lines
+  }
+
+  async function botMemoryEntryCount(botId) {
+    if (rt.botOf(botId) === undefined) return 0
+    const day = today()
+    const entries = await searchEntriesAsync(ownScope(botId)).catch(() => [])
+    return entries.filter(entry => !isExpired(entry, day)).length
+  }
+
+  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
 
   async function memoryTidyUndo(body) {
     const panel = panelOf(body)
@@ -4020,7 +4131,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
     memoryAdd: body => withMemoryProjection(body, () => memoryAdd(body)),
     hasGroupMemory: roomId => existsSync(dirOf(groupScope(roomId))) || existsSync(summaryPath(roomId)),
