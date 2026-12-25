@@ -8,8 +8,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
 import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
+import { receivedAttachmentAtPath } from './received-attachments.js'
 import { unquote } from './text.js'
-import { openSessions, retiredTaskSessionIds } from './threads.js'
+import { openSessions, retiredTaskSessionIds, toolCallerBotId } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
@@ -18,7 +19,33 @@ const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
 // Older DSH releases lack @deepseek-ai/dsh-fs-patch; patchPathsOf also scans headers directly.
 const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
 
-const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path', read_document: 'path', open_canvas: 'path', open_reader: 'path' }
+const FILE_TOOLS = {
+  read: 'file_path',
+  write: 'file_path',
+  edit: 'file_path',
+  read_image: 'file_path',
+  str_replace_editor: 'path',
+  read_document: 'path',
+  open_canvas: 'path',
+  open_reader: 'path',
+  office_render: 'input',
+  office_convert: 'input',
+  office_recalculate: 'input',
+  document_render: 'input',
+  document_convert: 'input',
+  document_recalculate: 'input',
+}
+const ATTACHMENT_READ_TOOLS = new Set([
+  'read',
+  'read_image',
+  'read_document',
+  'office_render',
+  'office_convert',
+  'office_recalculate',
+  'document_render',
+  'document_convert',
+  'document_recalculate',
+])
 const WRITE_TOOLS = ['write', 'edit', 'str_replace_editor']
 const SEARCH_TOOLS = ['glob', 'grep']
 const CODE_EXEC_TOOLS = new Set(['run_code', 'cua_run_code'])
@@ -2688,18 +2715,21 @@ function parseShellFlow(text) {
   let buf = ''
   let hasToken = false
   let tokenRedir = false
+  let tokenRedirOut = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
   let nextRedir = false
+  let nextRedirOut = false
   let quote = null
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
   const flushToken = () => {
     if (!hasToken) return
-    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    current.push({ value: buf, redir: tokenRedir, redirOut: tokenRedirOut, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
     buf = ''
     hasToken = false
     tokenRedir = false
+    tokenRedirOut = false
     tokenQuoted = false
     tokenUnquotedHash = false
   }
@@ -2710,14 +2740,17 @@ function parseShellFlow(text) {
       current = []
     }
     nextRedir = false
+    nextRedirOut = false
   }
   const startToken = () => {
     if (!hasToken) {
       hasToken = true
       tokenRedir = nextRedir
+      tokenRedirOut = nextRedirOut
       tokenQuoted = false
       tokenUnquotedHash = false
       nextRedir = false
+      nextRedirOut = false
     }
   }
 
@@ -2815,11 +2848,14 @@ function parseShellFlow(text) {
         buf = ''
         hasToken = false
         tokenRedir = false
+        tokenRedirOut = false
       } else {
         flushToken()
       }
-      if (text[i + 1] === ch || text[i + 1] === '&') i += 1
+      const isOut = ch === '>' || (ch === '<' && text[i + 1] === '>')
+      if (text[i + 1] === ch || text[i + 1] === '&' || (ch === '<' && text[i + 1] === '>') || (ch === '>' && text[i + 1] === '|')) i += 1
       nextRedir = true
+      nextRedirOut = isOut
       continue
     }
     if (/\s/.test(ch)) {
@@ -4352,6 +4388,105 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
   return true
 }
 
+const SHELL_WRITE_COMMANDS = new Set([
+  'rm', 'unlink', 'mv', 'chmod', 'chown', 'chgrp', 'truncate', 'shred', 'tee', 'ln', 'touch', 'mkdir', 'rmdir', 'chattr', 'chflags', 'setfacl',
+  'del', 'erase', 'rd', 'ren', 'rename', 'move', 'attrib', 'icacls',
+  'remove-item', 'ri', 'move-item', 'mi', 'rename-item', 'rni',
+  'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content', 'clc',
+  'new-item', 'ni', 'set-item', 'si', 'set-itemproperty', 'sp', 'set-acl',
+])
+const SHELL_COPY_COMMANDS = new Set(['cp', 'copy', 'copy-item', 'cpi', 'install', 'rsync', 'xcopy', 'robocopy'])
+const SHELL_COPY_VALUE_FLAGS_EXACT = new Set(['-S', '-m', '-o', '-g'])
+const SHELL_COPY_VALUE_FLAGS_LOWER = new Set(['--suffix', '--mode', '--owner', '--group', '-path', '-literalpath', '-filter', '-include', '-exclude'])
+
+// Token indices in a simple command that target a path for mutation, deletion, or
+// copy destination, so read-only received-attachment exceptions never permit modifying
+// shared content-addressed attachment objects.
+function shellWriteTokenIndices(tokens, cmdIdx, cmdName) {
+  const out = new Set()
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].redirOut) out.add(i)
+  }
+  if (cmdIdx === -1 || cmdName === '') return out
+  if (SHELL_WRITE_COMMANDS.has(cmdName)) {
+    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
+      if (!tokens[i].redir) out.add(i)
+    }
+    return out
+  }
+  if (cmdName === 'dd') {
+    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
+      if (!tokens[i].redir && /^of=/i.test(tokens[i].value)) out.add(i)
+    }
+    return out
+  }
+  if (cmdName === 'sed' || cmdName === 'gsed' || cmdName === 'perl' || cmdName === 'awk' || cmdName === 'gawk') {
+    let inPlace = false
+    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
+      const tok = tokens[i]
+      if (tok.redir) continue
+      const v = tok.value
+      if (v === '--') break
+      if ((cmdName === 'sed' || cmdName === 'gsed') && (/^-i/.test(v) || v === '--in-place' || v.startsWith('--in-place='))) {
+        inPlace = true
+        break
+      }
+      if (cmdName === 'perl' && /^-[A-Za-z]*i/.test(v)) {
+        inPlace = true
+        break
+      }
+      if ((cmdName === 'awk' || cmdName === 'gawk') && (v === '-i' || v === '--include') && tokens[i + 1]?.value === 'inplace') {
+        inPlace = true
+        break
+      }
+    }
+    if (inPlace) {
+      for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
+        if (!tokens[i].redir) out.add(i)
+      }
+    }
+    return out
+  }
+  if (SHELL_COPY_COMMANDS.has(cmdName)) {
+    const operands = []
+    let hasExplicitDest = false
+    let afterDoubleDash = false
+    for (let i = cmdIdx + 1; i < tokens.length; i += 1) {
+      const tok = tokens[i]
+      if (tok.redir) continue
+      const v = tok.value
+      const lower = v.toLowerCase()
+      if (!afterDoubleDash && v === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && (v === '-t' || lower === '--target-directory' || lower === '-destination')) {
+        hasExplicitDest = true
+        if (i + 1 < tokens.length && !tokens[i + 1].redir) {
+          out.add(i + 1)
+          i += 1
+        }
+        continue
+      }
+      if (!afterDoubleDash && (lower.startsWith('--target-directory=') || lower.startsWith('-destination:') || ((cmdName === 'cp' || cmdName === 'install') && /^-t.+/.test(v)))) {
+        hasExplicitDest = true
+        out.add(i)
+        continue
+      }
+      if (!afterDoubleDash && (SHELL_COPY_VALUE_FLAGS_EXACT.has(v) || SHELL_COPY_VALUE_FLAGS_LOWER.has(lower))) {
+        i += 1
+        continue
+      }
+      if (!afterDoubleDash && v.startsWith('-') && v.length > 1) continue
+      operands.push(i)
+    }
+    if (!hasExplicitDest && operands.length > 0) {
+      out.add(operands[operands.length - 1])
+    }
+  }
+  return out
+}
+
 function analyzeShellFlow(rawText, initialBase, vars, {
   initialBases,
   initialPrevBases,
@@ -4362,12 +4497,12 @@ function analyzeShellFlow(rawText, initialBase, vars, {
 } = {}) {
   const candidates = []
   const seen = new Set()
-  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false) => {
+  const addCandidate = (raw, baseDir, isGlob, isCdTarget, search = false, write = false) => {
     if (!raw || raw.length > 4096) return
-    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}`
+    const key = `${raw}\0${baseDir ?? ''}\0${isGlob ? 1 : 0}\0${isCdTarget ? 1 : 0}\0${search ? 1 : 0}\0${write ? 1 : 0}`
     if (seen.has(key)) return
     seen.add(key)
-    candidates.push({ raw, baseDir, isGlob, isCdTarget, search })
+    candidates.push({ raw, baseDir, isGlob, isCdTarget, search, write })
   }
 
   let cwdSet = new Set(initialBases !== undefined
@@ -4394,20 +4529,20 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, write = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
     for (const expanded of meta.values) {
       const isGlob = SHELL_GLOB_RE.test(expanded)
-      addCandidate(expanded, baseDir, isGlob, false, search)
+      addCandidate(expanded, baseDir, isGlob, false, search, write)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
-        addCandidate('/**', baseDir, true, false, true)
+        addCandidate('/**', baseDir, true, false, true, write)
       }
     }
     if (meta.indeterminate && !skipIndeterminateGlob) {
-      addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search)
+      addCandidate(meta.indeterminateWildcard ?? '/**', baseDir, true, false, search, write)
     }
   }
 
@@ -4579,12 +4714,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       for (const nestedScript of extractInlineShellScripts(tokens)) {
         for (const baseDir of bases) {
           for (const nested of collectShellPathCandidates(nestedScript, baseDir, vars, { initialLocalVars: cmdVars, depth: depth + 1 })) {
-            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search)
+            addCandidate(nested.raw, nested.baseDir, nested.isGlob, nested.isCdTarget, nested.search, nested.write)
           }
         }
       }
     }
 
+    const writeIndices = shellWriteTokenIndices(tokens, cmdIdx, cmdName)
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
@@ -4594,6 +4730,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       if (isCmdVerb && !/[/\\~%$=]|\.\./.test(val)) continue
       if (exempt.has(i) && !tok.redir && !/[/\\~%$]|\.\./.test(val)) continue
       const isRecursiveTarget = recursiveInfo.recursive && recursiveInfo.targetIndices.has(i)
+      const isWriteTarget = writeIndices.has(i)
       const skipIndeterminateGlob = isNonFileCmd && !tok.redir
 
       const isLeadingAssign = !tok.redir && (cmdIdx === -1 || i < cmdIdx) && /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(val)
@@ -4613,7 +4750,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         pieces.push(inlinePath)
       }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, isWriteTarget)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {
@@ -4977,25 +5114,6 @@ export function install(rt) {
     }
   }
 
-  // The Bot a call speaks for. A subagent speaks for the Bot at the root of its
-  // parent chain, however many subagents sit between them.
-  const callerOf = async (exec) => {
-    const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
-    if (own !== undefined) return own
-    let parent = exec.agent?.session?.header?.parentSession
-    const seen = new Set()
-    while (parent !== undefined && !seen.has(parent)) {
-      seen.add(parent)
-      const owner = rt.selfOf(parent)
-      if (owner !== undefined) return owner
-      const header = rt.readSessionHeader !== undefined
-        ? await rt.readSessionHeader(parent).catch(() => undefined)
-        : (await rt.resolveAgent(parent).catch(() => undefined))?.session?.header
-      parent = header?.parentSession
-    }
-    return undefined
-  }
-
   const teamFolder = () => rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
   const teamMemory = join(rt.home, 'memory', 'team')
   // The memory of deleted Bots and groups. What a private Bot left there is a region of
@@ -5293,7 +5411,7 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false, readAttachment } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
@@ -5332,6 +5450,7 @@ export function install(rt) {
         for (const root of roots) {
           if (within(key, root)) {
             if (!search && !globDir && matchesOwnIdUnderRoot(key, root, ownIds)) continue
+            if (!search && !globDir && await readAttachment?.()) continue
             return other
           }
           if (search && within(root, key)) return other
@@ -5995,6 +6114,26 @@ export function install(rt) {
     const name = exec.name
     const cache = execCache ?? createExecCache()
     const memo = cache.memo
+    const attachmentLookups = new Map()
+    const makeReadAttachment = (rawPath, base) => {
+      if (self === undefined) return undefined
+      let pending
+      return () => (pending ??= (async () => {
+        const expanded = expandHome(rawPath)
+        if (!isAbsolute(expanded) && (typeof base !== 'string' || !isAbsolute(base))) return undefined
+        const absolute = resolve(base ?? '.', expanded)
+        if (hasDotDotSegment(expanded) || hasDotDotSegment(base)) {
+          const physical = walkRealPosixSync(expanded, base)
+          if (physical !== undefined && fold(physical) !== fold(await rt.real(absolute))) return undefined
+        }
+        let cached = attachmentLookups.get(absolute)
+        if (cached === undefined) {
+          cached = receivedAttachmentAtPath(rt, exec, absolute, self)
+          attachmentLookups.set(absolute, cached)
+        }
+        return cached
+      })())
+    }
     if (name === 'present') {
       const base = folder()
       for (const path of presentPathsOf(args)) {
@@ -6006,10 +6145,14 @@ export function install(rt) {
     if (name in FILE_TOOLS) {
       const path = args[FILE_TOOLS[name]]
       if (typeof path !== 'string' || path === '') return
-      const bot = await ownerOfPath(path, { self, base: folder(), memo })
+      const base = folder()
+      const allowAttachmentRead = ATTACHMENT_READ_TOOLS.has(name)
+        || (name === 'str_replace_editor' && args.command === 'view')
+      const readAttachment = allowAttachmentRead ? makeReadAttachment(path, base) : undefined
+      const bot = await ownerOfPath(path, { self, base, memo, readAttachment })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
-      if (isPrivate(self) && WRITE_TOOLS.includes(name)) {
+      if (isPrivate(self) && WRITE_TOOLS.includes(name) && !(name === 'str_replace_editor' && args.command === 'view')) {
         const own = await spellings(rt.botOf(self).workDir, memo)
         const base = folder()
         const expanded = expandHome(path)
@@ -6164,7 +6307,8 @@ export function install(rt) {
       if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(text, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
-            const targetBot = await ownerOfPath(resolved, { self, base: effectiveBase, memo })
+            const readAttachment = makeReadAttachment(resolved, effectiveBase)
+            const targetBot = await ownerOfPath(resolved, { self, base: effectiveBase, memo, readAttachment })
             if (targetBot) refuse(targetBot)
           }
         }
@@ -6198,7 +6342,10 @@ export function install(rt) {
           if (targetBot) refuse(targetBot)
         } else {
           for (const resolved of resolvePathVariants(cand.raw, cand.baseDir)) {
-            const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo })
+            const readAttachment = !cand.search && !cand.isCdTarget && !cand.write
+              ? makeReadAttachment(resolved, cand.baseDir)
+              : undefined
+            const targetBot = await ownerOfPath(resolved, { self, search: cand.search, base: cand.baseDir, memo, readAttachment })
             if (targetBot) refuse(targetBot)
           }
         }
@@ -7095,7 +7242,7 @@ export function install(rt) {
 
   // Before the tools' own hooks, so that a closed call never reaches a card they show.
   ctx.on('tools/execute', async (exec, next) => {
-    const self = await callerOf(exec)
+    const self = await toolCallerBotId(rt, exec)
     const runExecution = async () => {
       const execCache = createExecCache()
       const termCtx = exec.name === 'terminal_send'

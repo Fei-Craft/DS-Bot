@@ -1049,3 +1049,109 @@ test('servicesStatus keeps speech.ready synchronized with key changes and pre-ab
   await assert.rejects(() => rt.deepseekEndpoint('deepseek-synthesize', { text: 'hi' }, ctl.signal), /cancelled/)
   assert.equal(calls.length, 0)
 })
+
+test('read_document reads received attachments by path and attachment_id for root Bot and native subagents, while blocking unreceived and leaf-symlink paths', async (t) => {
+  const { lstatSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-ocr-att-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const dshHome = join(root, 'dsh')
+  const fileDir = join(dshHome, 'attachments', 'v1', 'files', 'aa', 'aa11')
+  mkdirSync(fileDir, { recursive: true })
+  const receivedPath = join(fileDir, 'scan.pdf')
+  const unreceivedPath = join(fileDir, 'secret.pdf')
+  writeFileSync(receivedPath, 'pdf-body')
+  writeFileSync(unreceivedPath, 'secret-body')
+  const leafLink = join(fileDir, 'link.pdf')
+  let hasSymlink = false
+  try {
+    symlinkSync(receivedPath, leafLink, 'file')
+    hasSymlink = true
+  } catch {}
+
+  const rootSession = {
+    id: 'bot1',
+    header: {},
+    surface: { nodes: [1] },
+    eventAt: () => ({ type: 'user/message', data: { content: [{ type: 'file', attachment: { attachmentId: 'sha256:aa11', name: 'scan.pdf' } }] } }),
+    deriveEventMessage: ev => ev?.data,
+  }
+  const subSession = {
+    id: 'sub-1',
+    header: { parentSession: 'bot1' },
+    surface: { nodes: [] },
+    eventAt: () => undefined,
+    deriveEventMessage: () => undefined,
+  }
+
+  const fakeFs = {
+    resolve: async (raw, { cwd } = {}) => {
+      const full = resolve(cwd ?? root, raw)
+      return { displayPath: full }
+    },
+    processPath: target => target.displayPath,
+    stat: async (target) => {
+      try {
+        const s = statSync(target.displayPath)
+        return { type: s.isFile() ? 'file' : 'dir' }
+      } catch {
+        return undefined
+      }
+    },
+    lstat: async (raw) => {
+      try {
+        const s = lstatSync(resolve(raw))
+        return { type: s.isSymbolicLink() ? 'symlink' : (s.isFile() ? 'file' : 'dir') }
+      } catch {
+        return undefined
+      }
+    },
+    readBytes: async () => { throw new Error('must read via attachments service, not fs.readBytes') },
+  }
+  const attachments = {
+    fileHostPath: ref => (ref?.attachmentId === 'sha256:aa11' ? receivedPath : undefined),
+    async* readFileStream(ref) {
+      if (ref?.attachmentId === 'sha256:aa11') yield new TextEncoder().encode('pdf-body')
+    },
+  }
+
+  const { rt } = setup({
+    keys: { DEEPSEEK_API_KEY: 'sk-1' },
+    prefs: { deepseekServices: { ocr: true } },
+    sessions: { bot1: 'bot1' },
+    bots: { bot1: { id: 'bot1', name: 'Chief' } },
+    fs: fakeFs,
+    attachments,
+  })
+  rt.dshHome = dshHome
+  rt.inData = async path => path.startsWith(dshHome)
+  rt.liveAgent = id => (id === 'bot1' ? { id: 'bot1', session: rootSession } : undefined)
+
+  const calls = stubFetch(t, () => json({ page_count: 1, pages: [{ index: 1, text: 'hello ocr' }] }))
+
+  const byPath = await readTool(rt).execute({ path: receivedPath }, exec(rootSession))
+  assert.match(byPath, /hello ocr/)
+
+  const subByPath = await readTool(rt).execute({ path: receivedPath }, { agent: { id: 'sub-1', session: subSession }, callId: 'c2' })
+  assert.match(subByPath, /hello ocr/)
+
+  const subById = await readTool(rt).execute({ attachment_id: 'sha256:aa11' }, { agent: { id: 'sub-1', session: subSession }, callId: 'c3' })
+  assert.match(subById, /hello ocr/)
+
+  assert.equal(calls.length, 3)
+
+  await assert.rejects(
+    () => readTool(rt).execute({ path: unreceivedPath }, exec(rootSession)),
+    /inside DeepSeek Harness or team data/,
+  )
+  await assert.rejects(
+    () => readTool(rt).execute({ path: ` ${receivedPath} ` }, exec(rootSession)),
+    /inside DeepSeek Harness or team data|no file/,
+  )
+  if (hasSymlink) {
+    await assert.rejects(
+      () => readTool(rt).execute({ path: leafLink }, exec(rootSession)),
+      /inside DeepSeek Harness or team data/,
+    )
+  }
+})

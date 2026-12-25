@@ -4497,3 +4497,193 @@ test('PowerShell brace blocks close their branch so later same-drive variables s
     `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
   ]) await blocked(command)
 })
+
+test('Issue #3542: Bots read and copy own received attachments via file tools, Office tools, Code Mode, and shell even with active or archived private Bots', async (t) => {
+  const archivedDiary = { id: 'archived-priv-0001-4222-8333-444444444444', name: 'XiaoAi', workDir: '/tmp/archived-xiaoai', sessionIds: ['archived-priv-0001-4222-8333-444444444444'] }
+  for (const mode of ['active-private', 'deleted-private-archive']) {
+    const ownImgId = 'sha256:1111111111111111111111111111111111111111111111111111111111111111'
+    const ownFileId = 'sha256:2222222222222222222222222222222222222222222222222222222222222222'
+    const ownToolImgId = 'sha256:3333333333333333333333333333333333333333333333333333333333333333'
+    const otherImgId = 'sha256:9999999999999999999999999999999999999999999999999999999999999999'
+    const paths = new Map()
+    const attachments = {
+      imageHostPath: ref => paths.get(ref?.attachmentId),
+      fileHostPath: ref => paths.get(ref?.attachmentId),
+    }
+    const { run, dsh, team, diary, agentOf, stop } = await start({
+      privateBot: mode === 'active-private',
+      archives: mode === 'deleted-private-archive' ? [archivedDiary] : [],
+      services: { attachments },
+    })
+    t.after(stop)
+
+    const objDir = join(dsh, 'attachments', 'v1', 'objects', '11')
+    const fileDir = join(dsh, 'attachments', 'v1', 'files', '22', '2222')
+    mkdirSync(objDir, { recursive: true })
+    mkdirSync(fileDir, { recursive: true })
+    const ownImg = join(objDir, 'own.png')
+    const ownToolImg = join(objDir, 'tool-shot.png')
+    const otherImg = join(objDir, 'other-private.png')
+    const ownFile = join(fileDir, 'report.xlsx')
+    writeFileSync(ownImg, 'png-own')
+    writeFileSync(ownToolImg, 'png-tool')
+    writeFileSync(otherImg, 'png-other')
+    writeFileSync(ownFile, 'xlsx-own')
+    paths.set(ownImgId, ownImg)
+    paths.set(ownToolImgId, ownToolImg)
+    paths.set(otherImgId, otherImg)
+    paths.set(ownFileId, ownFile)
+
+    const events = [
+      { seq: 1, type: 'user/message', data: { content: [
+        { type: 'image', attachment: { attachmentId: ownImgId, mediaType: 'image/png', name: 'own.png' } },
+        { type: 'file', attachment: { attachmentId: ownFileId, name: 'report.xlsx' } },
+      ] } },
+      { seq: 2, type: 'tool/result', data: { message: { content: [
+        { type: 'image', attachment: { attachmentId: ownToolImgId, mediaType: 'image/png', name: 'tool-shot.png' } },
+      ] } } },
+    ]
+    const bAgent = agentOf('b')
+    bAgent.session.surface = { nodes: [1, 2] }
+    bAgent.session.eventAt = seq => events.find(e => e.seq === seq)
+    bAgent.session.deriveEventMessage = ev => (ev?.type === 'user/message' ? ev.data : ev?.data?.message)
+
+    // 1. Direct read / image / OCR / view / Office tools on own received attachments succeed.
+    for (const [toolName, args] of [
+      ['read', { file_path: ownFile }],
+      ['read_image', { file_path: ownImg }],
+      ['read_image', { file_path: ownToolImg }],
+      ['read_document', { path: ownFile }],
+      ['str_replace_editor', { command: 'view', path: ownFile }],
+      ['office_render', { input: ownFile }],
+      ['office_convert', { input: ownFile, format: 'pdf' }],
+      ['office_recalculate', { input: ownFile, format: 'xlsx' }],
+      ['document_render', { input: ownFile }],
+      ['document_convert', { input: ownFile, format: 'pdf' }],
+      ['document_recalculate', { input: ownFile, format: 'xlsx' }],
+    ]) {
+      assert.deepEqual(await run(toolName, args, 'b', bAgent), { ran: true }, `${mode}: expected ${toolName} allowed`)
+    }
+
+    // 2. Code Mode v3 (run_code) referencing own received attachments succeeds.
+    assert.deepEqual(
+      await run('run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(ownFile)} })` }, 'b', bAgent),
+      { ran: true },
+      `${mode}: run_code with own file attachment should pass`,
+    )
+    assert.deepEqual(
+      await run('run_code', { code: `return await tools.read_image({ file_path: ${JSON.stringify(ownImg)} })` }, 'b', bAgent),
+      { ran: true },
+      `${mode}: run_code with own image attachment should pass`,
+    )
+
+    // 3. Shell read & copy commands on own received attachments succeed (Issue #3542 & images.js:63).
+    const dest = join(team, 'copied.png')
+    for (const command of [
+      `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}`,
+      `cp -t ${JSON.stringify(team)} ${JSON.stringify(ownImg)}`,
+      `cat ${JSON.stringify(ownFile)}`,
+      `cat < ${JSON.stringify(ownFile)}`,
+      `sed -n '1,5p' ${JSON.stringify(ownFile)}`,
+      `python3 -c "open(${JSON.stringify(ownFile)}, 'rb').read()"`,
+    ]) {
+      assert.deepEqual(await run('bash', { command }, 'b', bAgent), { ran: true }, `${mode}: expected bash allowed: ${command}`)
+    }
+    assert.deepEqual(
+      await run('pwsh', { command: `Copy-Item -Path ${JSON.stringify(ownImg)} -Destination ${JSON.stringify(dest)}` }, 'b', bAgent),
+      { ran: true },
+      `${mode}: pwsh Copy-Item from own attachment should pass`,
+    )
+
+    // 4. Native subagent inherits root Bot's attachment read visibility.
+    const subAgent = {
+      id: 'sub-b-1',
+      session: {
+        id: 'sub-b-1',
+        header: { cwd: team, parentSession: 'b' },
+        surface: { nodes: [] },
+        eventAt: () => undefined,
+        deriveEventMessage: () => undefined,
+      },
+    }
+    assert.deepEqual(await run('read_image', { file_path: ownImg }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent read_image`)
+    assert.deepEqual(await run('run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(ownFile)} })` }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent run_code`)
+    assert.deepEqual(await run('bash', { command: `cp ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'sub-b-1', subAgent), { ran: true }, `${mode}: subagent bash cp`)
+
+    // 5. Security boundaries remain strictly enforced.
+    const privateDir = mode === 'active-private' ? diary : archivedDiary.workDir
+    for (const [toolName, args, label] of [
+      ['read_image', { file_path: otherImg }, 'other Bot attachment via read_image'],
+      ['read', { file_path: otherImg }, 'other Bot attachment via read'],
+      ['office_render', { input: otherImg }, 'other Bot attachment via office_render'],
+      ['office_render', { input: join(privateDir, 'notes.txt') }, 'private Bot workspace via office_render'],
+      ['document_render', { input: join(privateDir, 'notes.txt') }, 'private Bot workspace via document_render'],
+      ['write', { file_path: ownImg, content: 'x' }, 'write own attachment'],
+      ['edit', { file_path: ownFile, old_string: 'a', new_string: 'b' }, 'edit own attachment'],
+      ['str_replace_editor', { command: 'str_replace', path: ownFile }, 'str_replace own attachment'],
+      ['apply_patch', { input: `*** Update File: ${ownFile}\n` }, 'apply_patch own attachment'],
+      ['present', { files: [{ path: ownImg }] }, 'present own attachment'],
+      ['glob', { path: join(dsh, 'attachments'), pattern: '**/*' }, 'glob attachments root'],
+      ['grep', { path: join(dsh, 'attachments'), pattern: 'png' }, 'grep attachments root'],
+      ['run_code', { code: `return await tools.read({ file_path: ${JSON.stringify(otherImg)} })` }, 'run_code other Bot attachment'],
+      ['run_code', { code: `return await tools.glob({ path: ${JSON.stringify(join(dsh, 'attachments'))} })` }, 'run_code attachments dir'],
+      ['bash', { command: `ls -ld ${JSON.stringify(dsh)}` }, 'ls dsh root'],
+      ['bash', { command: `ls ${JSON.stringify(join(dsh, 'attachments'))}` }, 'ls attachments root'],
+      ['bash', { command: `cat ${JSON.stringify(otherImg)}` }, 'cat other Bot attachment'],
+      ['bash', { command: `cp ${JSON.stringify(join(dsh, 'attachments', 'v1', 'objects', '11', '*'))} ${JSON.stringify(team)}` }, 'cp glob attachments'],
+      ['bash', { command: `rm ${JSON.stringify(ownImg)}` }, 'rm own attachment'],
+      ['bash', { command: `mv ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'mv own attachment'],
+      ['bash', { command: `echo x > ${JSON.stringify(ownImg)}` }, 'redirect overwrite own attachment'],
+      ['bash', { command: `echo x >> ${JSON.stringify(ownImg)}` }, 'redirect append own attachment'],
+      ['bash', { command: `chmod +w ${JSON.stringify(ownImg)}` }, 'chmod own attachment'],
+      ['bash', { command: `truncate -s 0 ${JSON.stringify(ownImg)}` }, 'truncate own attachment'],
+      ['bash', { command: `tee ${JSON.stringify(ownImg)}` }, 'tee own attachment'],
+      ['bash', { command: `sed -i '' 's/a/b/' ${JSON.stringify(ownFile)}` }, 'sed -i own attachment'],
+      ['bash', { command: `cp ${JSON.stringify(dest)} ${JSON.stringify(ownImg)}` }, 'cp into own attachment'],
+      ['bash', { command: `cp -t ${JSON.stringify(ownImg)} ${JSON.stringify(dest)}` }, 'cp -t own attachment'],
+      ['bash', { command: `dd if=/dev/zero of=${JSON.stringify(ownImg)}` }, 'dd of own attachment'],
+      ['bash', { command: `cat ${JSON.stringify(ownImg)} && rm ${JSON.stringify(ownImg)}` }, 'cat then rm own attachment'],
+      ['bash', { command: `bash -c "rm ${ownImg}"` }, 'nested bash -c rm own attachment'],
+      ['pwsh', { command: `Remove-Item ${JSON.stringify(ownImg)}` }, 'pwsh Remove-Item own attachment'],
+      ['pwsh', { command: `Set-Content ${JSON.stringify(ownImg)} x` }, 'pwsh Set-Content own attachment'],
+      ['pwsh', { command: `Copy-Item -Path ${JSON.stringify(dest)} -Destination ${JSON.stringify(ownImg)}` }, 'pwsh Copy-Item into own attachment'],
+    ]) {
+      const res = await run(toolName, args, 'b', bAgent)
+      assert.equal(res.ran, false, `${mode}: expected blocked: ${label}`)
+      assert.match(res.error ?? '', /is a private Bot/, `${mode}: expected private Bot refusal for ${label}`)
+    }
+  }
+})
+
+test('private Bot reads its own received attachment via str_replace_editor view without outside-folder write approval when another private Bot is archived', async (t) => {
+  const archivedOther = { id: 'archived-other-0002-4222-8333-444444444444', name: 'OldPrivate', workDir: '/tmp/old-priv', sessionIds: ['archived-other-0002-4222-8333-444444444444'] }
+  const ownId = 'sha256:4444444444444444444444444444444444444444444444444444444444444444'
+  const paths = new Map()
+  const approval = fakeApproval('rejected')
+  const { run, dsh, agentOf, stop } = await start({
+    privateBot: true,
+    archives: [archivedOther],
+    services: {
+      approval,
+      attachments: {
+        imageHostPath: ref => paths.get(ref?.attachmentId),
+        fileHostPath: ref => paths.get(ref?.attachmentId),
+      },
+    },
+  })
+  t.after(stop)
+  const dir = join(dsh, 'attachments', 'v1', 'files', '44', '4444')
+  mkdirSync(dir, { recursive: true })
+  const ownFile = join(dir, 'note.txt')
+  writeFileSync(ownFile, 'hello')
+  paths.set(ownId, ownFile)
+
+  const pAgent = agentOf(P)
+  pAgent.session.surface = { nodes: [1] }
+  pAgent.session.eventAt = () => ({ type: 'user/message', data: { content: [{ type: 'file', attachment: { attachmentId: ownId, name: 'note.txt' } }] } })
+  pAgent.session.deriveEventMessage = ev => ev?.data
+
+  assert.deepEqual(await run('read', { file_path: ownFile }, P, pAgent), { ran: true })
+  assert.deepEqual(await run('str_replace_editor', { command: 'view', path: ownFile }, P, pAgent), { ran: true })
+  assert.equal(approval.requests.length, 0, 'view on own attachment must not prompt for outside-folder write approval')
+})
