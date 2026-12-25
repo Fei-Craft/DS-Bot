@@ -723,13 +723,20 @@ export class AccountManager {
       }
       const adapter = this.adapterFor(spec)
       const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
-      const needsVersion = spec.id === 'antigravity' || (spec.id === 'grok-cli' && spec.profile === true)
+      // Only the global Antigravity login chooses its arguments from the CLI
+      // version. Its fresh answer is authoritative for that choice; unrelated
+      // profile logins must not force a live version probe (or wait on one).
+      const needsFreshVersion = spec.id === 'antigravity' && spec.profile !== true
       let version
-      if (needsVersion) {
+      if (needsFreshVersion) {
         version = typeof this.deps.ensureVersionForBase === 'function'
           ? await this.deps.ensureVersionForBase(baseRoute, { fresh: true }).catch(() => undefined)
           : this.deps.versionForBase?.(baseRoute)
         if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+      } else if (spec.id === 'grok-cli') {
+        // A named Grok login only verifies the already-confirmed isolation
+        // version. A transient probe must not turn it into "CLI too old".
+        version = this.deps.versionForBase?.(baseRoute)
       }
       const args = adapter?.loginArgs(spec, { version })
       if (adapter === undefined || args === undefined) {
@@ -1534,7 +1541,7 @@ export class AccountManager {
       return { ...base, state: 'unavailable', error: `${spec.name} is not installed` }
     }
     let version
-    if (spec.id === 'antigravity' && typeof this.deps.ensureVersionForBase === 'function') {
+    if (spec.id === 'antigravity' && spec.profile !== true && typeof this.deps.ensureVersionForBase === 'function') {
       const baseRoute = splitProfileRoute(clean)?.baseRoute ?? clean
       version = await this.deps.ensureVersionForBase(baseRoute, { fresh: Boolean(force) }).catch(() => undefined)
       if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })

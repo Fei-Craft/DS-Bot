@@ -244,19 +244,14 @@ export function install(rt, {
   const signInCheckFingerprint = check => JSON.stringify(check ?? null)
 
   async function probeEntryVersion(entry, { force = false, fresh = false, probeRound } = {}) {
-    if (entry === undefined) return
+    if (entry === undefined) return undefined
     const spec = ENGINES[entry.route]
+    // A failed probe keeps the last confirmed version usable for ordinary
+    // consumers. Retry it after the failure TTL instead of hiding the cached
+    // version while the next probe is in flight.
+    if (!force && !fresh && entry.version !== undefined && entry.versionFailedAt === undefined) return entry.version
+    if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return entry.version
     const currentCheckFingerprint = signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: entry.version }))
-    if (force || fresh) {
-      // Explicit user-initiated consumers cannot trust a same-path cached version:
-      // the binary may have been upgraded in place. Clear before awaiting so even
-      // a transient probe failure degrades to unknown rather than resurrecting it.
-      delete entry.version
-      delete entry.supportsFork
-      delete entry.versionFailedAt
-    }
-    if (!force && !fresh && entry.version !== undefined) return
-    if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
     const alreadyInRound = probeRound !== undefined && entry.versionProbeRound === probeRound && entry.versionProbe !== undefined
     if ((force || fresh || entry.versionProbe === undefined) && !alreadyInRound) {
       if (entry.signInFingerprintBeforeVersionProbe === undefined) entry.signInFingerprintBeforeVersionProbe = currentCheckFingerprint
@@ -270,18 +265,21 @@ export function install(rt, {
         .then(() => checkVersion(entry.path, spec.version ?? ['--version'], probeEnv(spec.env ?? {}), { signal: controller.signal }))
         .catch(() => undefined)
         .then((result) => {
-          if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || found.get(entry.route) !== entry) return
+          if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || found.get(entry.route) !== entry) return undefined
+          let confirmed
           if (result?.version !== undefined) {
             entry.version = result.version
             entry.supportsFork = versionSupportsFork(spec.kind, result.version)
             delete entry.versionFailedAt
+            confirmed = true
           } else {
-            if (force || fresh) {
-              entry.version = undefined
-              entry.supportsFork = false
-            }
+            // A transient failure must not erase the last confirmed version:
+            // callers needing a live answer use this probe's outcome, while
+            // everything else keeps the verified cache until a retry succeeds.
             entry.versionFailedAt = now()
+            confirmed = false
           }
+          entry.versionProbeOutcome = { epoch, confirmed, version: entry.version }
           const check = signedInFor(spec, entry.path, { platform, version: entry.version })
           delete entry.signInFingerprintBeforeVersionProbe
           if (signInCheckFingerprint(check) !== checkFingerprintBeforeProbe) {
@@ -294,6 +292,7 @@ export function install(rt, {
             }
           }
           entry.signIn = signInFor(spec, entry.path, { platform, version: entry.version })
+          return confirmed
         })
         .finally(() => {
           if (entry.versionProbe === probe) {
@@ -308,6 +307,8 @@ export function install(rt, {
     while (entry.versionProbe !== undefined) {
       await entry.versionProbe
     }
+    const outcome = entry.versionProbeOutcome
+    return outcome?.epoch === entry.versionEpoch && outcome.confirmed ? outcome.version : undefined
   }
   async function probeVersions({ force = false, probeRound } = {}) {
     await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force, probeRound })))
@@ -323,8 +324,12 @@ export function install(rt, {
       const entry = found.get(baseRoute)
       if (entry === undefined) return undefined
       if (!fresh && entry.version !== undefined) return entry.version
-      await probeEntryVersion(entry, { fresh }).catch(() => {})
-      if (found.get(baseRoute) === entry) return entry.version
+      const confirmed = await probeEntryVersion(entry, { fresh }).catch(() => undefined)
+      if (found.get(baseRoute) !== entry) continue
+      // `fresh` is a live confirmation, not a promise that some older cache
+      // entry exists. Ordinary callers retain the last confirmed cache on a
+      // transient probe failure.
+      return fresh ? confirmed : entry.version
     }
   }
   async function probeProfileSignIn(profile, { force = false, forceVersion = false, probeRound } = {}) {
