@@ -53909,9 +53909,10 @@ var emptied = (slot, gone) => {
   }
   return marks2 > 0;
 };
+var hasSlotEmptied = (slot) => typeof slot.hasAttribute === "function" ? slot.hasAttribute("data-bt-emptied") : "btEmptied" in slot.dataset;
 function applySlotEmptied(slot, gone) {
   const next = emptied(slot, gone);
-  const had = slot.hasAttribute("data-bt-emptied");
+  const had = hasSlotEmptied(slot);
   if (next) {
     if (!had) slot.dataset.btEmptied = "";
   } else if (had) {
@@ -53923,27 +53924,49 @@ var observersByDoc = /* @__PURE__ */ new WeakMap();
 function retainSlotObserver(slot) {
   if (typeof MutationObserver !== "function") return () => {
   };
-  const doc = slot.ownerDocument;
-  if (!doc) return () => {
+  const owner = slot.ownerDocument || slot;
+  if (!owner) return () => {
   };
-  let state = observersByDoc.get(doc);
+  let state = observersByDoc.get(owner);
   if (!state) {
     const counts2 = /* @__PURE__ */ new WeakMap();
     const observed = /* @__PURE__ */ new WeakSet();
+    const refBySlot = /* @__PURE__ */ new WeakMap();
+    const activeRefs = /* @__PURE__ */ new Set();
     const observer2 = new MutationObserver((records) => {
-      const dirty = /* @__PURE__ */ new Set();
-      for (const record of records) {
-        const target = record.target;
-        if ((counts2.get(target) ?? 0) > 0) dirty.add(target);
+      if (records != null && typeof records[Symbol.iterator] === "function") {
+        const dirty = /* @__PURE__ */ new Set();
+        for (const record of records) {
+          const target = record?.target;
+          if (target && (counts2.get(target) ?? 0) > 0) dirty.add(target);
+        }
+        for (const node of dirty) applySlotEmptied(node);
+        return;
       }
-      for (const node of dirty) applySlotEmptied(node);
+      for (const entry of activeRefs) {
+        const target = typeof entry?.deref === "function" ? entry.deref() : entry;
+        if (!target) {
+          activeRefs.delete(entry);
+        } else if ((counts2.get(target) ?? 0) > 0) {
+          applySlotEmptied(target);
+        }
+      }
     });
-    state = { observer: observer2, counts: counts2, observed, activeCount: 0 };
-    observersByDoc.set(doc, state);
+    state = { observer: observer2, counts: counts2, observed, refBySlot, activeRefs, activeCount: 0 };
+    observersByDoc.set(owner, state);
   }
   const prev = state.counts.get(slot) ?? 0;
   state.counts.set(slot, prev + 1);
-  if (prev === 0) state.activeCount += 1;
+  if (prev === 0) {
+    state.activeCount += 1;
+    if (typeof WeakRef === "function") {
+      const ref = new WeakRef(slot);
+      state.refBySlot.set(slot, ref);
+      state.activeRefs.add(ref);
+    } else {
+      state.activeRefs.add(slot);
+    }
+  }
   if (!state.observed.has(slot)) {
     state.observed.add(slot);
     state.observer.observe(slot, { childList: true });
@@ -53957,13 +53980,20 @@ function retainSlotObserver(slot) {
       if (current2 === 1) {
         state.counts.delete(slot);
         state.activeCount -= 1;
+        const ref = state.refBySlot.get(slot);
+        if (ref) {
+          state.activeRefs.delete(ref);
+          state.refBySlot.delete(slot);
+        } else {
+          state.activeRefs.delete(slot);
+        }
       }
     } else {
       state.counts.set(slot, current2 - 1);
     }
     if (state.activeCount <= 0) {
       state.observer.disconnect();
-      if (observersByDoc.get(doc) === state) observersByDoc.delete(doc);
+      if (observersByDoc.get(owner) === state) observersByDoc.delete(owner);
     }
   };
 }
