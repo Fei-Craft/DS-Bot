@@ -48,15 +48,19 @@ describe('mobile/scripts/run-tests.mjs argument parsing', () => {
     }
   })
 
-  it('conservatively treats unlisted Node value flags as non-positional while preserving positional targets', () => {
+  it('handles Node CLI value/boolean flags, attached short flags, and rejects ambiguous unlisted flags', () => {
     const generalNodeValueFlagCases = [
       ['--title', 'mobile-unit'],
       ['--title=mobile-unit'],
       ['--input-type', 'module'],
       ['--watch-path', 'src'],
+      ['--watch', '--watch-path', 'src/team/demo-link.test.ts'],
       ['--disable-warning', 'DEP0040'],
       ['--redirect-warnings', '/tmp/warnings.log'],
       ['--cpu-prof-dir', '/tmp/prof'],
+      ['-r./setup.mjs'],
+      ['-Cproduction'],
+      ['--unknown-value-flag=some-val'],
     ]
 
     for (const args of generalNodeValueFlagCases) {
@@ -83,8 +87,27 @@ describe('mobile/scripts/run-tests.mjs argument parsing', () => {
     ])
     assert.equal(hasPositionalTarget(['--no-warnings', 'src/team/demo-link.test.ts']), true)
     assert.equal(hasPositionalTarget(['--trace-warnings', 'src/team/demo-link.test.ts']), true)
+    assert.equal(hasPositionalTarget(['--experimental-transform-types', './custom-check.mjs']), true)
+    assert.deepEqual(buildNodeArgs(['--experimental-transform-types', './custom-check.mjs']), [
+      '--test',
+      '--test-timeout=60000',
+      '--test-force-exit',
+      '--experimental-transform-types',
+      './custom-check.mjs',
+    ])
+    assert.equal(hasPositionalTarget(['-r./setup.mjs', './smoke.mjs']), true)
+    assert.equal(hasPositionalTarget(['-Cproduction', 'src/team']), true)
     assert.equal(hasPositionalTarget(['--unknown-boolean-flag']), false)
-    assert.equal(hasPositionalTarget(['--unknown-boolean-flag', 'src/team/demo-link.test.ts']), true)
+    assert.equal(hasPositionalTarget(['--unknown-boolean-flag', '--', './custom-check.mjs']), true)
+    assert.equal(hasPositionalTarget(['--unknown-value-flag=some-val', './custom-check.mjs']), true)
+    assert.throws(
+      () => hasPositionalTarget(['--unknown-flag', 'some-arg']),
+      /ambiguous option --unknown-flag followed by some-arg; use --unknown-flag=some-arg or separate test targets with --/,
+    )
+    assert.throws(
+      () => buildNodeArgs(['--unknown-flag', 'src/team/demo-link.test.ts']),
+      /ambiguous option --unknown-flag followed by src\/team\/demo-link\.test\.ts/,
+    )
   })
 
   it('detects positional targets alongside boolean and value flags', () => {
@@ -160,5 +183,13 @@ describe('mobile/scripts/run-tests.mjs argument parsing', () => {
     })
     assert.equal(argErrResult.status, 1, 'expected exit 1 for missing flag value')
     assert.match(argErrResult.stderr, /missing value for option --test-skip-pattern/)
+
+    const ambiguousErrResult = spawnSync(process.execPath, [RUNNER_PATH, '--unknown-flag', 'some-arg'], {
+      cwd: MOBILE_ROOT,
+      env: cleanEnv,
+      encoding: 'utf8',
+    })
+    assert.equal(ambiguousErrResult.status, 1, 'expected exit 1 for ambiguous unlisted option')
+    assert.match(ambiguousErrResult.stderr, /ambiguous option --unknown-flag followed by some-arg/)
   })
 })

@@ -18,6 +18,7 @@ export const VALUE_FLAGS = new Set([
   '--test-concurrency',
   '--test-timeout',
   '--test-isolation',
+  '--experimental-test-isolation',
   '--test-coverage-branches',
   '--test-coverage-functions',
   '--test-coverage-lines',
@@ -32,8 +33,30 @@ export const VALUE_FLAGS = new Set([
   '--conditions',
   '-C',
   '--loader',
+  '--experimental-loader',
   '--env-file',
   '--env-file-if-exists',
+  '--input-type',
+  '--title',
+  '--watch-path',
+  '--watch-kill-signal',
+  '--disable-warning',
+  '--redirect-warnings',
+  '--cpu-prof-dir',
+  '--cpu-prof-interval',
+  '--cpu-prof-name',
+  '--heap-prof-dir',
+  '--heap-prof-interval',
+  '--heap-prof-name',
+  '--max-http-header-size',
+  '--report-dir',
+  '--report-directory',
+  '--report-filename',
+  '--report-signal',
+  '--unhandled-rejections',
+  '--v8-pool-size',
+  '--inspect-port',
+  '--debug-port',
 ])
 
 export const BOOLEAN_FLAGS = new Set([
@@ -43,6 +66,11 @@ export const BOOLEAN_FLAGS = new Set([
   '--experimental-test-coverage',
   '--experimental-test-module-mocks',
   '--experimental-test-snapshots',
+  '--experimental-transform-types',
+  '--experimental-strip-types',
+  '--experimental-vm-modules',
+  '--experimental-require-module',
+  '--experimental-detect-module',
   '--watch',
   '-w',
   '--watch-preserve-output',
@@ -53,6 +81,12 @@ export const BOOLEAN_FLAGS = new Set([
   '--trace-uncaught',
   '--enable-source-maps',
   '--expose-gc',
+  '--cpu-prof',
+  '--heap-prof',
+  '--prof',
+  '--preserve-symlinks',
+  '--preserve-symlinks-main',
+  '--zero-fill-buffers',
   '--inspect',
   '--inspect-brk',
   '--inspect-wait',
@@ -75,26 +109,21 @@ export function hasPositionalTarget(extraArgs) {
   for (let i = 0; i < extraArgs.length; i += 1) {
     const arg = extraArgs[i]
     if (arg === '--') return i + 1 < extraArgs.length
-    if (arg.startsWith('-')) {
+    if (arg.length > 1 && arg.startsWith('-')) {
       const eq = arg.indexOf('=')
-      const flagName = eq === -1 ? arg : arg.slice(0, eq)
-      if (eq === -1) {
-        if (VALUE_FLAGS.has(flagName)) {
-          if (i + 1 >= extraArgs.length) {
-            throw new Error(`run-tests: missing value for option ${flagName}`)
-          }
-          i += 1
-        } else if (
-          !BOOLEAN_FLAGS.has(flagName) &&
-          !flagName.startsWith('--no-') &&
-          i + 1 < extraArgs.length &&
-          !extraArgs[i + 1].startsWith('-') &&
-          !TEST_FILE_RE.test(extraArgs[i + 1])
-        ) {
-          // Conservatively treat unlisted Node CLI flags (e.g. --title, --input-type,
-          // --watch-path, --disable-warning) as value-taking when followed by a non-test-file
-          // argument so their value is not mistaken for a positional test target.
-          i += 1
+      if (eq !== -1) continue
+      // Short option with attached value (e.g. -r./setup.mjs, -Cproduction) does not consume the next token.
+      if (!arg.startsWith('--') && arg.length > 2) continue
+      if (VALUE_FLAGS.has(arg)) {
+        if (i + 1 >= extraArgs.length) {
+          throw new Error(`run-tests: missing value for option ${arg}`)
+        }
+        i += 1
+      } else if (!BOOLEAN_FLAGS.has(arg) && !arg.startsWith('--no-')) {
+        if (i + 1 < extraArgs.length && !extraArgs[i + 1].startsWith('-')) {
+          throw new Error(
+            `run-tests: ambiguous option ${arg} followed by ${extraArgs[i + 1]}; use ${arg}=${extraArgs[i + 1]} or separate test targets with --`,
+          )
         }
       }
     } else {
