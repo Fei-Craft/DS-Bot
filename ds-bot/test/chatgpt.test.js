@@ -575,3 +575,49 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
   }
   assert.deepEqual({ owner: ownerRow?.owner, name: ownerRow?.name }, { owner: 'b1', name: 'Chief' })
 })
+
+test('cacheAffinitySession preserves real sessionId for third-party adapters and rewrites built-in namespaces', () => {
+  const listeners = []
+  const directory = [
+    { provider: 'neartoken', settingsNs: 'ui-neartoken-provider' },
+    { provider: 'custom-plugin', settingsNs: 'custom-llm-plugin' },
+    { provider: 'openai', settingsNs: 'llm-pi-ai' },
+    { provider: 'deepseek', settingsNs: 'llm-deepseek' },
+    { provider: 'deepseek-official', settingsNs: 'llm-deepseek-api-key' },
+  ]
+  const ctx = {
+    on(name, listener) { if (name === 'llm/stream') listeners.push(listener) },
+    llm: { listConfigurableProviders: () => directory },
+  }
+  const rt = {
+    ctx,
+    cacheAffinityOf: () => undefined,
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  const listener = listeners.find(fn => fn.name === 'cacheAffinitySession')
+  assert.ok(listener)
+
+  const run = provider => {
+    const req = { provider, model: 'm', sessionId: 'sess-real-1', messages: [{ role: 'user', content: [] }] }
+    listener(req, () => 'passed')
+    return req
+  }
+
+  // Third-party provider plugins keep their real sessionId untouched.
+  for (const provider of ['neartoken', 'custom-plugin']) {
+    const req = run(provider)
+    assert.equal(req.sessionId, 'sess-real-1', `${provider} must keep real sessionId`)
+    assert.equal(rt.isCacheAffinityRewritten(req), false)
+    assert.equal(rt.originalSessionId(req), undefined)
+  }
+
+  // Built-in DSH LLM namespaces still get the hashed cache affinity key.
+  for (const provider of ['openai', 'deepseek', 'deepseek-official']) {
+    const req = run(provider)
+    assert.equal(req.sessionId, stableCacheKey('session', 'sess-real-1'), `${provider} must still rewrite sessionId`)
+    assert.equal(rt.isCacheAffinityRewritten(req), true)
+    assert.equal(rt.originalSessionId(req), 'sess-real-1')
+  }
+})
