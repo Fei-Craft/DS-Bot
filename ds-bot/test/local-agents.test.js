@@ -34,7 +34,7 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', content: [{ type: 'text', text }], toolCallId: callId, isError, source: { kind: 'tool', callId } })
 
 // An adapter wired to the fake CLIs: every engine route spawns `node fixture`.
-function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout } = {}) {
+function makeAdapter({ records = {}, preset = 'workspace-write', review = false, acp = FIXTURES.acp, acpArgs = [], cancelAckTimeoutMs, codex = FIXTURES.codex, codexArgs = [], claude = FIXTURES.claude, claudeArgs = [], cwdFor, attachments, fs, rt, freshMemoryView, secretEnvForSession, idleCloseMs, activeToolCloseMs, toolsFor, switchOnResumeLost, setTimeout, clearTimeout, customAgents = [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }, { id: 'fake2', name: 'Fake ACP 2', command: 'x', args: [] }] } = {}) {
   const files = { acp, codex, claude }
   const spawned = []
   const adapter = new LocalAgentAdapter({
@@ -48,7 +48,7 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
     ...(switchOnResumeLost !== undefined ? { switchOnResumeLost } : {}),
     setTimeout,
     clearTimeout,
-    customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }, { id: 'fake2', name: 'Fake ACP 2', command: 'x', args: [] }],
+    customAgents: () => customAgents,
     findExecutable: path => path,
     spawnEngine: (kind, route, spec) => {
       const engine = kind === 'acp' ? new AcpEngine(route, { ...spec, command: process.execPath, args: [files.acp, ...acpArgs] }, { findExecutable: path => path, cancelAckTimeoutMs })
@@ -155,6 +155,876 @@ async function collect(stream) {
 }
 
 const options = (sessionId, messages, extra = {}) => ({ provider: 'local-acp-fake', model: 'default', sessionId, messages, tools: [{ name: 'message_bot' }], signal: AbortSignal.timeout(60_000), ...extra })
+
+// One CLI session has one event queue, so only one request may read it at a time (#3924).
+// A context-only message wakes nothing on its own but still gives a request something to hand
+// over, so it is the shape that must wait for the slot rather than short-circuit (#3924).
+const contextOnly = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'time-context' } })
+
+const until = async (check, label) => {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail(`timed out waiting for ${label}`)
+}
+
+test('two concurrent streams on one session do not split the turn (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  const controller = new AbortController()
+  t.after(() => { controller.abort() })
+  const seen = { first: '', second: '' }
+  const run = async (key, messages) => {
+    try {
+      for await (const chunk of adapter.stream(options('s1', messages, { signal: controller.signal }))) {
+        if (chunk.type === 'text-delta') seen[key] += chunk.text
+      }
+    } catch { /* the test aborts the turns */ }
+  }
+  const first = run('first', [user('m-first', 'hang one')])
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  // The host's own request carries the session history too; only input past the handed message is
+  // new, and this one has none, so it must queue instead of reading beside the running turn.
+  const second = run('second', [user('m-first', 'hang one'), contextOnly('c-b', 'the clock moved on')])
+  await flushPump()
+  const live = adapter.live.get('s1')
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'a request with no new user message waits for the slot')
+  for (const text of ['alpha-1', 'alpha-2', 'alpha-3', 'alpha-4']) {
+    live.push({ type: 'text', text })
+    await flushPump()
+  }
+  assert.equal(seen.second, '', `the queued stream must not read the running turn's events (saw ${seen.second})`)
+  assert.equal(seen.first, 'alpha-1alpha-2alpha-3alpha-4')
+  controller.abort()
+  await Promise.allSettled([first, second])
+})
+
+// A tool-result continuation and an approval step are not a person steering, even though the
+// history they carry contains the user message that started the turn.
+test('a continuation carrying old user history is not a steer (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  assert.equal(live.handed, 'm-first', 'the running turn already handed its user message')
+  // Same history, plus a tool result answering a call the CLI is waiting on: nothing new for a
+  // person to have said, but the request does have something to hand over.
+  live.pending.set('call-1', { name: 'ask_user', resolve: () => {} })
+  const second = adapter.stream(options('s1', [user('m-first', 'hang one'), toolResult('m-t', 'call-1', 'ok')]))
+  const iterator = second[Symbol.asyncIterator]()
+  const firstChunk = iterator.next()
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the continuation waits instead of taking the slot')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first, firstChunk])
+})
+
+// The other half: a request that really does carry a new user message takes the slot, and the
+// reader that held it must leave the queue before the new one starts reading.
+test('a new user message takes over, and the old reader leaves the queue (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const seen = { first: '', second: '' }
+  const finished = { first: undefined, second: undefined }
+  const run = async (key, messages) => {
+    try {
+      for await (const chunk of adapter.stream(options('s1', messages))) {
+        if (chunk.type === 'text-delta') seen[key] += chunk.text
+        if (chunk.type === 'finish') finished[key] = chunk.reason?.kind
+      }
+    } catch { /* closed below */ }
+  }
+  const first = run('first', [user('m-first', 'hang one')])
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const second = run('second', [user('m-first', 'hang one'), user('m-second', 'hang two')])
+  // The old reader ends because the new one took the session, not because it finished.
+  await until(() => live.readerQueue !== undefined || live.readerHolder !== undefined, 'the takeover to settle')
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 0, 'no waiter is left behind by the takeover')
+  live.push({ type: 'text', text: 'bravo' })
+  await flushPump()
+  assert.equal(seen.first, '', `the reader that lost the slot reads nothing more (saw ${seen.first})`)
+  assert.equal(seen.second, 'bravo', 'the new reader gets the session')
+  // A reader that really was preempted still reports an abort: the fix is about requests that
+  // never sent anything, not about relabelling aborts as stops.
+  assert.equal(finished.first, 'aborted', 'the preempted reader ends as aborted')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first, second])
+})
+
+// An auxiliary request must not run on the persistent CLI conversation: it would enter that
+// conversation and move the handed cursor to a message the log does not have (#3924).
+test('an auxiliary purpose never reaches the live session (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const done = await collect(adapter.stream(options('s1', [user('m1', 'Hello')])))
+  assert.ok(done.text.startsWith('ok'), `the turn answered: ${done.text}`)
+  const live = adapter.live.get('s1')
+  const handedBefore = live.handed
+  assert.equal(handedBefore, 'm1', 'the turn handed its user message')
+  for (const purpose of ['turn-outline', 'provider-test', 'some-new-auxiliary']) {
+    await assert.rejects(
+      () => collect(adapter.stream(options('s1', [user('m1', 'Hello')], { purpose }))),
+      /must not run on a live local-agent session/,
+      `${purpose} must be refused`,
+    )
+  }
+  assert.equal(live.handed, handedBefore, 'an auxiliary request never moves the handed cursor')
+})
+
+// Closing a session must release whoever is parked in the reader queue, or that request waits for
+// a live that will never answer again.
+test('closing a session releases a parked reader (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parked = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), contextOnly('c-p', 'the clock moved on')])))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
+  await adapter.closeLive(live)
+  const settled = await Promise.race([parked, delay(2_000).then(() => ({ timeout: true }))])
+  assert.equal(settled.timeout, undefined, 'a parked reader does not outlive its session')
+  assert.equal(settled.finish?.kind, 'stop', 'the parked reader gets the same finish as a drain')
+  await Promise.allSettled([first])
+})
+
+// Closing a session releases every parked reader, even when the reader that held the slot never
+// reports leaving the loop.
+test('closing a session releases parked readers even with a silent holder (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parked = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), contextOnly('c-p', 'the clock moved on')])))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
+  // A holder that never leaves: only the queue drain can free the parked request.
+  live.readerHolder = { stop() {}, release() {}, exited: new Promise(() => {}), stopSignal: new Promise(() => {}), cancelled: false, stopped: false }
+  await adapter.closeLive(live)
+  const settled = await Promise.race([parked.then(() => 'done'), delay(2_000).then(() => 'stuck')])
+  assert.equal(settled, 'done', 'the parked reader does not outlive its session')
+  await Promise.allSettled([first])
+})
+// The short-circuit only covers a re-send with nothing at all after the handed message. A request
+// that carries an assistant step and a tool result is the shape a reconnect resumes, and it has to
+// run: "nothing new" is not "nothing to do" (#3013 / #3924).
+test('a resume-shaped request is not short-circuited (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const resumed = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    { id: 'a1', role: 'assistant', content: [{ type: 'tool-call', id: 'call-9', name: 'message_bot', arguments: '{}' }] },
+    toolResult('tr1', 'call-9', 'pong'),
+  ])))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the resume-shaped request waits for the slot instead of short-circuiting')
+  // The same history with nothing after the handed message does short-circuit: nothing to resume.
+  const idle = await collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  assert.equal(idle.finish?.kind, 'stop')
+  assert.equal(idle.text, '', 'nothing to do, so nothing ran')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first, resumed])
+})
+test('the reader slot queues ordinary requests but lets a user turn through (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const slot = await adapter.acquireReader(live)
+  let ordinary = 'waiting'
+  const queued = adapter.acquireReader(live).then((granted) => { ordinary = 'granted'; return granted })
+  await flushPump()
+  assert.equal(ordinary, 'waiting', 'an ordinary request waits for the running reader')
+  let interrupting = 'waiting'
+  const immediate = adapter.acquireReader(live, { interrupt: true }).then((granted) => { interrupting = 'granted'; return granted })
+  await flushPump()
+  assert.equal(interrupting, 'waiting', 'the takeover waits for the reader that holds the queue')
+  // The holder reports leaving the loop, the way a drain does in its `finally`.
+  slot.exit()
+  await flushPump()
+  assert.equal(interrupting, 'granted', 'a request carrying a user message takes the slot once it is free')
+  assert.equal(ordinary, 'waiting', 'the queued request keeps waiting behind the steer')
+  slot.release()
+  await flushPump()
+  assert.equal(ordinary, 'waiting', 'the released older holder does not hand the slot to the queue')
+  const steerSlot = await immediate
+  steerSlot.release()
+  const queuedSlot = await queued
+  assert.equal(ordinary, 'granted', 'the queued request proceeds once the slot is free again')
+  queuedSlot.release()
+})
+
+test('two requests in the same tick both get the reader slot (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const slot = await adapter.acquireReader(live)
+  const order = []
+  const first = adapter.acquireReader(live).then((granted) => { order.push('first'); return granted })
+  const second = adapter.acquireReader(live).then((granted) => { order.push('second'); return granted })
+  slot.release()
+  const gotFirst = await Promise.race([first, delay(1_000).then(() => undefined)])
+  assert.ok(gotFirst !== undefined, 'the first waiter is granted')
+  gotFirst.release()
+  const gotSecond = await Promise.race([second, delay(1_000).then(() => undefined)])
+  assert.ok(gotSecond !== undefined, 'the second waiter follows instead of waiting forever')
+  gotSecond.release()
+  assert.deepEqual(order, ['first', 'second'])
+})
+
+test('a cancelled request leaves the reader queue (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const slot = await adapter.acquireReader(live)
+  const controller = new AbortController()
+  const cancelled = adapter.acquireReader(live, { signal: controller.signal })
+  const later = adapter.acquireReader(live)
+  controller.abort()
+  const gone = await Promise.race([cancelled, delay(1_000).then(() => undefined)])
+  assert.ok(gone !== undefined, 'a cancelled request stops waiting at once')
+  assert.equal(gone.cancelled, true, 'it is told it never took the slot')
+  slot.release()
+  const next = await Promise.race([later, delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'the cancelled request does not hold the slot')
+  next.release()
+})
+
+// A waiter that was incremental when it queued can be woken after a newer turn already handed
+// past its own snapshot. Replaying then re-sends old turns and moves the handed cursor back, so
+// that newer turn supersedes it: it ends silently, and the cursor stays where the turn left it.
+test('a queued request superseded by a newer turn ends silently instead of replaying (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const seen = { queued: '', finish: undefined }
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  assert.equal(live.handed, 'm-first')
+  const queued = (async () => {
+    try {
+      for await (const chunk of adapter.stream(options('s1', [
+        user('m-first', 'hang one'),
+        contextOnly('c-late', 'the clock moved on'),
+      ], { signal: AbortSignal.timeout(5_000) }))) {
+        if (chunk.type === 'text-delta') seen.queued += chunk.text
+        if (chunk.type === 'finish') seen.finish = chunk.reason?.kind
+      }
+    } catch { /* the test fails on the assertions below */ }
+  })()
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the context-only request waits for the slot')
+  // A newer turn hands a message past this request's snapshot while it still waits.
+  live.handed = 'm-second'
+  if (live.queue.length > 0) live.queue.at(-1).delivery = { id: 'm-second' }
+  live.readerHolder.release()
+  await Promise.allSettled([queued])
+  assert.equal(seen.queued, '', 'the superseded request does not replay the conversation')
+  assert.equal(seen.finish, 'stop', 'it ends silently, not as an abort')
+  assert.equal(live.handed, 'm-second', 'the handed cursor is not moved back to the stale snapshot')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// The third condition of that check: a replacement with no handed message is a brand-new CLI
+// session, which is exactly the case that has to replay instead of ending silently.
+test('a waiter woken on a fresh live replays instead of being superseded (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parkedController = new AbortController()
+  t.after(() => parkedController.abort())
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-late', 'the clock moved on'),
+  ], { signal: parkedController.signal }))).catch(error => error)
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  // The live that replaces it is a fresh CLI session: nothing has been handed in it yet.
+  const fresh = {
+    handed: undefined, queue: [], pending: new Map(), pendingContext: [], state: 'running',
+    activeStreams: 0, spec: { kind: 'acp', name: 'Fake ACP' }, readerHolder: undefined, readerQueue: undefined,
+    dead: false,
+  }
+  adapter.liveFor = async () => fresh
+  adapter.ensureMcp = async () => undefined
+  adapter.openEngineSession = async () => { throw new Error('the request reached the engine open') }
+  live.dead = true
+  live.readerHolder.release()
+  const outcome = await parked
+  assert.match(String(outcome?.message ?? ''), /reached the engine open/, 'a fresh live replays; it is not a superseded snapshot')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
+// The live a request queued against can be replaced while it waits. The replacement decides again
+// whether the request carries a user turn, instead of preempting on the dead session's state.
+test('a request that outlives its live re-decides the steer on the replacement (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  // Already handed a later message, so this request's delta holds no user input and it waits.
+  live.handed = 'm-second'
+  if (live.queue.length > 0) live.queue.at(-1).delivery = { id: 'm-second' }
+  const parkedController = new AbortController()
+  t.after(() => parkedController.abort())
+  const calls = []
+  const acquire = adapter.acquireReader.bind(adapter)
+  adapter.acquireReader = async (target, opts = {}) => {
+    calls.push(Boolean(opts.interrupt))
+    // Bail out right after the replacement's slot is taken: the decision is what this test reads.
+    if (calls.length === 2) parkedController.abort()
+    return acquire(target, opts)
+  }
+  // The replacement has handed only the first message, so the same request is a steer on it.
+  const replacement = {
+    handed: 'm-first', queue: [], pending: new Map(), dead: false, activeStreams: 0,
+    spec: { kind: 'acp', name: 'Fake ACP' }, readerHolder: undefined, readerQueue: undefined,
+  }
+  // The decisions are what this test reads, not the chunks; the request is aborted below.
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    user('m-second', 'two'),
+    contextOnly('c-late', 'the clock moved on'),
+  ], { signal: parkedController.signal }))).catch(() => undefined)
+  await flushPump()
+  assert.equal(calls.length, 1, 'the request queued behind the running reader')
+  assert.equal(calls[0], false, 'no user input past the message it saw handed')
+  // The live it queued against goes away while it waits, and the replacement has another cursor.
+  adapter.liveFor = async () => replacement
+  live.dead = true
+  live.readerHolder.release()
+  await Promise.allSettled([parked])
+  assert.deepEqual(calls, [false, true], 'the takeover decision is made again on the live that replaced it')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
+// Two user turns arriving in one tick both take the session. Only one of them may end up reading
+// the CLI's single event queue; the other waits for the first reader to leave it.
+test('two takeovers in one tick never read the queue at once (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  let active = 0
+  let peak = 0
+  const drain = adapter.drain.bind(adapter)
+  adapter.drain = async function* (...args) {
+    active += 1
+    peak = Math.max(peak, active)
+    try { yield* drain(...args) } finally { active -= 1 }
+  }
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const second = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), user('m-second', 'two')])))
+  const third = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    user('m-second', 'two'),
+    user('m-third', 'three'),
+  ])))
+  await until(() => live.handed === 'm-third', 'the last takeover to hand its message')
+  await flushPump()
+  assert.equal(peak, 1, 'only one drain reads the session at a time')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first, second, third])
+})
+
+// A skill catalog is DSH-only: the adapter filters it out of everything it sends to a CLI, so a
+// request that carries nothing else has nothing to hand over and must not hold the slot (#3924).
+test('a DSH-only context message does not keep a request waiting (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const catalog = { id: 'c-skill', role: 'user', content: [{ type: 'text', text: 'skill catalog' }], source: { kind: 'skill-catalog' } }
+  const idle = await Promise.race([
+    collect(adapter.stream(options('s1', [user('m-first', 'hang one'), catalog]))),
+    delay(1_000).then(() => 'waiting'),
+  ])
+  assert.notEqual(idle, 'waiting', 'nothing goes to the CLI, so the request does not queue')
+  assert.equal(idle.finish?.kind, 'stop')
+  assert.equal(live.readerQueue?.length ?? 0, 0, 'the DSH-only message parks no reader')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A replacement can die too. The request must follow every dead live instead of parking on the
+// first one (#3924).
+test('a request that keeps meeting dead lives reconnects until one is alive (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parkedController = new AbortController()
+  t.after(() => parkedController.abort())
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-late', 'the clock moved on'),
+  ], { signal: parkedController.signal }))).catch(error => error)
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  const make = dead => ({
+    handed: undefined, queue: [], pending: new Map(), pendingContext: [], state: 'running',
+    activeStreams: 0, spec: { kind: 'acp', name: 'Fake ACP' }, readerHolder: undefined, readerQueue: undefined, dead,
+  })
+  const seen = []
+  adapter.liveFor = async () => {
+    const next = make(seen.length < 2)
+    seen.push(next)
+    return next
+  }
+  adapter.ensureMcp = async () => undefined
+  adapter.openEngineSession = async () => { throw new Error('the request reached the engine open') }
+  live.dead = true
+  live.readerHolder.release()
+  const outcome = await parked
+  assert.equal(seen.length, 3, 'the request followed both dead lives and the live one')
+  assert.match(String(outcome?.message ?? ''), /reached the engine open/, 'it proceeded on the live replacement')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
+// A slot a takeover ended must not hand the queue to a waiter behind the preemptor's back: that
+// would run two drains on one queue (#3924).
+test('a preempted slot never dispatches the queue on release (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const first = await adapter.acquireReader(live)
+  let granted = false
+  const waiting = adapter.acquireReader(live).then((slot) => { granted = true; return slot })
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request waits')
+  const takeover = adapter.acquireReader(live, { interrupt: true })
+  await flushPump()
+  // The old drain leaves in its `finally` while the takeover is still waiting for it.
+  first.release()
+  await flushPump()
+  const held = await takeover
+  assert.equal(granted, false, 'the preempted slot does not dispatch the waiter')
+  held.release()
+  const next = await Promise.race([waiting, delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'the waiter proceeds once the takeover lets go')
+  next.release()
+})
+
+// A takeover cancelled inside the wait window must hand the queue on: the holder it ended will not
+// dispatch it, so every later reader would park on a stopped slot (#3924).
+test('a takeover cancelled while waiting does not park the queue on a stopped slot (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = { spec: { kind: 'acp', name: 'Fake ACP' } }
+  const first = await adapter.acquireReader(live)
+  const waiting = adapter.acquireReader(live)
+  await flushPump()
+  const controller = new AbortController()
+  const takeover = adapter.acquireReader(live, { interrupt: true, signal: controller.signal })
+  await flushPump()
+  assert.equal(live.readerHolder, first, 'the takeover is waiting for the old reader')
+  controller.abort()
+  first.release()
+  const cancelled = await takeover
+  assert.equal(cancelled.cancelled, true, 'the cancelled takeover takes no slot')
+  // The invariant is about the holder, not about a transient flag: after the cancellation the queue
+  // must not be left parked on the slot the takeover stopped.
+  assert.notEqual(live.readerHolder?.stopped, true, 'the queue is not parked on the stopped slot')
+  const next = await Promise.race([waiting, delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'an ordinary request still gets the slot')
+  next.release()
+})
+
+// The orphan-turn cleanup only belongs to the request that still owns the slot; another request
+// may have taken the session over in the meantime (#3924).
+test('a superseded preemptor does not stop the turn another request owns (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  assert.equal(live.state, 'running')
+  const acquire = adapter.acquireReader.bind(adapter)
+  adapter.acquireReader = async (target, opts = {}) => {
+    const granted = await acquire(target, opts)
+    if (opts.interrupt === true) {
+      // Another takeover installs itself right after this one, then this request is cancelled before
+      // it can send anything: the slot it holds is no longer the reader that owns the session.
+      target.readerHolder = { stopped: false, released: true, release() {}, stop() {} }
+      controller.abort()
+    }
+    return granted
+  }
+  const second = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    user('m-second', 'two'),
+  ], { signal: controller.signal }))).catch(() => undefined)
+  await Promise.allSettled([second])
+  await flushPump()
+  assert.equal(live.state, 'running', 'the turn belongs to the request that took the session over')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A takeover that fails after it took the gate must hand the gate back, or every later takeover on
+// that session waits behind a gate nobody will ever release.
+test('a takeover that fails while holding the gate releases it (#3924)', async () => {
+  const adapter = makeAdapter()
+  const broken = {
+    stop() { throw new Error('the old reader is broken') },
+    release() {}, exited: Promise.resolve(), stopSignal: new Promise(() => {}),
+    cancelled: false, stopped: false,
+  }
+  const live = { readerHolder: broken, readerQueue: [], spec: { kind: 'acp', name: 'Fake ACP' } }
+  await assert.rejects(() => adapter.acquireReader(live, { interrupt: true }), /the old reader is broken/)
+  live.readerHolder = undefined
+  const next = await Promise.race([adapter.acquireReader(live, { interrupt: true }), delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'the gate is free after the failed takeover')
+  next.release()
+})
+
+// A takeover that is cancelled before it sends anything must not leave the turn it interrupted
+// running with no reader: nobody would ever read that turn's output.
+test('a takeover cancelled before sending leaves no orphan turn (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  assert.equal(live.state, 'running')
+  // Cancel right after the takeover has taken the slot, before it sends its prompt.
+  const acquire = adapter.acquireReader.bind(adapter)
+  adapter.acquireReader = async (target, opts = {}) => {
+    const granted = await acquire(target, opts)
+    if (opts.interrupt === true) controller.abort()
+    return granted
+  }
+  // Nothing is read from it: the request is cancelled right after it takes the slot.
+  const second = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    user('m-second', 'two'),
+  ], { signal: controller.signal }))).catch(() => undefined)
+  await Promise.allSettled([first, second])
+  await flushPump()
+  assert.equal(live.state, 'idle', 'the interrupted turn is stopped, not left running')
+  assert.equal(live.queue.length, 0, 'no prompt is left queued for a turn nobody reads')
+})
+
+// A preemptor cancelled while another takeover still holds the gate must not settle that gate: the
+// next preemptor would read a settled gate and walk straight past the takeover inside it, and both
+// would wake on the same `exited` (#3924).
+test('a preemptor cancelled while the gate is held does not let a later one through (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = { spec: { kind: 'acp', name: 'Fake ACP' } }
+  const first = await adapter.acquireReader(live)
+  // A takes the gate and waits for the holder to leave the queue.
+  const a = adapter.acquireReader(live, { interrupt: true })
+  await flushPump()
+  assert.equal(live.readerHolder, first, 'A waits for the holder to leave')
+  // B arrives behind A, then gives up while A still holds the gate.
+  const bController = new AbortController()
+  const b = adapter.acquireReader(live, { interrupt: true, signal: bController.signal })
+  await flushPump()
+  bController.abort()
+  const bSlot = await b
+  assert.equal(bSlot.cancelled, true, 'the cancelled preemptor takes no slot')
+  // C arrives behind the cancelled B: A still owns the gate, so C must wait too.
+  let cGranted = false
+  const c = adapter.acquireReader(live, { interrupt: true }).then((slot) => {
+    cGranted = true
+    return slot
+  })
+  await flushPump()
+  assert.equal(cGranted, false, 'a later preemptor does not walk past the gate A still holds')
+  // The holder leaves: A installs itself, and only then may C follow it.
+  first.release()
+  const aSlot = await a
+  assert.equal(aSlot.cancelled, false, 'A takes the slot it waited for')
+  assert.equal(live.readerHolder, aSlot, 'A is the reader that owns the session')
+  assert.equal(cGranted, false, 'C still waits behind A')
+  aSlot.release()
+  const cSlot = await c
+  assert.equal(cSlot.cancelled, false, 'C takes the slot once A is done with it')
+  cSlot.release()
+})
+
+// A takeover cancelled after it stopped the old reader leaves nobody reading that turn: the holder
+// will not dispatch the queue (its release is `takenOver`) and the takeover never installed itself,
+// so the turn is cleaned up here and the queue handed on only once the old drain has left it (#3924).
+test('a takeover cancelled after stopping the holder cleans up the orphan turn (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {
+    spec: { kind: 'acp', name: 'Fake ACP' }, state: 'running', queue: [], pending: new Map(),
+    events: [], autoRefused: [], textAfterAutoRefusal: false, readOnlyContinued: false,
+  }
+  const first = await adapter.acquireReader(live)
+  const controller = new AbortController()
+  const takeover = adapter.acquireReader(live, { interrupt: true, signal: controller.signal })
+  await flushPump()
+  assert.equal(live.readerHolder, first, 'the takeover is waiting for the old reader to leave')
+  assert.equal(first.stopped, true, 'it has already stopped the old reader')
+  controller.abort()
+  const cancelled = await takeover
+  assert.equal(cancelled.cancelled, true, 'the cancelled takeover takes no slot')
+  assert.equal(live.state, 'idle', 'the interrupted turn is stopped, not left running')
+  assert.equal(live.queue.length, 0, 'no prompt is left queued for a turn nobody reads')
+  // The old drain is still inside `live.next()`: handing the queue on now would put two readers in
+  // it at once.
+  assert.equal(live.readerHolder, first, 'the queue is not handed on before the old drain leaves')
+  assert.notEqual(live.readerGate, undefined, 'the gate is held until the old drain leaves')
+  first.exit()
+  await flushPump()
+  assert.equal(live.readerHolder, undefined, 'the queue moves once the old drain has left')
+  assert.equal(live.readerGate, undefined, 'the gate is released with it')
+  const next = await adapter.acquireReader(live)
+  assert.equal(next.cancelled, false, 'a later request gets the slot')
+  next.release()
+})
+
+// Two requests can arrive carrying the same last message. The one that finds nothing left to send
+// must not hold the slot: the turn that does have work would wait behind it forever (#3924).
+test('a request whose whole delta was handed while it waited does not hold the slot (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const seen = { finish: undefined, text: '' }
+  const queued = (async () => {
+    try {
+      for await (const chunk of adapter.stream(options('s1', [
+        user('m-first', 'hang one'),
+        contextOnly('c-late', 'the clock moved on'),
+      ], { signal: AbortSignal.timeout(5_000) }))) {
+        if (chunk.type === 'text-delta') seen.text += chunk.text
+        if (chunk.type === 'finish') seen.finish = chunk.reason?.kind
+      }
+    } catch { /* the test fails on the assertions below */ }
+  })()
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  // The session is suspended inside a tool call and a newer turn hands exactly the last message
+  // this request carries: it has nothing left to send.
+  live.state = 'suspended'
+  live.handed = 'c-late'
+  if (live.queue.length > 0) live.queue.at(-1).delivery = { id: 'c-late' }
+  live.readerHolder.release()
+  const settled = await Promise.race([
+    Promise.allSettled([queued]).then(() => 'done'),
+    delay(1_000).then(() => 'waiting'),
+  ])
+  assert.equal(settled, 'done', 'the empty delta ends instead of holding the slot')
+  assert.equal(seen.finish, 'stop', 'it ends silently, not as an abort')
+  assert.equal(seen.text, '', 'it does not read the running turn')
+  const next = await Promise.race([adapter.acquireReader(live), delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'a request with real work still gets the slot')
+  next.release()
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A replacement can turn the request into a pure re-send: it has already handed everything the
+// request carries, so the request must not queue behind that live's holder for a slot it would then
+// drop (#3924).
+test('a request whose delta the replacement already handed does not queue for the slot (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-late', 'the clock moved on'),
+  ]))).catch(error => error)
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  const holder = {
+    stopped: false, cancelled: false, release() {}, stop() {},
+    exited: new Promise(() => {}), stopSignal: new Promise(() => {}),
+  }
+  const replacement = {
+    handed: 'c-late', queue: [], pending: new Map(), pendingContext: [], state: 'idle',
+    activeStreams: 0, spec: { kind: 'acp', name: 'Fake ACP' }, dead: false,
+    readerHolder: holder, readerQueue: undefined,
+  }
+  adapter.liveFor = async () => replacement
+  live.dead = true
+  live.readerHolder.release()
+  const outcome = await Promise.race([parked, delay(1_000).then(() => 'waiting')])
+  assert.notEqual(outcome, 'waiting', 'the request does not queue on the replacement')
+  assert.equal(outcome.finish?.kind, 'stop', 'it ends silently')
+  assert.equal(replacement.readerQueue?.length ?? 0, 0, 'it never joins that queue')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
+// Closing a route while a request waits in the reader queue must fail that request the same way
+// the running reader is failed, not hand it an empty successful stream (#3924).
+test('closing a route fails a parked reader with the same close error (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')]))).catch(error => ({ error }))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-p', 'the clock moved on'),
+  ]))).catch(error => ({ error }))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
+  await adapter.closeRoute('local-acp-fake', 'the route was removed')
+  const [firstOut, parkedOut] = await Promise.all([first, parked])
+  assert.equal(firstOut.error?.code, 'LOCAL_AGENT_EXIT', 'the running reader sees the close error')
+  assert.equal(parkedOut.error?.code, 'LOCAL_AGENT_EXIT', 'the parked reader sees the same close error')
+  assert.match(parkedOut.error.message, /stopped: the route was removed/)
+})
+
+// A queued request cancelled by its own signal still has to report the abort finish a drain emits.
+test('a queued stream cancelled by its signal ends with finish aborted (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const controller = new AbortController()
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-p', 'the clock moved on'),
+  ], { signal: controller.signal })))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
+  controller.abort()
+  const out = await Promise.race([parked, delay(2_000).then(() => ({ timeout: true }))])
+  assert.equal(out.timeout, undefined, 'the cancelled reader settles')
+  assert.equal(out.finish?.kind, 'aborted', 'a queued cancellation produces the abort finish')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A secrets reopen swaps the slot for one on the fresh live; the end of that turn must release
+// the new slot too, or every later ordinary request parks behind it forever (#3924).
+test('a reopen after secretsChanged releases the fresh live reader slot (#3924)', async (t) => {
+  const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3924-secret-gate-'))
+  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  const gateFile = join(gateDir, 'gate')
+  let granted = true
+  const records = {}
+  const adapter = makeAdapter({
+    records,
+    customAgents: [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [], supportsSecretEnv: true }],
+    acpArgs: [`--wait-file-after-permission=${gateFile}`],
+    secretEnvForSession: sessionId => (granted && sessionId === 's1' ? { DSH_SECRET_ENV_PROBE: 'scoped' } : {}),
+  })
+  t.after(() => adapter.dispose())
+  const first = user('m1', 'ask-permission')
+  const ask = await collect(adapter.stream(options('s1', [first])))
+  const call = ask.calls.find(entry => entry.name === 'approve_agent_action')
+  assert.ok(call, 'the approval card is emitted')
+  const live1 = adapter.live.get('s1')
+  const approval = toolResult('m2', call.id, JSON.stringify({ decision: 'allow' }), false)
+  const followup = user('m3', 'queued after reopen')
+  const running = collect(adapter.stream(options('s1', [first, approval, followup])))
+  await until(() => live1.state === 'running' && live1.queue.length === 1, 'the queued follow-up')
+  granted = false
+  await adapter.secretsChanged()
+  assert.equal(live1.secretsStale, true, 'the running live is marked stale')
+  writeFileSync(gateFile, 'go')
+  const combined = await running
+  assert.equal(combined.finish?.kind, 'stop')
+  const live2 = adapter.live.get('s1')
+  assert.ok(live2 !== undefined && live2 !== live1, 'the queued turn ran on the reopened live')
+  assert.equal(live2.readerHolder, undefined, 'the reopened live released its reader slot')
+  // A later ordinary request must run instead of parking behind the old slot forever.
+  const later = await Promise.race([
+    collect(adapter.stream(options('s1', [first, approval, followup, contextOnly('c-later', 'later')]))),
+    delay(5_000).then(() => ({ timeout: true })),
+  ])
+  assert.equal(later.timeout, undefined, 'a later ordinary request is not parked forever')
+  assert.equal(later.finish?.kind, 'stop')
+})
+
+// A cursor rolled back to an id outside the request history (compacted history) is a replay,
+// not a newer turn overtaking the queued request; its input must still be delivered (#3924).
+test('a queued request replays when the handed cursor rolls back outside its history (#3924)', async (t) => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  await collect(adapter.stream(options('s1', [user('m0', 'hello')])))
+  const live = adapter.live.get('s1')
+  // The persisted cursor points at an id the rewritten history no longer contains.
+  live.handed = 'm-old'
+  records.s1 = { ...records.s1, handedId: 'm-old' }
+  const engine = adapter.engine('local-acp-fake')
+  const originalPrompt = engine.prompt.bind(engine)
+  let rejectFirstPrompt
+  const firstPrompt = new Promise((_, reject) => { rejectFirstPrompt = reject })
+  const prompts = []
+  let promptCalls = 0
+  engine.prompt = (...args) => {
+    promptCalls += 1
+    if (promptCalls === 1) return firstPrompt
+    prompts.push((args[1] ?? []).map(block => block.text ?? '').join('\n'))
+    return originalPrompt(...args)
+  }
+  const first = user('u1', 'first after rewrite')
+  const a = collect(adapter.stream(options('s1', [first]))).catch(error => ({ error }))
+  await until(() => live.handed === 'u1' && live.waiters.length === 1, 'request A to replay and wait for the CLI')
+  const scheduled = { id: 'sched1', role: 'user', content: [{ type: 'text', text: 'scheduled reminder' }], source: { kind: 'schedule' } }
+  const b = collect(adapter.stream(options('s1', [first, scheduled])))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'request B waits behind A')
+  rejectFirstPrompt(new Error('first prompt failed before confirmation'))
+  const [aOut, bOut] = await Promise.all([a, b])
+  assert.match(String(aOut.error?.message ?? ''), /first prompt failed before confirmation/)
+  assert.equal(bOut.finish?.kind, 'stop', 'B completes after the rollback')
+  assert.equal(prompts.length, 1, 'B replayed to the CLI')
+  assert.match(prompts[0], /scheduled reminder/, 'B input is delivered instead of being dropped')
+  assert.equal(records.s1.handedId, 'sched1', 'the cursor advances to the delivered input')
+})
+
+// The takeover wait must ride the injected clock and must not keep the process alive.
+test('waitForTakeover uses the injected clock and unrefs its timer (#3924)', async (t) => {
+  const timers = []
+  const adapter = makeAdapter({
+    setTimeout: (fn, ms) => {
+      const handle = { fn, ms, unrefed: false, cleared: false, unref() { this.unrefed = true; return this } }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeout: (handle) => { handle.cleared = true },
+  })
+  t.after(() => adapter.dispose())
+  const waiting = adapter.waitForTakeover(new Promise(() => {}))
+  await flushPump()
+  assert.equal(timers.length, 1, 'the wait timer goes through the injected clock')
+  assert.equal(timers[0].ms, 15_000)
+  assert.equal(timers[0].unrefed, true, 'the wait timer does not keep the process alive')
+  timers[0].fn()
+  assert.equal(await waiting, false, 'the injected clock ends the wait')
+  assert.equal(timers[0].cleared, true, 'the timer is cleared once it settles')
+  // A takeover that resolves clears its timer without waiting for the clock.
+  assert.equal(await adapter.waitForTakeover(Promise.resolve()), true)
+  assert.equal(timers.length, 2)
+  assert.equal(timers[1].cleared, true)
+})
 
 test('session-title and compaction stay deterministic, no CLI is started', async () => {
   const adapter = makeAdapter()
