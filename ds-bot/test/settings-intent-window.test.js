@@ -208,7 +208,7 @@ test('Apply saves the color just picked in a plan, not the one it was proposed w
       ui.$(selector).dispatchEvent(new window.Event('input', { bubbles: true }))
     })
   }
-  await ui.wait(10)
+  // No time passes: whatever a control still held back would be lost here.
   await ui.click('.bt-intent-apply')
   assert.equal(ui.prefs().accent, '#abcdef')
   assert.equal(ui.prefs().themes[ui.prefs().theme].light.bg, '#202020')
@@ -407,6 +407,22 @@ test('a letter typed anywhere goes to the input, but not from a field, an open m
   item.setAttribute('aria-expanded', 'true')
   await key(item)
   assert.notEqual(window.document.activeElement, input, 'an open menu keeps its own letters')
+})
+
+test('the search shortcut brings the input back while the last change is still shown', async () => {
+  const ui = await open({ plan: () => ({ items: [{ id: 'accent', value: '#111111' }], note: '' }) })
+  await ui.type('a dark accent')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.click('.bt-intent-apply')
+  await ui.wait(50)
+  assert.equal(ui.$('.bt-intent-input'), null, 'what was changed stands in its place')
+  // Either key: which one counts follows the system the test runs on.
+  for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+    await act(async () => { window.document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', bubbles: true, cancelable: true, ...init })) })
+  }
+  assert.ok(ui.$('.bt-intent-input'))
+  assert.ok(window.document.activeElement === ui.$('.bt-intent-input'))
 })
 
 test('the arrows walk from the input down the rows and back', async () => {

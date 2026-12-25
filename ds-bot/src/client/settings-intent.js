@@ -265,6 +265,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       event.stopPropagation()
       // The walkthrough keeps the keyboard to its own card, so it ends first.
       flushSync(() => { pagesRef?.current?.dismissTour() })
+      latest.current.leaveDone()
       toInput(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -435,6 +436,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     // What was proposed is off the table; the rows stay until the new words are looked up.
     if (phase === 'plan') { setDone(null); show('preview', rows.map(({ id, hit }) => ({ id, hit }))) }
   }
+  // What was just changed stands where the input was; this brings it back.
+  latest.current.leaveDone = () => { if (phase === 'done' && !paged) flushSync(() => { setDone(null); show('idle') }) }
   // Typing with nothing to type in goes to the input: over a finished round, after a click
   // on a switch, on any settings page. The key just pressed is its first letter.
   latest.current.catchLetter = (event) => {
@@ -443,7 +446,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     if (event.target?.nodeType !== 1 || (event.target !== document.body && !dialog.current?.contains(event.target))) return
     if (event.target.closest('input,textarea,select,[contenteditable],[role=listbox],[role=menu],[aria-haspopup][aria-expanded=true],.bt-tour-layer')) return
     if (dialog.current.querySelector('.bt-tour-layer')) return
-    if (phase === 'done' && !paged) flushSync(() => { setDone(null); show('idle') })
+    latest.current.leaveDone()
     toInput(true)
   }
   // The arrows walk from the input down the rows and back.

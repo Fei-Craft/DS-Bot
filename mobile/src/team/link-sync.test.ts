@@ -7,8 +7,10 @@ import { createStreamingStore } from '../screens/chat/streaming-store.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
-let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean) => number
+let errorTextFn: (error: unknown) => string
+let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean) => number
 let authRetryMs = 30_000
+let rateLimitRetryMs = 15_000
 let bgDisconnectMs = 15_000
 let foregroundProbeMs = 5_000
 let resumeConnectMs = 4_000
@@ -68,8 +70,10 @@ before(async () => {
   ;(globalThis as any).__syncTestHooks = {}
   const mod = await import('./link.ts')
   useTeamLinkFn = mod.useTeamLink
+  errorTextFn = mod.errorText
   reconnectDelayMsFn = mod.reconnectDelayMs
   authRetryMs = mod.AUTH_RETRY_MS
+  rateLimitRetryMs = mod.RATE_LIMIT_RETRY_MS
   bgDisconnectMs = mod.BACKGROUND_DISCONNECT_MS
   foregroundProbeMs = mod.FOREGROUND_PROBE_MS
   resumeConnectMs = mod.RESUME_CONNECT_MS
@@ -103,6 +107,7 @@ function mountUseTeamLink(options: {
   let pendingEffects: (() => void)[] = []
   let eventListener: ((ev: { event: string; data: any }) => void) | undefined
   let closeListener: (() => void) | undefined
+  let activeClientMock: { closeReason?: Error } | undefined
   let appStateListener: ((status: string) => void) | undefined
   let opens = 0
   const openArgs: unknown[][] = []
@@ -146,12 +151,15 @@ function mountUseTeamLink(options: {
       openArgs.push(args)
       const openOpts = args[3] as { signal?: AbortSignal; handshakeTimeoutMs?: number } | undefined
       await options.onOpen?.(opens, openOpts?.signal, args)
-      return {
+      const clientMock = {
+        closeReason: undefined as Error | undefined,
         onEvent(fn: (ev: { event: string; data: any }) => void) { eventListener = fn },
         onClose(fn: () => void) { closeListener = fn },
         close: async () => { options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
       }
+      activeClientMock = clientMock
+      return clientMock
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
       if (endpoint === 'state') return options.onStateCall(payload as { since?: number; live?: string })
@@ -183,7 +191,10 @@ function mountUseTeamLink(options: {
   return {
     render,
     emit: (event: string, data: any = {}) => eventListener?.({ event, data }),
-    dropLink: () => closeListener?.(),
+    dropLink: (reason?: Error) => {
+      if (activeClientMock !== undefined) activeClientMock.closeReason = reason
+      closeListener?.()
+    },
     appState: (s: string) => appStateListener?.(s),
     openArgs,
     cleanup: () => { for (const effect of effects) effect?.cleanup?.() },
@@ -2046,4 +2057,137 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   await h.render().call('state', { since: -1 })
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
+})
+
+test('errorText and useTeamLink surface friendly relay capacity copy and back off on dial failure and mid-session drops', async (t) => {
+  assert.equal(errorTextFn(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })), 'The relay server is busy right now due to high traffic. Please try again later.')
+  assert.equal(errorTextFn(new Error('RATE_LIMITED')), 'The relay server is busy right now due to high traffic. Please try again later.')
+  assert.equal(errorTextFn(Object.assign(new Error('SERVER_FULL'), { code: 'SERVER_FULL' })), 'The relay server is currently at capacity. Please try again later.')
+  assert.equal(errorTextFn(Object.assign(new Error('HOST_BUSY'), { code: 'HOST_BUSY' })), 'The computer has too many remote connections right now. Please try again shortly.')
+  assert.equal(errorTextFn(Object.assign(new Error('SLOW_CONSUMER'), { code: 'SLOW_CONSUMER' })), 'The relay connection was interrupted by heavy traffic. Please try again shortly.')
+  assert.equal(errorTextFn(Object.assign(new Error('Too many calls at once.'), { code: 'RATE_LIMITED', source: 'rpc' })), 'Too many calls at once.')
+  assert.equal(reconnectDelayMsFn(true, 0, false, true), rateLimitRetryMs)
+  assert.equal(reconnectDelayMsFn(false, 0, false, true), rateLimitRetryMs)
+
+  const scheduled: { id: number; ms: number; run: () => void }[] = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  let nextId = 1
+  const timers = new Map<number, { cleared: boolean }>()
+  ;(globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
+    const id = nextId++
+    timers.set(id, { cleared: false })
+    scheduled.push({ id, ms: ms ?? 0, run: fn })
+    return id
+  }
+  ;(globalThis as any).clearTimeout = (id: number) => {
+    const entry = timers.get(id)
+    if (entry) entry.cleared = true
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  })
+
+  // 1. Mid-session drop with closeReason=RATE_LIMITED surfaces error immediately and backs off.
+  let openAttempts = 0
+  const h = mountUseTeamLink({
+    async onOpen(attempt) {
+      openAttempts = attempt
+      if (attempt === 2) throw Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })
+    },
+    async onStateCall() {
+      return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(h.render().online, true)
+
+  h.dropLink(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' }))
+  const dropped = h.render()
+  assert.equal(dropped.online, false)
+  assert.equal(dropped.error, 'The relay server is busy right now due to high traffic. Please try again later.')
+  const dropRetry = scheduled.find(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared)
+  assert.ok(dropRetry, 'mid-session RATE_LIMITED drop must schedule rate-limit backoff instead of 0ms reconnect')
+
+  // 2. Subsequent dial rejection with RATE_LIMITED keeps the friendly error and backoff.
+  scheduled.length = 0
+  dropRetry.run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(openAttempts, 2)
+  assert.equal(h.render().error, 'The relay server is busy right now due to high traffic. Please try again later.')
+  assert.ok(scheduled.some(entry => entry.ms === rateLimitRetryMs && !timers.get(entry.id)?.cleared), 'dial RATE_LIMITED rejection must schedule rate-limit backoff')
+})
+
+test('useTeamLink preserves capacity and auth closeReason errors when link drops while initial hello RPC is in flight', async (t) => {
+  for (const scenario of [
+    {
+      code: 'RATE_LIMITED',
+      expectedError: 'The relay server is busy right now due to high traffic. Please try again later.',
+      expectedAuthError: null,
+    },
+    {
+      code: 'ACCOUNT_AUTH_REQUIRED',
+      expectedError: 'Sign in with your DS Bot account to use this Relay Server.',
+      expectedAuthError: 'ACCOUNT_AUTH_REQUIRED',
+    },
+  ]) {
+    let rejectHello!: (error: Error) => void
+    const h = mountUseTeamLink({
+      async onHelloCall() {
+        return await new Promise((_resolve, reject) => { rejectHello = reject })
+      },
+      async onStateCall() {
+        return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} } as TeamState
+      },
+    })
+    t.after(h.cleanup)
+    h.render()
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    // Mirror RpcClient.handleTransportClose(): reject in-flight hello with TRANSPORT_CLOSED and fire onClose with closeReason.
+    rejectHello(Object.assign(new Error('RPC hello ended because the link closed'), { code: 'TRANSPORT_CLOSED' }))
+    h.dropLink(Object.assign(new Error(scenario.code), { code: scenario.code }))
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    const view = h.render()
+    assert.equal(view.online, false)
+    assert.equal(view.error, scenario.expectedError, `${scenario.code}: catch(TRANSPORT_CLOSED) must not overwrite closeReason copy`)
+    assert.equal(view.authError, scenario.expectedAuthError, `${scenario.code}: catch(TRANSPORT_CLOSED) must preserve authError`)
+  }
+})
+
+test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
+  const origSetTimeout = globalThis.setTimeout
+  const scheduledMs: number[] = []
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 1000) scheduledMs.push(ms)
+    return origSetTimeout(fn, ms, ...args)
+  }
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+  assert.deepEqual(scheduledMs, [], 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
+  assert.match(String(h.render().error), /wss:\/\//)
+
+  // Foreground wake must not retry a deterministic TLS configuration error either.
+  h.appState('background')
+  const timersAfterBg = scheduledMs.length
+  h.appState('active')
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
+  assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
