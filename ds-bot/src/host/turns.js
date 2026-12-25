@@ -297,7 +297,7 @@ export function install(rt) {
   const saidByUser = ({ userInput, info }) => userInput === true || info?.byUser === true
   // Whether the turn is theirs. Not every turn without a sender is: a scheduled reminder has
   // none either. Going on with whatever failed is one, but says nothing of what they want.
-  const asksForUser = entry => saidByUser(entry) || entry.info?.role === 'continue'
+  const asksForUser = entry => saidByUser(entry) || entry.info?.role === 'continue' || (entry.info?.role === 'retry' && entry.retriesUser === true)
   const inTurn = check => (id) => {
     const entry = live.get(id)
     return entry?.turn !== undefined && check(entry)
@@ -3875,8 +3875,9 @@ export function install(rt) {
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
         const held = rt.groupOwners.has(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
         const byUser = saidByUser({ userInput, info })
-        const userTurn = asksForUser({ userInput, info })
+        const userTurn = asksForUser({ userInput, info, retriesUser: entry.retriesUser })
         const worked = workToolCount + localSideEffectTools > 0
+        entry.retriesUser = retry && userTurn
         entry.retrying = retry
         if (retry) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)

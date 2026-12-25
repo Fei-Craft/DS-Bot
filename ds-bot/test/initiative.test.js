@@ -472,6 +472,12 @@ test('only what the user said gives a Bot something to take care of, also when t
     assert.equal(await give(), false)
     host.end('b', failed)
   }
+  // It is the user's turn all the same, also when it is tried again.
+  host.open('b', await goesOn()); host.say('b', UNFINISHED_CALL); host.end('b')
+  const [{ message: second }] = await host.until(() => host.started('retry').length === 1 && host.started('retry'), 'its second try')
+  host.open('b', second)
+  assert.deepEqual([host.rt.userInTurn('b'), await give()], [true, false])
+  host.end('b')
   // After one the user wrote in, it does.
   host.open('b', host.userWrites('b', 'Take care of the checks')); host.end('b', failed)
   host.open('b', await goesOn())
@@ -480,7 +486,7 @@ test('only what the user said gives a Bot something to take care of, also when t
   // So does the second try.
   await host.rt.updateBot('b', { duty: '' })
   host.open('b', event); host.joins('b', 'Take care of the checks'); host.say('b', UNFINISHED_CALL); host.end('b')
-  const [{ message }] = await host.until(() => host.started('retry').length === 1 && host.started('retry'), 'the second try')
+  const { message } = (await host.until(() => host.started('retry').length === 2 && host.started('retry'), 'the second try'))[1]
   host.open('b', message)
   assert.equal(await give(), true)
   host.end('b')
