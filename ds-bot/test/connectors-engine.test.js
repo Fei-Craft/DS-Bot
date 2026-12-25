@@ -3864,10 +3864,126 @@ test('existing user Custom connector wins over a newly added built-in catalog en
   assert.equal(rt.secretValue('CONNECTOR_GITLAB_TOKEN'), undefined)
   const corpReq = rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-gitlab')
   assert.equal(corpReq?.status, 'canceled', 'removing custom GitLab cancels its pending request before built-in GitLab takes the ID')
-  assert.ok(delivered.some(m => m.toId === 'm1' && m.callId === 'call-corp-gitlab' && /removed/i.test(m.text)))
+  assert.equal(delivered.filter(m => m.toId === 'm1' && m.callId === 'call-corp-gitlab' && /removed/i.test(m.text)).length, 1, 'connector-remove delivers the cancellation notice once without double-canceling')
   const afterRemove = rt.connectorsView().connectors.filter(c => c.id === 'gitlab')
   assert.equal(afterRemove.length, 1)
   assert.equal(afterRemove[0].custom, undefined)
+})
+
+test('removing a custom connector via connector-disconnect cancels pending requests for colliding built-in and non-colliding custom IDs without settling onto the built-in', async (t) => {
+  const home = teamHome()
+  const seedCtx = fakeContext()
+  const seedRt = createRuntime(seedCtx, { home, github: false })
+  await seedRt.load()
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_GITLAB_TOKEN', value: 'TEST-corp-disconnect-gitlab-token', scope: [] })
+  await seedRt.secretEndpoint('secret-set', { name: 'CONNECTOR_NOTION_TOKEN', value: 'TEST-builtin-notion-token', scope: [] })
+  await seedCtx.dispose()
+
+  const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  seededState.connectors = {
+    gitlab: {
+      connectedAt: 100,
+      custom: { name: 'GitLab', url: 'https://gitlab.corp.internal/api/v4/mcp', headers: {}, oauth: true },
+      oauth: { authorizationServerUrl: 'https://gitlab.corp.internal', issuer: 'https://gitlab.corp.internal', tokenEndpointOrigin: 'https://gitlab.corp.internal' },
+    },
+    'corp-wiki': {
+      connectedAt: 110,
+      custom: { name: 'Corp Wiki', url: 'https://wiki.corp.internal/mcp', headers: {}, oauth: true },
+    },
+    notion: {
+      connectedAt: 120,
+    },
+  }
+  seededState.connectorRequests = {
+    m1: [
+      { id: 'req-corp-gitlab', connectorId: 'gitlab', name: 'GitLab', purpose: 'open corp MR', status: 'pending', askedAt: 1, callId: 'call-corp-gitlab' },
+      { id: 'req-corp-wiki', connectorId: 'corp-wiki', name: 'Corp Wiki', purpose: 'read corp handbook', status: 'pending', askedAt: 2, callId: 'call-corp-wiki' },
+      { id: 'req-builtin-notion', connectorId: 'notion', name: 'Notion', purpose: 'read team wiki', status: 'pending', askedAt: 3, callId: 'call-builtin-notion' },
+    ],
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
+
+  const ctx = fakeContext()
+  const plugin = { name: 'mcp', apply() {} }
+  ctx.get = name => name === 'loader' ? { import: async () => ({ default: plugin }), unwrapExports: e => e.default } : undefined
+  let allowMounts = false
+  const mounted = []
+  ctx.plugin = (_given, config) => {
+    const m = { config, disposed: false }
+    mounted.push(m)
+    return {
+      await: async () => {
+        if (!allowMounts || config.serverName !== 'gitlab') throw new Error('upstream unreachable')
+      },
+      dispose: () => { m.disposed = true },
+    }
+  }
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const delivered = []
+  rt.deliver = async (msg) => { delivered.push(msg) }
+  await rt.load()
+  await rt.loadSecrets()
+  // Let startup sync settle with failing mounts so pending requests stay open
+  // while saved credentials remain on disk.
+  await rt.connectorEndpoint('connector-retry', { id: 'gitlab' })
+  assert.equal(rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-gitlab')?.status, 'pending')
+  assert.equal(rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-wiki')?.status, 'pending')
+  assert.equal(rt.state.connectorRequests.m1.find(r => r.id === 'req-builtin-notion')?.status, 'pending')
+
+  // 1. UI removal path (connector-disconnect) for a custom connector colliding with built-in gitlab:
+  //    cancels pending corp request atomically and drops its token before built-in gitlab takes the ID.
+  const afterGitlabDisconnect = await rt.connectorEndpoint('connector-disconnect', { id: 'gitlab' })
+  assert.equal(rt.secretValue('CONNECTOR_GITLAB_TOKEN'), undefined)
+  assert.equal(rt.state.connectors.gitlab, undefined)
+  const gitlabReq = rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-gitlab')
+  assert.equal(gitlabReq?.status, 'canceled')
+  assert.ok(Number.isFinite(gitlabReq?.settledAt))
+  assert.equal(
+    delivered.filter(m => m.toId === 'm1' && m.role === 'connector' && m.callId === 'call-corp-gitlab' && /custom connector GitLab was removed/i.test(m.text)).length,
+    1,
+  )
+  const gitlabAfter = afterGitlabDisconnect.connectors.filter(c => c.id === 'gitlab')
+  assert.equal(gitlabAfter.length, 1)
+  assert.equal(gitlabAfter[0].custom, undefined)
+  const persistedAfterGitlab = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(persistedAfterGitlab.connectors.gitlab, undefined)
+  assert.equal(persistedAfterGitlab.connectorRequests.m1.find(r => r.id === 'req-corp-gitlab')?.status, 'canceled')
+
+  // Connecting the built-in gitlab afterwards mounts gitlab.com and NEVER settles the old corp request.
+  allowMounts = true
+  await rt.connectorEndpoint('connector-connect', { id: 'gitlab', token: 'TEST-public-gitlab-token' })
+  assert.equal(mounted.some(m => m.config.serverName === 'gitlab' && !m.disposed), true)
+  assert.deepEqual(rt.connectorsInternals.upstreamOf('gitlab'), {
+    url: 'https://gitlab.com/api/v4/mcp',
+    headers: { Authorization: 'Bearer TEST-public-gitlab-token' },
+  })
+  assert.equal(rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-gitlab')?.status, 'canceled')
+  assert.equal(
+    delivered.filter(m => m.callId === 'call-corp-gitlab' && /connected/i.test(m.text)).length,
+    0,
+    'old private custom request must never settle onto the newly claimed built-in connector',
+  )
+
+  // 2. UI removal path (connector-disconnect) for a non-colliding custom connector cancels its pending request.
+  const afterWikiDisconnect = await rt.connectorEndpoint('connector-disconnect', { id: 'corp-wiki' })
+  assert.equal(rt.state.connectors['corp-wiki'], undefined)
+  assert.equal(afterWikiDisconnect.connectors.some(c => c.id === 'corp-wiki'), false)
+  const wikiReq = rt.state.connectorRequests.m1.find(r => r.id === 'req-corp-wiki')
+  assert.equal(wikiReq?.status, 'canceled')
+  assert.ok(Number.isFinite(wikiReq?.settledAt))
+  assert.equal(
+    delivered.filter(m => m.toId === 'm1' && m.role === 'connector' && m.callId === 'call-corp-wiki' && /custom connector Corp Wiki was removed/i.test(m.text)).length,
+    1,
+  )
+
+  // 3. Disconnecting a built-in connector keeps its pending request intact,
+  //    and connector-remove still rejects built-in connectors.
+  allowMounts = false
+  await rt.connectorEndpoint('connector-disconnect', { id: 'notion' })
+  assert.equal(rt.secretValue('CONNECTOR_NOTION_TOKEN'), undefined)
+  assert.equal(rt.state.connectorRequests.m1.find(r => r.id === 'req-builtin-notion')?.status, 'pending')
+  await assert.rejects(rt.connectorEndpoint('connector-remove', { id: 'notion' }), /Only added connectors can be removed/)
 })
 
 test('retired catalog migration survives concurrent shallow-copy updates to state.connectors across awaits', async (t) => {

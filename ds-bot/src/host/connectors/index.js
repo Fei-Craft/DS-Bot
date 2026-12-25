@@ -391,7 +391,7 @@ export function install(rt) {
     }
   }
 
-  const cancelPendingRequests = async (predicate, textFor) => {
+  const collectCanceledRequests = (predicate) => {
     const settled = []
     const now = Date.now()
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
@@ -403,8 +403,10 @@ export function install(rt) {
         settled.push({ botId, request })
       }
     }
-    if (settled.length === 0) return
-    await rt.save()
+    return settled
+  }
+
+  const deliverCanceledRequests = async (settled, textFor) => {
     for (const { botId, request } of settled) {
       await rt.deliver({
         toId: botId,
@@ -414,6 +416,13 @@ export function install(rt) {
         ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
       }).catch(() => {})
     }
+  }
+
+  const cancelPendingRequests = async (predicate, textFor) => {
+    const settled = collectCanceledRequests(predicate)
+    if (settled.length === 0) return
+    await rt.save()
+    await deliverCanceledRequests(settled, textFor)
   }
 
   // Migrates legacy state left by retired catalog entries before mounting so
@@ -1508,6 +1517,40 @@ export function install(rt) {
     if (typeof value === 'string' && matchSecretRefs(value).length > 0) throw new Error(HTTP_SECRET_REF_ERROR)
   }
 
+  const disconnectEntry = async (entry) => {
+    if (entry.id === 'x') {
+      await xApi.disconnect()
+      return connectorsView()
+    }
+    let canceledRequests = []
+    await updateCredentials(entry.id, async () => {
+      const current = state.connectors?.[entry.id]
+      const isCustom = entry.custom !== undefined && current !== undefined
+        && (current.custom !== undefined || legacyCustomFor(entry.id, current) !== undefined)
+      await endPending(entry.id)
+      await dropSecrets(entry.id)
+      taintedCredentials.delete(entry.id)
+      if (state.connectors?.[entry.id] !== undefined) {
+        delete state.connectors[entry.id]
+        if (isCustom) {
+          // Cancel pending requests atomically with deleting the custom row so a
+          // colliding built-in connector can never claim and settle them.
+          canceledRequests = collectCanceledRequests(request => request.connectorId === entry.id)
+        }
+        await rt.save()
+      }
+      gateways.gw?.forget(entry.id)
+    })
+    await sync()
+    if (canceledRequests.length > 0) {
+      await deliverCanceledRequests(
+        canceledRequests,
+        request => `The custom connector ${request.name ?? entry.name} was removed. Carry on without it, or ask the user to connect another service.`,
+      )
+    }
+    return connectorsView()
+  }
+
   const endpoints = {
     async 'connector-connect'(body) {
       const entry = known(body.id)
@@ -1567,23 +1610,7 @@ export function install(rt) {
       return connectorsView()
     },
     async 'connector-disconnect'(body) {
-      const entry = known(body.id)
-      if (entry.id === 'x') {
-        await xApi.disconnect()
-        return connectorsView()
-      }
-      await updateCredentials(entry.id, async () => {
-        await endPending(entry.id)
-        await dropSecrets(entry.id)
-        taintedCredentials.delete(entry.id)
-        if (state.connectors?.[entry.id] !== undefined) {
-          delete state.connectors[entry.id]
-          await rt.save()
-        }
-        gateways.gw?.forget(entry.id)
-      })
-      await sync()
-      return connectorsView()
+      return disconnectEntry(known(body.id))
     },
     async 'connector-retry'(body) {
       const entry = known(body.id)
@@ -1730,14 +1757,7 @@ export function install(rt) {
     async 'connector-remove'(body) {
       const entry = known(body.id)
       if (entry.custom === undefined) throw new Error('Only added connectors can be removed')
-      await endpoints['connector-disconnect']({ id: entry.id })
-      // Cancel pending requests created for this removed custom server so they
-      // cannot be falsely settled if a built-in connector later uses the same ID.
-      await cancelPendingRequests(
-        request => request.connectorId === entry.id,
-        request => `The custom connector ${request.name ?? entry.name} was removed. Carry on without it, or ask the user to connect another service.`,
-      )
-      return connectorsView()
+      return disconnectEntry(entry)
     },
     async 'connector-import-scan'() {
       return importScan()
