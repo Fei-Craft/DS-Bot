@@ -4945,7 +4945,11 @@ export class LocalAgentAdapter extends LlmAdapter {
             const llmError = toLlmError(event.error, live)
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true
-              this.deps.onQuotaExhausted?.(live.route, { error: llmError, customProvider: live.customProvider })
+              this.deps.onQuotaExhausted?.(live.route, {
+                error: llmError,
+                customProvider: live.customProvider,
+                ...(live.cwd === undefined ? {} : { cwd: live.cwd }),
+              })
             }
             throw llmError
           }
@@ -5078,7 +5082,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         throw toLlmError(error, { spec, route, _signInVersion: signInVersion })
       })
       effectiveSignal.throwIfAborted()
-      const side = { state: 'running', pending: new Map(), spec, route, _signInVersion: signInVersion }
+      const side = {
+        state: 'running',
+        pending: new Map(),
+        spec,
+        route,
+        customProvider: quotaCustomProvider,
+        ...(probeDir === undefined ? {} : { cwd: probeDir }),
+        _signInVersion: signInVersion,
+      }
       // A decision needs no long thinking: the least the model offers, when it lists any.
       const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
       const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id

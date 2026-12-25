@@ -246,7 +246,9 @@ export class CodexEngine {
   }
 
   onNotice(method, params) {
-    const thread = [...this.threads.values()].find(entry => entry.threadId === params?.threadId)
+    const thread = params?.threadId === undefined
+      ? undefined
+      : [...this.threads.values()].find(entry => entry.threadId === params.threadId)
     switch (method) {
       case 'turn/started':
         if (thread !== undefined) this.activateTurn(thread, params?.turn?.id)
@@ -348,10 +350,36 @@ export class CodexEngine {
         break
       }
       case 'account/rateLimits/updated': {
-        const active = [...this.threads.values()].filter(entry => !entry.dead)
-        const only = thread ?? (active.length === 1 ? active[0] : undefined)
-        const customProvider = only?.customProvider ?? this.lastCustomProvider
-        const cwd = only?.quotaCwd ?? only?.cwd ?? this.lastQuotaCwd
+        let customProvider
+        let cwd
+        if (thread !== undefined) {
+          customProvider = thread.customProvider ?? this.lastCustomProvider
+          cwd = thread.quotaCwd ?? thread.cwd ?? this.lastQuotaCwd
+        } else {
+          const active = [...this.threads.values()].filter(entry => !entry.dead)
+          if (active.length === 1) {
+            customProvider = active[0].customProvider ?? this.lastCustomProvider
+            cwd = active[0].quotaCwd ?? active[0].cwd ?? this.lastQuotaCwd
+          } else if (active.length > 1) {
+            if (active.some(entry => entry.customProvider === true)) {
+              // Mixed or custom concurrent threads on one shared app-server cannot
+              // disambiguate a threadless rate-limit push: fail closed so third-party
+              // telemetry never enters (or clears) the official quota pool.
+              customProvider = true
+            } else if (active.every(entry => entry.customProvider === false)) {
+              customProvider = false
+              const officialThread = active.findLast(entry => (entry.quotaCwd ?? entry.cwd) === this.lastQuotaCwd)
+                ?? active.findLast(entry => (entry.quotaCwd ?? entry.cwd) !== undefined)
+              cwd = officialThread?.quotaCwd ?? officialThread?.cwd
+            } else {
+              customProvider = this.lastCustomProvider
+              cwd = this.lastQuotaCwd
+            }
+          } else {
+            customProvider = this.lastCustomProvider
+            cwd = this.lastQuotaCwd
+          }
+        }
         const meta = customProvider === undefined && cwd === undefined
           ? undefined
           : { ...(customProvider === undefined ? {} : { customProvider }), ...(cwd === undefined ? {} : { cwd }) }
@@ -421,7 +449,9 @@ export class CodexEngine {
   // Server-initiated approval requests bridge to the approval tool.
   onRequest(method, params) {
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval' || method === 'execCommandApproval' || method === 'patchApproval') {
-      const thread = [...this.threads.values()].find(entry => entry.threadId === params?.threadId)
+      const thread = params?.threadId === undefined
+        ? undefined
+        : [...this.threads.values()].find(entry => entry.threadId === params.threadId)
       if (thread === undefined) return Promise.reject({ code: -32603, message: 'unknown thread' })
       // Only decline and cancel refuse: any other decision (an exec policy amendment, say) grants.
       const decisions = params?.availableDecisions ?? params?.decisions ?? ['accept', 'decline']

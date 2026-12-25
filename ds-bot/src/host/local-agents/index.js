@@ -673,7 +673,7 @@ export function install(rt, {
       const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       if (customProvider === true || isCustomRoute(route, cwdOpts)) return
       quotaFailover.markHealthy(route, { generation })
-      if (!quotaFailover.isCoolingDown(route)) projectOfficialCooldownRoutes.delete(route)
+      if (!quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })) projectOfficialCooldownRoutes.delete(route)
     },
     quotaEpochOf: route => quotaFailover.generationOf(route),
     onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {

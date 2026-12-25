@@ -94,6 +94,7 @@ function patchPrototypeEngine(t, Proto, handler) {
   const saved = {
     open: Proto.open,
     prompt: Proto.prompt,
+    compact: Proto.compact,
     closeSession: Proto.closeSession,
     close: Proto.close,
     forget: Proto.forget,
@@ -121,6 +122,11 @@ function patchPrototypeEngine(t, Proto, handler) {
   }
   Proto.prompt = async function prompt(session, blocks, opts) {
     await handler.onPrompt(this, session, blocks, opts)
+  }
+  if (handler.onCompact !== undefined) {
+    Proto.compact = function compact(session, opts) {
+      return handler.onCompact(this, session, opts)
+    }
   }
   Proto.closeSession = async function closeSession(session) {
     session.dead = true
@@ -1065,4 +1071,300 @@ test('readRouteQuota re-checks custom provider state after awaiting an in-flight
   const afterFlip = await quotaPromise
   assert.equal(afterFlip.status, 'unsupported')
   assert.equal(afterFlip.unsupportedReason, 'custom-provider')
+})
+
+test('ask() hot-flip from custom to official mid-flight does not poison official cooldown when collect(side) sees 429', async (t) => {
+  let attempt = 0
+  let codexHomeRef
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(_engine, session) {
+      attempt += 1
+      if (attempt === 1) {
+        assert.equal(session.customProvider, true, 'ask() started under custom provider')
+        // User edits config.toml back to official while ask() is in flight, before the custom 429 arrives inside collect(side).
+        writeFresh(join(codexHomeRef, 'config.toml'), OFFICIAL_CODEX_TOML)
+        session.push({ type: 'error', error: Object.assign(new Error('HTTP 429 Too Many Requests'), { status: 429 }) })
+        return
+      }
+      assert.equal(session.customProvider, false, 'subsequent ask() must run under official provider')
+      session.push({ type: 'text', text: 'official-ask-ok' })
+      session.push({ type: 'done' })
+    },
+  })
+  const { codexHome, rt } = await setupHost(t, { codexConfig: CUSTOM_CODEX_TOML })
+  codexHomeRef = codexHome
+
+  await assert.rejects(
+    () => rt.localAgentAsk('s-ask-flip', { route: 'local-codex-cli', model: 'default', system: 'sys', prompt: 'p1' }),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+
+  const list = await rt.localAgentsEndpoint('local-agents', {})
+  const codex = list.detected.find(entry => entry.route === 'local-codex-cli')
+  assert.equal(codex.supportsQuota, true)
+  assert.equal(codex.cooldown, null, 'custom-started ask() 429 inside collect(side) must not poison official cooldown after hot-flip')
+
+  const reply = await rt.localAgentAsk('s-ask-flip', { route: 'local-codex-cli', model: 'default', system: 'sys', prompt: 'p2' })
+  assert.equal(reply, 'official-ask-ok')
+  assert.equal(attempt, 2)
+})
+
+test('compact() and note() on global-custom + project-official workspace hitting LOCAL_AGENT_QUOTA inside collect(live) arm official cooldown', async (t) => {
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-maint-official-'))
+  const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-maint-custom-'))
+  t.after(() => {
+    rmSync(officialRepo, { recursive: true, force: true })
+    rmSync(customRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+  mkdirSync(join(officialRepo, '.codex'), { recursive: true })
+  writeFresh(join(officialRepo, '.codex', 'config.toml'), OFFICIAL_CODEX_TOML)
+  mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+  const runScenario = async (st, kind) => {
+    const cwdBySession = { [`maint-${kind}`]: officialRepo, [`cust-${kind}`]: customRepo }
+    let officialDispatches = 0
+    patchPrototypeEngine(st, CodexEngine.prototype, {
+      async onPrompt(_engine, session, blocks) {
+        const text = blocks?.[0]?.text ?? ''
+        if (session.quotaCwd === officialRepo) officialDispatches += 1
+        if (text.includes('handoff-note-429')) {
+          session.push({ type: 'error', error: Object.assign(new Error('429 official limit'), { status: 429 }) })
+          return
+        }
+        session.push({ type: 'text', text: session.quotaCwd === officialRepo ? 'official-warm' : 'custom-ok' })
+        session.push({ type: 'done' })
+      },
+      onCompact(_engine, session, { beforeDispatch, onDispatch } = {}) {
+        beforeDispatch?.(true)
+        onDispatch?.()
+        session.push({ type: 'error', error: Object.assign(new Error('429 official compact limit'), { status: 429 }) })
+        return true
+      },
+    })
+
+    const userToml = `${CUSTOM_CODEX_TOML}
+[projects.${JSON.stringify(officialRepo)}]
+trust_level = "trusted"
+`
+    const { adapter, rt } = await setupHost(st, {
+      codexConfig: userToml,
+      version: 'codex-cli 0.128.0',
+    })
+    rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+    rt.isFolder = async () => true
+    rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+    // Warm up the project-official session so maintain() runs on live with cwd = officialRepo, customProvider = false.
+    assert.equal(
+      await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: `maint-${kind}`, messages: [{ role: 'user', content: [{ type: 'text', text: 'warm' }] }] })),
+      'official-warm',
+    )
+    assert.equal(officialDispatches, 1)
+
+    // Hit LOCAL_AGENT_QUOTA inside collect(live, ...) via compact() or note().
+    if (kind === 'compact') {
+      await assert.rejects(
+        () => rt.localAgentCompact(`maint-${kind}`),
+        err => err.code === 'LOCAL_AGENT_QUOTA',
+      )
+    } else {
+      await assert.rejects(
+        () => rt.localAgentNote(`maint-${kind}`, 'handoff-note-429'),
+        err => err.code === 'LOCAL_AGENT_QUOTA',
+      )
+      assert.equal(officialDispatches, 2)
+    }
+
+    // Custom-cwd turn still runs freely without clearing the armed project-official cooldown.
+    assert.equal(
+      await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: `cust-${kind}`, messages: [{ role: 'user', content: [{ type: 'text', text: 'custom-turn' }] }] })),
+      'custom-ok',
+    )
+
+    // Next project-official turn must be pre-blocked without dispatching another CLI turn.
+    const dispatchesBefore = officialDispatches
+    await assert.rejects(
+      () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: `maint-${kind}`, messages: [{ role: 'user', content: [{ type: 'text', text: 'after-maint' }] }] })),
+      err => err.code === 'LOCAL_AGENT_QUOTA',
+    )
+    assert.equal(officialDispatches, dispatchesBefore, `${kind}() quota error in collect(live) must arm official cooldown`)
+  }
+
+  await t.test('compact()', st => runScenario(st, 'compact'))
+  await t.test('note()', st => runScenario(st, 'note'))
+})
+
+test('CodexEngine threadless account/rateLimits/updated fails closed on mixed custom/official threads and passes official cwd when all threads are official', async (t) => {
+  const received = []
+  const engine = new CodexEngine('local-codex-cli', ENGINES['local-codex-cli'], {
+    onQuotaUpdate: (route, payload, meta) => received.push({ route, payload, meta }),
+  })
+  const payload = exhaustedCodexPayload()
+
+  // 1) Custom thread opened first, official thread opened second (overwriting lastCustomProvider=false, lastQuotaCwd='/official').
+  const customThread = engine.threadFor('s-custom')
+  customThread.threadId = 'thr-custom'
+  customThread.customProvider = true
+  customThread.quotaCwd = '/tmp/proj-custom'
+  engine.lastCustomProvider = true
+  engine.lastQuotaCwd = '/tmp/proj-custom'
+
+  const officialThread = engine.threadFor('s-official')
+  officialThread.threadId = 'thr-official'
+  officialThread.customProvider = false
+  officialThread.quotaCwd = '/tmp/proj-official'
+  engine.lastCustomProvider = false
+  engine.lastQuotaCwd = '/tmp/proj-official'
+
+  engine.onNotice('account/rateLimits/updated', payload)
+  assert.equal(received.length, 1)
+  assert.deepEqual(received[0].meta, { customProvider: true }, 'mixed threads must fail closed as customProvider:true')
+
+  // 2) A mid-open official thread with threadId === undefined must NOT be spuriously matched by a threadless notice.
+  const openingOfficial = engine.threadFor('s-opening')
+  openingOfficial.threadId = undefined
+  openingOfficial.customProvider = false
+  openingOfficial.quotaCwd = '/tmp/proj-opening'
+  engine.onNotice('account/rateLimits/updated', payload)
+  assert.equal(received.length, 2)
+  assert.deepEqual(received[1].meta, { customProvider: true }, 'threadless notice must not match threadId:undefined entry')
+
+  // 3) Explicit threadId on notification still attributes directly to that official thread.
+  engine.onNotice('account/rateLimits/updated', { ...payload, threadId: 'thr-official' })
+  assert.equal(received.length, 3)
+  assert.deepEqual(received[2].meta, { customProvider: false, cwd: '/tmp/proj-official' })
+
+  // 4) Once custom thread dies, remaining active threads are all official — must emit customProvider:false + active official cwd
+  // even if lastCustomProvider/lastQuotaCwd still pointed at the dead custom thread.
+  customThread.dead = true
+  openingOfficial.threadId = 'thr-opening'
+  engine.lastCustomProvider = true
+  engine.lastQuotaCwd = '/tmp/proj-custom'
+  engine.onNotice('account/rateLimits/updated', payload)
+  assert.equal(received.length, 4)
+  assert.deepEqual(received[3].meta, { customProvider: false, cwd: '/tmp/proj-opening' })
+
+  // 5) End-to-end host check: shared CodexEngine with mixed threads never ingests threadless exhausted payload into official quotaProbes.
+  const { adapter, rt } = await setupHost(t, { codexConfig: OFFICIAL_CODEX_TOML, version: 'codex-cli 0.128.0' })
+  const shared = adapter.engine('local-codex-cli')
+  const tCustom = shared.threadFor('host-custom')
+  tCustom.threadId = 'host-thr-custom'
+  tCustom.customProvider = true
+  tCustom.quotaCwd = '/tmp/host-custom'
+  const tOfficial = shared.threadFor('host-official')
+  tOfficial.threadId = 'host-thr-official'
+  tOfficial.customProvider = false
+  tOfficial.quotaCwd = '/tmp/host-official'
+  shared.lastCustomProvider = false
+  shared.lastQuotaCwd = '/tmp/host-official'
+
+  shared.onNotice('account/rateLimits/updated', exhaustedCodexPayload())
+  const list = await rt.localAgentsEndpoint('local-agents', {})
+  const codex = list.detected.find(entry => entry.route === 'local-codex-cli')
+  assert.equal(codex.quota, null, 'mixed-thread threadless notification must never enter official quotaProbes')
+  assert.equal(codex.cooldown, null, 'mixed-thread threadless notification must never arm official passive cooldown')
+})
+
+test('onQuotaHealthy on global-custom + project-official route preserves projectOfficialCooldownRoutes while passive quotaProbes cooldown is active', async (t) => {
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-passive-off-'))
+  const customRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-passive-cust-'))
+  t.after(() => {
+    rmSync(officialRepo, { recursive: true, force: true })
+    rmSync(customRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+  mkdirSync(join(officialRepo, '.claude'), { recursive: true })
+  writeFresh(join(officialRepo, '.claude', 'settings.local.json'), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '' },
+  }))
+  mkdirSync(join(customRepo, '.git'), { recursive: true })
+
+  const cwdBySession = { 'off-a': officialRepo, 'off-b': officialRepo, 'cust-c': customRepo }
+  let releaseTurnA
+  let officialCalls = 0
+  const turnAStarted = new Promise((resolve) => {
+    patchPrototypeEngine(t, ClaudeEngine.prototype, {
+      async onPrompt(engine, session, blocks) {
+        const promptText = blocks?.[0]?.text ?? ''
+        if (session.quotaCwd === officialRepo) officialCalls += 1
+        if (promptText.includes('turn-a')) {
+          resolve()
+          await new Promise((done) => { releaseTurnA = done })
+          session.push({ type: 'text', text: 'turn-a-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        if (promptText.includes('turn-b')) {
+          // Concurrent Turn B receives a live depleted official rate-limit event (passive cooldown, no runtime cooldown/generation bump).
+          engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(), { customProvider: false, cwd: officialRepo })
+          session.push({ type: 'text', text: 'turn-b-ok' })
+          session.push({ type: 'done' })
+          return
+        }
+        session.push({ type: 'text', text: 'custom-ok' })
+        session.push({ type: 'done' })
+      },
+    })
+  })
+
+  const { adapter, rt } = await setupHost(t, {
+    claudeSettings: CUSTOM_CLAUDE_SETTINGS,
+    engineKey: 'local-claude-code',
+  })
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? customRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? customRepo } } })
+
+  // 1) Start Turn A on project-official workspace (quotaEpoch = 0) and hold it in flight.
+  const turnAPromise = collectText(adapter.stream({
+    provider: 'local-claude-code',
+    model: 'default',
+    sessionId: 'off-a',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'turn-a' }] }],
+  }))
+  await turnAStarted
+
+  // 2) Concurrent Turn B receives depleted live official rate-limit telemetry -> arms passive cooldown in quotaProbes
+  // and protects route in projectOfficialCooldownRoutes.
+  assert.equal(
+    await collectText(adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 'off-b',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'turn-b' }] }],
+    })),
+    'turn-b-ok',
+  )
+
+  // 3) Earlier Turn A now finishes cleanly and triggers onQuotaHealthy(route, { generation: 0, customProvider: false, cwd: officialRepo }).
+  // Passive quotaProbes cooldown is still active, so projectOfficialCooldownRoutes must NOT be cleared.
+  releaseTurnA()
+  assert.equal(await turnAPromise, 'turn-a-ok')
+  assert.equal(officialCalls, 2)
+
+  // 4) Both readRouteQuota() and a custom-cwd turn check projectOfficialCooldownRoutes; neither may wipe the passive cooldown.
+  const quotaRes = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-claude-code' })
+  assert.equal(quotaRes.unsupportedReason, 'custom-provider')
+  assert.equal(
+    await collectText(adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 'cust-c',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'custom-turn' }] }],
+    })),
+    'custom-ok',
+  )
+
+  // 5) Next project-official turn must remain pre-blocked by the passive cooldown without dispatching another CLI turn.
+  await assert.rejects(
+    () => collectText(adapter.stream({
+      provider: 'local-claude-code',
+      model: 'default',
+      sessionId: 'off-a',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'turn-after' }] }],
+    })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(officialCalls, 2, 'passive official cooldown must remain intact after Turn A onQuotaHealthy + readRouteQuota + custom turn')
 })
