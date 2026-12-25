@@ -1481,10 +1481,37 @@ test('clearing a Full-access group override fails closed immediately before asyn
 })
 
 test('scheduled check scripts cannot invoke browser write actions even under Full access or wildcard grants', async (t) => {
-  const [stack, ptcRuntime] = await Promise.all([
-    createRealPermissionStack(t),
-    createRealPtcRuntime(t),
-  ])
+  // Invoke the real scheduled tool binding in process. This tests the browser
+  // gate even on a runner that cannot launch a confined PTC subprocess.
+  let calls = 0
+  await checkScheduledBrowserWrite(t, {
+    async run(spec) {
+      assert.equal(spec.sandboxPolicy.mode, 'read-only')
+      const tools = spec.bindings.find(binding => binding.global === 'tools')
+      calls += 1
+      return tools.functions.browser_write({})
+    },
+  })
+  assert.equal(calls, 1)
+})
+
+test('the real read-only PTC worker reaches the scheduled browser write guard', async (t) => {
+  const runtime = await createRealPtcRuntime(t)
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-ptc-probe-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  // Only an unavailable sandbox on a separate, tool-free probe can skip
+  // integration. A failure from the actual guard is never a capability signal.
+  const probe = await runtime.run(await runtime.resolve({
+    cwd, sandboxPolicy: { mode: 'read-only', workspaceRoot: cwd },
+    bindings: [], program: '0',
+  }))
+  if (probe.error?.kind === 'sandbox-unavailable') return t.skip('read-only PTC sandbox unavailable')
+  assert.equal(probe.error, undefined)
+  await checkScheduledBrowserWrite(t, runtime)
+})
+
+async function checkScheduledBrowserWrite(t, ptcRuntime) {
+  const stack = await createRealPermissionStack(t)
   const fullSession = await stack.makeSession('m1', 'danger-full-access')
   let browserWriteRuns = 0
   const pluginApi = {
@@ -1562,7 +1589,7 @@ test('scheduled check scripts cannot invoke browser write actions even under Ful
   assert.equal(dryRun.outcome, 'error')
   assert.match(dryRun.error, /Scheduled check scripts are read-only/i)
   assert.equal(browserWriteRuns, 0)
-})
+}
 
 test('delegated subagent downgrade protection holds across segmented chats, depth-2 offline intermediates, and Classic user-session parents', async (t) => {
   const stack = await createRealPermissionStack(t)
