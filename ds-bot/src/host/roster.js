@@ -2226,12 +2226,14 @@ export function install(rt) {
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
     deleting.add(id)
+    let archivePath
+    let committedToDeleted = false
     try {
       // Archive the Bot's memory FIRST and confirm success before running any irreversible
       // teardown (`botDeleteHooks`, `stopCoordWorks`, `forgetBotTasks`, `forgetBotPermissions`,
       // `releaseBot`, or state mutations), so an archive failure aborts cleanly and leaves the
       // Bot and all its ancillary data intact in `state.bots`.
-      const archivePath = await Promise.resolve(rt.archiveBotMemory(id))
+      archivePath = await Promise.resolve(rt.archiveBotMemory(id))
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
@@ -2286,6 +2288,7 @@ export function install(rt) {
         }
         delete state.bots[id]
         state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
+        committedToDeleted = true
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         // Keep external segment notes while the Bot sits in Recently deleted so Undo/Restore
@@ -2379,6 +2382,12 @@ export function install(rt) {
       } finally {
         for (const release of releaseRetains) release?.()
       }
+    } catch (error) {
+      if (!committedToDeleted && archivePath !== undefined && typeof rt.rollbackBotMemoryArchive === 'function') {
+        await rt.rollbackBotMemoryArchive(id, archivePath)
+          .catch(rbError => rt.warn('ds-bot: rollback of archived memory for %s failed: %s', bot.name, rbError))
+      }
+      throw error
     } finally {
       deleting.delete(id)
     }
@@ -2529,37 +2538,24 @@ export function install(rt) {
     return cleared
   }
 
-  function restoreClearedPrivateArchivePaths(cleared) {
-    if (cleared.size === 0) return
-    const current = Array.isArray(state.privateArchives) ? state.privateArchives : []
-    const seen = new Set()
-    const restored = current.map((item) => {
-      seen.add(item.id)
-      const prevItem = cleared.get(item.id)
-      if (prevItem === undefined || item.archivePath !== undefined) return item
-      return { ...item, archivePath: prevItem.archivePath }
-    })
-    for (const [id, prevItem] of cleared) {
-      if (!seen.has(id)) restored.push(prevItem)
-    }
-    state.privateArchives = restored
-  }
-
   const sameDeletedEntry = (a, b) => a !== undefined && b !== undefined
     && a.id === b.id
     && a.deletedAt === b.deletedAt
     && a.archivePath === b.archivePath
 
+  const FORBIDDEN_BOT_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+
   async function restoreBot(id) {
     assertWritable()
     const targetId = String(id ?? '')
+    if (targetId === '' || FORBIDDEN_BOT_IDS.has(targetId)) throw new Error('Deleted Bot not found')
     if (deleting.has(targetId)) throw new Error('Bot is currently being deleted; try again in a moment')
     if (restoring.has(targetId)) throw new Error('Bot is already being restored')
     if (purging.has(targetId)) throw new Error('Bot is currently being permanently deleted')
     const entry = (state.deletedBots ?? []).find(item => item.id === targetId)
     if (entry === undefined) throw new Error('Deleted Bot not found')
     if (rt.botOf(targetId) !== undefined) throw new Error('Bot already exists')
-    const baseName = entry.name || 'Bot'
+    const baseName = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot'
     const restoredName = !botNameTaken(baseName) ? baseName : freshName(baseName)
     restoring.add(targetId)
     try {
@@ -2583,6 +2579,17 @@ export function install(rt) {
         } = structuredClone(stillThere)
         // Group memberships were stripped on delete, so any room-scoped `blocked` state is orphaned.
         if (restoredFields.blocked?.roomId !== undefined) delete restoredFields.blocked
+        if (restoredFields.segments !== undefined) {
+          if (!Array.isArray(restoredFields.segments)) delete restoredFields.segments
+          else {
+            restoredFields.segments = restoredFields.segments.filter(
+              seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '',
+            )
+          }
+        }
+        if (restoredFields.tasks !== undefined && !Array.isArray(restoredFields.tasks)) {
+          delete restoredFields.tasks
+        }
         // Background tasks were stopped and their sessions archived on delete; normalize
         // any non-terminal task records to `stopped` so they are never treated as live tasks.
         if (Array.isArray(restoredFields.tasks)) {
@@ -2672,7 +2679,8 @@ export function install(rt) {
           }
         }
         const removedPrivateArchive = (state.privateArchives ?? []).find(item => item.id === targetId)
-        state.bots[targetId] = bot
+        Object.defineProperty(state.bots, targetId, { value: bot, writable: true, enumerable: true, configurable: true })
+        if (!Object.hasOwn(state.bots, targetId)) throw new Error('Could not restore Bot record')
         const sessionStateRollback = applyRestoredSessionState(restoredSessionState)
         state.deletedBots = (state.deletedBots ?? []).filter(item => item !== stillThere && item.id !== targetId)
         state.privateArchives = (state.privateArchives ?? []).filter(item => item.id !== targetId)
@@ -2738,20 +2746,64 @@ export function install(rt) {
     }
   }
 
+  function collectReferencedSegmentSessionIds() {
+    const refs = new Set()
+    const addId = (sid) => {
+      if (typeof sid === 'string' && sid !== '') refs.add(sid)
+    }
+    const addSegments = (segments) => {
+      if (!Array.isArray(segments)) return
+      for (const seg of segments) addId(seg?.sessionId)
+    }
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (!bot || typeof bot !== 'object') continue
+      addId(bot.id)
+      addId(bot.sessionId)
+      addSegments(bot.segments)
+      for (const task of Array.isArray(bot.tasks) ? bot.tasks : []) {
+        addId(task?.sessionId)
+        addSegments(task?.inheritedSegments)
+        addSegments(task?.segments)
+      }
+    }
+    for (const deleted of state.deletedBots ?? []) {
+      if (!deleted || typeof deleted !== 'object') continue
+      addId(deleted.id)
+      addId(deleted.sessionId)
+      if (Array.isArray(deleted.sessionIds)) {
+        for (const sid of deleted.sessionIds) addId(sid)
+      }
+      addSegments(deleted.segments)
+      for (const task of Array.isArray(deleted.tasks) ? deleted.tasks : []) {
+        addId(task?.sessionId)
+        addSegments(task?.inheritedSegments)
+        addSegments(task?.segments)
+      }
+    }
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (!room || typeof room !== 'object') continue
+      addId(room.id)
+      addId(room.sessionId)
+      addSegments(room.parts)
+      for (const sid of Object.values(room.sessions ?? {})) addId(sid)
+      for (const segments of Object.values(room.segments ?? {})) addSegments(segments)
+    }
+    return refs
+  }
+
   // Persists the removal of a single recycle-bin entry BEFORE deleting its archived memory
   // directory on disk, so a `rt.save({ required: true })` failure never leaves a rolled-back
-  // recycle-bin entry pointing at an already-deleted `archivePath`. If disk purge fails after
-  // save succeeds, the entry is rolled back so the user (or next sweep) can retry.
+  // recycle-bin entry pointing at an already-deleted `archivePath`. Private Bot `archivePath`
+  // pointers in `state.privateArchives` remain intact until AFTER `purgeBotMemory` confirms
+  // disk deletion so hashed-ID archive folders stay protected throughout the purge window.
   async function commitPurgedEntry(entry) {
     const targetId = entry.id
     const purgedEntries = new Map([[targetId, entry]])
     state.deletedBots = (state.deletedBots ?? []).filter(item => !sameDeletedEntry(item, entry))
-    const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
     const rollbackEntry = () => {
       if (!(state.deletedBots ?? []).some(item => item.id === targetId)) {
         state.deletedBots = [...(state.deletedBots ?? []), entry]
       }
-      restoreClearedPrivateArchivePaths(clearedArchives)
     }
     try {
       await rt.save({ required: true })
@@ -2767,9 +2819,17 @@ export function install(rt) {
         return false
       }
     }
+    const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
+    if (clearedArchives.size > 0) {
+      await rt.save().catch(err => rt.warn('ds-bot: could not persist cleared archivePath for %s: %s', entry.name || targetId, err))
+    }
     if (entry.avatarImageFile !== undefined) await removeDeletedAvatarImage(entry.avatarImageFile)
     if (Array.isArray(entry.sessionIds) && entry.sessionIds.length > 0) {
-      await rt.deleteSegmentNotes?.(entry.sessionIds)
+      const stillReferenced = collectReferencedSegmentSessionIds()
+      const unreferenced = entry.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
+      if (unreferenced.length > 0) {
+        await rt.deleteSegmentNotes?.(unreferenced)
+      }
     }
     return true
   }
@@ -2830,7 +2890,7 @@ export function install(rt) {
     const entries = state.deletedBots ?? []
     if (entries.length === 0) return { purged: 0, skipped: 0 }
     const cutoff = now - retentionDays() * DAY_MS
-    const expired = entries.filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff)
+    const expired = entries.filter(entry => Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff)
     if (expired.length === 0) return { purged: 0, skipped: 0 }
     let purgedCount = 0
     let skipped = 0
@@ -2860,8 +2920,8 @@ export function install(rt) {
     .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
     .map(entry => ({
       id: entry.id,
-      name: entry.name,
-      role: entry.role ?? '',
+      name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : 'Bot',
+      role: typeof entry.role === 'string' ? entry.role : '',
       deletedAt: entry.deletedAt,
       ...(entry.avatar === undefined ? {} : { avatar: entry.avatar }),
       ...(entry.color === undefined ? {} : { color: entry.color }),

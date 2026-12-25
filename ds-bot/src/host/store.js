@@ -367,13 +367,25 @@ export function install(rt) {
   async function migrateSegmentNotes() {
     if (stopped || readOnly() !== undefined) return false
     const epoch = lockEpoch
+    const segments = allStateSegments()
+    const externalSids = new Set()
+    for (const segment of segments) {
+      if (segment.hasNote === true && typeof segment.note !== 'string') {
+        const sid = sessionIdOf(segment.sessionId)
+        if (sid !== undefined) externalSids.add(sid)
+      }
+    }
     const writtenNotes = new Map()
     let changed = false
-    for (const segment of allStateSegments()) {
+    for (const segment of segments) {
       if (stopped || readOnly() !== undefined || lockEpoch !== epoch) break
       const sid = sessionIdOf(segment.sessionId)
       if (sid === undefined || typeof segment.note !== 'string') continue
       const note = segment.note
+      if (externalSids.has(sid) || (writtenNotes.has(sid) && writtenNotes.get(sid) !== note)) {
+        // Keep conflicting inline notes intact instead of clobbering another segment's note file.
+        continue
+      }
       let ok = writtenNotes.get(sid) === note
       if (!ok) {
         ok = await writeSegmentNote(sid, note)
@@ -857,14 +869,86 @@ export function install(rt) {
     state.mainBotIds = state.mainBotIds.filter(id => state.bots[id])
     if (!Array.isArray(state.deletedBots)) state.deletedBots = []
     else {
+      const forbiddenDeletedIds = new Set(['__proto__', 'constructor', 'prototype'])
       const seenDeleted = new Set()
-      const cleanDeleted = state.deletedBots.filter(entry => entry !== null
-        && typeof entry === 'object'
-        && !Array.isArray(entry)
-        && typeof entry.id === 'string'
-        && entry.id.trim() !== ''
-        && !seenDeleted.has(entry.id)
-        && seenDeleted.add(entry.id))
+      const cleanDeleted = []
+      const nowMs = Date.now()
+      for (const entry of state.deletedBots) {
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+          migrated = true
+          continue
+        }
+        if (typeof entry.id !== 'string' || entry.id.trim() === '' || forbiddenDeletedIds.has(entry.id) || seenDeleted.has(entry.id)) {
+          migrated = true
+          continue
+        }
+        seenDeleted.add(entry.id)
+        if (!Number.isFinite(entry.deletedAt)) {
+          entry.deletedAt = nowMs
+          migrated = true
+        }
+        if (typeof entry.name !== 'string' || entry.name.trim() === '') {
+          entry.name = 'Bot'
+          migrated = true
+        }
+        if (entry.role !== undefined && typeof entry.role !== 'string') {
+          entry.role = ''
+          migrated = true
+        }
+        if (entry.instructions !== undefined && typeof entry.instructions !== 'string') {
+          entry.instructions = ''
+          migrated = true
+        }
+        if (entry.segments !== undefined) {
+          if (!Array.isArray(entry.segments)) {
+            delete entry.segments
+            migrated = true
+          } else {
+            const validSegments = entry.segments.filter(seg => seg !== null && typeof seg === 'object' && !Array.isArray(seg) && typeof seg.sessionId === 'string' && seg.sessionId.trim() !== '')
+            if (validSegments.length !== entry.segments.length) {
+              entry.segments = validSegments
+              migrated = true
+            }
+          }
+        }
+        if (entry.tasks !== undefined && !Array.isArray(entry.tasks)) {
+          delete entry.tasks
+          migrated = true
+        }
+        if (entry.sessionIds !== undefined) {
+          if (!Array.isArray(entry.sessionIds)) {
+            delete entry.sessionIds
+            migrated = true
+          } else {
+            const validIds = entry.sessionIds.filter(sid => typeof sid === 'string' && sid.trim() !== '')
+            if (validIds.length !== entry.sessionIds.length) {
+              entry.sessionIds = validIds
+              migrated = true
+            }
+          }
+        }
+        if (entry.workDir !== undefined && (typeof entry.workDir !== 'string' || entry.workDir.trim() === '')) {
+          delete entry.workDir
+          migrated = true
+        }
+        if (entry.extraDirs !== undefined) {
+          if (!Array.isArray(entry.extraDirs)) {
+            delete entry.extraDirs
+            migrated = true
+          } else {
+            const validDirs = entry.extraDirs.filter(dir => typeof dir === 'string' && dir.trim() !== '')
+            if (validDirs.length !== entry.extraDirs.length) {
+              entry.extraDirs = validDirs
+              migrated = true
+            }
+          }
+        }
+        if (entry.archivePath !== undefined && (typeof entry.archivePath !== 'string' || entry.archivePath.trim() === '')) {
+          delete entry.archivePath
+          migrated = true
+        }
+        cleanDeleted.push(entry)
+      }
       if (cleanDeleted.length !== state.deletedBots.length) {
         state.deletedBots = cleanDeleted
         migrated = true

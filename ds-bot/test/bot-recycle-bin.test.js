@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1191,10 +1192,10 @@ test('rollbackBotMemoryRestore moves memory back to archive even if host becomes
   }
 
   await assert.rejects(() => host.rt.restoreBot('locked'), /lock lost/)
-  assert.equal(existsSync(archivePath), true, 'memory must be rolled back to archivePath even when host became read-only')
-  assert.equal(existsSync(activeDir), false, 'active memory dir must not remain stranded after rollback')
+  assert.equal(existsSync(archivePath), false, 'read-only host that lost write lock must not touch disk during rollback')
+  assert.equal(existsSync(activeDir), true, 'active memory dir stays in place for lock-holding reconciliation')
 
-  // Restore writability and confirm retry succeeds.
+  // Restore writability and confirm retry reconciles and succeeds.
   host.rt.save = origSave
   host.rt.readOnly = origReadOnly
   const { bot } = await host.rt.restoreBot('locked')
@@ -2344,7 +2345,7 @@ test('client Undo restore toast includes sessionWarning when unarchiveSession fa
   uiState.toast.action.run()
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.match(uiState.toast.text, /Beta restored\./)
-  assert.match(uiState.toast.text, /Chat history could not be unarchived; open the Bot to start a fresh chat\./)
+  assert.match(uiState.toast.text, /Chat history could not be unarchived; open the Bot to retry or start a fresh chat\./)
 })
 
 test('deleteBot aborts before irreversible teardown hooks when archiveBotMemory fails', async (t) => {
@@ -2535,4 +2536,250 @@ test('store load migrates inline segment.note entries inside state.deletedBots o
   assert.equal(seg?.hasNote, true, 'migrated deletedBots segment should be marked hasNote: true')
   assert.equal(host.rt.readSegmentNote?.(seg), inlineNote, 'migrated segment note should be readable from segment-notes store')
 })
+
+test('recoverMissingSession retries unarchiveSession for archived sessions instead of orphaning chat history', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Help', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('helper')
+
+  // Simulate transient unarchiveSession failure during restoreBot.
+  let failUnarchive = true
+  const unarchivedIds = []
+  host.ctx.workspaceRegistry.unarchiveSession = async (sid) => {
+    if (failUnarchive) throw new Error('transient registry error')
+    unarchivedIds.push(sid)
+  }
+  const restored = await host.rt.restoreBot('helper')
+  assert.equal(restored.sessionWarning, true)
+  assert.equal(host.rt.state.bots.helper.sessionMissing, 'helper')
+
+  // Now recoverMissingSession encounters archived: true, retries unarchiveSession, and recovers in place.
+  failUnarchive = false
+  let resolveCalls = 0
+  host.rt.resolveAgent = async (sid) => {
+    resolveCalls += 1
+    if (resolveCalls === 1) {
+      throw Object.assign(new Error('archived'), { code: 'session/not-found', archived: true })
+    }
+    return { session: { id: sid } }
+  }
+  const result = await host.rt.recoverMissingSession('helper')
+  assert.equal(result.sessionId, 'helper', 'should recover original archived session instead of creating blank one')
+  assert.equal(unarchivedIds.includes('helper'), true)
+  assert.equal(host.rt.state.bots.helper.sessionMissing, undefined)
+})
+
+test('deleteBot rolls back archived memory if a pre-commit hook or releaseBot fails', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      flaky: { id: 'flaky', name: 'Flaky', role: '', instructions: 'Keep', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const activeDir = join(host.home, 'memory', 'bots', 'flaky')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Flaky memory\n')
+
+  host.rt.releaseBot = async () => {
+    throw new Error('release flush failure')
+  }
+
+  await assert.rejects(() => host.rt.deleteBot('flaky'), /release flush failure/)
+  assert.ok(host.rt.state.bots.flaky, 'Bot must remain in state.bots')
+  assert.equal(host.rt.state.deletedBots.length, 0)
+  assert.equal(existsSync(join(activeDir, 'MEMORY.md')), true, 'archived memory must be rolled back to active dir')
+})
+
+test('commitPurgedEntry keeps privateArchives.archivePath on disk until after purgeBotMemory finishes', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      'team.lead': { id: 'team.lead', name: 'Team Lead', role: '', instructions: 'Secret', private: true, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const activeDir = join(host.home, 'memory', 'bots', createHash('sha256').update('team.lead').digest('hex').slice(0, 32))
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Secret hashed archive\n')
+
+  await host.rt.deleteBot('team.lead')
+  const archivePath = host.rt.state.deletedBots.find(e => e.id === 'team.lead')?.archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  let archivePathDuringPurge
+  const origPurge = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async (path, botId) => {
+    const disk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+    archivePathDuringPurge = disk.privateArchives?.find(p => p.id === 'team.lead')?.archivePath
+    return origPurge(path, botId)
+  }
+
+  await host.rt.purgeDeletedBot('team.lead')
+  assert.equal(archivePathDuringPurge, archivePath, 'privateArchives.archivePath must remain persisted on disk while archive folder is still being deleted')
+  const afterDisk = JSON.parse(readFileSync(join(host.home, 'state.json'), 'utf8'))
+  assert.equal(afterDisk.privateArchives?.find(p => p.id === 'team.lead')?.archivePath, undefined, 'privateArchives.archivePath must be cleared after purgeBotMemory succeeds')
+})
+
+test('purgeBotMemory removes activeDir before targetArchive so activeDir failure preserves archivePath for rollback', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: '', instructions: 'Secret', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const activeDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Original archive memory\n')
+  await host.rt.deleteBot('vault')
+
+  const archivePath = host.rt.state.deletedBots.find(e => e.id === 'vault')?.archivePath
+  assert.ok(archivePath && existsSync(archivePath))
+
+  // Recreate a non-deletable activeDir.
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'stray.md'), 'stray')
+  chmodSync(activeDir, 0o555)
+  try {
+    await assert.rejects(() => host.rt.purgeDeletedBot('vault'), /Could not permanently delete archived memory/)
+    assert.equal(existsSync(join(archivePath, 'MEMORY.md')), true, 'targetArchive must remain intact when activeDir removal fails')
+    assert.ok(host.rt.state.deletedBots.some(e => e.id === 'vault' && e.archivePath === archivePath))
+  } finally {
+    chmodSync(activeDir, 0o755)
+  }
+})
+
+test('non-finite deletedAt is normalized on load and never immediately purged as expired', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'w2', name: 'Writer', role: '', instructions: 'Keep me', deletedAt: null },
+    ],
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  const entry = host.rt.state.deletedBots.find(e => e.id === 'w2')
+  assert.ok(entry, 'entry with null deletedAt must not be immediately purged on startup')
+  assert.equal(Number.isFinite(entry.deletedAt), true, 'null deletedAt must be normalized to a finite timestamp')
+
+  // Even if mutated in memory to NaN, purgeExpiredDeletedBots must not purge it.
+  entry.deletedAt = Number.NaN
+  const sweep = await host.rt.purgeExpiredDeletedBots()
+  assert.equal(sweep.purged, 0)
+  assert.ok(host.rt.state.deletedBots.some(e => e.id === 'w2'))
+})
+
+test('shared sessionId across deletedBots does not clobber migrated notes or delete still-referenced note files on purge', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'b1',
+        name: 'Bot 1',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now(),
+        sessionIds: ['shared-seg-1'],
+        segments: [{ sessionId: 'shared-seg-1', note: 'Alpha handover' }],
+      },
+      {
+        id: 'b2',
+        name: 'Bot 2',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now(),
+        sessionIds: ['shared-seg-1'],
+        segments: [{ sessionId: 'shared-seg-1', note: 'Beta handover' }],
+      },
+    ],
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const b1Seg = host.rt.state.deletedBots.find(e => e.id === 'b1')?.segments?.[0]
+  const b2Seg = host.rt.state.deletedBots.find(e => e.id === 'b2')?.segments?.[0]
+  assert.equal(host.rt.readSegmentNote?.(b1Seg), 'Alpha handover', 'first segment note must not be overwritten')
+  assert.equal(b2Seg?.note, 'Beta handover', 'conflicting second segment must keep its inline note intact')
+
+  // Purging b2 must NOT delete the external note file still referenced by b1.
+  await host.rt.purgeDeletedBot('b2')
+  assert.equal(host.rt.readSegmentNote?.(b1Seg), 'Alpha handover', 'purging b2 must not delete segment note still referenced by b1')
+})
+
+test('store load rejects __proto__/constructor/prototype IDs and sanitizes malformed deletedBots fields', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: '__proto__', name: 'Proto', deletedAt: Date.now() },
+      { id: 'constructor', name: 'Ctor', deletedAt: Date.now() },
+      {
+        id: 'malformed',
+        name: { bad: true },
+        role: 123,
+        instructions: null,
+        segments: 'not-an-array',
+        tasks: { bad: true },
+        sessionIds: 'abc',
+        workDir: 42,
+        archivePath: {},
+        deletedAt: Date.now(),
+      },
+    ],
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  assert.deepEqual(host.rt.state.deletedBots.map(e => e.id), ['malformed'])
+  const entry = host.rt.state.deletedBots[0]
+  assert.equal(entry.name, 'Bot')
+  assert.equal(entry.segments, undefined)
+  assert.equal(entry.tasks, undefined)
+  assert.equal(entry.sessionIds, undefined)
+  assert.equal(entry.workDir, undefined)
+  assert.equal(entry.archivePath, undefined)
+
+  const { bot } = await host.rt.restoreBot('malformed')
+  assert.equal(bot.id, 'malformed')
+  assert.equal(bot.name, 'Bot')
+  assert.equal(Object.hasOwn(host.rt.state.bots, 'malformed'), true)
+})
+
 

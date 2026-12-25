@@ -2262,7 +2262,7 @@ export const DE = {
   '{name} moved to Recently deleted (some cleanup steps failed; check logs)': '{name} in „Zuletzt gelöscht“ verschoben (einige Bereinigungsschritte fehlgeschlagen; Protokolle prüfen)',
   '{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.': '{name} wiederhergestellt. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.',
   '{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.': '{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.',
-  'Chat history could not be unarchived; open the Bot to start a fresh chat.': 'Der Chatverlauf konnte nicht aus dem Archiv wiederhergestellt werden; öffne den Bot, um einen neuen Chat zu starten.',
+  'Chat history could not be unarchived; open the Bot to retry or start a fresh chat.': 'Der Chatverlauf konnte nicht aus dem Archiv wiederhergestellt werden; öffne den Bot, um es erneut zu versuchen oder einen neuen Chat zu starten.',
   'Bot is currently being deleted; try again in a moment': 'Der Bot wird gerade gelöscht; versuche es gleich noch einmal',
   'Bot is already being restored': 'Der Bot wird bereits wiederhergestellt',
   'Bot is currently being permanently deleted': 'Der Bot wird gerade endgültig gelöscht',

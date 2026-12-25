@@ -2262,7 +2262,7 @@ export const KO = {
   '{name} moved to Recently deleted (some cleanup steps failed; check logs)': '{name}을(를) 최근 삭제됨으로 이동했습니다(일부 정리 단계 실패, 로그를 확인하세요)',
   '{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.': '{name}을(를) 복원했습니다. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.',
   '{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.': '{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.',
-  'Chat history could not be unarchived; open the Bot to start a fresh chat.': '채팅 기록의 보관을 해제하지 못했습니다. Bot을 열어 새 채팅을 시작하세요.',
+  'Chat history could not be unarchived; open the Bot to retry or start a fresh chat.': '채팅 기록의 보관을 해제하지 못했습니다. Bot을 열어 다시 시도하거나 새 채팅을 시작하세요.',
   'Bot is currently being deleted; try again in a moment': 'Bot을 삭제하는 중입니다. 잠시 후 다시 시도하세요',
   'Bot is already being restored': 'Bot을 이미 복원하는 중입니다',
   'Bot is currently being permanently deleted': 'Bot을 영구 삭제하는 중입니다',

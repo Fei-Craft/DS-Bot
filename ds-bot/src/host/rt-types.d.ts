@@ -1605,6 +1605,8 @@ export interface HostRuntime {
   /** @owner src/host/threads.js */
   returnAddress: any
   /** @owner src/host/memory.js */
+  rollbackBotMemoryArchive: any
+  /** @owner src/host/memory.js */
   rollbackBotMemoryRestore: any
   /** @owner src/host/events/index.js */
   rollbackEventsPreStep: any

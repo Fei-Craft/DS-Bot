@@ -10215,8 +10215,8 @@ export function install(rt) {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
       let sourceCorrupt = false
-      try {
-        await rt.resolveAgent(lostId)
+      let wasArchived = false
+      const finishRestoredExisting = async () => {
         if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
           return { sessionId: rt.chatOf(bot.id), recovered: false }
         }
@@ -10230,11 +10230,32 @@ export function install(rt) {
           }
         }
         return { sessionId: lostId, recovered: false }
+      }
+      try {
+        await rt.resolveAgent(lostId)
+        return await finishRestoredExisting()
       } catch (error) {
-        sourceCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
-          || isCorruptSessionError(error)
-          || rt.isCorruptSessionError?.(error) === true
-        if (!isMissingSessionError(error) && !sourceCorrupt) throw error
+        if (error?.archived === true && typeof ctx.workspaceRegistry?.unarchiveSession === 'function') {
+          wasArchived = true
+          try {
+            await ctx.workspaceRegistry.unarchiveSession(lostId)
+            await rt.resolveAgent(lostId)
+            return await finishRestoredExisting()
+          } catch (retryError) {
+            sourceCorrupt = retryError?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+              || isCorruptSessionError(retryError)
+              || rt.isCorruptSessionError?.(retryError) === true
+            if (!isMissingSessionError(retryError) && !sourceCorrupt && retryError?.archived !== true) {
+              // Keep falling through only for missing/corrupt/archived errors; otherwise surface the error.
+              if (retryError !== error) throw retryError
+            }
+          }
+        } else {
+          sourceCorrupt = error?.code === 'SESSION_QUERY_CORRUPT_SESSION'
+            || isCorruptSessionError(error)
+            || rt.isCorruptSessionError?.(error) === true
+          if (!isMissingSessionError(error) && !sourceCorrupt) throw error
+        }
       }
       if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
       if (rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== lostId) {
@@ -10251,6 +10272,9 @@ export function install(rt) {
         await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
           .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', bot.name, error))
         return { sessionId: rt.chatOf(bot.id), recovered: false }
+      }
+      if (wasArchived && !(bot.segments ?? []).some(segment => segment?.sessionId === lostId)) {
+        bot.segments = [...(bot.segments ?? []), { sessionId: lostId, endedAt: Date.now() }]
       }
       bot.sessionId = freshId
       delete bot.cacheAffinitySessionId

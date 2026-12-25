@@ -2231,7 +2231,7 @@ export const JA = {
   "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} を最近削除した項目に移動しました（一部のクリーンアップに失敗しました。ログを確認してください）",
   "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
   "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
-  "Chat history could not be unarchived; open the Bot to start a fresh chat.": "チャット履歴のアーカイブ解除に失敗しました。Bot を開くと新しいチャットが始まります。",
+  'Chat history could not be unarchived; open the Bot to retry or start a fresh chat.': 'チャット履歴のアーカイブ解除に失敗しました。Bot を開いて再試行するか、新しいチャットを開始してください。',
   "Bot is currently being deleted; try again in a moment": "Bot は現在削除中です。しばらくしてから再試行してください",
   "Bot is already being restored": "Bot はすでに復元中です",
   "Bot is currently being permanently deleted": "Bot は現在完全に削除中です",

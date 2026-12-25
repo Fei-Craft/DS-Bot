@@ -2231,7 +2231,7 @@ export const FR = {
   "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} déplacé dans Supprimés récemment (certaines étapes de nettoyage ont échoué ; consultez les journaux)",
   "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
   "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
-  "Chat history could not be unarchived; open the Bot to start a fresh chat.": "Impossible de désarchiver l’historique des discussions ; ouvrez le Bot pour démarrer une nouvelle discussion.",
+  "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "Impossible de désarchiver l’historique des discussions ; ouvrez le Bot pour réessayer ou démarrer une nouvelle discussion.",
   "Bot is currently being deleted; try again in a moment": "Le Bot est en cours de suppression ; réessayez dans un instant",
   "Bot is already being restored": "Le Bot est déjà en cours de restauration",
   "Bot is currently being permanently deleted": "Le Bot est en cours de suppression définitive",

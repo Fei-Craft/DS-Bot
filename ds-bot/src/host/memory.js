@@ -391,18 +391,42 @@ export function install(rt) {
       if (targetArchive === undefined) return Promise.resolve(false)
       const dir = dirOf(ownScope(botId))
       return queued(async () => {
+        if (!canWriteNow()) return false
+        const lease = captureWriteLease('memory/restore-rollback')
         // Undo a rename this process just performed when `rt.save({ required: true })` failed,
-        // only after confirming both in-memory and on-disk state still treat the Bot as deleted
-        // with this exact archivePath (never moving memory for a Bot restored by another host).
+        // only while still holding the write lease and after confirming both in-memory and
+        // on-disk state still treat the Bot as deleted with this exact archivePath.
         if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
         if (!await existsAsync(dir)) return false
         if (await existsAsync(targetArchive)) return false
         await mkdir(dirname(targetArchive), { recursive: true })
+        assertWriteLease(lease, 'memory/restore-rollback')
         if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
         await rename(dir, targetArchive)
         return true
       }).catch((error) => {
         rt.warn('ds-bot: rollback of restored memory for %s failed: %s', botId, error)
+        return false
+      })
+    }
+
+    function rollbackBotMemoryArchiveOffline(botId, archivePath) {
+      const targetArchive = archivedPathInside(archivePath, botId)
+      if (targetArchive === undefined) return Promise.resolve(false)
+      const dir = dirOf(ownScope(botId))
+      return queued(async () => {
+        if (!canWriteNow()) return false
+        const lease = captureWriteLease('memory/archive-rollback')
+        if (state.bots?.[botId] === undefined) return false
+        if ((state.deletedBots ?? []).some(entry => entry?.id === botId)) return false
+        if (!await existsAsync(targetArchive)) return false
+        if (await existsAsync(dir)) return false
+        await mkdir(dirname(dir), { recursive: true })
+        assertWriteLease(lease, 'memory/archive-rollback')
+        await rename(targetArchive, dir)
+        return true
+      }).catch((error) => {
+        rt.warn('ds-bot: rollback of archived memory for %s failed: %s', botId, error)
         return false
       })
     }
@@ -417,6 +441,20 @@ export function install(rt) {
         if (!canWriteNow()) return false
         const lease = captureWriteLease('memory/purge')
         assertWriteLease(lease, 'memory/purge')
+        // Remove any leftover active memory folder BEFORE deleting `targetArchive`,
+        // so a permission/lock failure on `activeDir` leaves `targetArchive` intact for rollback.
+        let activeExists = true
+        try {
+          await stat(activeDir)
+        } catch (activeError) {
+          if (activeError?.code !== 'ENOENT') throw activeError
+          activeExists = false
+        }
+        if (activeExists) {
+          if (!isDeletedWithoutActiveBot(botId)) return false
+          assertWriteLease(lease, 'memory/purge')
+          await rm(activeDir, { recursive: true, force: true })
+        }
         if (targetArchive !== undefined) {
           let archiveExists = true
           try {
@@ -429,18 +467,6 @@ export function install(rt) {
             assertWriteLease(lease, 'memory/purge')
             await rm(targetArchive, { recursive: true, force: true })
           }
-        }
-        let activeExists = true
-        try {
-          await stat(activeDir)
-        } catch (activeError) {
-          if (activeError?.code !== 'ENOENT') throw activeError
-          activeExists = false
-        }
-        if (activeExists) {
-          if (!isDeletedWithoutActiveBot(botId)) return false
-          assertWriteLease(lease, 'memory/purge')
-          await rm(activeDir, { recursive: true, force: true })
         }
         return true
       }).catch((error) => {
@@ -456,6 +482,7 @@ export function install(rt) {
       archiveBotMemory: archiveBotMemoryOffline,
       restoreBotMemory: restoreBotMemoryOffline,
       rollbackBotMemoryRestore: rollbackBotMemoryRestoreOffline,
+      rollbackBotMemoryArchive: rollbackBotMemoryArchiveOffline,
       purgeBotMemory: purgeBotMemoryOffline,
       whenMemoryReady: () => startupRecycleSweep,
       archiveGroupMemory: async () => {},
@@ -1564,6 +1591,20 @@ export function install(rt) {
       assertWriteLease(lease, 'memory/recover')
       await syncDir(pendingParent)
     }
+    // If the WAL belongs to a Bot that was already deleted and archived (e.g. while
+    // `memory: false`), discard the stale WAL instead of recreating `memory/bots/<id>`.
+    const pendingScope = typeof record.row?.scope === 'string' ? record.row.scope : ''
+    if (pendingScope.startsWith('bot:')) {
+      const pendingBotId = pendingScope.slice(4)
+      const hasDeletedArchive = isDeletedWithoutActiveBot(pendingBotId)
+        && (state.deletedBots ?? []).some(entry => entry?.id === pendingBotId && archivedPathInside(entry.archivePath, pendingBotId) !== undefined)
+      if (hasDeletedArchive) {
+        assertWriteLease(lease, 'memory/recover')
+        await unlink(pendingFile).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await syncDir(pendingDir)
+        return
+      }
+    }
     assertWriteLease(lease, 'memory/recover')
     await applySteps(record.steps, lease)
     await journalRow(record.row, lease)
@@ -1631,7 +1672,7 @@ export function install(rt) {
   const writable = (scope, actor) => {
     captureWriteLease('memory')
     const botActor = actor?.id === 'user' ? undefined : actor?.id
-    const gone = [scope.kind === 'bot' ? scope.botId : undefined, botActor].some(id => id !== undefined && rt.botOf(id) === undefined)
+    const gone = [scope.kind === 'bot' ? scope.botId : undefined, botActor].some(id => id !== undefined && (rt.botOf(id) === undefined || rt.deletingBots?.has(id)))
     if (gone) throw Object.assign(new Error('That Bot has been deleted'), { code: GONE })
     if (scope.kind === 'group' && rt.roomOf(scope.roomId) === undefined) throw Object.assign(new Error('That group chat has been deleted'), { code: GONE })
     const denied = botActor === undefined ? undefined : writeDenied(scope, botActor)
@@ -2120,13 +2161,16 @@ export function install(rt) {
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
     return queued(async () => {
+      if (!canWriteNow()) return false
+      const lease = captureWriteLease('memory/restore-rollback')
       // Undo a rename this process just performed when `rt.save({ required: true })` failed,
-      // only after confirming both in-memory and on-disk state still treat the Bot as deleted
-      // with this exact archivePath (never moving memory for a Bot restored by another host).
+      // only while still holding the write lease and after confirming both in-memory and
+      // on-disk state still treat the Bot as deleted with this exact archivePath.
       if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
       if (!await existsAsync(dir)) return false
       if (await existsAsync(targetArchive)) return false
       await mkdir(dirname(targetArchive), { recursive: true })
+      assertWriteLease(lease, 'memory/restore-rollback')
       if (!await canRollbackDeletedBotRestore(botId, targetArchive)) return false
       await rename(dir, targetArchive)
       mainCache.delete(dir)
@@ -2135,6 +2179,40 @@ export function install(rt) {
       return true
     }).catch((error) => {
       rt.warn('ds-bot: rollback of restored memory for %s failed: %s', botId, error)
+      return false
+    })
+  }
+
+  // Moves an archived Bot memory folder back to its active location when `deleteBot()`
+  // aborts before mutating `state.bots` / `state.deletedBots`.
+  function rollbackBotMemoryArchive(botId, archivePath) {
+    const targetArchive = archivedPathInside(archivePath, botId)
+    if (targetArchive === undefined) return Promise.resolve(false)
+    const dir = dirOf(ownScope(botId))
+    summaries.delete(botId)
+    summaryFailures.delete(botId)
+    news.delete(botId)
+    windows.delete(botId)
+    contextRuntime.clearWindowCache()
+    mainCache.delete(dir)
+    recallCache.delete(dir)
+    tailsRead.delete(join(dir, 'journal.jsonl'))
+    return queued(async () => {
+      if (!canWriteNow()) return false
+      const lease = captureWriteLease('memory/archive-rollback')
+      if (state.bots?.[botId] === undefined) return false
+      if ((state.deletedBots ?? []).some(entry => entry?.id === botId)) return false
+      if (!await existsAsync(targetArchive)) return false
+      if (await existsAsync(dir)) return false
+      await mkdir(dirname(dir), { recursive: true })
+      assertWriteLease(lease, 'memory/archive-rollback')
+      await rename(targetArchive, dir)
+      mainCache.delete(dir)
+      recallCache.delete(dir)
+      tailsRead.delete(join(dir, 'journal.jsonl'))
+      return true
+    }).catch((error) => {
+      rt.warn('ds-bot: rollback of archived memory for %s failed: %s', botId, error)
       return false
     })
   }
@@ -2152,21 +2230,8 @@ export function install(rt) {
       const lease = captureWriteLease('memory/purge')
       await recoverPending()
       assertWriteLease(lease, 'memory/purge')
-      if (targetArchive !== undefined) {
-        let archiveExists = true
-        try {
-          await stat(targetArchive)
-        } catch (error) {
-          // Only ENOENT means the directory is already gone; EACCES/EPERM/EIO must fail purge
-          // so the recycle bin entry stays intact for retry.
-          if (error?.code !== 'ENOENT') throw error
-          archiveExists = false
-        }
-        if (archiveExists) {
-          assertWriteLease(lease, 'memory/purge')
-          await rm(targetArchive, { recursive: true, force: true })
-        }
-      }
+      // Remove any leftover active memory folder BEFORE deleting `targetArchive`,
+      // so a permission/lock failure on `activeDir` leaves `targetArchive` intact for rollback.
       let activeExists = true
       try {
         await stat(activeDir)
@@ -2181,6 +2246,21 @@ export function install(rt) {
         mainCache.delete(activeDir)
         recallCache.delete(activeDir)
         tailsRead.delete(join(activeDir, 'journal.jsonl'))
+      }
+      if (targetArchive !== undefined) {
+        let archiveExists = true
+        try {
+          await stat(targetArchive)
+        } catch (error) {
+          // Only ENOENT means the directory is already gone; EACCES/EPERM/EIO must fail purge
+          // so the recycle bin entry stays intact for retry.
+          if (error?.code !== 'ENOENT') throw error
+          archiveExists = false
+        }
+        if (archiveExists) {
+          assertWriteLease(lease, 'memory/purge')
+          await rm(targetArchive, { recursive: true, force: true })
+        }
       }
       return true
     }).catch((error) => {
@@ -4548,7 +4628,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, restoreBotMemory, rollbackBotMemoryRestore, purgeBotMemory, whenMemoryReady: () => startupRecovery, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, restoreBotMemory, rollbackBotMemoryRestore, rollbackBotMemoryArchive, purgeBotMemory, whenMemoryReady: () => startupRecovery, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
     memoryAdd: body => withMemoryProjection(body, () => memoryAdd(body)),
     hasGroupMemory: roomId => existsSync(dirOf(groupScope(roomId))) || existsSync(summaryPath(roomId)),

@@ -2395,7 +2395,7 @@ var init_zh = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "已将 {name} 移至最近删除（部分清理步骤失败，请查看日志）",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "已恢复 {name}。密钥、定时任务、群聊、浏览器配置及其他辅助记录未保留，如需使用请重新配置。",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "已恢复 {name}，并移除了已不存在的能力：{capabilities}。密钥、定时任务、群聊、浏览器配置及其他辅助记录未保留，如需使用请重新配置。",
-      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "历史对话未能解除归档，打开该 Bot 后将从新对话开始。",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "历史对话未能解除归档，打开该 Bot 后可重试恢复或开始新对话。",
       "Bot is currently being deleted; try again in a moment": "Bot 正在删除中，请稍后再试",
       "Bot is already being restored": "Bot 正在恢复中",
       "Bot is currently being permanently deleted": "Bot 正在永久删除中",
@@ -6641,7 +6641,7 @@ var init_ja = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} を最近削除した項目に移動しました（一部のクリーンアップに失敗しました。ログを確認してください）",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。シークレット、スケジュール、グループチャット、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定してください。",
-      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "チャット履歴のアーカイブ解除に失敗しました。Bot を開くと新しいチャットが始まります。",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "チャット履歴のアーカイブ解除に失敗しました。Bot を開いて再試行するか、新しいチャットを開始してください。",
       "Bot is currently being deleted; try again in a moment": "Bot は現在削除中です。しばらくしてから再試行してください",
       "Bot is already being restored": "Bot はすでに復元中です",
       "Bot is currently being permanently deleted": "Bot は現在完全に削除中です",
@@ -11444,7 +11444,7 @@ var init_ko = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name}을(를) 최근 삭제됨으로 이동했습니다(일부 정리 단계 실패, 로그를 확인하세요)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name}을(를) 복원했습니다. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 시크릿, 예약 작업, 그룹 채팅, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하세요.",
-      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "채팅 기록의 보관을 해제하지 못했습니다. Bot을 열어 새 채팅을 시작하세요.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "채팅 기록의 보관을 해제하지 못했습니다. Bot을 열어 다시 시도하거나 새 채팅을 시작하세요.",
       "Bot is currently being deleted; try again in a moment": "Bot을 삭제하는 중입니다. 잠시 후 다시 시도하세요",
       "Bot is already being restored": "Bot을 이미 복원하는 중입니다",
       "Bot is currently being permanently deleted": "Bot을 영구 삭제하는 중입니다",
@@ -16250,7 +16250,7 @@ var init_es = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} se movió a Eliminados recientemente (algunos pasos de limpieza fallaron; revisa los registros)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restaurado. Los secretos, tareas programadas, chats grupales, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos si es necesario.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restaurado. Capacidades no disponibles eliminadas: {capabilities}. Los secretos, tareas programadas, chats grupales, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos si es necesario.",
-      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "No se pudo desarchivar el historial de chat; abre el Bot para iniciar un chat nuevo.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "No se pudo desarchivar el historial de chat; abre el Bot para reintentar o iniciar un chat nuevo.",
       "Bot is currently being deleted; try again in a moment": "El Bot se está eliminando; inténtalo de nuevo en un momento",
       "Bot is already being restored": "El Bot ya se está restaurando",
       "Bot is currently being permanently deleted": "El Bot se está eliminando permanentemente",
@@ -21014,7 +21014,7 @@ var init_fr = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} déplacé dans Supprimés récemment (certaines étapes de nettoyage ont échoué ; consultez les journaux)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Les secrets, tâches planifiées, discussions de groupe, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les si nécessaire.",
-      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "Impossible de désarchiver l’historique des discussions ; ouvrez le Bot pour démarrer une nouvelle discussion.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "Impossible de désarchiver l’historique des discussions ; ouvrez le Bot pour réessayer ou démarrer une nouvelle discussion.",
       "Bot is currently being deleted; try again in a moment": "Le Bot est en cours de suppression ; réessayez dans un instant",
       "Bot is already being restored": "Le Bot est déjà en cours de restauration",
       "Bot is currently being permanently deleted": "Le Bot est en cours de suppression définitive",
@@ -25817,7 +25817,7 @@ var init_de = __esm({
       "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} in „Zuletzt gelöscht“ verschoben (einige Bereinigungsschritte fehlgeschlagen; Protokolle prüfen)",
       "{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} wiederhergestellt. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.",
       "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.": "{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne, Gruppenchats, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen.",
-      "Chat history could not be unarchived; open the Bot to start a fresh chat.": "Der Chatverlauf konnte nicht aus dem Archiv wiederhergestellt werden; öffne den Bot, um einen neuen Chat zu starten.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "Der Chatverlauf konnte nicht aus dem Archiv wiederhergestellt werden; öffne den Bot, um es erneut zu versuchen oder einen neuen Chat zu starten.",
       "Bot is currently being deleted; try again in a moment": "Der Bot wird gerade gelöscht; versuche es gleich noch einmal",
       "Bot is already being restored": "Der Bot wird bereits wiederhergestellt",
       "Bot is currently being permanently deleted": "Der Bot wird gerade endgültig gelöscht",
@@ -83211,7 +83211,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
                 const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
                 const sessionWarning = restored?.restoredBot?.sessionWarning === true;
                 const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
-                const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to start a fresh chat.")}` : baseText;
+                const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to retry or start a fresh chat.")}` : baseText;
                 ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
                   ...cur,
                   toast: {
@@ -111010,7 +111010,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
       const sessionWarning = restored?.restoredBot?.sessionWarning === true;
       const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.", { name: restoredName });
-      const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to start a fresh chat.")}` : baseText;
+      const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to retry or start a fresh chat.")}` : baseText;
       actions.notice?.(text, { tone: "info" });
     }))).finally(() => setBusy(null));
   };

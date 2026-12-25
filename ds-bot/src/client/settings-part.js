@@ -482,7 +482,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
         ? t('{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.', { name: restoredName, capabilities: dropped.join(', ') })
         : t('{name} restored. Secrets, schedules, group chats, browser profiles, and auxiliary history were not preserved; re-attach if needed.', { name: restoredName })
       const text = sessionWarning
-        ? `${baseText} ${t('Chat history could not be unarchived; open the Bot to start a fresh chat.')}`
+        ? `${baseText} ${t('Chat history could not be unarchived; open the Bot to retry or start a fresh chat.')}`
         : baseText
       actions.notice?.(text, { tone: 'info' })
     }))).finally(() => setBusy(null))
