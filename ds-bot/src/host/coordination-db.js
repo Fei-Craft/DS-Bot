@@ -1654,7 +1654,9 @@ export function openCoordinationDb({
   const blockingRequiredWaitsFor = workRow => {
     if (isGroupRelayWork(workRow)) return stmt.countOpenRequiredWaits.get(workRow.work_id).n
     if (workRow?.kind === 'foreground') return 0
-    return stmt.countBlockingRequiredWaits.get(workRow.work_id).n
+    const meta = fromJson(workRow?.meta_json)
+    const dispatchedCount = Array.isArray(meta?.dispatchedSessions) ? meta.dispatchedSessions.length : 0
+    return stmt.countBlockingRequiredWaits.get(workRow.work_id).n + dispatchedCount
   }
 
   // Wakes a schedulable work (`waiting`, `idle`, or already `queued` whose `ready` row may

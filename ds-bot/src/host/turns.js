@@ -4784,7 +4784,17 @@ export function install(rt) {
         const steerCut = cut !== undefined && event.data?.reason?.kind === 'aborted'
           && event.data.reason.reason?.kind === 'hook' && event.data.reason.reason.reason === STEER_CUT
         if (steerCut) {
-          entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, localSideEffectTools: entry.localSideEffectTools ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
+          let carryInfo = entry.info
+          if (entry.info?.dispatchedAdopted === true && entry.dispatchedAdopted !== undefined) {
+            const released = entry.dispatchedAdopted
+            entry.info = undefined
+            entry.dispatchedWorkId = undefined
+            entry.dispatchedAdopted = undefined
+            carryInfo = undefined
+            purgeDispatchedInboxReceipts(id, released.receipts)
+            rt.releaseAdoptedDispatchedContinuation?.(id, { ...released, kick: false })
+          }
+          entry.carry = { info: carryInfo, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, localSideEffectTools: entry.localSideEffectTools ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
         const joined = entry.joined ?? []

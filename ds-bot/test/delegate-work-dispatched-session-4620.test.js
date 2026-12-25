@@ -19,13 +19,14 @@ async function settled(predicate, timeoutMs = 2_000) {
   assert.ok(predicate(), 'condition did not settle within timeout')
 }
 
-function team({ group = false } = {}) {
+function team({ group = false, thirdBot = false } = {}) {
   return {
     version: 1,
     mainBotIds: ['a'],
     bots: {
       a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
       b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
+      ...(thirdBot ? { c: { id: 'c', name: 'Helper', role: 'Help', sessionId: 'c', createdAt: 3 } } : {}),
     },
     rooms: group
       ? { r1: { id: 'r1', name: 'Ops', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'ga', b: 'gb' } } }
@@ -1935,4 +1936,113 @@ test('#4620-R18: pendingSuppressedDispatchedReceipt never aborts legitimate turn
   assert.equal(agentOf('b').inbox.nextTurn.length, 0, 'SOURCE_KIND overwriting adopted pending must purge DSH inbox receipt')
   assert.equal(rt.coordDb.getWork(w4Id).status, 'queued', 'SOURCE_KIND overwriting adopted pending must release #W4 claim cleanly')
   await tool('cancel_work', { target: 'W4', reason: 'cleanup' }, 'a')
+})
+
+test('#4620-R19: STEER_CUT on adopted dispatched turn releases claim without wedging, and sibling call wait settling holds parent while create_session is active', async (t) => {
+  const { rt, agents, emit, tool, stop } = await start(team({ thirdBot: true }))
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // 1) STEER_CUT interrupting an adopted dispatched-session turn must release `#W1` immediately,
+  //    omit `adoptedInfo` from `entry.carry`, let the steered human Turn N+1 finish cleanly,
+  //    and wake `#W1` in Turn N+2 with the persisted receipt (never wedged in `running`).
+  await tool('delegate_work', { to: 'Writer', goal: 'Steer cut during adopted turn', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-scut', name: 'create_session', arguments: '{"title":"scut-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-scut', content: [{ type: 'text', text: '{"session_id":"scut-child-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on scut-child-1.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+
+  const callsBeforeSteer = followupsOf('b').length
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'scut-child-1 final payload.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'scut-child-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'running')
+  // Human sends DM triggering STEER_CUT (markSteerCut + aborted turn with reason 'ds-bot/steer').
+  rt.markSteerCut('b')
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/steer' } } })
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'queued', 'STEER_CUT must immediately release adopted #W1 to queued')
+  assert.equal(rt.activeWorkIdOf('b'), undefined, 'STEER_CUT must release activeClaims on session b')
+
+  // Steered human Turn 3 runs and completes cleanly without touching #W1.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Quick steer DM' }], source: { kind: 'user', rpcId: 'steer-dm-1' } })
+  emit('b', 'assistant/message', assistantText('Answered steered DM.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.notEqual(rt.coordDb.getWork(w1Id).status, 'done')
+
+  // Scheduler immediately wakes #W1 in Turn 4 with scut-child-1's persisted receipt.
+  await settled(() => followupsOf('b').length > callsBeforeSteer)
+  const w1Resumed = followupsOf('b').at(-1)
+  assert.equal(w1Resumed.source.coordWorkId, w1Id)
+  assert.match(textOf(w1Resumed.content), /scut-child-1 final payload/)
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: w1Resumed.content, source: w1Resumed.source })
+  emit('b', 'assistant/message', assistantText('Delivered W1 cleanly after steer cut.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+  // Finish Chief's foreground turn receiving W1's reply so session 'a' is idle for sub-task dispatch below.
+  await settled(() => followupsOf('a').length >= 1)
+  const aW1Reply = followupsOf('a').at(-1)
+  emit('a', 'turn/start', { turn: 1 })
+  emit('a', 'user/message', { content: aW1Reply.content, source: aW1Reply.source })
+  emit('a', 'assistant/message', assistantText('Noted W1 result.'))
+  emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // 2) Sibling `delegate_work` child settling FIRST while a `create_session` child is still active
+  //    must NOT wake parent `#W2` prematurely; both results arrive together once `create_session` finishes.
+  await tool('delegate_work', { to: 'Writer', goal: 'Mixed delegate_work + create_session parent', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id))
+  const w2Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id)
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-both', name: 'create_session', arguments: '{"title":"both-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-both', content: [{ type: 'text', text: '{"session_id":"both-child-1"}' }] } })
+  // Writer also delegates a tracked child work to Helper (`deliver_to: 'me'`), opening a required `call` wait on #W2.
+  const callsOnCBefore = followupsOf('c').length
+  await tool('delegate_work', { to: 'Helper', goal: 'Sub-task from Writer', deliver_to: 'me' }, 'b')
+  emit('b', 'assistant/message', assistantText('Waiting on both Helper sub-task and both-child-1.'))
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  // Helper finishes the sub-task FIRST while `both-child-1` is still running.
+  await settled(() => followupsOf('c').length > callsOnCBefore)
+  const subMsg = followupsOf('c').at(-1)
+  const subId = subMsg.source.coordWorkId
+  const bCallsBeforeSubDone = followupsOf('b').length
+  emit('c', 'turn/start', { turn: 1 })
+  emit('c', 'user/message', { content: subMsg.content, source: subMsg.source })
+  emit('c', 'assistant/message', assistantText('Helper sub-task result ready.'))
+  emit('c', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(subId).status === 'done')
+  await delay(40)
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting', 'settling sibling delegate_work must NOT wake parent while create_session is still active')
+  assert.equal(followupsOf('b').length, bCallsBeforeSubDone, 'parent must NOT be dispatched before create_session finishes')
+
+  // Now `both-child-1` finishes -> unified wake delivers BOTH Helper's sub-task result AND `both-child-1`'s receipt!
+  emit('b', 'turn/start', { turn: 6 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'both-child-1 completed check.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'both-child-1' },
+  })
+  emit('b', 'turn/end', { turn: 6, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } })
+  await settled(() => followupsOf('b').length > bCallsBeforeSubDone)
+  const w2Both = followupsOf('b').at(-1)
+  assert.equal(w2Both.source.coordWorkId, w2Id)
+  const w2BothText = textOf(w2Both.content)
+  assert.match(w2BothText, /Helper sub-task result ready/, 'unified turn must carry earlier delegate_work child result')
+  assert.match(w2BothText, /both-child-1 completed check/, 'unified turn must carry create_session receipt')
+  emit('b', 'turn/start', { turn: 7 })
+  emit('b', 'user/message', { content: w2Both.content, source: w2Both.source })
+  emit('b', 'assistant/message', assistantText('Synthesized both Helper and both-child-1.'))
+  emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
 })
