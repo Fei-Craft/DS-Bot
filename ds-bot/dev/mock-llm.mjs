@@ -20,6 +20,7 @@
 //   看群 名 (read_group_chat) · 转告 名: 消息, also over several lines (message_bot) · 搜索：查询1 | 查询2 (web_search)
 //   进目录 路径 (working_directory with cd)
 //   代码模式烟测 (run_code prints CODE_MODE_OK through bash, if offered)
+//   脚本看图 (run_code shows a small image)
 // Tools that Code Mode keeps for scripts are called through run_code in every scenario.
 //   插话 名: 消息 (message_bot when "now") · 排队 名: 消息 (message_bot when "queue") · 叫停 名: 原因 (stop_bot)
 //   In a message from a Bot: 转告 名: 消息 (hands it on with message_bot) · 慢慢做 N (answers after N seconds)
@@ -200,9 +201,25 @@ function decideCalls(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  if (last?.role === 'user' && userText === '脚本看图') {
+    return [tool('run_code', { code: "image('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')" })]
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]
+      : [text('Code-mode is off.')]
+  }
+  if (last?.role === 'user' && userText === '后台脚本烟测') {
+    return tools.has('run_code')
+      ? [tool('run_code', {
+        code: [
+          '// @script: {"startInBackground": true}',
+          'await new Promise(r => setTimeout(r, 1200))',
+          'const r = await tools.bot_recall({ query: "smoke-bg" })',
+          'text("BG_SCRIPT_OK:" + (typeof r === "string" && r.includes("Nothing in your memory") ? "recall" : "bad:" + String(r).slice(0, 40)))',
+        ].join('\n'),
+        description: 'Background code-mode smoke',
+      })]
       : [text('Code-mode is off.')]
   }
   // A side-chat question (side.js). The first line is the marker; the reply is
@@ -816,12 +833,26 @@ function capabilityLookup(tools, filter) {
   return name && tool(name, { query: filter })
 }
 
-// The MCP tools in this request or found by the lookup, and the entries of the latest skill
-// catalog, both limited to names that contain `filter`.
+// The skills a model would know of: the latest full catalog with the later changes applied
+// (src/host/skill-catalog-diff.js writes both).
+function visibleSkills(messages) {
+  const skills = new Map()
+  const add = lines => { for (const [, name, description] of lines.matchAll(/^- `([^`]+)`: (.*)$/gm)) skills.set(name, description) }
+  for (const value of messages.flatMap(m => textBlocks(m.content))) {
+    for (const [, full, changes] of value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>|The available skill catalog changed relative to([\s\S]*?)<\/system-reminder>/g)) {
+      if (full !== undefined) skills.clear()
+      add(full ?? changes)
+      const removed = /^Removed skills[^:]*: (.*)$/m.exec(changes ?? '')?.[1] ?? ''
+      for (const [, name] of removed.matchAll(/`([^`]+)`/g)) skills.delete(name)
+    }
+  }
+  return skills
+}
+
+// The MCP tools in this request or found by the lookup, and the skills, both limited to
+// names that contain `filter`.
 function capabilityReport(me, tools, messages, filter, found = '') {
-  const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
-  const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))
-    .filter(entry => entry && entry[1].includes(filter)).map(entry => `${entry[1]}（${entry[2]}）`)
+  const skills = [...visibleSkills(messages)].filter(([name]) => name.includes(filter)).map(([name, description]) => `${name}（${description}）`)
   const mcp = [...new Set([...tools, ...found.match(/mcp__[\w-]+/g) ?? []])].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`
 }

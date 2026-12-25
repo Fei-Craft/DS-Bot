@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_ALLOWED, DEFAULT_SERVER, install as installPhone, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, resolveRelayCloudIssuer } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -339,8 +339,20 @@ test('the host enforces a default-deny browser allowlist across every channel ro
   await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
   await until(async () => rt.phoneView(), view => view.status === 'online')
 
-  const deniedEndpoints = [...allHostRoutes].filter(endpoint => !endpoint.startsWith('phone-') && !endpoint.startsWith('api-') && !endpoint.startsWith('speech-') && !BROWSER_ALLOWED.has(endpoint))
+  const deniedEndpoints = [...allHostRoutes].filter(endpoint => (
+    !endpoint.startsWith('phone-')
+    && !endpoint.startsWith('api-')
+    && !endpoint.startsWith('speech-')
+    && (!BROWSER_ALLOWED.has(endpoint) || BROWSER_AGENT_ENDPOINTS.has(endpoint))
+  ))
   deniedEndpoints.push('future-unlisted-endpoint')
+  for (const agentEndpoint of BROWSER_AGENT_ENDPOINTS) {
+    assert.equal(BROWSER_ALLOWED.has(agentEndpoint), true, `${agentEndpoint} must be in BROWSER_ALLOWED`)
+    assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, agentEndpoint)?.code, 'bot/refused', `${agentEndpoint} fails closed on plugin hosts`)
+    assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, agentEndpoint, { allowBrowserAgents: true }), undefined, `${agentEndpoint} allowed on standalone desktop app hosts`)
+  }
+  assert.equal(BROWSER_ALLOWED.has('agent-adopt'), false, 'agent-adopt must never be in BROWSER_ALLOWED')
+  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'browser' }, 'agent-adopt', { allowBrowserAgents: true })?.code, 'bot/refused', 'agent-adopt stays refused even on desktop app hosts')
   for (const kind of ['browser', 'phone']) {
     const view = await rt.phoneEndpoint('phone-pair', {})
     const offer = parsePairingUri(kind === 'browser' ? view.pairing.browserUri : view.pairing.uri)
@@ -1212,4 +1224,1445 @@ test('resolveRelayCloudIssuer caches HTTP 404 responses for /v1/auth-info', asyn
   assert.equal(first, 'https://auth.dsbot.app')
   assert.equal(second, 'https://auth.dsbot.app')
   assert.equal(hits, 1, '404 auth-info response should be cached across reconnects')
+})
+
+test('paired browsers are isolated from Classic DSH Agent send, cards, state, and feed while phones and Bot chats still work', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-browser-agent-iso-'))
+  const agentSessionId = 'agent-s1'
+  const agentId = 'a1'
+  const classicSubagentId = 'classic-subagent-s1'
+  const rawStandaloneId = 'raw-unadopted-dsh-session'
+  const pastBotPartId = 'm1-old-part'
+  const roomId = 'r1'
+  const roomMemberSessionId = 'r1-m1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: {
+      m1: {
+        ...TEAM.bots.m1,
+        segments: [{ sessionId: pastBotPartId, endedAt: 1 }],
+      },
+    },
+    rooms: {
+      [roomId]: {
+        id: roomId,
+        name: 'Team Room',
+        members: ['m1'],
+        sessions: { m1: roomMemberSessionId },
+        createdAt: 1,
+      },
+    },
+    agents: {
+      [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
+    },
+    questions: {
+      [agentSessionId]: { id: 'q-agent', callId: 'c-qa', callSessionId: agentSessionId, question: 'Agent question?', options: ['Yes'], askedAt: 1 },
+      [classicSubagentId]: { id: 'q-subagent', callId: 'c-qs', callSessionId: classicSubagentId, question: 'Subagent question?', options: ['Yes'], askedAt: 1 },
+      [rawStandaloneId]: { id: 'q-raw', callId: 'c-qr', callSessionId: rawStandaloneId, question: 'Raw question?', options: ['Yes'], askedAt: 1 },
+      m1: { id: 'q-bot', callId: 'c-qb', callSessionId: 'm1', question: 'Bot question?', options: ['Yes'], askedAt: 1 },
+      [roomMemberSessionId]: { id: 'q-group', callId: 'c-qg', callSessionId: roomMemberSessionId, question: 'Group question?', options: ['Yes'], askedAt: 1 },
+    },
+    views: {
+      [agentSessionId]: { id: 'v-agent', callId: 'c-va', callSessionId: agentSessionId, title: 'Agent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      [classicSubagentId]: { id: 'v-subagent', callId: 'c-vs', callSessionId: classicSubagentId, title: 'Subagent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      [rawStandaloneId]: { id: 'v-raw', callId: 'c-vr', callSessionId: rawStandaloneId, title: 'Raw view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      m1: { id: 'v-bot', callId: 'c-vb', callSessionId: 'm1', title: 'Bot view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      [roomMemberSessionId]: { id: 'v-group', callId: 'c-vg', callSessionId: roomMemberSessionId, title: 'Group view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+    },
+    resolvedViews: {
+      [agentSessionId]: { 'c-ra': { title: 'Agent resolved' } },
+      [classicSubagentId]: { 'c-rs': { title: 'Subagent resolved' } },
+      [rawStandaloneId]: { 'c-rr': { title: 'Raw resolved' } },
+      m1: { 'c-rb': { title: 'Bot resolved' } },
+      [roomMemberSessionId]: { 'c-rg': { title: 'Group resolved' } },
+    },
+    closedCards: {
+      [agentSessionId]: { 'c-ca': 'dismissed' },
+      [classicSubagentId]: { 'c-cs': 'dismissed' },
+      [rawStandaloneId]: { 'c-cr': 'dismissed' },
+      m1: { 'c-cb': 'dismissed' },
+      [roomMemberSessionId]: { 'c-cg': 'dismissed' },
+    },
+  }))
+
+  const prompts = []
+  const followups = []
+  const sessionEvents = new Map()
+  const ctx = fakeContext()
+  ctx.workspaceRegistry = { get: () => undefined, list: () => [] }
+  ctx.sessionController = {
+    prompt: async (request) => {
+      prompts.push(request)
+      const list = sessionEvents.get(request.sessionId) ?? []
+      list.push({ type: 'user/message', seq: list.length + 1, data: { id: `u-${list.length + 1}`, content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+      sessionEvents.set(request.sessionId, list)
+      return { accepted: true }
+    },
+    resolveAgent: async (sessionId) => ({
+      agent: {
+        id: sessionId,
+        session: { id: sessionId, seq: 1 },
+        followup: (msg) => followups.push({ sessionId, msg }),
+      },
+    }),
+    page: async () => ({ records: [], hasMore: false }),
+  }
+  ctx.sessions = {
+    get: (id) => ({ id, snapshotEvents: () => [...(sessionEvents.get(id) ?? [])] }),
+    flush: async () => true,
+  }
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+  const rt = apply(ctx, { home, github: false })
+  const call = async (endpoint, payload) => (await (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json())
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Expose live agent/non-team activity in state to verify browser allowlist filtering on both state and live feed.
+  rt.agentWorkView = () => ({ [agentId]: { tool: 'bash', said: 'running' } })
+  rt.turnsView = () => ({ [agentSessionId]: 1000, [classicSubagentId]: 1002, [rawStandaloneId]: 1003, m1: 2000, [roomMemberSessionId]: 2002 })
+  rt.steeredView = () => ({ [agentSessionId]: 1001, [classicSubagentId]: 1004, [rawStandaloneId]: 1005, m1: 2001, [roomMemberSessionId]: 2003 })
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  // 1. State hides Classic DSH Agent, Classic subagent, and unadopted standalone DSH sessions
+  //    from paired browsers across agents/work/turns/steered/cards, while keeping Bot and Group
+  //    member sessions intact and preserving full Classic Agent visibility for paired phones.
+  const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(browserState.value.agents, [])
+  assert.deepEqual(browserState.value.work.agents, {})
+  for (const forbiddenSid of [agentSessionId, classicSubagentId, rawStandaloneId]) {
+    assert.equal(Object.hasOwn(browserState.value.work.turns, forbiddenSid), false, `browser turns must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.work.steered, forbiddenSid), false, `browser steered must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.questions, forbiddenSid), false, `browser questions must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.views, forbiddenSid), false, `browser views must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.resolvedViews, forbiddenSid), false, `browser resolvedViews must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.closedCards, forbiddenSid), false, `browser closedCards must omit ${forbiddenSid}`)
+  }
+  assert.equal(browserState.value.work.turns.m1, 2000)
+  assert.equal(browserState.value.work.turns[roomMemberSessionId], 2002)
+  assert.equal(browserState.value.work.steered.m1, 2001)
+  assert.equal(browserState.value.work.steered[roomMemberSessionId], 2003)
+  assert.equal(browserState.value.questions.m1.id, 'q-bot')
+  assert.equal(browserState.value.questions[roomMemberSessionId].id, 'q-group')
+  assert.equal(browserState.value.views.m1.id, 'v-bot')
+  assert.equal(browserState.value.views[roomMemberSessionId].id, 'v-group')
+  assert.ok(browserState.value.resolvedViews.m1)
+  assert.ok(browserState.value.resolvedViews[roomMemberSessionId])
+  assert.ok(browserState.value.closedCards.m1)
+  assert.ok(browserState.value.closedCards[roomMemberSessionId])
+
+  const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(phoneState.ok, true)
+  assert.equal(phoneState.value.agents.length, 1)
+  assert.deepEqual(phoneState.value.agents[0].sessions, [agentSessionId])
+  assert.deepEqual(phoneState.value.work.agents[agentId], { tool: 'bash', said: 'running' })
+  assert.equal(phoneState.value.questions[agentSessionId].id, 'q-agent')
+  assert.equal(phoneState.value.views[agentSessionId].id, 'v-agent')
+
+  // 2. Paired browser is refused on `send` and all session/card-scoped BROWSER_ALLOWED endpoints
+  //    targeting Classic DSH Agent sessions, Classic subagent sessions, or unadopted standalone DSH
+  //    sessions, and `sessionController.prompt` / `agent.followup` are never called.
+  const deniedExpected = {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} },
+  }
+  const browserNonTeamEndpoints = [
+    ['send', { sessionId: agentSessionId, text: 'hijack steer', mode: 'steer' }],
+    ['send', { sessionId: agentSessionId, text: 'hijack queue', mode: 'queue' }],
+    ['send', { sessionId: ` ${agentSessionId} `, text: 'hijack trimmed' }],
+    ['send', { sessionId: classicSubagentId, text: 'hijack subagent' }],
+    ['send', { sessionId: rawStandaloneId, text: 'hijack raw' }],
+    ['answer-question', { sessionId: agentSessionId, questionId: 'q-agent', answer: 'Yes' }],
+    ['answer-question', { sessionId: 'm1', questionId: 'q-agent', answer: 'Yes' }],
+    ['answer-question', { sessionId: classicSubagentId, questionId: 'q-subagent', answer: 'Yes' }],
+    ['answer-question', { sessionId: 'm1', questionId: 'q-subagent', answer: 'Yes' }],
+    ['answer-question', { sessionId: rawStandaloneId, questionId: 'q-raw', answer: 'Yes' }],
+    ['answer-question', { sessionId: 'm1', questionId: 'q-raw', answer: 'Yes' }],
+    ['dismiss-question', { sessionId: agentSessionId }],
+    ['dismiss-question', { questionId: 'q-agent' }],
+    ['dismiss-question', { sessionId: classicSubagentId }],
+    ['dismiss-question', { questionId: 'q-subagent' }],
+    ['dismiss-question', { sessionId: rawStandaloneId }],
+    ['dismiss-question', { questionId: 'q-raw' }],
+    ['view-reply', { sessionId: agentSessionId, viewId: 'v-agent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-agent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: classicSubagentId, viewId: 'v-subagent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-subagent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: rawStandaloneId, viewId: 'v-raw', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-raw', action: 'ok', values: {} }],
+    ['dismiss-view', { sessionId: agentSessionId }],
+    ['dismiss-view', { viewId: 'v-agent' }],
+    ['dismiss-view', { sessionId: classicSubagentId }],
+    ['dismiss-view', { viewId: 'v-subagent' }],
+    ['dismiss-view', { sessionId: rawStandaloneId }],
+    ['dismiss-view', { viewId: 'v-raw' }],
+    ['image', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+    ['image', { sessionId: classicSubagentId, attachmentId: 'att-1' }],
+    ['image', { sessionId: rawStandaloneId, attachmentId: 'att-1' }],
+    ['file-download', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+    ['file-download', { sessionId: classicSubagentId, attachmentId: 'att-1' }],
+    ['file-download', { sessionId: rawStandaloneId, attachmentId: 'att-1' }],
+    ['markdown-image', { sessionId: agentSessionId, path: 'plot.png' }],
+    ['markdown-image', { sessionId: classicSubagentId, path: 'plot.png' }],
+    ['markdown-image', { sessionId: rawStandaloneId, path: 'plot.png' }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: agentSessionId } }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: classicSubagentId } }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: rawStandaloneId } }],
+    ['btw-delete', { sessionId: agentSessionId, cardId: 'card-1' }],
+    ['btw-delete', { sessionId: classicSubagentId, cardId: 'card-1' }],
+    ['btw-delete', { sessionId: rawStandaloneId, cardId: 'card-1' }],
+    ['side-new', { sessionId: agentSessionId }],
+    ['side-new', { sessionId: classicSubagentId }],
+    ['side-new', { sessionId: rawStandaloneId }],
+    ['side-ask', { sessionId: agentSessionId, text: 'leak context' }],
+    ['side-ask', { sessionId: classicSubagentId, text: 'leak context' }],
+    ['side-ask', { sessionId: rawStandaloneId, text: 'leak context' }],
+    ['chat', { botId: agentSessionId }],
+    ['chat', { botId: agentId }],
+    ['stop-chat', { botId: agentSessionId }],
+    ['stop-chat', { botId: agentId }],
+    ['schedule-delete', { sessionId: agentSessionId, id: 'sched-1' }],
+    ['schedule-delete', { sessionId: classicSubagentId, id: 'sched-1' }],
+    ['schedule-delete', { sessionId: rawStandaloneId, id: 'sched-1' }],
+    ['schedule-pause', { sessionId: agentSessionId, id: 'sched-1', active: false }],
+    ['schedule-pause', { sessionId: classicSubagentId, id: 'sched-1', active: false }],
+    ['schedule-pause', { sessionId: rawStandaloneId, id: 'sched-1', active: false }],
+    // Non-string target IDs (e.g. JSON arrays coerced by JS ToPropertyKey / String()) must fail closed.
+    ['dismiss-question', { sessionId: [agentSessionId] }],
+    ['dismiss-view', { sessionId: [agentSessionId] }],
+    ['answer-question', { sessionId: 'm1', questionId: ['q-agent'], answer: 'Yes' }],
+    ['view-reply', { sessionId: 'm1', viewId: ['v-agent'], action: 'ok', values: {} }],
+    ['send', { sessionId: [agentSessionId], text: 'coerced' }],
+    ['image', { sessionId: [agentSessionId], attachmentId: 'att-1' }],
+    ['file-download', { sessionId: [agentSessionId], attachmentId: 'att-1' }],
+    ['markdown-image', { sessionId: [agentSessionId], path: 'plot.png' }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: [agentSessionId] } }],
+    ['file-text', { file: ['not-an-object'] }],
+    ['dismiss-blocked', { items: [{ botId: [agentId] }] }],
+    ['dismiss-blocked', { items: 'not-an-array' }],
+  ]
+  for (const [endpoint, payload] of browserNonTeamEndpoints) {
+    const res = await browserLink.client.rpc('bot', { endpoint, payload })
+    assert.deepEqual(res, deniedExpected, `browser must be refused ${endpoint} with ${JSON.stringify(payload)}`)
+  }
+  assert.equal(prompts.length, 0, 'blocked browser sends must never invoke sessionController.prompt')
+  assert.equal(followups.length, 0, 'blocked browser card replies must never invoke agent.followup')
+  for (const sid of [agentSessionId, classicSubagentId, rawStandaloneId]) {
+    assert.ok(rt.state.questions[sid], `blocked browser dismiss-question must not clear question on ${sid}`)
+    assert.ok(rt.state.views[sid], `blocked browser dismiss-view must not clear view on ${sid}`)
+  }
+
+  // Downstream channel handlers also reject non-string sessionId directly without ToPropertyKey coercion.
+  for (const endpoint of ['dismiss-question', 'dismiss-view']) {
+    const direct = await call(endpoint, { sessionId: [agentSessionId] })
+    assert.equal(direct.ok, false, `direct ${endpoint} must reject array sessionId`)
+    assert.equal(direct.error.code, 'bot/invalid')
+  }
+  assert.ok(rt.state.questions[agentSessionId], 'direct dismiss-question with array sessionId must not clear agent question')
+  assert.ok(rt.state.views[agentSessionId], 'direct dismiss-view with array sessionId must not clear agent view')
+
+  // Legitimate object-array items payload on dismiss-blocked is still allowed for paired browsers.
+  const validDismissBlocked = await browserLink.client.rpc('bot', {
+    endpoint: 'dismiss-blocked',
+    payload: { items: [{ botId: 'm1', at: 1 }] },
+  })
+  assert.equal(validDismissBlocked.ok, true)
+
+  // 3. `send-confirmed` feed events for Classic DSH Agent, Classic subagent, and unadopted standalone
+  //    sessions are completely suppressed for paired browsers (zero frames, not even `{}`), while
+  //    paired phones still receive them.
+  const browserEvents = []
+  const phoneEvents = []
+  const offB = browserLink.client.onEvent(e => browserEvents.push(e))
+  const offP = phoneLink.client.onEvent(e => phoneEvents.push(e))
+
+  // 4. Paired phone can still send to the Classic DSH Agent session.
+  const phoneAgentSend = await phoneLink.client.rpc('bot', {
+    endpoint: 'send',
+    payload: { sessionId: agentSessionId, text: 'hello from phone', requestId: 'req-phone-agent' },
+  })
+  assert.equal(phoneAgentSend.ok, true)
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].sessionId, agentSessionId)
+
+  rt.publishFeed('send-confirmed', { requestId: 'req-subagent', sessionId: classicSubagentId })
+  rt.publishFeed('send-confirmed', { requestId: 'req-raw', sessionId: rawStandaloneId })
+
+  await until(
+    () => phoneEvents.filter(e => e.event === 'send-confirmed'),
+    list => list.some(e => e.data?.sessionId === agentSessionId)
+      && list.some(e => e.data?.sessionId === classicSubagentId)
+      && list.some(e => e.data?.sessionId === rawStandaloneId),
+  )
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.deepEqual(
+    browserEvents.filter(e => e.event === 'send-confirmed'),
+    [],
+    'paired browser must receive zero send-confirmed frames for Classic Agent or non-team sessions',
+  )
+
+  // 5. Paired browser can still send to Bot, Group, and archived Bot past-part sessions and receives
+  //    `send-confirmed` for team sessions, and can dismiss team cards (Bot & group member).
+  const browserBotSend = await browserLink.client.rpc('bot', {
+    endpoint: 'send',
+    payload: { sessionId: 'm1', text: 'hello bot from browser', requestId: 'req-browser-bot' },
+  })
+  assert.equal(browserBotSend.ok, true)
+  assert.equal(prompts.length, 2)
+  assert.equal(prompts[1].sessionId, 'm1')
+
+  await until(
+    () => browserEvents.find(e => e.event === 'send-confirmed' && e.data?.sessionId === 'm1' && e.data?.requestId === 'req-browser-bot'),
+    Boolean,
+  )
+  offB()
+  offP()
+
+  const browserPastPartSend = await browserLink.client.rpc('bot', {
+    endpoint: 'send',
+    payload: { sessionId: pastBotPartId, text: 'hello via past part', requestId: 'req-browser-past' },
+  })
+  assert.equal(browserPastPartSend.ok, true)
+  assert.equal(prompts.length, 3)
+  assert.equal(prompts[2].sessionId, 'm1')
+
+  const browserDismissGroupQ = await browserLink.client.rpc('bot', {
+    endpoint: 'dismiss-question',
+    payload: { sessionId: roomMemberSessionId },
+  })
+  assert.equal(browserDismissGroupQ.ok, true)
+  assert.equal(rt.state.questions[roomMemberSessionId], undefined)
+
+  await browserLink.client.close()
+  await phoneLink.client.close()
+})
+
+test('paired browsers can see and answer Bot subagent approvals while Classic/forged subagent approvals stay blocked', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-browser-subagent-approvals-'))
+  const agentSessionId = 'agent-s1'
+  const agentId = 'a1'
+  const roomId = 'r1'
+  const roomMemberSessionId = 'r1-m1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    rooms: {
+      [roomId]: {
+        id: roomId,
+        name: 'Team Room',
+        members: ['m1'],
+        sessions: { m1: roomMemberSessionId },
+        createdAt: 1,
+      },
+    },
+    agents: {
+      [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
+    },
+  }))
+
+  const { ctx, rt, call } = open(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const groupBotSubagentApproval = {
+    id: 'appr-group-sub',
+    botId: 'm1',
+    roomId,
+    ownerSessionId: roomMemberSessionId,
+    sessionId: 'sub-child-1',
+    tool: 'write',
+    reason: 'Group Bot subagent write',
+    answerable: true,
+    alwaysAllow: { kind: 'extra-dir', dirs: ['/tmp/ext'], scope: 'bot' },
+  }
+  const dmBotSubagentApproval = {
+    id: 'appr-dm-sub',
+    botId: 'm1',
+    ownerSessionId: 'm1',
+    sessionId: 'sub-child-dm',
+    tool: 'bash',
+    reason: 'DM Bot subagent bash',
+    answerable: true,
+  }
+  const classicSubagentApproval = {
+    id: 'appr-classic-sub',
+    ownerSessionId: agentSessionId,
+    sessionId: 'classic-sub-1',
+    tool: 'write',
+    reason: 'Classic Agent subagent write',
+    answerable: true,
+  }
+  const forgedClassicOwnerApproval = {
+    id: 'appr-forged-classic',
+    botId: 'm1',
+    ownerSessionId: agentSessionId,
+    sessionId: 'sub-child-2',
+    tool: 'write',
+    reason: 'Forged botId on Classic owner',
+    answerable: true,
+  }
+  const forgedUnknownBotApproval = {
+    id: 'appr-forged-bot',
+    botId: 'ghost-bot',
+    ownerSessionId: roomMemberSessionId,
+    sessionId: 'sub-child-3',
+    tool: 'write',
+    reason: 'Forged unknown botId',
+    answerable: true,
+  }
+  const approvals = [
+    groupBotSubagentApproval,
+    dmBotSubagentApproval,
+    classicSubagentApproval,
+    forgedClassicOwnerApproval,
+    forgedUnknownBotApproval,
+  ]
+  const answered = []
+  rt.approvalsView = () => approvals
+  rt.approvalById = id => approvals.find(entry => entry.id === id)
+  rt.answerApproval = async (id, choice) => { answered.push({ id, choice }) }
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  // 1. Browser state keeps legitimate group & DM Bot subagent approvals (with alwaysAllow stripped),
+  //    while hiding Classic subagent, forged Classic owner, and forged unknown-bot approvals.
+  const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(
+    browserState.value.work.approvals.map(a => a.id),
+    ['appr-group-sub', 'appr-dm-sub'],
+    'paired browser must see legitimate Bot subagent approvals and omit Classic/forged ones',
+  )
+  assert.equal(browserState.value.work.approvals[0].alwaysAllow, undefined)
+
+  // Paired phone still sees all approvals (including Classic subagent approvals).
+  const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(phoneState.ok, true)
+  assert.equal(phoneState.value.work.approvals.some(a => a.id === 'appr-classic-sub'), true)
+
+  // 2. Paired browser can answer legitimate Bot subagent approvals.
+  for (const id of ['appr-group-sub', 'appr-dm-sub']) {
+    const res = await browserLink.client.rpc('bot', { endpoint: 'approval-answer', payload: { id, choice: 'allow' } })
+    assert.equal(res.ok, true, `paired browser must be able to answer ${id}`)
+  }
+  assert.deepEqual(answered.map(a => a.id), ['appr-group-sub', 'appr-dm-sub'])
+
+  // 3. Paired browser is refused Classic subagent, forged Classic owner, and forged unknown-bot approvals.
+  const deniedExpected = {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} },
+  }
+  for (const id of ['appr-classic-sub', 'appr-forged-classic', 'appr-forged-bot']) {
+    const res = await browserLink.client.rpc('bot', { endpoint: 'approval-answer', payload: { id, choice: 'allow' } })
+    assert.deepEqual(res, deniedExpected, `paired browser must be refused ${id}`)
+  }
+  assert.deepEqual(answered.map(a => a.id), ['appr-group-sub', 'appr-dm-sub'])
+
+  await browserLink.client.close()
+  await phoneLink.client.close()
+})
+
+test('paired browsers never receive Classic Agent or non-team stream, message, or notice feed events while phones and team chats still do', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-browser-feed-iso-'))
+  const agentSessionId = 'agent-s1'
+  const agentId = 'a1'
+  const classicSubagentId = 'classic-sub-1'
+  const standaloneId = 'standalone-s1'
+  const roomId = 'r1'
+  const roomMemberSessionId = 'r1-m1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    rooms: {
+      [roomId]: {
+        id: roomId,
+        name: 'Team Room',
+        members: ['m1'],
+        sessions: { m1: roomMemberSessionId },
+        createdAt: 1,
+      },
+    },
+    agents: {
+      [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
+    },
+  }))
+
+  const { ctx, rt, call } = open(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Register a real Bot subagent approval so we verify Bot subagent approval notices still reach browsers.
+  const subagentApprovals = [{
+    id: 'appr-bot-sub',
+    botId: 'm1',
+    roomId,
+    ownerSessionId: roomMemberSessionId,
+    sessionId: 'bot-sub-child-1',
+    tool: 'write',
+    answerable: true,
+  }]
+  rt.approvalsView = () => subagentApprovals
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  const browserEvents = []
+  const phoneEvents = []
+  const offB = browserLink.client.onEvent(e => browserEvents.push(e))
+  const offP = phoneLink.client.onEvent(e => phoneEvents.push(e))
+
+  // 1. Emit small coalesced stream deltas, large direct stream deltas, phase frames, message events,
+  //    and notice events for Classic DSH Agent, Classic subagent, and unadopted standalone sessions.
+  const bigChunk = 'S'.repeat(4200)
+  for (const [label, sid] of [
+    ['agent', agentSessionId],
+    ['classic-sub', classicSubagentId],
+    ['standalone', standaloneId],
+  ]) {
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, phase: 'start' })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, text: `secret-small-${label}` })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, text: `-${label}` })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, phase: 'end' })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}-big`, text: bigChunk })
+    rt.publishFeed('message', { sessionId: sid, item: { id: `msg-${label}`, kind: 'assistant', text: `secret-msg-${label}` } })
+    rt.publishFeed('notice', { seq: 1, kind: 'message', sessionId: sid, name: 'Classic', text: `secret-notice-${label}` })
+  }
+
+  // Wait until paired phone receives every Classic/non-team event across stream, message, and notice.
+  await until(
+    () => phoneEvents,
+    (list) => [agentSessionId, classicSubagentId, standaloneId].every(sid => (
+      list.some(e => e.event === 'stream' && e.data?.sessionId === sid && e.data?.phase === 'end')
+      && list.some(e => e.event === 'stream' && e.data?.sessionId === sid && typeof e.data?.text === 'string' && e.data.text.includes('secret-small'))
+      && list.some(e => e.event === 'stream' && e.data?.sessionId === sid && e.data?.text === bigChunk)
+      && list.some(e => e.event === 'message' && e.data?.sessionId === sid)
+      && list.some(e => e.event === 'notice' && e.data?.sessionId === sid)
+    )),
+  )
+  // Allow stream coalescing timer (50ms) to flush completely before asserting browser silence.
+  await new Promise(resolve => setTimeout(resolve, 100))
+
+  const leakedToBrowser = browserEvents.filter(e => ['stream', 'message', 'notice'].includes(e.event))
+  assert.deepEqual(
+    leakedToBrowser,
+    [],
+    `paired browser must receive zero Classic/non-team stream, message, or notice frames, got: ${JSON.stringify(leakedToBrowser)}`,
+  )
+
+  // 2. Legitimate Bot DM, Group (`room`), and Bot subagent approval feed events still reach paired browsers.
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', phase: 'start' })
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', text: 'hello ' })
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', text: 'bot' })
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', phase: 'end' })
+  rt.publishFeed('message', { botId: 'm1', sessionId: 'm1', item: { id: 'msg-bot', kind: 'assistant', text: 'hello bot' } })
+  rt.publishFeed('room', { roomId })
+  rt.publishFeed('notice', { seq: 10, kind: 'group', botId: 'm1', roomId, name: 'Chief', title: 'Team Room', text: 'group ping' })
+  rt.publishFeed('notice', { seq: 11, kind: 'approval', botId: 'm1', roomId, sessionId: 'bot-sub-child-1', name: 'Chief', title: 'Team Room', text: 'write' })
+
+  await until(
+    () => browserEvents,
+    (list) => list.some(e => e.event === 'stream' && e.data?.sessionId === 'm1' && e.data?.text === 'hello bot')
+      && list.some(e => e.event === 'stream' && e.data?.sessionId === 'm1' && e.data?.phase === 'end')
+      && list.some(e => e.event === 'message' && e.data?.sessionId === 'm1')
+      && list.some(e => e.event === 'room' && e.data?.roomId === roomId)
+      && list.some(e => e.event === 'notice' && e.data?.kind === 'group' && e.data?.roomId === roomId)
+      && list.some(e => e.event === 'notice' && e.data?.kind === 'approval' && e.data?.sessionId === 'bot-sub-child-1'),
+  )
+
+  // 2b. Reconnect catch-up `notices` RPC applies the same browser notice filter while preserving
+  //     boot/seq cursor metadata, whereas paired phones still see all notices.
+  const beforeCatchupSeq = rt.noticeCursor().seq
+  rt.addNotice({ kind: 'message', sessionId: agentSessionId, name: 'Classic', text: 'catchup-agent' })
+  rt.addNotice({ kind: 'message', sessionId: classicSubagentId, name: 'Classic', text: 'catchup-sub' })
+  rt.addNotice({ kind: 'message', sessionId: standaloneId, name: 'Classic', text: 'catchup-raw' })
+  const keptBotNotice = rt.addNotice({ kind: 'message', botId: 'm1', sessionId: 'm1', name: 'Chief', text: 'catchup-bot' })
+  const keptGroupNotice = rt.addNotice({ kind: 'group', botId: 'm1', roomId, name: 'Chief', title: 'Team Room', text: 'catchup-group' })
+  const keptSubApprovalNotice = rt.addNotice({ kind: 'approval', botId: 'm1', roomId, sessionId: 'bot-sub-child-1', name: 'Chief', title: 'Team Room', text: 'write' })
+
+  const browserNotices = await browserLink.client.rpc('bot', { endpoint: 'notices', payload: { boot: '', since: 0 } })
+  assert.equal(browserNotices.ok, true)
+  assert.equal(typeof browserNotices.value.boot, 'string')
+  assert.equal(browserNotices.value.seq, keptSubApprovalNotice.seq)
+  assert.equal(browserNotices.value.reset, true)
+  assert.equal(
+    browserNotices.value.notices.some(n => [agentSessionId, classicSubagentId, standaloneId].includes(n.sessionId)),
+    false,
+    'paired browser notices catch-up must never contain Classic Agent, Classic subagent, or standalone notices',
+  )
+  assert.deepEqual(
+    browserNotices.value.notices.filter(n => n.seq > beforeCatchupSeq).map(n => n.text),
+    ['catchup-bot', 'catchup-group', 'write'],
+    'paired browser notices catch-up must omit Classic Agent and non-team notices while keeping team notices',
+  )
+  // Incremental poll using returned boot/seq cursor sees no duplicates and advances cleanly.
+  const browserNoticesNext = await browserLink.client.rpc('bot', {
+    endpoint: 'notices',
+    payload: { boot: browserNotices.value.boot, since: browserNotices.value.seq },
+  })
+  assert.equal(browserNoticesNext.ok, true)
+  assert.equal(browserNoticesNext.value.reset, false)
+  assert.deepEqual(browserNoticesNext.value.notices, [])
+
+  const phoneNotices = await phoneLink.client.rpc('bot', { endpoint: 'notices', payload: { boot: '', since: 0 } })
+  assert.equal(phoneNotices.ok, true)
+  assert.equal(phoneNotices.value.notices.some(n => n.sessionId === agentSessionId && n.text === 'catchup-agent'), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.sessionId === classicSubagentId && n.text === 'catchup-sub'), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.sessionId === standaloneId && n.text === 'catchup-raw'), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.seq === keptBotNotice.seq), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.seq === keptGroupNotice.seq), true)
+
+  // 3. Replaying an in-flight Classic Agent stream when a browser reconnects must also suppress it.
+  offB()
+  await browserLink.client.close()
+  const origReplay = rt.replayFeed
+  rt.replayFeed = (listener) => {
+    listener('hello', { revision: rt.state.revision })
+    listener('stream', { sessionId: agentSessionId, attemptId: 'att-replay-agent', phase: 'start' })
+    listener('stream', { sessionId: agentSessionId, attemptId: 'att-replay-agent', text: 'secret-replay-agent' })
+    listener('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-replay-bot', phase: 'start' })
+    listener('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-replay-bot', text: 'visible-replay-bot' })
+  }
+  const reconnected = phone(browserOffer, { name: 'Chrome' }, browserLink.keys, browserLink.token)
+  const replayedBrowserEvents = []
+  const offRe = reconnected.client.onEvent(e => replayedBrowserEvents.push(e))
+  await reconnected.client.connect()
+  await until(
+    () => replayedBrowserEvents,
+    list => list.some(e => e.event === 'stream' && e.data?.sessionId === 'm1' && e.data?.text === 'visible-replay-bot'),
+  )
+  assert.equal(
+    replayedBrowserEvents.some(e => e.event === 'stream' && e.data?.sessionId === agentSessionId),
+    false,
+    'browser reconnect replay must never expose Classic Agent stream frames',
+  )
+  rt.replayFeed = origReplay
+  offRe()
+  offP()
+  await reconnected.client.close()
+  await phoneLink.client.close()
+})
+
+test('callBot normalizes rt.load() rejections and blocks a device revoked while rt.load() is pending', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-callbot-load-'))
+  const ctx = fakeContext()
+  let loadImpl = async () => {}
+  const served = []
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 0 },
+    load: () => loadImpl(),
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+  }
+  installPhone(rt)
+  rt.phoneServe(async (endpoint) => {
+    served.push(endpoint)
+    return { ok: true, value: endpoint }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await until(async () => rt.phoneView(), view => view.status === 'online')
+
+  const paired = await rt.phoneEndpoint('phone-pair', {})
+  const offer = parsePairingUri(paired.pairing.browserUri)
+  const link = phone(offer, { pairingCode: offer.code, name: 'Chrome' })
+  await link.client.connect()
+
+  // 1. Storage/load rejection returns normalized `{ ok: false, error }` instead of escaping callBot.
+  loadImpl = async () => {
+    throw Object.assign(new Error('disk read failed'), { code: 'EIO' })
+  }
+  const failedLoad = await link.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(failedLoad.ok, false)
+  assert.equal(failedLoad.error.code, 'bot/internal')
+  assert.equal(failedLoad.error.message, 'disk read failed')
+  assert.deepEqual(served, [])
+
+  // 2. A device revoked while `rt.load()` is pending must never reach `serve` after load resolves.
+  const deviceId = rt.phoneView().phones[0].id
+  let enteredLoad
+  const loadEntered = new Promise(resolve => { enteredLoad = resolve })
+  let releaseLoad
+  const loadGate = new Promise(resolve => { releaseLoad = resolve })
+  loadImpl = async () => {
+    enteredLoad()
+    await loadGate
+  }
+
+  const inflight = link.client.rpc('bot', { endpoint: 'state', payload: {} }).catch(err => ({ caught: err }))
+  await loadEntered
+  await rt.phoneEndpoint('phone-remove', { id: deviceId })
+  releaseLoad()
+  const settled = await inflight
+  // Revocation disconnects the tunnel (or, if the reply races ahead of disconnect, fails closed
+  // with bot/refused); either way `serve` must never be invoked for the revoked device.
+  if (!settled.caught) {
+    assert.equal(settled.ok, false)
+    assert.equal(settled.error.code, 'bot/refused')
+  }
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.deepEqual(served, [], 'revoked device must never reach serve after pending rt.load() resolves')
+  await link.client.close()
+})
+
+test('set-main, delete-bot, and delete-room sanitize state views for browser and phone, and file-text blocks non-team file.ownerSessionId', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-state-view-endpoints-'))
+  const agentSessionId = 'agent-s1'
+  const standaloneId = 'standalone-s1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: {
+      ...TEAM.bots,
+      b2: { id: 'b2', sessionId: 'b2', name: 'Helper', role: 'Helper', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      r1: { id: 'r1', sessionId: 'r1', title: 'Temp Room', members: ['m1', 'b2'], sessions: { m1: 'r1-m1', b2: 'r1-b2' }, createdAt: 3 },
+    },
+    agents: {
+      'agent-1': { id: 'agent-1', name: 'Classic', sessions: [agentSessionId], createdAt: 1 },
+    },
+    questions: {
+      [agentSessionId]: { id: 'q-agent', question: 'Classic secret?' },
+      m1: { id: 'q-bot', question: 'Bot question?' },
+    },
+    views: {
+      [agentSessionId]: { id: 'v-agent', title: 'Classic view' },
+    },
+    resolvedViews: {
+      [agentSessionId]: { 'c-ra': { title: 'Classic resolved' } },
+    },
+    closedCards: {
+      [agentSessionId]: { 'c-ca': 'dismissed' },
+    },
+  }))
+  const { ctx, rt, call } = open(home)
+  ctx.workspaceRegistry.archiveSession = async () => {}
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const mixedActivity = {
+    m1: 'working',
+    r1: 'thinking',
+    [agentSessionId]: 'working',
+    'agent-1': 'working',
+    'classic-sub-1': 'working',
+    [standaloneId]: 'working',
+  }
+  rt.activityView = () => ({ ...mixedActivity })
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  // 0. Full `state` response and `live` feed frame (without bots/rooms arrays) both filter
+  //    top-level `activity` for paired browsers while preserving full `activity` for paired phones.
+  const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(
+    browserState.value.activity,
+    { m1: 'working', r1: 'thinking' },
+    'paired browser state.activity must keep only known Bot and Room keys',
+  )
+  const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(phoneState.ok, true)
+  assert.deepEqual(phoneState.value.activity, mixedActivity, 'paired phone state.activity stays unfiltered')
+
+  const browserLive = []
+  const phoneLive = []
+  const offB = browserLink.client.onEvent(e => { if (e.event === 'live') browserLive.push(e.data) })
+  const offP = phoneLink.client.onEvent(e => { if (e.event === 'live') phoneLive.push(e.data) })
+  rt.publishFeed('live', { revision: rt.state.revision, activity: { ...mixedActivity } })
+  await until(() => browserLive.length > 0 && phoneLive.length > 0, Boolean)
+  offB()
+  offP()
+  assert.deepEqual(
+    browserLive.at(-1).activity,
+    { m1: 'working', r1: 'thinking' },
+    'paired browser live feed activity (without bots/rooms) must keep only known Bot and Room keys',
+  )
+  assert.deepEqual(phoneLive.at(-1).activity, mixedActivity, 'paired phone live feed activity stays unfiltered')
+
+  // Keep an active pairing offer in local state to prove `phone.pairing` is also stripped on mutation views.
+  const activePairing = await call('phone-pair', {})
+  assert.equal(activePairing.ok, true)
+  assert.ok(activePairing.value.pairing?.uri)
+
+  const assertSanitizedBrowserView = (view, label) => {
+    assert.deepEqual(view.agents, [], `${label}: agents must be emptied for browser`)
+    assert.equal(view.questions?.[agentSessionId], undefined, `${label}: Classic Agent question must be stripped`)
+    assert.equal(view.questions?.m1?.id, 'q-bot', `${label}: team Bot question must be preserved`)
+    assert.equal(view.views?.[agentSessionId], undefined, `${label}: Classic Agent view must be stripped`)
+    assert.equal(view.resolvedViews?.[agentSessionId], undefined, `${label}: Classic Agent resolvedView must be stripped`)
+    assert.equal(view.closedCards?.[agentSessionId], undefined, `${label}: Classic Agent closedCards must be stripped`)
+    for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+      assert.equal(Object.hasOwn(view, localField), false, `${label}: ${localField} must be stripped`)
+    }
+    assert.equal(Object.hasOwn(view.phone ?? {}, 'pairing'), false, `${label}: phone.pairing must be stripped`)
+  }
+
+  // 1. Paired browser calling set-main, delete-room, and delete-bot receives sanitized views.
+  const browserSetMain = await browserLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'b2', main: true } })
+  assert.equal(browserSetMain.ok, true)
+  assertSanitizedBrowserView(browserSetMain.value, 'browser set-main')
+
+  const browserUnsetMain = await browserLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'b2', main: false } })
+  assert.equal(browserUnsetMain.ok, true)
+  assertSanitizedBrowserView(browserUnsetMain.value, 'browser set-main (unset)')
+
+  const browserDeleteRoom = await browserLink.client.rpc('bot', { endpoint: 'delete-room', payload: { id: 'r1' } })
+  assert.equal(browserDeleteRoom.ok, true)
+  assertSanitizedBrowserView(browserDeleteRoom.value, 'browser delete-room')
+
+  const browserDeleteBot = await browserLink.client.rpc('bot', { endpoint: 'delete-bot', payload: { id: 'b2' } })
+  assert.equal(browserDeleteBot.ok, true)
+  assertSanitizedBrowserView(browserDeleteBot.value, 'browser delete-bot')
+
+  // 2. Paired phone calling set-main and pin-order keeps agents but still strips REMOTE_LOCAL_FIELDS and phone.pairing.
+  const phoneSetMain = await phoneLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'm1', main: true } })
+  assert.equal(phoneSetMain.ok, true)
+  assert.equal(phoneSetMain.value.agents.length, 1, 'phone set-main keeps agents')
+  for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+    assert.equal(Object.hasOwn(phoneSetMain.value, localField), false, `phone set-main must strip ${localField}`)
+  }
+  assert.equal(Object.hasOwn(phoneSetMain.value.phone ?? {}, 'pairing'), false, 'phone set-main must strip phone.pairing')
+
+  const phonePinOrder = await phoneLink.client.rpc('bot', { endpoint: 'pin-order', payload: { ids: ['m1'], sectionId: null } })
+  assert.equal(phonePinOrder.ok, true)
+  assert.equal(phonePinOrder.value.agents.length, 1, 'phone pin-order keeps agents')
+  for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+    assert.equal(Object.hasOwn(phonePinOrder.value, localField), false, `phone pin-order must strip ${localField}`)
+  }
+  assert.equal(Object.hasOwn(phonePinOrder.value.phone ?? {}, 'pairing'), false, 'phone pin-order must strip phone.pairing')
+
+  // 3. `file-text` blocks Classic Agent and unadopted standalone `file.ownerSessionId` while allowing
+  //    legitimate `{ file: { attachmentId, name } }` payloads without sessionId/ownerSessionId.
+  for (const blockedOwner of [agentSessionId, standaloneId]) {
+    const denied = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: 'att-1', name: 'secret.txt', ownerSessionId: blockedOwner } },
+    })
+    assert.equal(denied.ok, false, `file-text with file.ownerSessionId=${blockedOwner} must be denied`)
+    assert.equal(denied.error.code, 'bot/refused')
+    assert.match(denied.error.message, /Not available from a browser/i)
+  }
+  const withoutSession = await browserLink.client.rpc('bot', {
+    endpoint: 'file-text',
+    payload: { file: { attachmentId: 'att-missing', name: 'note.txt' } },
+  })
+  assert.doesNotMatch(
+    withoutSession.error?.message ?? '',
+    /Not available from a browser/i,
+    'file-text without sessionId/ownerSessionId must not be rejected by browser isolation',
+  )
+
+  await browserLink.client.close()
+  await phoneLink.client.close()
+})
+
+test('every channel.js endpoint that returns view() is listed in STATE_VIEW_ENDPOINTS', () => {
+  const channelSrc = readFileSync(new URL('../src/host/channel.js', import.meta.url), 'utf8')
+  const discovered = new Set()
+  let currentCase = null
+  let currentRoute = null
+  for (const line of channelSrc.split('\n')) {
+    const caseMatch = line.match(/^\s*case\s+'([^']+)'\s*:/)
+    if (caseMatch) {
+      currentCase = caseMatch[1]
+      currentRoute = null
+    }
+    const routeMatch = line.match(/^\s*'([^']+)'\s*:\s*\{/)
+    if (routeMatch && currentCase === null) {
+      currentRoute = routeMatch[1]
+    }
+    if (currentCase !== null && (/\bok\(\s*view\(\s*\)\s*\)/.test(line) || /\.\.\.\s*view\(\s*\)/.test(line))) {
+      discovered.add(currentCase)
+    } else if (currentRoute !== null && /\breturn\s+view\(\s*\)/.test(line)) {
+      discovered.add(currentRoute)
+    }
+  }
+  assert.ok(discovered.size >= 13, `expected at least 13 view()-returning endpoints, found ${discovered.size}`)
+  const missing = [...discovered].filter(endpoint => !STATE_VIEW_ENDPOINTS.has(endpoint))
+  assert.deepEqual(missing, [], `STATE_VIEW_ENDPOINTS missed channel.js view() endpoints: ${missing.join(', ')}`)
+})
+
+test('standalone desktop app host allows paired browsers to use DS Bot DSH Agents while isolating unadopted standalone sessions, and plugin host hides agents', async t => {
+  const ctxWithProfile = (name) => ({ get: key => (key === 'profileContext' ? (name === undefined ? undefined : { name }) : undefined) })
+  assert.equal(isDesktopAppHost({}, {}), false)
+  assert.equal(isDesktopAppHost({ config: { ownWindow: true } }, {}), true)
+  assert.equal(isDesktopAppHost({ config: { ownWindow: false }, ctx: ctxWithProfile('ds-bot') }, { DS_BOT_APP: '1' }), false, 'ownWindow:false must veto DS_BOT_APP=1')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('ds-bot') }, { DS_BOT_APP: '1' }), true, 'DS_BOT_APP=1 with ds-bot profile proves standalone desktop app')
+  assert.equal(isDesktopAppHost({}, { DS_BOT_APP: '1' }), false, 'bare DS_BOT_APP=1 without profileContext must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile(undefined) }, { DS_BOT_APP: '1' }), false, 'DS_BOT_APP=1 with missing profileContext must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('desktop') }, { DS_BOT_APP: '1' }), false, 'inherited DS_BOT_APP=1 under desktop profile must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('default') }, { DS_BOT_APP: '1' }), false, 'inherited DS_BOT_APP=1 under default profile must fail closed')
+  assert.equal(isDesktopAppHost({ ctx: ctxWithProfile('ds-bot') }, { DS_BOT_APP: '0' }), false)
+
+  // --- Part A0: Inherited DS_BOT_APP=1 in a child DSH running a non-`ds-bot` profile
+  //              MUST stay isolated in plugin mode (cannot escalate via inherited env). ---
+  {
+    const prevAppEnv = process.env.DS_BOT_APP
+    process.env.DS_BOT_APP = '1'
+    t.after(() => {
+      if (prevAppEnv === undefined) delete process.env.DS_BOT_APP
+      else process.env.DS_BOT_APP = prevAppEnv
+    })
+    const home = mkdtempSync(join(tmpdir(), 'dsb-inherited-app-env-'))
+    const ctx = fakeContext()
+    const origGet = ctx.get?.bind(ctx)
+    ctx.get = (key) => (key === 'profileContext' ? { name: 'desktop' } : origGet?.(key))
+    const rt = {
+      home,
+      ctx,
+      config: {},
+      state: { revision: 1, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['agent-s1'] } } },
+      load: async () => {},
+      readOnly: () => undefined,
+      feedTap: () => () => {},
+      botOf: id => (id === 'm1' ? { id: 'm1', sessionId: 'm1' } : undefined),
+      roomOf: () => undefined,
+      agentOf: id => (id === 'agent-s1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
+      agentById: id => (id === 'a1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint) => {
+      if (endpoint === 'hello') return { ok: true, value: { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] } }
+      if (endpoint === 'state') {
+        return {
+          ok: true,
+          value: {
+            bots: [{ id: 'm1', sessionId: 'm1' }],
+            rooms: [],
+            agents: [{ id: 'a1', sessions: ['agent-s1'] }],
+            approvalReviews: [
+              { id: 'rev-bot', botId: 'm1', tool: 'read', outcome: 'allow' },
+              { id: 'rev-agent', tool: 'bash', outcome: 'deny' },
+              { id: 'rev-unknown', botId: 'a1', tool: 'bash', outcome: 'deny' },
+              { id: 'rev-bot-agent-sid', botId: 'm1', sessionId: 'agent-s1', tool: 'bash', outcome: 'deny' },
+              { id: 'rev-bot-standalone-sid', botId: 'm1', ownerSessionId: 'standalone-dsh-s1', tool: 'bash', outcome: 'deny' },
+            ],
+          },
+        }
+      }
+      return { ok: true, value: { endpoint } }
+    })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const browserPair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.browserUri)
+    const browserLink = phone(browserPair, { pairingCode: browserPair.code, name: 'Web' })
+    await browserLink.client.connect()
+
+    const hello = await browserLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
+    assert.equal(hello.ok, true)
+    assert.deepEqual(hello.value.capabilities, ['state', 'chat', 'send'], 'inherited DS_BOT_APP=1 under desktop profile must hide agents in hello')
+    const st = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+    assert.equal(st.ok, true)
+    assert.deepEqual(st.value.agents, [], 'inherited DS_BOT_APP=1 under desktop profile must strip agents in state')
+    assert.deepEqual(st.value.approvalReviews.map(r => r.id), ['rev-bot'], 'browser state must filter non-team approvalReviews')
+    for (const ep of ['add-agent', 'agent-chat', 'agent-session', 'stop-agent']) {
+      const res = await browserLink.client.rpc('bot', { endpoint: ep, payload: { agentId: 'a1', sessionId: 'agent-s1' } })
+      assert.equal(res.ok, false, `inherited DS_BOT_APP=1 under desktop profile must refuse ${ep}`)
+      assert.equal(res.error.code, 'bot/refused')
+    }
+
+    await browserLink.client.close()
+    if (prevAppEnv === undefined) delete process.env.DS_BOT_APP
+    else process.env.DS_BOT_APP = prevAppEnv
+  }
+
+  // --- Part A: Plugin mode hides agent capabilities in hello and blocks BROWSER_AGENT_ENDPOINTS ---
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-plugin-browser-agents-'))
+    const ctx = fakeContext()
+    let feedTapFn = null
+    const rt = {
+      home,
+      ctx,
+      config: {},
+      state: { revision: 1, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['agent-s1'] } } },
+      load: async () => {},
+      readOnly: () => undefined,
+      feedTap: (listener) => { feedTapFn = listener; return () => { feedTapFn = null } },
+      publishFeed: (event, payload) => feedTapFn?.(event, payload),
+      botOf: id => (id === 'm1' ? { id: 'm1', sessionId: 'm1' } : undefined),
+      roomOf: () => undefined,
+      agentOf: id => (id === 'agent-s1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
+      agentById: id => (id === 'a1' ? { id: 'a1', sessions: ['agent-s1'] } : undefined),
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint) => {
+      if (endpoint === 'hello') return { ok: true, value: { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] } }
+      return { ok: true, value: { endpoint } }
+    })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const browserPair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.browserUri)
+    const browserLink = phone(browserPair, { pairingCode: browserPair.code, name: 'Web' })
+    await browserLink.client.connect()
+    const phonePair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.uri)
+    const phoneLink = phone(phonePair, { pairingCode: phonePair.code, name: 'Phone' })
+    await phoneLink.client.connect()
+
+    const browserEvents = []
+    browserLink.client.onEvent(e => browserEvents.push(e))
+    const phoneEvents = []
+    phoneLink.client.onEvent(e => phoneEvents.push(e))
+
+    const browserHello = await browserLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
+    assert.equal(browserHello.ok, true)
+    assert.deepEqual(browserHello.value.capabilities, ['state', 'chat', 'send'], 'plugin mode must hide agents and stop-agent capabilities from paired browsers')
+
+    rt.publishFeed('hello', { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] })
+    await until(() => browserEvents, list => list.some(e => e.event === 'hello'))
+    await until(() => phoneEvents, list => list.some(e => e.event === 'hello'))
+    const feedBrowserHello = browserEvents.find(e => e.event === 'hello')
+    const feedPhoneHello = phoneEvents.find(e => e.event === 'hello')
+    assert.deepEqual(feedBrowserHello.data.capabilities, ['state', 'chat', 'send'], 'plugin mode feed hello must also strip agents and stop-agent for paired browsers')
+    assert.equal(feedPhoneHello.data.capabilities.includes('agents'), true)
+    assert.equal(feedPhoneHello.data.capabilities.includes('stop-agent'), true)
+
+    const phoneHello = await phoneLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
+    assert.equal(phoneHello.ok, true)
+    assert.equal(phoneHello.value.capabilities.includes('agents'), true)
+    assert.equal(phoneHello.value.capabilities.includes('stop-agent'), true)
+
+    for (const endpoint of ['add-agent', 'agent-chat', 'agent-session', 'stop-agent', 'agent-adopt']) {
+      const denied = await browserLink.client.rpc('bot', { endpoint, payload: { agentId: 'a1', sessionId: 'agent-s1' } })
+      assert.equal(denied.ok, false, `plugin mode browser must be refused on ${endpoint}`)
+      assert.equal(denied.error.code, 'bot/refused')
+    }
+
+    await browserLink.client.close()
+    await phoneLink.client.close()
+  }
+
+  // --- Part B: Standalone Desktop App host (`config.ownWindow = true`) allows DS Bot's own DSH Agents
+  //             while keeping unadopted standalone DSH sessions isolated across RPC, state, and feed ---
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-desktop-browser-agents-'))
+    const ctx = fakeContext()
+    const agentSessionId = 'agent-s1'
+    const agentSubagentId = 'agent-sub-1'
+    const standaloneId = 'standalone-dsh-s1'
+    const teamBotSessionId = 'm1'
+    const served = []
+    let feedTapFn = null
+    const noticesRing = []
+    let noticeSeq = 0
+    const approvals = [
+      { id: 'apr-bot', botId: 'm1', sessionId: teamBotSessionId, tool: 'bash', alwaysAllow: true },
+      { id: 'apr-agent', sessionId: agentSessionId, tool: 'bash', alwaysAllow: true },
+      { id: 'apr-agent-sub', sessionId: agentSubagentId, ownerSessionId: agentSessionId, tool: 'edit', alwaysAllow: true },
+      { id: 'apr-standalone', sessionId: standaloneId, tool: 'bash', alwaysAllow: true },
+    ]
+    const makeStateView = () => ({
+      revision: 4,
+      api: { enabled: true },
+      cloudAuth: { email: 'owner@example.com' },
+      phone: { on: true, pairing: { code: 'secret' }, ssh: { target: 'bastion' } },
+      bots: [{ id: 'm1', sessionId: teamBotSessionId, name: 'Chief' }],
+      rooms: [],
+      agents: [{ id: 'a1', name: 'DSH Agent', sessions: [agentSessionId] }],
+      activity: {
+        m1: { phase: 'thinking' },
+        a1: { phase: 'working' },
+        [agentSessionId]: { phase: 'working' },
+        [standaloneId]: { phase: 'working' },
+        toString: { phase: 'prototype-check' },
+      },
+      questions: {
+        [teamBotSessionId]: { id: 'q-bot', question: 'Bot?' },
+        [agentSessionId]: { id: 'q-agent', question: 'Agent?' },
+        [standaloneId]: { id: 'q-standalone', question: 'Standalone?' },
+      },
+      views: {
+        [teamBotSessionId]: { id: 'v-bot' },
+        [agentSessionId]: { id: 'v-agent' },
+        [standaloneId]: { id: 'v-standalone' },
+      },
+      work: {
+        agents: { a1: { tool: 'bash' } },
+        turns: {
+          [teamBotSessionId]: { id: 't-bot' },
+          [agentSessionId]: { id: 't-agent' },
+          [standaloneId]: { id: 't-standalone' },
+        },
+        steered: {
+          [teamBotSessionId]: true,
+          [agentSessionId]: true,
+          [standaloneId]: true,
+        },
+        approvals,
+      },
+    })
+    const rt = {
+      home,
+      ctx,
+      config: { ownWindow: true },
+      state: {
+        revision: 4,
+        agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: [agentSessionId] } },
+        questions: {
+          [teamBotSessionId]: { id: 'q-bot' },
+          [agentSessionId]: { id: 'q-agent' },
+          [standaloneId]: { id: 'q-standalone' },
+        },
+        views: {
+          [teamBotSessionId]: { id: 'v-bot' },
+          [agentSessionId]: { id: 'v-agent' },
+          [standaloneId]: { id: 'v-standalone' },
+        },
+      },
+      chatOwners: new Map([[teamBotSessionId, 'm1']]),
+      roomOwners: new Map(),
+      pastOwners: new Map(),
+      taskOwners: new Map(),
+      groupOwners: new Map(),
+      load: async () => {},
+      readOnly: () => undefined,
+      botOf: id => (id === 'm1' ? { id: 'm1', sessionId: teamBotSessionId } : undefined),
+      selfOf: id => (id === teamBotSessionId ? { id: 'm1' } : undefined),
+      roomOf: () => undefined,
+      agentOf: id => (id === agentSessionId ? { id: 'a1', sessions: [agentSessionId] } : undefined),
+      agentById: id => (id === 'a1' ? { id: 'a1', sessions: [agentSessionId] } : undefined),
+      approvalsView: () => approvals,
+      approvalById: id => approvals.find(entry => entry.id === id),
+      feedTap: (listener) => { feedTapFn = listener; return () => { feedTapFn = null } },
+      publishFeed: (event, payload) => feedTapFn?.(event, payload),
+      addNotice: (entry) => {
+        const notice = { seq: ++noticeSeq, time: Date.now(), ...entry }
+        noticesRing.push(notice)
+        return notice
+      },
+    }
+    installPhone(rt)
+    rt.phoneServe(async (endpoint, payload) => {
+      served.push({ endpoint, payload })
+      if (endpoint === 'hello') return { ok: true, value: { api: 1, capabilities: ['state', 'chat', 'agents', 'stop-agent', 'send'] } }
+      if (endpoint === 'state' || endpoint === 'set-main') return { ok: true, value: makeStateView() }
+      if (endpoint === 'notices') return { ok: true, value: { boot: 'b-desk', seq: noticeSeq, reset: true, notices: noticesRing } }
+      return { ok: true, value: { endpoint } }
+    })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const browserPair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.browserUri)
+    const browserLink = phone(browserPair, { pairingCode: browserPair.code, name: 'Desktop Web' })
+    await browserLink.client.connect()
+
+    const browserEvents = []
+    browserLink.client.onEvent(e => browserEvents.push(e))
+
+    // 1. `hello` retains `agents` and `stop-agent` capabilities for desktop app hosts.
+    const browserHello = await browserLink.client.rpc('bot', { endpoint: 'hello', payload: {} })
+    assert.equal(browserHello.ok, true)
+    assert.equal(browserHello.value.capabilities.includes('agents'), true)
+    assert.equal(browserHello.value.capabilities.includes('stop-agent'), true)
+
+    // 2. DS Bot's own DSH Agent endpoints work, while `agent-adopt` stays refused.
+    for (const [endpoint, payload] of [
+      ['add-agent', {}],
+      ['agent-chat', { agentId: 'a1' }],
+      ['agent-session', { agentId: 'a1' }],
+      ['stop-agent', { agentId: 'a1', sessionId: agentSessionId }],
+      ['send', { sessionId: agentSessionId, text: 'hello agent' }],
+      ['image', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+      ['file-download', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+      ['markdown-image', { sessionId: agentSessionId, path: 'plot.png' }],
+      ['file-text', { file: { sessionId: agentSessionId, attachmentId: 'att-1' } }],
+      ['answer-question', { sessionId: agentSessionId, questionId: 'q-agent', answer: 'yes' }],
+      ['dismiss-question', { sessionId: agentSessionId }],
+      ['view-reply', { sessionId: agentSessionId, viewId: 'v-agent', value: 'ok' }],
+      ['dismiss-view', { sessionId: agentSessionId }],
+      ['approval-answer', { id: 'apr-agent', choice: 'once' }],
+      ['approval-answer', { id: 'apr-agent-sub', choice: 'once' }],
+    ]) {
+      const ans = await browserLink.client.rpc('bot', { endpoint, payload })
+      assert.equal(ans.ok, true, `desktop app browser must be allowed on ${endpoint}: ${JSON.stringify(ans)}`)
+    }
+
+    // 3. `agent-adopt`, `approval-answer(always)`, `image(parent)`, and ALL unadopted standalone
+    //    DSH session targets stay strictly refused even on standalone desktop app hosts.
+    const mustRefuse = [
+      ['agent-adopt', { agentId: 'a1', sessionId: standaloneId }],
+      ['approval-answer', { id: 'apr-agent', choice: 'always' }],
+      ['image', { sessionId: 'child-1', parent: agentSessionId, attachmentId: 'att-1' }],
+      ['send', { sessionId: standaloneId, text: 'hijack' }],
+      ['stop-agent', { agentId: 'a1', sessionId: standaloneId }],
+      ['image', { sessionId: standaloneId, attachmentId: 'att-1' }],
+      ['file-download', { sessionId: standaloneId, attachmentId: 'att-1' }],
+      ['markdown-image', { sessionId: standaloneId, path: 'secret.png' }],
+      ['file-text', { file: { sessionId: standaloneId, attachmentId: 'att-1' } }],
+      ['answer-question', { questionId: 'q-standalone', answer: 'pwn' }],
+      ['dismiss-question', { sessionId: standaloneId }],
+      ['view-reply', { viewId: 'v-standalone', value: 'pwn' }],
+      ['dismiss-view', { sessionId: standaloneId }],
+      ['approval-answer', { id: 'apr-standalone', choice: 'once' }],
+    ]
+    for (const [endpoint, payload] of mustRefuse) {
+      const denied = await browserLink.client.rpc('bot', { endpoint, payload })
+      assert.equal(denied.ok, false, `desktop app browser must still refuse ${endpoint} for ${JSON.stringify(payload)}`)
+      assert.equal(denied.error.code, 'bot/refused')
+    }
+
+    // 4. `state` / `set-main` keep registered Classic Agent data & strip local secrets and standalone sessions.
+    for (const ep of ['state', 'set-main']) {
+      const res = await browserLink.client.rpc('bot', { endpoint: ep, payload: {} })
+      assert.equal(res.ok, true)
+      assert.equal(res.value.agents.length, 1, `${ep} must keep DS Bot's own DSH Agent`)
+      assert.deepEqual(res.value.work.agents, { a1: { tool: 'bash' } })
+      assert.equal(Object.hasOwn(res.value.activity, 'm1'), true)
+      assert.equal(Object.hasOwn(res.value.activity, 'a1'), true)
+      assert.equal(Object.hasOwn(res.value.activity, agentSessionId), true)
+      assert.equal(Object.hasOwn(res.value.activity, standaloneId), false, `${ep} must strip unadopted standalone activity`)
+      assert.equal(Object.hasOwn(res.value.activity, 'toString'), false, `${ep} must strip unknown prototype-named activity keys`)
+      assert.equal(Object.hasOwn(res.value.questions, agentSessionId), true)
+      assert.equal(Object.hasOwn(res.value.questions, standaloneId), false)
+      assert.equal(Object.hasOwn(res.value.views, agentSessionId), true)
+      assert.equal(Object.hasOwn(res.value.views, standaloneId), false)
+      assert.equal(Object.hasOwn(res.value.work.turns, agentSessionId), true)
+      assert.equal(Object.hasOwn(res.value.work.turns, standaloneId), false)
+      assert.equal(Object.hasOwn(res.value.work.steered, agentSessionId), true)
+      assert.equal(Object.hasOwn(res.value.work.steered, standaloneId), false)
+      assert.deepEqual(
+        res.value.work.approvals.map(a => a.id),
+        ['apr-bot', 'apr-agent', 'apr-agent-sub'],
+        `${ep} must keep Bot and registered Classic Agent approvals while hiding standalone approvals`,
+      )
+      assert.equal(res.value.work.approvals.every(a => !Object.hasOwn(a, 'alwaysAllow')), true)
+      assert.equal(Object.hasOwn(res.value, 'cloudAuth'), false)
+      assert.equal(Object.hasOwn(res.value.phone ?? {}, 'pairing'), false)
+      assert.equal(Object.hasOwn(res.value.phone ?? {}, 'ssh'), false)
+    }
+
+    // 5. Live feed and `notices` RPC deliver registered Classic Agent events (incl. subagent approval)
+    //    while suppressing unadopted standalone DSH session events.
+    rt.publishFeed('stream', { sessionId: standaloneId, attemptId: 'att-st', text: 'standalone-secret' })
+    rt.publishFeed('message', { sessionId: standaloneId, item: { id: 'm-st', text: 'standalone-msg' } })
+    rt.publishFeed('send-confirmed', { sessionId: standaloneId, requestId: 'req-st' })
+    rt.publishFeed('notice', { seq: 1, kind: 'message', sessionId: standaloneId, text: 'standalone-notice' })
+    rt.publishFeed('stream', { sessionId: agentSessionId, attemptId: 'att-ag', phase: 'start' })
+    rt.publishFeed('stream', { sessionId: agentSessionId, attemptId: 'att-ag', text: 'agent-hello' })
+    rt.publishFeed('stream', { sessionId: agentSessionId, attemptId: 'att-ag', phase: 'end' })
+    rt.publishFeed('message', { sessionId: agentSessionId, item: { id: 'm-ag', text: 'agent-hello' } })
+    rt.publishFeed('send-confirmed', { sessionId: agentSessionId, requestId: 'req-ag' })
+    rt.publishFeed('notice', { seq: 2, kind: 'approval', sessionId: agentSubagentId, text: 'edit' })
+
+    await until(
+      () => browserEvents,
+      (list) => list.some(e => e.event === 'stream' && e.data?.sessionId === agentSessionId && e.data?.text === 'agent-hello')
+        && list.some(e => e.event === 'message' && e.data?.sessionId === agentSessionId)
+        && list.some(e => e.event === 'send-confirmed' && e.data?.sessionId === agentSessionId)
+        && list.some(e => e.event === 'notice' && e.data?.sessionId === agentSubagentId),
+    )
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(
+      browserEvents.some(e => e.data?.sessionId === standaloneId),
+      false,
+      'desktop app browser must still never receive unadopted standalone DSH session feed events',
+    )
+
+    rt.addNotice({ kind: 'message', sessionId: standaloneId, text: 'standalone-catchup' })
+    rt.addNotice({ kind: 'message', sessionId: agentSessionId, text: 'agent-catchup' })
+    rt.addNotice({ kind: 'approval', sessionId: agentSubagentId, text: 'edit' })
+    const catchup = await browserLink.client.rpc('bot', { endpoint: 'notices', payload: { boot: '', since: 0 } })
+    assert.equal(catchup.ok, true)
+    assert.deepEqual(catchup.value.notices.map(n => n.text), ['agent-catchup', 'edit'])
+
+    await browserLink.client.close()
+  }
+})
+
+test('remote file-text proves server-side attachment ownership and blocks spoofed or omitted sessionId cross-session reads across plugin and desktop app modes', async (t) => {
+  for (const ownWindow of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-file-text-bind-${ownWindow ? 'desk' : 'plug'}-`))
+    const agentSessionId = 'agent-s1'
+    const standaloneSessionId = 'standalone-dsh-s1'
+    const roomId = 'r1'
+    const attachments = fakeAttachments()
+    const botFile = await attachments.saveFile({ data: new TextEncoder().encode('bot-dm-text-content'), name: 'bot.txt' })
+    const roomOverflowFile = await attachments.saveFile({ data: new TextEncoder().encode('room-overflow-content'), name: 'overflow.txt' })
+    const agentFile = await attachments.saveFile({ data: new TextEncoder().encode('classic-agent-secret-text'), name: 'agent.txt' })
+    const standaloneFile = await attachments.saveFile({ data: new TextEncoder().encode('standalone-dsh-secret-text'), name: 'standalone.txt' })
+
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      ...TEAM,
+      rooms: {
+        [roomId]: {
+          id: roomId,
+          sessionId: roomId,
+          title: 'Team Room',
+          members: ['m1'],
+          sessions: { m1: 'r1-m1' },
+          log: [{ seq: 1, botId: 'm1', who: 'Chief', text: 'preview', overflow: true, files: [roomOverflowFile] }],
+          createdAt: 2,
+        },
+      },
+      agents: {
+        a1: { id: 'a1', name: 'DSH Agent', sessions: [agentSessionId], createdAt: 3 },
+      },
+    }))
+
+    const ctx = fakeContext()
+    const origGet = ctx.get?.bind(ctx)
+    ctx.get = (name) => (name === 'attachments' ? attachments : origGet?.(name))
+    const transcripts = new Map([
+      ['m1', [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: botFile }] } } }]],
+      [agentSessionId, [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: agentFile }] } } }]],
+      [standaloneSessionId, [{ event: { type: 'user/message', seq: 1, data: { content: [{ type: 'file', attachment: standaloneFile }] } } }]],
+    ])
+    ctx.sessionController = {
+      ...ctx.sessionController,
+      page: async ({ address }) => ({
+        records: transcripts.get(address?.sessionId) ?? [],
+        hasMore: false,
+      }),
+    }
+    const rt = apply(ctx, { home, github: false, ownWindow })
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+    await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+    await until(async () => rt.phoneView(), view => view.status === 'online')
+
+    const browserPair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.browserUri)
+    const browserLink = phone(browserPair, { pairingCode: browserPair.code, name: 'Web' })
+    await browserLink.client.connect()
+    const phonePair = parsePairingUri((await rt.phoneEndpoint('phone-pair', {})).pairing.uri)
+    const phoneLink = phone(phonePair, { pairingCode: phonePair.code, name: 'Phone' })
+    await phoneLink.client.connect()
+
+    // 1. Legitimate Bot DM and Room overflow attachments succeed (both with sessionId and omitted).
+    for (const payload of [
+      { file: { attachmentId: botFile.attachmentId, name: 'bot.txt' }, sessionId: 'm1' },
+      { file: { attachmentId: botFile.attachmentId, name: 'bot.txt' } },
+    ]) {
+      const res = await browserLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(res.ok, true, `ownWindow=${ownWindow} bot file-text must succeed`)
+      assert.equal(res.value.text, 'bot-dm-text-content')
+    }
+    for (const payload of [
+      { file: { attachmentId: roomOverflowFile.attachmentId, name: 'overflow.txt' }, sessionId: roomId },
+      { file: { attachmentId: roomOverflowFile.attachmentId, name: 'overflow.txt' } },
+    ]) {
+      const res = await browserLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(res.ok, true, `ownWindow=${ownWindow} room overflow file-text must succeed`)
+      assert.equal(res.value.text, 'room-overflow-content')
+    }
+
+    // 2. Spoofing a valid team sessionId (`m1`) or omitting sessionId MUST NEVER read an
+    //    unadopted standalone DSH session's attachment in ANY mode (neither browser nor phone).
+    for (const payload of [
+      { file: { attachmentId: standaloneFile.attachmentId, sessionId: 'm1', name: 'spoof.txt' } },
+      { file: { attachmentId: standaloneFile.attachmentId, name: 'spoof.txt' }, sessionId: 'm1' },
+      { file: { attachmentId: standaloneFile.attachmentId, name: 'omit.txt' } },
+    ]) {
+      const browserRes = await browserLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(browserRes.ok, false, `ownWindow=${ownWindow} browser must not read standalone attachment via ${JSON.stringify(payload)}`)
+      const phoneRes = await phoneLink.client.rpc('bot', { endpoint: 'file-text', payload })
+      assert.equal(phoneRes.ok, false, `ownWindow=${ownWindow} phone must not read standalone attachment via ${JSON.stringify(payload)}`)
+    }
+
+    // 3. Classic DSH Agent attachment:
+    //    - In plugin mode (ownWindow=false): blocked for paired browser even with spoofed sessionId='m1' or omitted sessionId; allowed for paired phone.
+    //    - In standalone desktop app mode (ownWindow=true): blocked when spoofing sessionId='m1', allowed when targeting agentSessionId or omitting sessionId.
+    const spoofedAgentRes = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, sessionId: 'm1', name: 'spoof.txt' } },
+    })
+    assert.equal(spoofedAgentRes.ok, false, `ownWindow=${ownWindow} browser spoofing sessionId='m1' must never read agent attachment`)
+
+    const omittedAgentRes = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, name: 'agent.txt' } },
+    })
+    const directAgentRes = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, name: 'agent.txt' }, sessionId: agentSessionId },
+    })
+    if (ownWindow) {
+      assert.equal(omittedAgentRes.ok, true, 'desktop app browser may read registered DSH Agent attachment without sessionId')
+      assert.equal(omittedAgentRes.value.text, 'classic-agent-secret-text')
+      assert.equal(directAgentRes.ok, true, 'desktop app browser may read registered DSH Agent attachment with agentSessionId')
+      assert.equal(directAgentRes.value.text, 'classic-agent-secret-text')
+    } else {
+      assert.equal(omittedAgentRes.ok, false, 'plugin mode browser must never read Classic Agent attachment when omitting sessionId')
+      assert.equal(directAgentRes.ok, false, 'plugin mode browser must never read Classic Agent attachment directly')
+      assert.equal(directAgentRes.error.code, 'bot/refused')
+    }
+
+    const phoneAgentRes = await phoneLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: agentFile.attachmentId, name: 'agent.txt' }, sessionId: agentSessionId },
+    })
+    assert.equal(phoneAgentRes.ok, true, 'paired phone keeps Classic Agent file-text access in both modes')
+    assert.equal(phoneAgentRes.value.text, 'classic-agent-secret-text')
+
+    // 4. SessionId-less missing attachment lookup uses short-TTL negative cache so repeated
+    //    stale/malicious calls do not re-scan session history.
+    let pageCalls = 0
+    const prevPage = ctx.sessionController.page
+    ctx.sessionController.page = async (req) => {
+      pageCalls += 1
+      return await prevPage(req)
+    }
+    const miss1 = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: 'att-nonexistent-cache-check', name: 'missing.txt' } },
+    })
+    assert.equal(miss1.ok, false)
+    const callsAfterFirstMiss = pageCalls
+    assert.ok(callsAfterFirstMiss > 0, 'first miss scans authorized sessions')
+    const miss2 = await browserLink.client.rpc('bot', {
+      endpoint: 'file-text',
+      payload: { file: { attachmentId: 'att-nonexistent-cache-check', name: 'missing.txt' } },
+    })
+    assert.equal(miss2.ok, false)
+    assert.equal(pageCalls, callsAfterFirstMiss, 'repeat sessionId-less miss must hit negative cache without re-scanning')
+
+    await browserLink.client.close()
+    await phoneLink.client.close()
+  }
 })

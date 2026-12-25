@@ -132,6 +132,7 @@ export class ScriptRunManager {
     this.onBackgroundComplete = onBackgroundComplete
     this.onNotify = onNotify
     this.runs = new Map()
+    this.disposed = false
   }
 
   runKey(sessionId, toolCallId) {
@@ -205,7 +206,7 @@ export class ScriptRunManager {
   }
 
   snapshotRunning(run, { yieldedBy } = {}) {
-    const blocks = run.ledger ? run.ledger.drainBufferedBlocks() : []
+    const blocks = run.ledger ? run.ledger.drainBufferedBlocks({ running: true }) : []
     const logPath = run.ledger?.hasLog ? run.ledger.logPath : null
     return {
       status: 'running',
@@ -261,6 +262,7 @@ export class ScriptRunManager {
     getProgressStats,
   }) {
     if (typeof executeFn !== 'function') throw new TypeError('startRun requires an executeFn function')
+    if (this.disposed) throw new Error('Script run manager is disposed')
     const key = this.runKey(sessionId, toolCallId)
 
     let resolveDone
@@ -545,6 +547,7 @@ export class ScriptRunManager {
   }
 
   disposeAll() {
+    this.disposed = true
     for (const run of this.runs.values()) {
       run.disposed = true
       run.notifiedBackgroundComplete = true
