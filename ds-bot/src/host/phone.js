@@ -45,7 +45,7 @@ import {
   validateSshTarget,
 } from './phone-transports.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
-import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
   DEFAULT_CLOUD_AUTH_ISSUER,
   canSendCloudTokenToRelay,
@@ -70,7 +70,7 @@ const PUSH_TEXT_MAX_BYTES = 600
 const PUSH_NAME_MAX_BYTES = 120
 const PUSH_HOST_MAX_BYTES = 80
 export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
-export { BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
+export { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
 
 async function fetchIssuerTrustedRelays(authIssuer, { fetchFn = fetch, cache, now = () => Date.now() } = {}) {
   const key = `trusted:${authIssuer}`
@@ -224,59 +224,393 @@ async function postUnifiedPush(endpoint, bodyText, urgency, signal, allowLoopbac
   })
 }
 
-export function remoteAccessError(device, endpoint) {
+// Standalone DS Bot Desktop App runs its own isolated `ds-bot` profile (`config.ownWindow`
+// or `DS_BOT_APP=1` positively bound to `profileContext.name === 'ds-bot'`), so its Classic
+// DSH Agent mode belongs to DS Bot itself rather than an external host DSH installation.
+// A child DSH process launched from a DS Bot Desktop terminal can inherit `DS_BOT_APP=1`
+// under a shared/non-`ds-bot` profile (e.g. `desktop` or `default`), so bare `DS_BOT_APP=1`
+// without positive `ds-bot` profile proof fails closed to plugin mode.
+export function isDesktopAppHost(rt, env = process.env) {
+  if (rt?.config?.ownWindow === true) return true
+  if (rt?.config?.ownWindow === false) return false
+  if (env?.DS_BOT_APP !== '1') return false
+  let profileName
+  try {
+    profileName = typeof rt?.ctx?.get === 'function' ? rt.ctx.get('profileContext')?.name : undefined
+  } catch {
+    profileName = undefined
+  }
+  return profileName === 'ds-bot'
+}
+
+export function remoteAccessError(device, endpoint, { allowBrowserAgents = false } = {}) {
   if (device === undefined) return { code: 'bot/refused', message: 'This device is not paired', details: {} }
   // Pairing, Session logs and external API tokens had their own messages before the
   // classification moved into shared/remote-endpoints.js; browsers keep seeing them.
   if (endpoint.startsWith('phone-') || endpoint.startsWith('session-') || endpoint.startsWith('api-')) return computerOnlyError(endpoint)
-  if (device.kind !== 'phone' && !BROWSER_ALLOWED.has(endpoint)) {
+  if (device.kind !== 'phone' && (!BROWSER_ALLOWED.has(endpoint) || (!allowBrowserAgents && BROWSER_AGENT_ENDPOINTS.has(endpoint)))) {
     return { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
   }
   return computerOnlyError(endpoint) ?? unclassifiedRemoteError(endpoint)
 }
 
-// A browser may not open DSH Agent chats, so it may not read their media or answer their approvals either.
-const AGENT_MEDIA = new Set(['image', 'file-download', 'markdown-image'])
+// Paired browsers may never target unadopted standalone DSH sessions; in plugin mode
+// (non-desktop-app hosts), they are also isolated from Classic DSH Agent chats, media,
+// approvals/cards, and state/feed events.
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
+const BROWSER_PLUGIN_HIDDEN_CAPABILITIES = new Set(['agents', 'stop-agent'])
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
-export function remoteState(state, { browser = false } = {}) {
-  if (!state || typeof state !== 'object') return state
-  let next = state
-  if (Object.hasOwn(next, 'userQuestions') || Object.hasOwn(next, 'sessionQueues') || Object.hasOwn(next, 'cloudAuth')) {
-    next = { ...next }
-    delete next.userQuestions
-    delete next.sessionQueues
-    delete next.cloudAuth
+const REMOTE_LOCAL_FIELDS = [
+  'api',
+  'telemetryPrompt',
+  'releaseNotes',
+  'userQuestions',
+  'sessionQueues',
+  'sideAppOpens',
+  'corruptSessions',
+  'cloudAuth',
+]
+const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
+const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
+export const STATE_VIEW_ENDPOINTS = new Set([
+  'state',
+  'pin-order',
+  'delete-bot',
+  'private-release',
+  'set-main',
+  'remove-agent',
+  'section-order',
+  'section-delete',
+  'delete-room',
+  'goal-draft',
+  'goal-control',
+  'task-note',
+  'task-cancel',
+])
+const BROWSER_SESSION_ENDPOINTS = new Set([
+  'send',
+  'stop-agent',
+  'image',
+  'file-download',
+  'markdown-image',
+  'file-text',
+  'answer-question',
+  'dismiss-question',
+  'view-reply',
+  'dismiss-view',
+  'btw-delete',
+  'side-new',
+  'side-ask',
+  'schedule-delete',
+  'schedule-pause',
+])
+const BROWSER_SCALAR_ID_FIELDS = [
+  'sessionId',
+  'ownerSessionId',
+  'chatId',
+  'roomId',
+  'botId',
+  'agentId',
+  'parent',
+  'target',
+  'questionId',
+  'viewId',
+  'id',
+]
+const BROWSER_ITEM_ID_FIELDS = ['botId', 'sessionId', 'ownerSessionId', 'chatId', 'roomId', 'agentId', 'id']
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isNonNullNonString = value => value !== undefined && value !== null && typeof value !== 'string'
+function loadErrorCode(error) {
+  if (typeof error?.code === 'string' && error.code.startsWith('bot/')) return error.code
+  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof RangeError
+    || error instanceof SyntaxError || (typeof error?.code === 'string' && /^E[A-Z_]+$/.test(error.code))) {
+    return 'bot/internal'
   }
-  if (next.phone && typeof next.phone === 'object') {
-    const phone = { ...next.phone }
-    delete phone.pairing
-    delete phone.customServer
-    delete phone.ssh
-    delete phone.probe
-    delete phone.tailscale
-    delete phone.listening
-    next = { ...next, phone }
-  }
-  if (Array.isArray(next.work?.approvals)) {
-    let changed = false
-    const approvals = []
-    for (const entry of next.work.approvals) {
-      if (browser && entry?.botId === undefined) {
-        changed = true
-        continue
+  return 'bot/refused'
+}
+
+function collectStateTeamIds(state) {
+  const ids = new Set()
+  if (Array.isArray(state?.bots)) {
+    for (const bot of state.bots) {
+      if (!bot || typeof bot !== 'object') continue
+      if (typeof bot.id === 'string' && bot.id !== '') ids.add(bot.id)
+      if (typeof bot.sessionId === 'string' && bot.sessionId !== '') ids.add(bot.sessionId)
+      if (Array.isArray(bot.parts)) {
+        for (const sid of bot.parts) if (typeof sid === 'string' && sid !== '') ids.add(sid)
       }
-      if (entry && Object.hasOwn(entry, 'alwaysAllow')) {
-        const { alwaysAllow: _, ...rest } = entry
-        approvals.push(rest)
-        changed = true
-      } else {
-        approvals.push(entry)
+      if (Array.isArray(bot.tasks)) {
+        for (const task of bot.tasks) {
+          if (typeof task?.sessionId === 'string' && task.sessionId !== '') ids.add(task.sessionId)
+        }
       }
     }
-    if (changed) {
-      next = { ...next, work: { ...next.work, approvals } }
+  }
+  if (Array.isArray(state?.rooms)) {
+    for (const room of state.rooms) {
+      if (!room || typeof room !== 'object') continue
+      if (typeof room.id === 'string' && room.id !== '') ids.add(room.id)
+      if (typeof room.sessionId === 'string' && room.sessionId !== '') ids.add(room.sessionId)
+      for (const list of [room.ownParts, room.parts]) {
+        if (!Array.isArray(list)) continue
+        for (const sid of list) if (typeof sid === 'string' && sid !== '') ids.add(sid)
+      }
+      if (room.memberSessions && typeof room.memberSessions === 'object') {
+        for (const sid of Object.values(room.memberSessions)) {
+          if (typeof sid === 'string' && sid !== '') ids.add(sid)
+        }
+      }
+    }
+  }
+  return ids
+}
+
+function collectStateBotIds(state) {
+  const ids = new Set()
+  if (Array.isArray(state?.bots)) {
+    for (const bot of state.bots) {
+      if (typeof bot?.id === 'string' && bot.id !== '') ids.add(bot.id)
+    }
+  }
+  return ids
+}
+
+function collectStateRoomIds(state) {
+  const ids = new Set()
+  if (Array.isArray(state?.rooms)) {
+    for (const room of state.rooms) {
+      if (typeof room?.id === 'string' && room.id !== '') ids.add(room.id)
+    }
+  }
+  return ids
+}
+
+function isBrowserApprovalAllowed(entry, { allowBrowserAgents = false, isAgent, isAllowedTeamSession, isKnownBot }) {
+  if (!entry || typeof entry !== 'object') return false
+  const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
+  const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : ''
+  const ownerSessionId = typeof entry.ownerSessionId === 'string' ? entry.ownerSessionId.trim() : ''
+  const effectiveSessionId = ownerSessionId !== '' ? ownerSessionId : sessionId
+
+  if (botId === '') {
+    if (!allowBrowserAgents) return false
+    // Standalone DS Bot Desktop App: allow approvals belonging to a registered DS Bot
+    // Classic DSH Agent (or a subagent whose ownerSessionId is a registered Agent session),
+    // while continuing to refuse unadopted standalone DSH sessions.
+    return effectiveSessionId !== '' && isAgent(effectiveSessionId)
+  }
+
+  if (isKnownBot !== undefined && isKnownBot(botId) !== true) return false
+
+  // A Bot-attributed approval must never target a Classic DSH Agent session.
+  if ((sessionId !== '' && isAgent(sessionId)) || (ownerSessionId !== '' && isAgent(ownerSessionId))) {
+    return false
+  }
+
+  // Bot subagent approvals run in a child `sessionId` not directly indexed in team maps,
+  // while `ownerSessionId` names the owning team parent session (approvals.js:ownerAt).
+  if (effectiveSessionId !== '' && isAllowedTeamSession !== undefined && isAllowedTeamSession(effectiveSessionId) !== true) {
+    return false
+  }
+  return true
+}
+
+function omitKeys(record, predicate) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return { changed: false, value: record }
+  let changed = false
+  const out = {}
+  for (const [key, val] of Object.entries(record)) {
+    if (predicate(key)) {
+      changed = true
+      continue
+    }
+    out[key] = val
+  }
+  return { changed, value: changed ? out : record }
+}
+
+export function remoteState(state, { browser = false, allowBrowserAgents = false, isAgentSession, isAgentId, isTeamSession, isKnownBot, isKnownRoom } = {}) {
+  if (!state || typeof state !== 'object') return state
+  let next = state
+  const ensureCopy = () => {
+    if (next === state) next = { ...state }
+  }
+  for (const field of REMOTE_LOCAL_FIELDS) {
+    if (Object.hasOwn(next, field)) {
+      ensureCopy()
+      delete next[field]
+    }
+  }
+  if (next.phone && typeof next.phone === 'object') {
+    let phoneChanged = false
+    const phone = { ...next.phone }
+    for (const field of REMOTE_PHONE_LOCAL_FIELDS) {
+      if (Object.hasOwn(phone, field)) {
+        delete phone[field]
+        phoneChanged = true
+      }
+    }
+    if (phoneChanged) {
+      ensureCopy()
+      next.phone = phone
+    }
+  }
+  const agentSessionIds = new Set()
+  const agentIds = new Set()
+  if (browser && Array.isArray(next.agents)) {
+    for (const agent of next.agents) {
+      if (typeof agent?.id === 'string' && agent.id !== '') agentIds.add(agent.id)
+      if (Array.isArray(agent?.sessions)) {
+        for (const sid of agent.sessions) {
+          if (typeof sid === 'string' && sid !== '') agentSessionIds.add(sid)
+        }
+      }
+    }
+    if (!allowBrowserAgents && next.agents.length > 0) {
+      ensureCopy()
+      next.agents = []
+    }
+  }
+  const isAgent = browser
+    ? (id) => typeof id === 'string' && id !== '' && (agentSessionIds.has(id) || isAgentSession?.(id) === true)
+    : () => false
+  const isRegisteredAgentKey = browser
+    ? (id) => typeof id === 'string' && id !== '' && (
+        agentSessionIds.has(id) || isAgentSession?.(id) === true
+        || agentIds.has(id) || isAgentId?.(id) === true
+      )
+    : () => false
+  const stateTeamIds = browser && typeof isTeamSession !== 'function' && (Array.isArray(next.bots) || Array.isArray(next.rooms))
+    ? collectStateTeamIds(next)
+    : undefined
+  const stateBotIds = browser && typeof isKnownBot !== 'function' && Array.isArray(next.bots)
+    ? collectStateBotIds(next)
+    : undefined
+  const stateRoomIds = browser && typeof isKnownRoom !== 'function' && Array.isArray(next.rooms)
+    ? collectStateRoomIds(next)
+    : undefined
+  const isAllowedTeamSession = browser
+    ? (typeof isTeamSession === 'function'
+        ? isTeamSession
+        : (stateTeamIds !== undefined ? (id) => stateTeamIds.has(id) : undefined))
+    : undefined
+  const isKnownTeamBot = browser
+    ? (typeof isKnownBot === 'function'
+        ? isKnownBot
+        : (stateBotIds !== undefined ? (id) => stateBotIds.has(id) : undefined))
+    : undefined
+  const isKnownTeamRoom = browser
+    ? (typeof isKnownRoom === 'function'
+        ? isKnownRoom
+        : (stateRoomIds !== undefined ? (id) => stateRoomIds.has(id) : undefined))
+    : undefined
+  const omitForBrowser = browser
+    ? (allowBrowserAgents
+        ? (id) => !isAgent(id) && isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true
+        : (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true))
+    : () => false
+  const hasTeamOwnership = isKnownTeamBot !== undefined || isKnownTeamRoom !== undefined || isAllowedTeamSession !== undefined
+  if (browser && isPlainObject(next.activity)) {
+    const filteredActivity = omitKeys(next.activity, (key) => (
+      allowBrowserAgents
+        ? (hasTeamOwnership && !(
+            isRegisteredAgentKey(key)
+            || isKnownTeamBot?.(key) === true
+            || isKnownTeamRoom?.(key) === true
+            || isAllowedTeamSession?.(key) === true
+          ))
+        : (isRegisteredAgentKey(key)
+            || (hasTeamOwnership && !(
+              isKnownTeamBot?.(key) === true
+              || isKnownTeamRoom?.(key) === true
+              || isAllowedTeamSession?.(key) === true
+            )))
+    ))
+    if (filteredActivity.changed) {
+      ensureCopy()
+      next.activity = filteredActivity.value
+    }
+  }
+  if (browser) {
+    for (const mapKey of BROWSER_SESSION_CARD_MAPS) {
+      const filtered = omitKeys(next[mapKey], omitForBrowser)
+      if (filtered.changed) {
+        ensureCopy()
+        next[mapKey] = filtered.value
+      }
+    }
+    if (Array.isArray(next.approvalReviews)) {
+      const filteredReviews = next.approvalReviews.filter(entry => {
+        if (!entry || typeof entry !== 'object') return false
+        const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
+        const roomId = typeof entry.roomId === 'string' ? entry.roomId.trim() : ''
+        const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : ''
+        const ownerSessionId = typeof entry.ownerSessionId === 'string' ? entry.ownerSessionId.trim() : ''
+        if ((sessionId !== '' && isAgent(sessionId)) || (ownerSessionId !== '' && isAgent(ownerSessionId))) {
+          return false
+        }
+        const effectiveSessionId = ownerSessionId !== '' ? ownerSessionId : sessionId
+        if (effectiveSessionId !== '' && isAllowedTeamSession !== undefined && isAllowedTeamSession(effectiveSessionId) !== true) {
+          return false
+        }
+        if (botId !== '' && !isRegisteredAgentKey(botId) && (isKnownTeamBot === undefined || isKnownTeamBot(botId) === true)) return true
+        if (roomId !== '' && !isRegisteredAgentKey(roomId) && (isKnownTeamRoom === undefined || isKnownTeamRoom(roomId) === true)) return true
+        return false
+      })
+      if (filteredReviews.length !== next.approvalReviews.length) {
+        ensureCopy()
+        next.approvalReviews = filteredReviews
+      }
+    }
+  }
+  if (next.work && typeof next.work === 'object') {
+    let work = next.work
+    const ensureWorkCopy = () => {
+      if (work === next.work) work = { ...next.work }
+    }
+    if (browser && !allowBrowserAgents && work.agents && typeof work.agents === 'object' && Object.keys(work.agents).length > 0) {
+      ensureWorkCopy()
+      work.agents = {}
+    }
+    if (browser) {
+      for (const mapKey of ['turns', 'steered']) {
+        const filtered = omitKeys(work[mapKey], omitForBrowser)
+        if (filtered.changed) {
+          ensureWorkCopy()
+          work[mapKey] = filtered.value
+        }
+      }
+    }
+    if (Array.isArray(work.approvals)) {
+      let approvalsChanged = false
+      const approvals = []
+      for (const entry of work.approvals) {
+        if (browser && !isBrowserApprovalAllowed(entry, {
+          allowBrowserAgents,
+          isAgent,
+          isAllowedTeamSession,
+          isKnownBot: isKnownTeamBot,
+        })) {
+          approvalsChanged = true
+          continue
+        }
+        if (entry && Object.hasOwn(entry, 'alwaysAllow')) {
+          const { alwaysAllow: _, ...rest } = entry
+          approvals.push(rest)
+          approvalsChanged = true
+        } else {
+          approvals.push(entry)
+        }
+      }
+      if (approvalsChanged) {
+        ensureWorkCopy()
+        work.approvals = approvals
+      }
+    }
+    if (work !== next.work) {
+      ensureCopy()
+      next.work = work
     }
   }
   return next
@@ -465,6 +799,215 @@ export function install(rt, {
     }
   }
 
+  const lookupDevice = (deviceId) => (
+    typeof deviceId === 'string' && deviceId !== ''
+      ? registry?.list().find(entry => entry.deviceId === deviceId)
+      : undefined
+  )
+  const allowBrowserAgents = () => isDesktopAppHost(rt)
+  const isAgentSession = (raw) => {
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '') return false
+    if (rt.agentOf?.(raw) !== undefined || (trimmed !== raw && rt.agentOf?.(trimmed) !== undefined)) return true
+    const agents = rt.state?.agents
+    if (isPlainObject(agents)) {
+      for (const agent of Object.values(agents)) {
+        if (!agent || typeof agent !== 'object') continue
+        if (Array.isArray(agent.sessions) && (agent.sessions.includes(raw) || (trimmed !== raw && agent.sessions.includes(trimmed)))) return true
+      }
+    }
+    return false
+  }
+  const isAgentId = (raw) => {
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '') return false
+    if (rt.agentById?.(raw) !== undefined || (trimmed !== raw && rt.agentById?.(trimmed) !== undefined)) return true
+    const agents = rt.state?.agents
+    if (!isPlainObject(agents)) return false
+    if (Object.hasOwn(agents, raw) || (trimmed !== raw && Object.hasOwn(agents, trimmed))) return true
+    for (const agent of Object.values(agents)) {
+      if (agent && typeof agent === 'object' && (agent.id === raw || agent.id === trimmed)) return true
+    }
+    return false
+  }
+  const isAgentTarget = (raw) => isAgentSession(raw) || isAgentId(raw)
+  const hasTeamOwnershipIndex = () => typeof rt.botOf === 'function' && typeof rt.roomOf === 'function'
+  const isTeamChatTarget = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (id === '' || isAgentTarget(raw)) return false
+    return rt.botOf?.(id) !== undefined
+      || rt.chatOwners?.has?.(id) === true
+      || rt.selfOf?.(id) !== undefined
+      || rt.roomOf?.(id) !== undefined
+      || rt.roomOwners?.has?.(id) === true
+      || rt.pastOwners?.has?.(id) === true
+      || rt.taskOwners?.has?.(id) === true
+  }
+  const isTeamSession = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (id === '' || isAgentTarget(raw)) return false
+    if (isTeamChatTarget(id) || rt.groupOwners?.has?.(id) === true) return true
+    const switching = rt.state?.switching && Object.hasOwn(rt.state.switching, id) ? rt.state.switching[id] : undefined
+    return switching !== undefined && (
+      (typeof switching.botId === 'string' && switching.botId.trim() !== '')
+      || (typeof switching.roomId === 'string' && switching.roomId.trim() !== '')
+    )
+  }
+  const isKnownBot = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    return id !== '' && !isAgentTarget(raw) && rt.botOf?.(id) !== undefined
+  }
+  const isKnownRoom = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    return id !== '' && !isAgentTarget(raw) && rt.roomOf?.(id) !== undefined
+  }
+  const isBrowserAllowedSession = (raw) => isTeamSession(raw) || (allowBrowserAgents() && isAgentSession(raw))
+  const isBrowserAllowedChatTarget = (raw) => isTeamChatTarget(raw) || (allowBrowserAgents() && isAgentSession(raw))
+  const isBrowserDeniedSession = (raw) => {
+    if (!allowBrowserAgents() && isAgentTarget(raw)) return true
+    if (!hasTeamOwnershipIndex()) return false
+    return !isBrowserAllowedSession(raw)
+  }
+  const isBrowserDeniedChatTarget = (raw) => {
+    if (!allowBrowserAgents() && isAgentTarget(raw)) return true
+    if (!hasTeamOwnershipIndex()) return false
+    return !isBrowserAllowedChatTarget(raw)
+  }
+  const remoteStateOpts = (browser) => ({
+    browser,
+    allowBrowserAgents: browser && allowBrowserAgents(),
+    isAgentSession,
+    isAgentId,
+    ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot, isKnownRoom } : {}),
+  })
+
+  const sanitizeHelloForBrowser = (value) => {
+    if (allowBrowserAgents() || !isPlainObject(value) || !Array.isArray(value.capabilities)) return value
+    return {
+      ...value,
+      capabilities: value.capabilities.filter(cap => !BROWSER_PLUGIN_HIDDEN_CAPABILITIES.has(cap)),
+    }
+  }
+
+  // Per-device visibility gate for every feed event sent to a non-phone (browser) device.
+  // Returning `undefined` causes `HostTunnelController.emit` to skip that tunnel completely
+  // without encoding or transmitting any frame.
+  const browserFeedPayload = (event, payload) => {
+    const agentsAllowed = allowBrowserAgents()
+    if (event === 'live') return remoteState(payload, remoteStateOpts(true))
+    if (event === 'hello') return sanitizeHelloForBrowser(payload)
+    if (event === 'revision') return payload
+    if (event === 'room') {
+      const roomId = typeof payload?.roomId === 'string' ? payload.roomId.trim() : ''
+      if (roomId === '' || isAgentTarget(roomId)) return undefined
+      if (hasTeamOwnershipIndex() && rt.roomOf?.(roomId) === undefined) return undefined
+      return payload
+    }
+    if (event === 'send-confirmed') {
+      if (isBrowserDeniedChatTarget(payload?.sessionId)) return undefined
+      if (typeof payload?.chatId === 'string' && payload.chatId.trim() !== '') {
+        if (!agentsAllowed && isAgentTarget(payload.chatId)) return undefined
+        if (hasTeamOwnershipIndex() && !isBrowserAllowedChatTarget(payload.chatId) && !(agentsAllowed && isAgentId(payload.chatId))) return undefined
+      }
+      return payload
+    }
+    if (event === 'stream' || event === 'message') {
+      if (!payload || typeof payload !== 'object') return undefined
+      if (!agentsAllowed && (isAgentTarget(payload.sessionId)
+        || isAgentTarget(payload.ownerSessionId)
+        || isAgentTarget(payload.chatId)
+        || isAgentTarget(payload.botId)
+        || isAgentTarget(payload.agentId))) {
+        return undefined
+      }
+      if (hasTeamOwnershipIndex()) {
+        const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+        if (sid === '' || !isBrowserAllowedSession(sid)) return undefined
+        if (typeof payload.botId === 'string' && payload.botId.trim() !== '' && !isKnownBot(payload.botId)) return undefined
+        if (typeof payload.agentId === 'string' && payload.agentId.trim() !== '' && !(agentsAllowed && isAgentId(payload.agentId))) return undefined
+      } else if (event === 'stream') {
+        const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+        if (sid === '') return undefined
+      }
+      return payload
+    }
+    if (event === 'notice') {
+      if (!payload || typeof payload !== 'object') return undefined
+      if (!agentsAllowed && (isAgentTarget(payload.sessionId)
+        || isAgentTarget(payload.ownerSessionId)
+        || isAgentTarget(payload.chatId)
+        || isAgentTarget(payload.botId)
+        || isAgentTarget(payload.agentId))) {
+        return undefined
+      }
+      if (hasTeamOwnershipIndex()) {
+        const ownerSid = typeof payload.ownerSessionId === 'string' ? payload.ownerSessionId.trim() : ''
+        const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+        const chatId = typeof payload.chatId === 'string' ? payload.chatId.trim() : ''
+        const botId = typeof payload.botId === 'string' ? payload.botId.trim() : ''
+        const roomId = typeof payload.roomId === 'string' ? payload.roomId.trim() : ''
+        const agentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : ''
+        if (botId !== '' && !isKnownBot(botId)) return undefined
+        if (roomId !== '' && rt.roomOf?.(roomId) === undefined) return undefined
+        if (agentId !== '' && !(agentsAllowed && isAgentId(agentId))) return undefined
+        if (ownerSid !== '') {
+          if (!isBrowserAllowedSession(ownerSid)) return undefined
+        } else if (sid !== '') {
+          if (!isBrowserAllowedSession(sid)) {
+            // Subagent approval notices carry the subagent child `sessionId`; admit only
+            // when a matching browser-allowed approval exists for that Bot (or for a
+            // registered Classic DSH Agent on a standalone desktop app host).
+            const matchesAllowedSubagentApproval = payload.kind === 'approval'
+              && (rt.approvalsView?.() ?? []).some(entry => (
+                entry?.sessionId === sid
+                && (botId === '' ? (entry?.botId === undefined && agentsAllowed) : entry?.botId === botId)
+                && isBrowserApprovalAllowed(entry, {
+                  allowBrowserAgents: agentsAllowed,
+                  isAgent: isAgentSession,
+                  isAllowedTeamSession: isTeamSession,
+                  isKnownBot,
+                })
+              ))
+            if (!matchesAllowedSubagentApproval) return undefined
+          }
+        } else if (chatId !== '') {
+          if (!isBrowserAllowedSession(chatId)) return undefined
+        } else if (botId === '' && roomId === '' && !(agentsAllowed && agentId !== '' && isAgentId(agentId))) {
+          return undefined
+        }
+      }
+      return payload
+    }
+    if (payload && typeof payload === 'object') {
+      if (!agentsAllowed && (isAgentTarget(payload.sessionId)
+        || isAgentTarget(payload.ownerSessionId)
+        || isAgentTarget(payload.chatId)
+        || isAgentTarget(payload.botId)
+        || isAgentTarget(payload.agentId))) {
+        return undefined
+      }
+      if (hasTeamOwnershipIndex()) {
+        const effectiveSid = [payload.ownerSessionId, payload.sessionId, payload.chatId]
+          .find(val => typeof val === 'string' && val.trim() !== '')
+        if (effectiveSid !== undefined && !isBrowserAllowedSession(effectiveSid)) return undefined
+      }
+    }
+    return payload
+  }
+
+  const emitFeed = (running, event, payload) => {
+    running.emit(event, undefined, (targetDeviceId) => {
+      const target = lookupDevice(targetDeviceId)
+      if (target === undefined) return undefined
+      if (target.kind === 'phone') {
+        return event === 'live' ? remoteState(payload, remoteStateOpts(false)) : payload
+      }
+      return browserFeedPayload(event, payload)
+    })
+  }
+
   const streamBuffers = new Map()
   let streamFlushTimer = null
   const clearStreamBuffers = () => {
@@ -482,7 +1025,7 @@ export function install(rt, {
       clearTimeout(streamFlushTimer)
       streamFlushTimer = null
     }
-    if (link === running && readyCount > 0) running.emit('stream', entry)
+    if (link === running && readyCount > 0) emitFeed(running, 'stream', entry)
   }
   const flushAllStreams = (running) => {
     if (streamFlushTimer !== null) {
@@ -493,7 +1036,7 @@ export function install(rt, {
     const pending = [...streamBuffers.values()]
     streamBuffers.clear()
     if (link !== running || readyCount <= 0) return
-    for (const entry of pending) running.emit('stream', entry)
+    for (const entry of pending) emitFeed(running, 'stream', entry)
   }
 
   // Forwards one feed event to the connected devices. Live rapid stream deltas are
@@ -530,14 +1073,7 @@ export function install(rt, {
         } else if (coalesce && (event === 'message' || event === 'room')) {
           flushAllStreams(running)
         }
-        if (event === 'live') {
-          running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
-            const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return remoteState(payload, { browser: target?.kind !== 'phone' })
-          })
-        } else {
-          running.emit(event, payload)
-        }
+        emitFeed(running, event, payload)
       }
     }
     if (event === 'notice') enqueueOfflinePushes(payload)
@@ -747,12 +1283,106 @@ export function install(rt, {
   // When the call carries `state` (the payload the phone would send `state`) and
   // it moved the team, the reply carries the new state too — one round trip
   // through the relay instead of waiting for the revision event and a read.
+  const hasInvalidTargetShape = (endpoint, payload) => {
+    if (payload === undefined || payload === null) return false
+    if (!isPlainObject(payload)) return true
+    for (const field of BROWSER_SCALAR_ID_FIELDS) {
+      if (isNonNullNonString(payload[field])) return true
+    }
+    if (payload.file !== undefined && payload.file !== null) {
+      if (!isPlainObject(payload.file)) return true
+      if (isNonNullNonString(payload.file.sessionId) || isNonNullNonString(payload.file.ownerSessionId)) return true
+    } else if (endpoint === 'file-text' && payload.file === null) {
+      return true
+    }
+    if (payload.items !== undefined && payload.items !== null) {
+      if (!Array.isArray(payload.items)) return true
+      for (const item of payload.items) {
+        if (typeof item === 'string') continue
+        if (!isPlainObject(item)) return true
+        for (const field of BROWSER_ITEM_ID_FIELDS) {
+          if (isNonNullNonString(item[field])) return true
+        }
+      }
+    }
+    if (payload.ancestors !== undefined && payload.ancestors !== null) {
+      if (!Array.isArray(payload.ancestors)) return true
+      for (const hop of payload.ancestors) {
+        if (typeof hop === 'string') continue
+        if (!isPlainObject(hop)) return true
+        if (isNonNullNonString(hop.sessionId) || isNonNullNonString(hop.parent)) return true
+      }
+    }
+    return false
+  }
+  const payloadTargetsAgent = (payload) => {
+    if (!isPlainObject(payload)) return false
+    if (isAgentTarget(payload.sessionId)
+      || isAgentTarget(payload.ownerSessionId)
+      || isAgentTarget(payload.chatId)
+      || isAgentTarget(payload.parent)
+      || isAgentTarget(payload.botId)
+      || isAgentTarget(payload.target)
+      || isAgentTarget(payload.agentId)
+      || isAgentTarget(payload.file?.sessionId)
+      || isAgentTarget(payload.file?.ownerSessionId)) {
+      return true
+    }
+    if (Array.isArray(payload.items)) {
+      for (const item of payload.items) {
+        if (typeof item === 'string') {
+          if (isAgentTarget(item)) return true
+        } else if (isPlainObject(item)
+          && (isAgentTarget(item.botId)
+            || isAgentTarget(item.sessionId)
+            || isAgentTarget(item.ownerSessionId)
+            || isAgentTarget(item.chatId)
+            || isAgentTarget(item.agentId))) {
+          return true
+        }
+      }
+    }
+    if (Array.isArray(payload.ancestors)) {
+      for (const hop of payload.ancestors) {
+        if (typeof hop === 'string' ? isAgentTarget(hop) : isAgentTarget(hop?.sessionId)) return true
+      }
+    }
+    return false
+  }
+  const agentCardDenied = (endpoint, payload) => {
+    if (endpoint === 'answer-question' || endpoint === 'dismiss-question') {
+      const cardId = typeof payload?.questionId === 'string' && payload.questionId !== ''
+        ? payload.questionId
+        : (typeof payload?.id === 'string' ? payload.id : '')
+      if (cardId !== '') {
+        for (const [sid, card] of Object.entries(rt.state?.questions ?? {})) {
+          if (card?.id === cardId && isBrowserDeniedSession(sid)) return true
+        }
+      }
+    }
+    if (endpoint === 'view-reply' || endpoint === 'dismiss-view') {
+      const cardId = typeof payload?.viewId === 'string' && payload.viewId !== ''
+        ? payload.viewId
+        : (typeof payload?.id === 'string' ? payload.id : '')
+      if (cardId !== '') {
+        for (const [sid, card] of Object.entries(rt.state?.views ?? {})) {
+          if (card?.id === cardId && isBrowserDeniedSession(sid)) return true
+        }
+      }
+    }
+    return false
+  }
   const agentApprovalDenied = (endpoint, payload) => {
     if (endpoint !== 'approval-answer') return false
     const id = String(payload?.id ?? '')
     if (id === '') return false
     const entry = rt.approvalById?.(id) ?? rt.approvalsView?.()?.find(item => item.id === id)
-    return entry !== undefined && (entry.botId === undefined || rt.agentOf?.(entry.sessionId) !== undefined || rt.agentOf?.(entry.ownerSessionId) !== undefined)
+    if (entry === undefined) return false
+    return !isBrowserApprovalAllowed(entry, {
+      allowBrowserAgents: allowBrowserAgents(),
+      isAgent: isAgentSession,
+      ...(hasTeamOwnershipIndex() ? { isAllowedTeamSession: isTeamSession, isKnownBot } : {}),
+    })
   }
   const hasParentArg = payload => payload?.parent !== undefined && payload?.parent !== null && String(payload.parent).trim() !== ''
   const agentAccessError = (device, endpoint, payload) => {
@@ -767,24 +1397,69 @@ export function install(rt, {
         ? BROWSER_DENIED
         : { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
     }
-    if (device.kind !== 'phone'
-      && ((AGENT_MEDIA.has(endpoint) && (
-        rt.agentOf?.(String(payload?.sessionId ?? '')) !== undefined
-        || rt.agentOf?.(String(payload?.parent ?? '')) !== undefined
-      ))
-        || agentApprovalDenied(endpoint, payload))) {
-      return BROWSER_DENIED
+    if (device.kind !== 'phone') {
+      const agentsAllowed = allowBrowserAgents()
+      if (hasInvalidTargetShape(endpoint, payload)
+        || (!agentsAllowed && payloadTargetsAgent(payload))
+        || agentApprovalDenied(endpoint, payload)
+        || agentCardDenied(endpoint, payload)) {
+        return BROWSER_DENIED
+      }
+      // Browsers may never target unadopted standalone DSH sessions; in plugin mode
+      // they are also restricted from Classic DSH Agent sessions and Classic subagents.
+      if (BROWSER_SESSION_ENDPOINTS.has(endpoint) && hasTeamOwnershipIndex()) {
+        if (typeof payload?.sessionId === 'string' && payload.sessionId.trim() !== '') {
+          const allowed = endpoint === 'send'
+            ? isBrowserAllowedChatTarget(payload.sessionId)
+            : isBrowserAllowedSession(payload.sessionId)
+          if (!allowed) return BROWSER_DENIED
+        }
+        if (typeof payload?.ownerSessionId === 'string' && payload.ownerSessionId.trim() !== ''
+          && !isBrowserAllowedSession(payload.ownerSessionId)) {
+          return BROWSER_DENIED
+        }
+        if (endpoint === 'file-text'
+          && typeof payload?.file?.sessionId === 'string'
+          && payload.file.sessionId.trim() !== ''
+          && !isBrowserAllowedSession(payload.file.sessionId)) {
+          return BROWSER_DENIED
+        }
+        if (endpoint === 'file-text'
+          && typeof payload?.file?.ownerSessionId === 'string'
+          && payload.file.ownerSessionId.trim() !== ''
+          && !isBrowserAllowedSession(payload.file.ownerSessionId)) {
+          return BROWSER_DENIED
+        }
+      }
     }
     return undefined
   }
   const callBot = async (params, signal, deviceId, { binary, supportsBinary = false } = {}) => {
     const endpoint = String(params?.endpoint ?? '')
+    const agentsAllowed = allowBrowserAgents()
     // Fail closed if the calling device is missing, unknown, or was revoked.
-    const device = typeof deviceId === 'string' && deviceId !== ''
-      ? registry.list().find(entry => entry.deviceId === deviceId)
-      : undefined
-    const denied = remoteAccessError(device, endpoint) ?? agentAccessError(device, endpoint, params?.payload)
-    if (denied !== undefined) return { ok: false, error: denied }
+    let device = lookupDevice(deviceId)
+    const remoteDenied = remoteAccessError(device, endpoint, { allowBrowserAgents: agentsAllowed })
+    if (remoteDenied !== undefined) return { ok: false, error: remoteDenied }
+    try {
+      await rt.load?.()
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: loadErrorCode(error),
+          message: error?.message ?? String(error),
+          details: error?.details && typeof error.details === 'object' ? error.details : {},
+        },
+      }
+    }
+    // Re-check device membership after awaiting load() so a revocation during the
+    // async yield cannot proceed with a stale device snapshot.
+    device = lookupDevice(deviceId)
+    const recheckDenied = remoteAccessError(device, endpoint, { allowBrowserAgents: allowBrowserAgents() })
+    if (recheckDenied !== undefined) return { ok: false, error: recheckDenied }
+    const agentDenied = agentAccessError(device, endpoint, params?.payload)
+    if (agentDenied !== undefined) return { ok: false, error: agentDenied }
     const browser = device.kind !== 'phone'
     if (endpoint === 'push-register') {
       const payload = params?.payload ?? {}
@@ -815,19 +1490,30 @@ export function install(rt, {
       deviceId: device.deviceId,
       ...(binary !== undefined ? { binary } : {}),
       supportsBinary,
+      ...(browser ? { browser: true, allowBrowserAgents: allowBrowserAgents() } : {}),
     })
-    const result = endpoint === 'state' && answer?.ok === true
-      ? { ...answer, value: remoteState(answer.value, { browser }) }
+    const result = STATE_VIEW_ENDPOINTS.has(endpoint) && answer?.ok === true && isPlainObject(answer.value)
+      ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
-        : answer
+        : browser && endpoint === 'hello' && answer?.ok === true && isPlainObject(answer.value)
+          ? { ...answer, value: sanitizeHelloForBrowser(answer.value) }
+          : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+            ? {
+                ...answer,
+                value: {
+                  ...answer.value,
+                  notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+                },
+              }
+            : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined
     const wrap = (payload) => (rawBytes !== undefined ? withBinary(payload, rawBytes) : payload)
     if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return wrap(result)
     const state = await serve('state', wanted, signal, { deviceId: device.deviceId }).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
-    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser }) })
+    return wrap(state === undefined ? result : { ...result, state: remoteState(state, remoteStateOpts(browser)) })
   }
 
   const clearDirectRetry = () => {
