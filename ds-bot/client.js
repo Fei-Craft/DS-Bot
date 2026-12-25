@@ -4197,6 +4197,10 @@ var init_zh = __esm({
       "Tailscale is not installed": "未安装 Tailscale",
       "Tailscale is installed but not signed in": "已安装 Tailscale，但尚未登录",
       "Could not reach the Server": "无法连接到服务器",
+      "The relay server is busy right now due to high traffic. Please try again later.": "中转服务器当前资源紧张，请稍后再试。",
+      "The relay server is currently at capacity. Please try again later.": "中转服务器当前负载已满，请稍后再试。",
+      "The computer has too many remote connections right now. Please try again shortly.": "电脑当前远控连接过多，请稍后再试。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "中转服务器流量紧张或网络拥塞，连接已中断，请稍后再试。",
       "Testing…": "测试中…",
       "Test": "测试",
       "Reachable ({ms} ms)": "已连通（{ms} ms）",
@@ -8080,6 +8084,10 @@ var init_ja = __esm({
       "Tailscale is not installed": "Tailscale がインストールされていません",
       "Tailscale is installed but not signed in": "Tailscale はインストール済みですが未ログインです",
       "Could not reach the Server": "サーバーに接続できませんでした",
+      "The relay server is busy right now due to high traffic. Please try again later.": "現在リレーサーバーのアクセスが集中しています。しばらくしてから再試行してください。",
+      "The relay server is currently at capacity. Please try again later.": "現在リレーサーバーが満員です。しばらくしてから再試行してください。",
+      "The computer has too many remote connections right now. Please try again shortly.": "このコンピューターへのリモート接続が多すぎます。しばらくしてから再試行してください。",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "トラフィックの集中によりリレー接続が中断されました。しばらくしてから再試行してください。",
       "Testing…": "テスト中…",
       "Test": "テスト",
       "Reachable ({ms} ms)": "接続可能（{ms} ms）",
@@ -12841,6 +12849,10 @@ var init_ko = __esm({
       "Tailscale is not installed": "Tailscale이 설치되어 있지 않습니다",
       "Tailscale is installed but not signed in": "Tailscale이 설치되었지만 로그인되지 않았습니다",
       "Could not reach the Server": "서버에 연결할 수 없습니다",
+      "The relay server is busy right now due to high traffic. Please try again later.": "트래픽이 많아 릴레이 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+      "The relay server is currently at capacity. Please try again later.": "릴레이 서버 용량이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
+      "The computer has too many remote connections right now. Please try again shortly.": "컴퓨터의 원격 연결이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "트래픽 혼잡으로 릴레이 연결이 중단되었습니다. 잠시 후 다시 시도해 주세요.",
       "Testing…": "테스트 중…",
       "Test": "테스트",
       "Reachable ({ms} ms)": "연결 가능 ({ms} ms)",
@@ -17603,6 +17615,10 @@ var init_es = __esm({
       "Tailscale is not installed": "Tailscale no está instalado",
       "Tailscale is installed but not signed in": "Tailscale está instalado pero no ha iniciado sesión",
       "Could not reach the Server": "No se pudo conectar con el servidor",
+      "The relay server is busy right now due to high traffic. Please try again later.": "El servidor de retransmisión está saturado en este momento. Inténtalo de nuevo más tarde.",
+      "The relay server is currently at capacity. Please try again later.": "El servidor de retransmisión está al límite de su capacidad. Inténtalo de nuevo más tarde.",
+      "The computer has too many remote connections right now. Please try again shortly.": "El equipo tiene demasiadas conexiones remotas en este momento. Inténtalo de nuevo en breve.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La conexión de retransmisión se interrumpió debido al alto tráfico. Inténtalo de nuevo en breve.",
       "Testing…": "Probando…",
       "Test": "Probar",
       "Reachable ({ms} ms)": "Accesible ({ms} ms)",
@@ -22321,6 +22337,10 @@ var init_fr = __esm({
       "Tailscale is not installed": "Tailscale n'est pas installé",
       "Tailscale is installed but not signed in": "Tailscale est installé mais non connecté",
       "Could not reach the Server": "Impossible de joindre le serveur",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Le serveur relais est actuellement surchargé. Veuillez réessayer plus tard.",
+      "The relay server is currently at capacity. Please try again later.": "Le serveur relais a atteint sa capacité maximale. Veuillez réessayer plus tard.",
+      "The computer has too many remote connections right now. Please try again shortly.": "L'ordinateur a trop de connexions à distance en ce moment. Veuillez réessayer sous peu.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "La connexion relais a été interrompue en raison d'un trafic élevé. Veuillez réessayer sous peu.",
       "Testing…": "Test en cours…",
       "Test": "Tester",
       "Reachable ({ms} ms)": "Accessible ({ms} ms)",
@@ -27082,6 +27102,10 @@ var init_de = __esm({
       "Tailscale is not installed": "Tailscale ist nicht installiert",
       "Tailscale is installed but not signed in": "Tailscale ist installiert, aber nicht angemeldet",
       "Could not reach the Server": "Server nicht erreichbar",
+      "The relay server is busy right now due to high traffic. Please try again later.": "Der Relay-Server ist derzeit stark ausgelastet. Bitte versuche es später erneut.",
+      "The relay server is currently at capacity. Please try again later.": "Der Relay-Server ist derzeit voll ausgelastet. Bitte versuche es später erneut.",
+      "The computer has too many remote connections right now. Please try again shortly.": "Der Computer hat derzeit zu viele Fernverbindungen. Bitte versuche es in Kürze erneut.",
+      "The relay connection was interrupted by heavy traffic. Please try again shortly.": "Die Relay-Verbindung wurde wegen hoher Auslastung unterbrochen. Bitte versuche es in Kürze erneut.",
       "Testing…": "Wird getestet…",
       "Test": "Testen",
       "Reachable ({ms} ms)": "Erreichbar ({ms} ms)",
@@ -29275,7 +29299,7 @@ function relaysBefore(contexts, steps, step) {
   }
   return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
+function commRunIndex(order, peers, hiddenTurns = []) {
   const turns2 = [];
   for (const entry of order) {
     const peer = peers[entry];
@@ -29283,19 +29307,34 @@ function commRunOf(order, peers, turn, hiddenTurns = []) {
     if (hidden && peer === void 0) continue;
     turns2.push({ turn: entry, peer, hidden });
   }
-  const at3 = turns2.findIndex((entry) => entry.turn === turn);
-  if (at3 === -1 || turns2[at3].peer === void 0) return null;
+  const at3 = /* @__PURE__ */ new Map();
+  for (let index = 0; index < turns2.length; index += 1) {
+    const turn = turns2[index].turn;
+    if (!at3.has(turn)) at3.set(turn, index);
+  }
+  const countFrom = [];
+  const peerIdsFrom = [];
+  for (let index = turns2.length - 1; index >= 0; index -= 1) {
+    const entry = turns2[index];
+    if (entry.peer === void 0) continue;
+    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
+    const rest = next >= 0 ? peerIdsFrom[next] : [];
+    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
+  }
+  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
+}
+function commRunFromIndex(index, turn) {
+  const at3 = index.at.get(turn);
+  if (at3 === void 0) return null;
+  const turns2 = index.turns;
+  if (turns2[at3].peer === void 0) return null;
   const previous = turns2[at3 - 1];
   if (previous?.peer !== void 0 && previous.hidden) return "folded";
-  let count = 0;
-  const peerIds = [];
-  for (let index = at3; index < turns2.length; index += 1) {
-    const entry = turns2[index];
-    if (entry.peer === void 0 || index > at3 && !turns2[index - 1].hidden) break;
-    count += entry.hidden ? 2 : 1;
-    if (!peerIds.includes(entry.peer)) peerIds.push(entry.peer);
-  }
-  return { count, peerIds };
+  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
+}
+function commRunOf(order, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn);
 }
 function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
@@ -46927,7 +46966,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
   .bt-msg:has(>.bt-msg-line>.bt-tools[data-open]){margin-bottom:40px}
   .bt-tool{width:36px;height:36px}
   .bt-menu button,.bt-menu [role=menuitem],.bt-react-strip button{min-height:44px}
-  .bt-utools[data-open]{opacity:1;visibility:visible}
+  .bt-utools[data-open]{opacity:1;pointer-events:auto}
   .bt-utools button{width:44px;height:44px}
 }
 :is(body[data-bt-room],.dsb-chat[data-bt-room]) .bt-voice{display:none!important}
@@ -51428,6 +51467,12 @@ var COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-coll
 var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
 var FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
 var FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])';
+var DSH_RETURN_CSS = `
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name),
+:has(>[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name),
+[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+`;
 var DSH_SHELL_CSS = `
 :root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
@@ -71874,12 +71919,14 @@ var AGENT_CARDS_CSS = `
 .bt-field-label .bt-loading{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-weight:400;color:var(--bt-ink-3)}
 .bt-loading-spin{flex:none;width:10px;height:10px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-3);animation:bt-model-spin .7s linear infinite}
 .bt-cli-group-row{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-cli-group-toggle,.bt-cli-group-head{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+.bt-menu button.bt-cli-group-toggle,.bt-cli-group-toggle,.bt-cli-group-head{flex:1;width:auto;min-width:0;display:flex;align-items:center;gap:6px}
 .bt-cli-menu-logo{flex:none;width:16px;height:16px;border-radius:4px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover;font-size:8px}
 .bt-cli-menu-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);margin-right:2px}
 .bt-cli-menu-dot[data-state=true]{background:var(--bt-green)}
 .bt-cli-menu-dot[data-state=false]{background:var(--bt-warn)}
-.bt-cli-menu-login{flex:none;min-height:22px;padding:0 6px}
+.bt-cli-menu-login,.bt-menu button.bt-cli-menu-login{flex:none;width:auto;min-height:22px;padding:0 6px;font-size:12px;line-height:18px;color:var(--bt-ink-2);justify-content:center;white-space:nowrap}
+.bt-menu button.bt-cli-menu-login:hover{background:var(--bt-active);color:var(--bt-ink)}
+@media (hover:none){.bt-menu button.bt-cli-menu-login{min-height:44px;padding:0 8px}}
 .bt-menu button.bt-cli-model-item{padding-left:28px}
 .bt-cli-reading{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-runmode{display:flex;flex-direction:column;gap:12px;padding:0 12px 12px}
@@ -82137,40 +82184,124 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused 
 }
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
+var roomProgressPolls = /* @__PURE__ */ new WeakMap();
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true;
+  const tick = async () => {
+    poll.timer = void 0;
+    if (poll.stopped) return;
+    let result;
+    let ok = false;
+    try {
+      result = await actions.roomProgress(sessionId);
+      ok = Array.isArray(result);
+    } catch {
+      ok = false;
+    }
+    if (poll.stopped) return;
+    if (ok) {
+      poll.delay = 1e3;
+      poll.last = result;
+      poll.hasLast = true;
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue;
+        try {
+          listener(result);
+        } catch {
+        }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 3e4);
+    }
+    if (poll.stopped) return;
+    const hidden = typeof document !== "undefined" && document.hidden === true;
+    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+  };
+  void tick();
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== "function") return () => {
+  };
+  let bySession = roomProgressPolls.get(actions);
+  if (bySession === void 0) {
+    bySession = /* @__PURE__ */ new Map();
+    roomProgressPolls.set(actions, bySession);
+  }
+  let poll = bySession.get(sessionId);
+  if (poll === void 0) {
+    poll = { listeners: /* @__PURE__ */ new Set(), timer: void 0, delay: 1e3, last: void 0, hasLast: false, started: false, stopped: false };
+    bySession.set(sessionId, poll);
+  }
+  poll.listeners.add(listener);
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll);
+  else if (poll.hasLast) listener(poll.last);
+  return () => {
+    if (!poll.listeners.delete(listener)) return;
+    if (poll.listeners.size > 0) return;
+    poll.stopped = true;
+    clearTimeout(poll.timer);
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId);
+      if (bySession.size === 0) roomProgressPolls.delete(actions);
+    }
+  };
+}
+var groupRowsInflight = /* @__PURE__ */ new WeakMap();
+function groupRowsOnce(actions, sessionId, range, scopeKey = "") {
+  if (typeof actions?.groupRows !== "function") {
+    return { promise: Promise.resolve(null), release() {
+    } };
+  }
+  let byKey = groupRowsInflight.get(actions);
+  if (byKey === void 0) {
+    byKey = /* @__PURE__ */ new Map();
+    groupRowsInflight.set(actions, byKey);
+  }
+  const key = `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}:${scopeKey}`;
+  let entry = byKey.get(key);
+  const drop = () => {
+    if (byKey.get(key) === entry) {
+      byKey.delete(key);
+      if (byKey.size === 0) groupRowsInflight.delete(actions);
+    }
+  };
+  if (entry === void 0) {
+    const shared2 = Promise.resolve().then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor)).finally(drop);
+    entry = { promise: shared2, refs: 0 };
+    byKey.set(key, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
+      if (entry.refs <= 0) drop();
+    }
+  };
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
   const [live2, setLive] = (0, import_react68.useState)({ replies: [], speaking: [] });
   (0, import_react68.useEffect)(() => {
     if (done) return void 0;
-    let stop = false;
-    let timer3;
+    let disposed = false;
     let seen = "";
-    let delay = 1e3;
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId);
-        if (stop) return;
-        if (Array.isArray(result)) {
-          delay = 1e3;
-          const entry = result.find((item) => item.callId === callId) ?? result[0];
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
-          if (entry && key !== seen) {
-            seen = key;
-            setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
-          }
-        } else {
-          delay = Math.min(delay * 2, 3e4);
-        }
-      } catch {
-        if (stop) return;
-        delay = Math.min(delay * 2, 3e4);
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return;
+      const entry = result.find((item) => item.callId === callId) ?? result[0];
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
+      if (entry && key !== seen) {
+        seen = key;
+        setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive);
     return () => {
-      stop = true;
-      clearTimeout(timer3);
+      disposed = true;
+      unsubscribe();
     };
   }, [done, sessionId, callId]);
   const resultText = done ? contentText(content) : "";
@@ -82203,9 +82334,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let timer3;
     let seen = "";
     let delay = 1e3;
+    const pendingRows = /* @__PURE__ */ new Set();
+    const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick = async () => {
+      const req = groupRowsOnce(actions, sessionId, range, scopeKey);
+      pendingRows.add(req);
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor);
+        const next = await req.promise;
         if (stop) return;
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1e3;
@@ -82222,6 +82357,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       } catch {
         if (stop) return;
         delay = Math.min(delay * 2, 3e4);
+      } finally {
+        pendingRows.delete(req);
+        req.release();
       }
       timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
@@ -82229,6 +82367,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     return () => {
       stop = true;
       clearTimeout(timer3);
+      for (const req of pendingRows) req.release();
+      pendingRows.clear();
     };
   }, [rowsKey, quietKey]);
   let replies = live2.replies;
@@ -83162,7 +83302,10 @@ var ViaTag = ({ via }) => {
   }
   return (0, import_react70.createElement)("span", { className: "bt-uvia" }, t("via {platform}", { platform: t(imPlatform(via)?.name ?? via) }));
 };
-function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs }) {
+function userMessageBody(body, tools) {
+  return tools ? (0, import_react70.createElement)("div", { className: "bt-ubody-line" }, body, tools) : body;
+}
+function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs, tools }) {
   const { attachments, rest } = contentParts(data.content);
   const referenceLabels = data.referenceLabels ?? [];
   const references = openFile && openSkill ? { openFile, openSkill } : void 0;
@@ -83180,35 +83323,40 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     references,
     actions
   });
+  const bubble = text !== "" || rest.length > 0 ? (0, import_react70.createElement)(
+    "div",
+    { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
+    control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, body) : body,
+    rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
+  ) : null;
+  const bubbleLine = userMessageBody(bubble, tools);
   return (0, import_react70.createElement)(
     import_react70.Fragment,
     null,
     attachments.length > 0 ? (0, import_react70.createElement)(Attachments, { attachments, renderMessageImages }) : null,
-    text !== "" || rest.length > 0 ? (0, import_react70.createElement)(
-      "div",
-      { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
-      control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, body) : body,
-      control,
-      rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
-    ) : null,
+    control ? (0, import_react70.createElement)("div", { className: "bt-uhost" }, bubbleLine, control) : bubbleLine,
     referenceLabels.length > 0 ? (0, import_react70.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
   );
 }
-function HostContent({ data, prepared, shown, folded, control, loadImage: loadImage2, renderFactorySlot, onClick, mentionRefs }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage: loadImage2, renderFactorySlot, onClick, mentionRefs, tools }) {
   const referenceLabels = data.referenceLabels ?? [];
-  const content = renderFactorySlot("conversation.chat.user.content", {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+  const renderContent = (text, attachments2, extraBlocks) => renderFactorySlot("conversation.chat.user.content", {
+    content: { text, attachments: attachments2, extraBlocks },
     loadImage: loadImage2,
     facts: mentionRefs === void 0 ? prepared.facts : { ...prepared.facts, botMentionRefs: mentionRefs },
     interactive: true
   });
+  const separateAttachments = tools !== null && prepared.attachments.length > 0;
+  const attachments = separateAttachments ? renderContent("", prepared.attachments, []) : null;
+  const content = renderContent(shown, separateAttachments ? [] : prepared.attachments, prepared.extraBlocks);
   return (0, import_react70.createElement)(
     import_react70.Fragment,
     null,
+    attachments ? (0, import_react70.createElement)("div", { className: "bt-uhost" }, attachments) : null,
     (0, import_react70.createElement)(
       "div",
       { className: "bt-uhost", "data-folded": folded || void 0, onClick },
-      control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, content) : content,
+      userMessageBody(control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, content) : content, tools),
       control
     ),
     referenceLabels.length > 0 ? (0, import_react70.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
@@ -83272,7 +83420,8 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     if (!noHover() || event.target instanceof Element && event.target.closest("a,button,input,textarea,select,pre,code,[role=button],[role=link]")) return;
     setToolsOpen((value) => !value);
   };
-  const fold = { data, text, shown, folded, control, onClick: tapTools };
+  const tools = text === "" ? null : (0, import_react70.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react70.createElement)(CopyButton, { text: copyText }));
+  const fold = { data, text, shown, folded, control, onClick: tapTools, tools };
   return (0, import_react70.createElement)(
     "div",
     { ref: row, className: "bt-umsg", "data-steering": steering || void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
@@ -83281,13 +83430,15 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       { className: "bt-ustack", title: timeTitle },
       prepared === void 0 ? (0, import_react70.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react70.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
       via ? (0, import_react70.createElement)("div", { className: "bt-utime" }, (0, import_react70.createElement)(ViaTag, { via })) : null
-    ),
-    text === "" ? null : (0, import_react70.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react70.createElement)(CopyButton, { text: copyText }))
+    )
   );
 }
 var USER_MESSAGE_CSS = `
-.bt-umsg{display:flex;flex-direction:row-reverse;align-items:center;justify-content:flex-start;gap:4px}
-.bt-ustack{min-width:0;max-width:calc(var(--bt-msg-w) * 100%);display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-umsg{display:flex;justify-content:flex-end}
+.bt-umsg:has(.bt-utools){--bt-user-tool-space:28px}
+@media (hover:none){.bt-umsg:has(.bt-utools){--bt-user-tool-space:48px}}
+.bt-ustack{min-width:0;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - var(--bt-user-tool-space,0px)));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-ubody-line{position:relative;min-width:0;max-width:100%}
 .bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
 .bt-ubody a{color:inherit}
 /* The host's content stack sits in DS Bot's: the width follows --bt-msg-w (the user's
@@ -83327,8 +83478,8 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-pfiles{margin-left:30px}
 .bt-pfile-ico svg{width:15px;height:15px}
 .bt-urefs{font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:16px;vertical-align:1px}
-.bt-utools{display:flex;flex:none;gap:2px;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility .12s}
-.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;visibility:visible}
+.bt-utools{position:absolute;inset-inline-end:100%;margin-inline-end:4px;top:50%;transform:translateY(-50%);display:flex;opacity:0;pointer-events:none;transition:opacity .12s ease}
+.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;pointer-events:auto}
 .dsb-secret{display:inline;border-radius:4px;padding:1px 4px;background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 .dsb-secret.is-revealed{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .dsb-secret-val{font-family:var(--bt-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);font-size:.92em;overflow-wrap:anywhere;word-break:break-word}
@@ -84847,15 +84998,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   (0, import_react71.useLayoutEffect)(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId);
   }, [relayed, sessionId, turn, source.senderSessionId]);
-  const order = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
-    return Array.isArray(outline2) ? outline2.map((entry) => entry.turn).join(",") : "";
-  });
-  const peers = useTurnClock((state) => {
-    if (!relayed) return "";
-    const turns2 = state[sessionId] ?? {};
-    return Object.keys(turns2).filter((key) => turns2[key].peer !== void 0).map((key) => `${key}:${turns2[key].peer}`).join(",");
-  });
+  const order = useSessions((list) => outlineSummary(
+    list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId?.[sessionId]?.projectionValues?.turnOutline
+  ).order);
+  const peers = useTurnClock((state) => relayed ? peersKeyOfTurns(state[sessionId]) : "");
   const visit = useUi((state) => state.visits?.[sessionId]);
   const hiddenTurns = roster.exchangeTurns[sessionId];
   const unreadOpening = useTurnClock((state) => {
@@ -84924,12 +85070,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
-      const run2 = relayed ? commRunOf(
-        order.split(",").filter(Boolean).map(Number),
-        Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
-        turn,
-        hiddenTurns
-      ) : null;
+      const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
       const count = run2?.count ?? (isHiddenTurn(roster, sessionId, turn) ? 2 : 1);
@@ -85037,14 +85178,126 @@ function nextTurnStart(turns2, turn) {
   }
   return lo < ordered.length ? ordered[lo][1] : void 0;
 }
-function openingTurn(turns2, firstTurns, hiddenTurns) {
-  if (!turns2 || !firstTurns) return null;
+var outlineSummaryCache = /* @__PURE__ */ new WeakMap();
+var EMPTY_OUTLINE_SUMMARY = Object.freeze({ order: "", length: 0, lastTurn: void 0 });
+function outlineSummary(outline2) {
+  if (!Array.isArray(outline2)) return EMPTY_OUTLINE_SUMMARY;
+  const length = outline2.length;
+  const cached = outlineSummaryCache.get(outline2);
+  if (cached !== void 0 && cached.length === length) {
+    if (length === 0) return cached;
+    if (cached.lastTurn === outline2[length - 1]?.turn) return cached;
+  }
+  const raw = outline2.map((entry) => entry?.turn);
+  const summary = { order: raw.join(","), length, lastTurn: length === 0 ? void 0 : raw[length - 1] };
+  outlineSummaryCache.set(outline2, summary);
+  return summary;
+}
+var relayOrderCache = /* @__PURE__ */ new Map();
+function parsedRelayOrder(order) {
+  let turns2 = relayOrderCache.get(order);
+  if (turns2 !== void 0) return turns2;
+  turns2 = order === "" ? [] : order.split(",").filter(Boolean).map(Number);
+  if (relayOrderCache.size >= 64) relayOrderCache.clear();
+  relayOrderCache.set(order, turns2);
+  return turns2;
+}
+var hiddenTurnsKeyCache = /* @__PURE__ */ new WeakMap();
+function hiddenTurnsKey(hiddenTurns) {
+  if (!Array.isArray(hiddenTurns) || hiddenTurns.length === 0) return "";
+  const length = hiddenTurns.length;
+  const last = hiddenTurns[length - 1];
+  const cached = hiddenTurnsKeyCache.get(hiddenTurns);
+  if (cached !== void 0 && cached.length === length && cached.last === last) return cached.key;
+  const key = hiddenTurns.join(",");
+  hiddenTurnsKeyCache.set(hiddenTurns, { length, last, key });
+  return key;
+}
+var turnPeersCache = /* @__PURE__ */ new WeakMap();
+function peersKeyOfTurns(turns2) {
+  if (!turns2) return "";
+  const cached = turnPeersCache.get(turns2);
+  if (cached !== void 0) return cached;
+  const key = Object.keys(turns2).filter((turn) => turns2[turn].peer !== void 0).map((turn) => `${turn}:${turns2[turn].peer}`).join(",");
+  turnPeersCache.set(turns2, key);
+  return key;
+}
+var parsedPeersCache = /* @__PURE__ */ new Map();
+var EMPTY_PEERS = Object.freeze({});
+function parsedPeers(peers) {
+  if (peers === "") return EMPTY_PEERS;
+  const cached = parsedPeersCache.get(peers);
+  if (cached !== void 0) return cached;
+  const map = {};
+  for (const pair2 of peers.split(",").filter(Boolean)) {
+    const at3 = pair2.indexOf(":");
+    map[Number(pair2.slice(0, at3))] = pair2.slice(at3 + 1);
+  }
+  const frozen = Object.freeze(map);
+  if (parsedPeersCache.size >= 64) parsedPeersCache.clear();
+  parsedPeersCache.set(peers, frozen);
+  return frozen;
+}
+var commRunIndexCache = /* @__PURE__ */ new WeakMap();
+function commRunIndexOf(order, peers, hiddenTurns) {
+  let byOrder2 = commRunIndexCache.get(peers);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    commRunIndexCache.set(peers, byOrder2);
+  }
+  let byHidden = byOrder2.get(order);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(order, byHidden);
+  }
+  const key = hiddenTurnsKey(hiddenTurns);
+  let index = byHidden.get(key);
+  if (index === void 0) {
+    if (byHidden.size >= 8) byHidden.clear();
+    index = commRunIndex(parsedRelayOrder(order), peers, hiddenTurns ?? []);
+    byHidden.set(key, index);
+  }
+  return index;
+}
+var parsedFirstTurns = /* @__PURE__ */ new Map();
+function parsedFirstTurnsOf(firstTurns) {
+  const cached = parsedFirstTurns.get(firstTurns);
+  if (cached !== void 0) return cached;
+  const listed = firstTurns.split(",").map(Number);
+  const parsed = { listed, listedSet: new Set(listed) };
+  if (parsedFirstTurns.size >= 64) parsedFirstTurns.clear();
+  parsedFirstTurns.set(firstTurns, parsed);
+  return parsed;
+}
+var openingTurnCache = /* @__PURE__ */ new WeakMap();
+function computeOpeningTurn(turns2, firstTurns, hiddenTurns) {
   const start = nextTurnStart(turns2, -Infinity);
   if (start === void 0) return null;
   const turn = Number(Object.keys(turns2).filter((key) => turns2[key].first === start)[0]);
-  const listed = firstTurns.split(",").map(Number);
+  const { listed, listedSet } = parsedFirstTurnsOf(firstTurns);
   const earlier = listed.filter((entry) => entry < turn);
-  return listed.includes(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+  return listedSet.has(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+}
+function openingTurn(turns2, firstTurns, hiddenTurns) {
+  if (!turns2 || !firstTurns) return null;
+  let byOrder2 = openingTurnCache.get(turns2);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    openingTurnCache.set(turns2, byOrder2);
+  }
+  let byHidden = byOrder2.get(firstTurns);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(firstTurns, byHidden);
+  }
+  const hiddenKey = hiddenTurnsKey(hiddenTurns);
+  if (byHidden.has(hiddenKey)) return byHidden.get(hiddenKey);
+  const result = computeOpeningTurn(turns2, firstTurns, hiddenTurns);
+  if (byHidden.size >= 8) byHidden.clear();
+  byHidden.set(hiddenKey, result);
+  return result;
 }
 var unseenSince = (visit, time) => typeof visit?.seen === "number" && time > visit.seen && time <= visit.entered;
 function TurnTailCell({ turn: location2, sessionId, useTurnClock, useUi, actions }) {
@@ -97302,8 +97555,20 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+var CAPACITY_ERROR_COPY = {
+  RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
+  SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
+  HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
+  SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
+};
+function phoneErrorText(phone) {
+  const raw = typeof phone.error === "string" ? phone.error : "";
+  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
+  if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
+  return hostText(raw);
+}
 function statusText3(phone, mode) {
-  if (phone.error) return hostText(phone.error);
+  if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
@@ -133802,7 +134067,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.dock", { id: "queue", order: 20, priority: BOT_PRIORITY, inject: queueFace }, SessionQueueDock)
   ];
   shadow("conversation.input.dock", { id: "bot-tail", order: -100, priority: BOT_PRIORITY, inject: face2 }, PluginTail);
-  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, "return"), "ds-bot: return styles");
+  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, "return"), "ds-bot: return styles");
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, "computer"), "ds-bot: computer styles");
   shadow("sidebar.footer.action", { id: "bot-return", order: -300, inject: face2 }, BotReturn);
   ctx.effect(() => {
