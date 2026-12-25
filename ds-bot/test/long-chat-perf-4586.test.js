@@ -707,3 +707,147 @@ test('4586: styles-dsh eliminates redundant :has(.bt-secret) and nested/negated 
   assert.ok(DSH_CONVERSATION_CSS.includes(':is([data-step-process],[data-turn-process-hidden])[hidden]{content-visibility:visible!important}'))
   assert.ok(CONVERSATION_CSS.includes('.bt-bubble,.bt-ububble{content-visibility:auto;contain-intrinsic-size:auto 160px}'))
 })
+
+test('4586 review fixes: _toBottomSlot class tweak keeps unpinned tail, self-attributed scroller keeps following, useRunningHost observes initial empty mount and ancestor replacement, and useRowEntrances recovers after initial tail removal', async () => {
+  // 1. _toBottomSlot modifier class update while scrolled up must NOT flip data-bt-following-tail to true,
+  //    and removing _toBottomSlot must clean up tracking without re-adding the wrapper.
+  {
+    const env = createEnv(`<!doctype html><body>
+      <div data-conversation-scroll data-chat-following-tail id="selfScroll">
+        <div id="wrap" class="abc_toBottomSlot"><button id="btn">v</button></div>
+      </div>
+    </body>`)
+    const { document, exports } = env
+    const stop = exports.installDshAdapter(document)
+    try {
+      const scroller = document.getElementById('selfScroll')
+      const wrap = document.getElementById('wrap')
+      const btn = document.getElementById('btn')
+
+      // Self-attributed [data-conversation-scroll][data-chat-following-tail] must keep following='true'
+      // even when a _toBottomSlot button descendant exists.
+      assert.equal(scroller.getAttribute('data-bt-following-tail'), 'true')
+
+      // Drop data-chat-following-tail -> flips false because _toBottomSlot > button is tracked.
+      scroller.removeAttribute('data-chat-following-tail')
+      await tick()
+      assert.equal(btn.hasAttribute('data-bt-to-bottom'), true)
+      assert.equal(scroller.getAttribute('data-bt-following-tail'), 'false')
+
+      // Updating class while keeping _toBottomSlot (syncFlag returns false because attr unchanged) must STAY false.
+      wrap.className = 'abc_toBottomSlot abc_visible'
+      await tick()
+      assert.equal(btn.hasAttribute('data-bt-to-bottom'), true)
+      assert.equal(scroller.getAttribute('data-bt-following-tail'), 'false')
+
+      // Removing _toBottomSlot clears button flag and flips tail back to true; later class edit stays true.
+      wrap.className = 'abc_hidden'
+      await tick()
+      assert.equal(btn.hasAttribute('data-bt-to-bottom'), false)
+      assert.equal(scroller.getAttribute('data-bt-following-tail'), 'true')
+      wrap.className = 'abc_hidden abc_idle'
+      await tick()
+      assert.equal(btn.hasAttribute('data-bt-to-bottom'), false)
+      assert.equal(scroller.getAttribute('data-bt-following-tail'), 'true')
+    } finally {
+      stop()
+      env.cleanupAll()
+    }
+  }
+
+  // 2. useRunningHost attaches global observer when [data-bt-flow] is absent on initial mount,
+  //    discovers late-mounted [data-bt-flow], and re-attaches when a higher ancestor is replaced.
+  {
+    const env = createEnv('<!doctype html><body><div id="stage"></div></body>')
+    const { document, exports } = env
+    const findPortalTarget = (node) => {
+      if (!node || typeof node !== 'object') return null
+      if (node.props?.className === 'bt-typing') return node
+      return null
+    }
+    const renderIndicator = () => {
+      env.resetRender()
+      return exports.ActivityIndicator({
+        sessionId: 'b1',
+        useRoster: fn => fn({ byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }),
+        useSessionStatus: fn => fn(new Map([['b1', { running: true }]])),
+        useLive: fn => fn({}),
+        useWork: fn => fn({ turns: { b1: 1000 } }),
+        actions: { clearLive() {} },
+      })
+    }
+    renderIndicator()
+    env.flushEffects()
+    env.flushRaf()
+
+    // Late-mount [data-bt-flow] without [data-bt-running] inside #outer > #mid > #flow1.
+    const stage = document.getElementById('stage')
+    const outer = document.createElement('div')
+    const mid = document.createElement('div')
+    const flow1 = document.createElement('div')
+    flow1.id = 'flow1'
+    flow1.setAttribute('data-bt-flow', '')
+    mid.appendChild(flow1)
+    outer.appendChild(mid)
+    stage.appendChild(outer)
+    await tick()
+    env.flushRaf()
+    assert.equal(env.getLastState()?.id, 'flow1', 'useRunningHost must discover late-mounted [data-bt-flow]')
+
+    // Replace ancestor #outer (above flow1.parentElement #mid) with #outer2 > #mid2 > #flow2.
+    const outer2 = document.createElement('div')
+    const mid2 = document.createElement('div')
+    const flow2 = document.createElement('div')
+    flow2.id = 'flow2'
+    flow2.setAttribute('data-bt-flow', '')
+    mid2.appendChild(flow2)
+    outer2.appendChild(mid2)
+    outer.replaceWith(outer2)
+    await tick()
+    env.flushRaf()
+    assert.equal(env.getLastState()?.id, 'flow2', 'useRunningHost must rebind after ancestor replacement above parentElement')
+    assert.equal(findPortalTarget(renderIndicator()), null)
+    env.cleanupAll()
+  }
+
+  // 3. useRowEntrances recovers lastSeen when the initially seeded tail row is removed,
+  //    so subsequent tail append still animates and prepended history never animates.
+  {
+    let nowMs = 1000
+    const FakeDate = class extends Date { static now() { return nowMs } }
+    const env = createEnv('<!doctype html><body><div data-bt-flow id="flow"><div id="r0" data-bt-flow-key="r0"></div><div id="r1" data-bt-flow-key="r1"></div></div></body>', { dateClass: FakeDate })
+    const { document, exports } = env
+    const flow = document.getElementById('flow')
+    for (const el of flow.children) Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => 40 })
+    exports.ActivityIndicator({
+      sessionId: 'b1',
+      useRoster: fn => fn({ byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {} }),
+      useSessionStatus: fn => fn(new Map([['b1', { running: true }]])),
+      useLive: fn => fn({}),
+      useWork: fn => fn({ turns: { b1: 1000 } }),
+      actions: { clearLive() {} },
+    })
+    env.flushEffects()
+    env.flushRaf()
+
+    nowMs += 1500
+    // Remove initial tail row r1 (only row marked seen by seedFromTail), then simultaneously prepend history and append tail.
+    document.getElementById('r1').remove()
+    const older = document.createElement('div')
+    older.setAttribute('data-bt-flow-key', 'older')
+    older.setAttribute('data-bt-flow-kind', 'assistant-step')
+    Object.defineProperty(older, 'offsetHeight', { configurable: true, get: () => 40 })
+    flow.insertBefore(older, flow.firstChild)
+    const newer = document.createElement('div')
+    newer.setAttribute('data-bt-flow-key', 'r2')
+    newer.setAttribute('data-bt-flow-kind', 'assistant-step')
+    Object.defineProperty(newer, 'offsetHeight', { configurable: true, get: () => 40 })
+    flow.appendChild(newer)
+    await tick()
+    env.flushRaf()
+
+    assert.equal(older.dataset.btEnter, undefined, 'prepended history after initial tail removal must not animate')
+    assert.equal(newer.dataset.btEnter, 'new', 'tail append after initial tail removal must still animate')
+    env.cleanupAll()
+  }
+})

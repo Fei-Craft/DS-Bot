@@ -355,27 +355,24 @@ function syncDshNodeWithTracker(root, tracker, dirtyScrollers, dirtyGroups, { in
     return false
   }
   const scrollers = deferTail && dirtyScrollers ? dirtyScrollers : new Set()
+  const resetScrollerRefs = (el) => {
+    if (!el.hasAttribute('data-conversation-scroll')) return
+    const refs = tracker.ensureRefs(el)
+    refs.following.clear()
+    refs.toBottom.clear()
+    refs.seeded = true
+  }
   if (isElement(root)) {
+    resetScrollerRefs(root)
     if (stampOneFast(root, tracker, scrollers, dirtyGroups, true)) centerChanged = true
     if (root.hasAttribute('data-bt-center')) centerChanged = true
-    if (root.hasAttribute('data-conversation-scroll')) {
-      const refs = tracker.ensureRefs(root)
-      refs.following.clear()
-      refs.toBottom.clear()
-      refs.seeded = true
-    }
   }
   if (root.firstElementChild !== null && typeof root.querySelectorAll === 'function') {
     const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR)
     for (const el of matched) {
+      resetScrollerRefs(el)
       if (stampOneFast(el, tracker, scrollers, dirtyGroups, true)) centerChanged = true
       if (el.hasAttribute('data-bt-center')) centerChanged = true
-      if (el.hasAttribute('data-conversation-scroll')) {
-        const refs = tracker.ensureRefs(el)
-        refs.following.clear()
-        refs.toBottom.clear()
-        refs.seeded = true
-      }
     }
   }
   if (!deferTail) {
@@ -468,8 +465,8 @@ export function installDshAdapter(doc = document, subscribeCovered) {
             else tracker.toBottomSlots.delete(target)
             for (const child of target.children ?? []) {
               if (child.tagName === 'BUTTON') {
-                const matched = syncFlag(child, 'data-bt-to-bottom', TO_BOTTOM_SELS)
-                if (scroller) tracker.recordToBottomButton(child, matched, scroller)
+                syncFlag(child, 'data-bt-to-bottom', TO_BOTTOM_SELS)
+                if (scroller) tracker.recordToBottomButton(child, isSlot, scroller)
               }
             }
             if (scroller) dirtyScrollers.add(scroller)

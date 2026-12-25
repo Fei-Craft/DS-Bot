@@ -103,6 +103,12 @@ function useRunningHost(active) {
       && currentSlot.hasAttribute('data-bt-running')
       && currentHost.contains(currentSlot),
     )
+    const observeAncestors = (node) => {
+      for (let cur = node.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        observer.observe(cur, { childList: true })
+        if (cur === document.body) break
+      }
+    }
     const attachSubtree = (rootNode) => {
       watchMode = rootNode === currentHost ? 'host-subtree' : 'global-subtree'
       observer.disconnect()
@@ -113,15 +119,13 @@ function useRunningHost(active) {
         attributes: true,
         attributeFilter: watchMode === 'host-subtree' ? ['data-bt-running'] : ['data-bt-flow', 'data-bt-running'],
       })
-      if (watchMode === 'host-subtree' && rootNode.parentElement) {
-        observer.observe(rootNode.parentElement, { childList: true })
-      }
+      if (watchMode === 'host-subtree') observeAncestors(rootNode)
     }
     const attachNarrow = (node, slot) => {
       watchMode = 'narrow'
       observer.disconnect()
       observer.observe(node, { childList: true })
-      if (node.parentElement) observer.observe(node.parentElement, { childList: true })
+      observeAncestors(node)
       observer.observe(slot, { attributes: true, attributeFilter: ['data-bt-running'] })
       for (let cur = slot.parentElement; cur && cur !== node; cur = cur.parentElement) {
         observer.observe(cur, { childList: true })
@@ -143,7 +147,7 @@ function useRunningHost(active) {
       const node = findHost()
       currentHost = node
       currentSlot = node && runningSlot?.host === node ? runningSlot.slot : null
-      if (node !== prevHost || currentSlot !== prevSlot || (hasValidSlot() ? watchMode !== 'narrow' : watchMode === 'narrow')) {
+      if (!watchMode || node !== prevHost || currentSlot !== prevSlot || (hasValidSlot() ? watchMode !== 'narrow' : watchMode === 'narrow')) {
         syncObserver()
       }
       setHost(prev => (prev === node ? prev : node))
@@ -156,7 +160,7 @@ function useRunningHost(active) {
         for (const record of records) {
           if (record.type === 'attributes') { relevant = true; break }
           if (currentHost && !currentHost.isConnected) { relevant = true; break }
-          if (watchMode === 'host-subtree' && record.target === currentHost?.parentElement) { relevant = true; break }
+          if (watchMode === 'host-subtree' && !currentHost?.contains?.(record.target)) { relevant = true; break }
           for (const added of record.addedNodes) {
             if (nodeMatchesOrContains(added, selector)) { relevant = true; break }
           }
@@ -228,10 +232,16 @@ function useRowEntrances(replacing) {
       return false
     }
     const recoverLastSeen = (col) => {
+      let fallback = null
       for (let el = col.lastElementChild; el; el = el.previousElementSibling) {
-        if (el.hasAttribute('data-bt-flow-key') && seen.has(el)) return el
+        if (!el.hasAttribute('data-bt-flow-key')) continue
+        if (seen.has(el)) return el
+        if (fallback === null && !pendingAdded.has(el) && !deferred.has(el) && el.offsetHeight > 0) {
+          fallback = el
+        }
       }
-      return null
+      if (fallback) seen.add(fallback)
+      return fallback
     }
     const scan = () => {
       frame = 0

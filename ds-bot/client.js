@@ -52207,27 +52207,24 @@ function syncDshNodeWithTracker(root, tracker, dirtyScrollers, dirtyGroups, { in
     return false;
   }
   const scrollers = deferTail && dirtyScrollers ? dirtyScrollers : /* @__PURE__ */ new Set();
+  const resetScrollerRefs = (el) => {
+    if (!el.hasAttribute("data-conversation-scroll")) return;
+    const refs = tracker.ensureRefs(el);
+    refs.following.clear();
+    refs.toBottom.clear();
+    refs.seeded = true;
+  };
   if (isElement(root)) {
+    resetScrollerRefs(root);
     if (stampOneFast(root, tracker, scrollers, dirtyGroups, true)) centerChanged = true;
     if (root.hasAttribute("data-bt-center")) centerChanged = true;
-    if (root.hasAttribute("data-conversation-scroll")) {
-      const refs = tracker.ensureRefs(root);
-      refs.following.clear();
-      refs.toBottom.clear();
-      refs.seeded = true;
-    }
   }
   if (root.firstElementChild !== null && typeof root.querySelectorAll === "function") {
     const matched = root.querySelectorAll(ALL_SOURCE_SELECTOR);
     for (const el of matched) {
+      resetScrollerRefs(el);
       if (stampOneFast(el, tracker, scrollers, dirtyGroups, true)) centerChanged = true;
       if (el.hasAttribute("data-bt-center")) centerChanged = true;
-      if (el.hasAttribute("data-conversation-scroll")) {
-        const refs = tracker.ensureRefs(el);
-        refs.following.clear();
-        refs.toBottom.clear();
-        refs.seeded = true;
-      }
     }
   }
   if (!deferTail) {
@@ -52317,8 +52314,8 @@ function installDshAdapter(doc = document, subscribeCovered) {
             else tracker.toBottomSlots.delete(target2);
             for (const child of target2.children ?? []) {
               if (child.tagName === "BUTTON") {
-                const matched = syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
-                if (scroller) tracker.recordToBottomButton(child, matched, scroller);
+                syncFlag(child, "data-bt-to-bottom", TO_BOTTOM_SELS);
+                if (scroller) tracker.recordToBottomButton(child, isSlot, scroller);
               }
             }
             if (scroller) dirtyScrollers.add(scroller);
@@ -85917,6 +85914,12 @@ function useRunningHost(active) {
     const hasValidSlot = () => Boolean(
       currentHost?.isConnected && currentSlot?.isConnected && currentSlot.hasAttribute("data-bt-running") && currentHost.contains(currentSlot)
     );
+    const observeAncestors = (node) => {
+      for (let cur = node.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        observer2.observe(cur, { childList: true });
+        if (cur === document.body) break;
+      }
+    };
     const attachSubtree = (rootNode) => {
       watchMode = rootNode === currentHost ? "host-subtree" : "global-subtree";
       observer2.disconnect();
@@ -85927,15 +85930,13 @@ function useRunningHost(active) {
         attributes: true,
         attributeFilter: watchMode === "host-subtree" ? ["data-bt-running"] : ["data-bt-flow", "data-bt-running"]
       });
-      if (watchMode === "host-subtree" && rootNode.parentElement) {
-        observer2.observe(rootNode.parentElement, { childList: true });
-      }
+      if (watchMode === "host-subtree") observeAncestors(rootNode);
     };
     const attachNarrow = (node, slot) => {
       watchMode = "narrow";
       observer2.disconnect();
       observer2.observe(node, { childList: true });
-      if (node.parentElement) observer2.observe(node.parentElement, { childList: true });
+      observeAncestors(node);
       observer2.observe(slot, { attributes: true, attributeFilter: ["data-bt-running"] });
       for (let cur = slot.parentElement; cur && cur !== node; cur = cur.parentElement) {
         observer2.observe(cur, { childList: true });
@@ -85957,7 +85958,7 @@ function useRunningHost(active) {
       const node = findHost();
       currentHost = node;
       currentSlot = node && runningSlot?.host === node ? runningSlot.slot : null;
-      if (node !== prevHost || currentSlot !== prevSlot || (hasValidSlot() ? watchMode !== "narrow" : watchMode === "narrow")) {
+      if (!watchMode || node !== prevHost || currentSlot !== prevSlot || (hasValidSlot() ? watchMode !== "narrow" : watchMode === "narrow")) {
         syncObserver();
       }
       setHost((prev) => prev === node ? prev : node);
@@ -85976,7 +85977,7 @@ function useRunningHost(active) {
             relevant = true;
             break;
           }
-          if (watchMode === "host-subtree" && record.target === currentHost?.parentElement) {
+          if (watchMode === "host-subtree" && !currentHost?.contains?.(record.target)) {
             relevant = true;
             break;
           }
@@ -86055,10 +86056,16 @@ function useRowEntrances(replacing) {
       return false;
     };
     const recoverLastSeen = (col) => {
+      let fallback = null;
       for (let el = col.lastElementChild; el; el = el.previousElementSibling) {
-        if (el.hasAttribute("data-bt-flow-key") && seen.has(el)) return el;
+        if (!el.hasAttribute("data-bt-flow-key")) continue;
+        if (seen.has(el)) return el;
+        if (fallback === null && !pendingAdded.has(el) && !deferred.has(el) && el.offsetHeight > 0) {
+          fallback = el;
+        }
       }
-      return null;
+      if (fallback) seen.add(fallback);
+      return fallback;
     };
     const scan = () => {
       frame3 = 0;
