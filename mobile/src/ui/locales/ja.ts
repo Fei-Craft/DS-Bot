@@ -48,6 +48,7 @@ export const MOBILE_JA: Record<string, string> = {
   '{count} curves': '{count} 本の曲線',
   '{count} locations': '{count} か所',
   "Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.": 'サーバーに接続できませんでした。ネットワークを確認してください。PC のサーバーアドレスが変わった場合は「PC」から再ペアリングしてください。',
+  'Too many calls at once.': '一度に呼び出しが多すぎます。',
   'Update DS Bot on the computer to use this phone.': 'この端末を使うには PC の DS Bot を更新してください。',
   'Open team list': 'チーム一覧を開く',
   'Close team list': 'チーム一覧を閉じる',

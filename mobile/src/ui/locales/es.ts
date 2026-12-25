@@ -48,6 +48,7 @@ export const MOBILE_ES: Record<string, string> = {
   '{count} curves': '{count} curvas',
   '{count} locations': '{count} ubicaciones',
   "Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.": 'No se pudo conectar al servidor. Comprueba la red. Si cambió la dirección del servidor del ordenador, vuelve a vincularlo en Ordenadores.',
+  'Too many calls at once.': 'Demasiadas solicitudes a la vez.',
   'Update DS Bot on the computer to use this phone.': 'Actualiza DS Bot en el ordenador para usar este teléfono.',
   'Open team list': 'Abrir lista del equipo',
   'Close team list': 'Cerrar lista del equipo',

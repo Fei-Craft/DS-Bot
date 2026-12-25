@@ -51,6 +51,7 @@ export const MOBILE_ZH_TW: Record<string, string> = {
   "{count} locations": "{count} 個地點",
   "Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.": "請使用 wss:// 連線伺服器。在 Android 上，ws:// 僅適用於可信網路中的私有 IP、IPv4 鏈路本地地址或迴環地址。",
   "Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.": "連不上伺服器。請檢查網路；如果電腦的伺服器地址改了，在「電腦」裡重新配對。",
+  "Too many calls at once.": "同時請求過多，請稍後再試。",
   "Update DS Bot on the computer to use this phone.": "請先更新電腦上的 DS Bot，再用這台手機。",
   "Open team list": "開啟團隊列表",
   "Close team list": "關閉團隊列表",

@@ -48,6 +48,7 @@ export const MOBILE_KO: Record<string, string> = {
   '{count} curves': '곡선 {count}개',
   '{count} locations': '위치 {count}개',
   "Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.": '서버에 연결할 수 없습니다. 네트워크를 확인하세요. 컴퓨터의 서버 주소가 변경되었다면 "컴퓨터"에서 다시 페어링하세요.',
+  'Too many calls at once.': '한 번에 요청이 너무 많습니다.',
   'Update DS Bot on the computer to use this phone.': '이 휴대폰을 사용하려면 컴퓨터의 DS Bot을 업데이트하세요.',
   'Open team list': '팀 목록 열기',
   'Close team list': '팀 목록 닫기',
