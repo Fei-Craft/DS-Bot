@@ -131,6 +131,22 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
 
 const CLOSED = /private Bot/
 
+// Checking a command 4 times as long takes about 4 times the CPU time; quadratic work takes 16
+// times and many seconds. CPU time, because on a busy machine the clock measures the others.
+async function assertLinear(run, build, what) {
+  const cpuMs = async (n) => {
+    const start = process.cpuUsage()
+    assert.equal((await run('bash', { command: build(n) })).ran, true)
+    const { user, system } = process.cpuUsage(start)
+    return (user + system) / 1000
+  }
+  // The first run also pays for compiling the code.
+  await cpuMs(100)
+  const short = await cpuMs(1000)
+  const long = await cpuMs(4000)
+  assert.ok(long < 3000 && (short < 20 || long / short < 10), `${what}: 4000 took ${long.toFixed(1)} ms CPU, 1000 took ${short.toFixed(1)} ms`)
+}
+
 for (const child of [false, true]) test('private relative file approvals include their actual destination; child=' + child, async t => {
   const env = await start({ services: { approval: fakeApproval() } })
   t.after(env.stop)
@@ -1296,6 +1312,40 @@ test('another Bot cannot glob or read a private OCR spill that names the Session
   assert.deepEqual(await run('glob', { pattern: '**/*.ocr.txt', path: diary }, P), { ran: true })
 })
 
+test('a private Bot reads its own Code Mode script logs, and no other Bot can read, search or change them', async (t) => {
+  const { run, call, home, stop } = await start()
+  t.after(stop)
+  // Where ScriptOutputLedger writes: <home>/script-logs/<Session id>/<call id>.log
+  const posixPath = path => path.replace(/\\/g, '/')
+  const logs = join(home, 'script-logs')
+  const log = join(logs, P, 'call-1.log')
+  mkdirSync(join(logs, P), { recursive: true })
+  writeFileSync(log, 'private tool output')
+  assert.deepEqual(await run('read', { file_path: log }, P), { ran: true })
+  assert.deepEqual(await run('bash', { command: `tail -n 5 ${posixPath(log)}` }, P), { ran: true })
+  const reaches = [
+    ['read', { file_path: log }],
+    ['edit', { file_path: log, old_string: 'private', new_string: 'public' }],
+    ['write', { file_path: log, content: '' }],
+    ['glob', { pattern: '**/*.log', path: logs }],
+    ['grep', { pattern: 'private', path: logs }],
+    ['bash', { command: `cat ${posixPath(log)}` }],
+    ['bash', { command: `ls ${posixPath(logs)}` }],
+    ['bash', { command: `cat ${posixPath(logs)}/*/*.log` }],
+    ['bash', { command: `rm -rf ${posixPath(logs)}` }],
+  ]
+  const check = async (when) => {
+    for (const [name, args] of reaches) {
+      const result = await run(name, args, 'b')
+      assert.equal(result.ran, false, `${when}: ${name} ${JSON.stringify(args)}`)
+      assert.match(result.error, CLOSED)
+    }
+  }
+  await check('while the Bot is there')
+  await call('delete-bot', { id: P })
+  await check('after the Bot is deleted')
+})
+
 test('with no private Bot the tools run as they did', async (t) => {
   const { run, diary, stop } = await start({ privateBot: false })
   t.after(stop)
@@ -1428,6 +1478,10 @@ test('guardSecretFiles allows text searches for secret-refs/secret-files in unre
     ['bash', { command: "grep 'secret-refs' .", workdir: home }],
     ['bash', { command: 'ls "$(dirname "$DSH_SECRET_FILE_OWN_KEY")/.."', workdir: repoDir }],
     ['bash', { command: 'ls "$(DIRNAME "$DSH_SECRET_FILE_OWN_KEY")/.."', workdir: repoDir }],
+    ['vault_shell', { command: 'dirname "$DSH_SECRET_0REF_FILE_0011223344556677"', workdir: repoDir }],
+    ['vault_shell', { command: 'ls "$DSH_SECRET_0REF_FILE_0011223344556677/.."', workdir: repoDir }],
+    ['vault_shell', { command: 'Split-Path $env:DSH_SECRET_0REF_FILE_0011223344556677', workdir: repoDir }],
+    ['vault_shell', { command: 'Split-Path $env:BOT_VAULT_FILE_REF_0011223344556677', workdir: repoDir }],
     ['pwsh', { command: 'Split-Path $env:DSH_SECRET_FILE_DEPLOY_KEY', workdir: repoDir }],
     ['pwsh', { command: 'Split-Path -Parent $env:DSH_SECRET_FILE_DEPLOY_KEY', workdir: repoDir }],
     ['pwsh', { command: 'Split-Path -Leaf -Parent $env:DSH_SECRET_FILE_DEPLOY_KEY', workdir: repoDir }],
@@ -3758,10 +3812,7 @@ test('R4 hardening: exact globstar & post-wildcard symlinks, terminal quote cont
     }
     return `${assigns.join('; ')}; echo ${refs.join(' ')}`
   }
-  const ovStart = Date.now()
-  assert.equal((await run('bash', { command: buildOverflowCmd(4000) })).ran, true)
-  const ovElapsed = Date.now() - ovStart
-  assert.ok(ovElapsed < 500, `expected O(N) 4000 overflowedVars lookup under 500ms, took ${ovElapsed}ms`)
+  await assertLinear(run, buildOverflowCmd, 'overflowed variables')
   // Overflowed var referenced case-insensitively in a file command still fails closed.
   const overflowFileCmd = `${Array.from({ length: 80 }, (_, i) => `OV_${i}=safe`).join('; ')}; cat "$env:ov_75/secrets.json"`
   assert.equal((await run('bash', { command: overflowFileCmd })).ran, false)
@@ -4056,23 +4107,7 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
     for (let i = 0; i < n; i += 1) parts.push('for K in 1; do :; done')
     return parts.join('; ')
   }
-  const measureOverflowLoopsCpuMs = async (n) => {
-    const start = process.cpuUsage()
-    assert.equal((await run('bash', { command: buildOverflowLoopsCmd(n) })).ran, true)
-    const diff = process.cpuUsage(start)
-    return (diff.user + diff.system) / 1000
-  }
-  // Warm up V8 JIT before measuring scaling so cold-start compilation does not skew t1000.
-  await measureOverflowLoopsCpuMs(100)
-  const t1000 = await measureOverflowLoopsCpuMs(1000)
-  const t2000 = await measureOverflowLoopsCpuMs(2000)
-  const t4000 = await measureOverflowLoopsCpuMs(4000)
-  // Linear O(N) scales ~4x from 1000->4000 (O(N^2) scales ~16x and takes many seconds).
-  // Use CPU time (immune to CI runner preemption) + sub-quadratic scaling ratio instead of a tight wall-clock ceiling.
-  assert.ok(
-    t4000 < 3000 && (t1000 < 20 || t4000 / t1000 < 10),
-    `expected O(N) 4000 overflowedVars + 4000 loops under 3000ms CPU and <10x of 1000, took ${t4000.toFixed(1)}ms CPU (1000=${t1000.toFixed(1)}ms, 2000=${t2000.toFixed(1)}ms)`,
-  )
+  await assertLinear(run, buildOverflowLoopsCmd, 'overflowed variables and loops')
   // Overflowed vars + loop widening still preserve security semantics for tracked & newly overflowed vars.
   const overflowWithWidening = `PART=; ${Array.from({ length: 80 }, (_, i) => `OVW_${i}=1`).join('; ')}; for N in 1 2; do PART+=x; NEW_OV=1; done; cat "$PART/secret"`
   assert.equal((await run('bash', { command: overflowWithWidening })).ran, false)

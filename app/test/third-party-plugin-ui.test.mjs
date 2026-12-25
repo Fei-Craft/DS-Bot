@@ -594,6 +594,100 @@ test('third-party dsh-ui markdown fence renders inside MarkdownText and falls ba
   mod.resetExternalUiPluginsForTest()
 })
 
+test('Desktop isolates a DSH client requiring configForms before apply and cleans up on retry and unload', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const applied = []
+  const disposed = []
+  let needsForms = true
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      const id = url.includes('editor') ? 'editor' : 'summary'
+      sandbox.__ModuleLoader__.load({
+        id,
+        meta: { stylesheets: { main: '.sample { display: block }' } },
+        factory: (req) => ({
+          title: 'Sample editor',
+          inject: id === 'editor' && needsForms ? ['slots', 'configForms'] : ['slots'],
+          apply(ctx) {
+            applied.push(id)
+            if (!ctx.get('configForms')) {
+              ctx.slots.register({
+                name: 'settings.section', id, options: { label: () => req('editor').title },
+              }, () => null)
+            }
+            return () => { disposed.push(id) }
+          },
+        }),
+      })
+    },
+  })
+  const plugins = ['editor', 'summary'].map(id => ({
+    id, packageName: id, kind: 'dsh-client', url: `/${id}/client.js`,
+    dshInject: ['@deepseek-ai/dsh-client-ui-settings'],
+  }))
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ plugins }) })
+  const sections = () => Array.from(slots.list('settings.section'), entry => entry.id)
+  const styles = () => fakeDoc.styles.map(el => el.getAttribute('data-plugin')).filter(Boolean)
+
+  await mod.syncExternalUiPlugins(runtime, { dshLoader, fetchImpl })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(applied, ['summary'])
+  const editor = runtime.getSnapshot().find(entry => entry.id === 'editor')
+  assert.equal(editor.status, 'error')
+  assert.match(editor.error, /configForms/)
+  assert.deepEqual(sections(), ['summary'])
+  assert.equal(slots.list('settings.section')[0].options.label(), 'Sample editor')
+  assert.deepEqual(styles(), ['summary'])
+
+  needsForms = false
+  await mod.reloadExternalUiPlugins(runtime, { dshLoader, fetchImpl, onlyId: 'editor' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(applied, ['summary', 'editor'])
+  assert.deepEqual(sections().sort(), ['editor', 'summary'])
+  assert.deepEqual(styles().sort(), ['editor', 'summary'])
+  mod.resetExternalUiPluginsForTest()
+  assert.deepEqual(disposed.sort(), ['editor', 'summary'])
+  assert.deepEqual(sections(), [])
+  assert.deepEqual(styles(), [])
+})
+
+test('Desktop skips only DSH child scopes requiring configForms and disposes supported siblings', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const events = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'sample',
+      factory: () => ({
+        apply(ctx) {
+          const skipped = ctx.inject(['slots', 'configForms'], () => events.push('form'))
+          const child = ctx.plugin({ default: { inject: { configForms: null }, apply: () => events.push('editor') } })
+          skipped.dispose()
+          child.dispose()
+          ctx.inject({ slots: null }, () => {
+            events.push('summary')
+            return () => events.push('stop summary')
+          })
+          ctx.plugin({ inject: ['theme'], apply() {
+            events.push('theme')
+            return () => events.push('stop theme')
+          } })
+        },
+      }),
+    }),
+  })
+  const apply = await loader.loadDshClientPlugin({ packageName: 'sample', url: '/sample.js' }, { runtime })
+  const dispose = runtime.use({ id: 'sample', apply })
+  assert.deepEqual(events, ['summary', 'theme'])
+  dispose()
+  assert.deepEqual(events, ['summary', 'theme', 'stop theme', 'stop summary'])
+})
+
 test('a DSH client plugin can use session services from inject and shell.overlay', async () => {
   const { mod, sandbox } = loadBundleModule()
   const h = mod.React.createElement

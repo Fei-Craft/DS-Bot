@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -13,6 +14,7 @@ import { codeModeRegistries } from '../src/host/code-mode/registry-view.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { toolNamesOf, toolSchemasOf } from '../src/host/tools.js'
 import { isHiddenBotWorkTurnFor } from '../src/host/turns.js'
+import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { createRuntime } from '../index.js'
 
 import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -469,13 +471,14 @@ test('CodeModeRegistry delivers image() blocks, single-logs notify() without und
   let releaseBg
   const bgGate = new Promise(resolve => { releaseBg = resolve })
 
-  const { register, run } = await bootV2(t, {
+  const { ctx, dir, register, run } = await bootV2(t, {
     mode: 'script',
     foregroundWaitMs: 5000,
     cpuMs: 5000,
   }, {
     onNotify: evt => bgNotices.push(evt),
   })
+  await ctx.plugin(LocalAttachmentStore, { dshHome: dir })
 
   register('mcp__test__wait_gate', {
     execute: async () => {
@@ -496,9 +499,11 @@ test('CodeModeRegistry delivers image() blocks, single-logs notify() without und
   const fgContent = fg.results[0].result.content
   const images = fgContent.filter(b => b.type === 'image')
   assert.equal(images.length, 2, 'both image() calls must be delivered in tool result content')
-  assert.equal(images[0].source.mediaType, 'image/png')
-  assert.equal(images[0].source.data, sampleBase64)
-  assert.equal(images[1].source.data, sampleBase64)
+  // DSH sends images by reference, so the bytes are in its store and not in the message.
+  assert.deepEqual(Object.keys(images[0]).sort(), ['attachment', 'type'])
+  assert.deepEqual(images[1], images[0])
+  const stored = await ctx.get('attachments').readImage(images[0].attachment)
+  assert.deepEqual([stored.ref.width, stored.ref.height], [1, 1])
   const fgText = textOf(fg)
   const notifyOccurrences = fgText.match(/step 1 ready/g) ?? []
   assert.equal(notifyOccurrences.length, 1, 'foreground notify() must be logged exactly once without duplication')
@@ -966,4 +971,219 @@ test('installBotCodeMode canYieldOnSteer returns false while rt.live.pending hol
   assert.equal(executor.canYieldOnSteer('sess-h', agent), true, 'user-facing request must allow steer yield')
   rt.live.get('sess-h').pending = undefined
   assert.equal(executor.canYieldOnSteer('sess-h', agent), true, 'clearing pending hidden peer turn re-enables steer yield')
+})
+
+test('switching Code Mode mid-script keeps the approval pause of the script that is still running', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-switch-approval-'))
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx, { cwd: dir })
+
+  const bot = { id: 'bot-w', name: 'Switch', codeMode: 'layered', capabilities: [], packs: [] }
+  const agent = {
+    id: 'sess-w',
+    inbox: { nextStep: [], nextTurn: [] },
+    session: { id: 'sess-w', header: { cwd: dir }, append: () => ({ seq: 0 }) },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  let rt
+  const fiber = ctx.plugin({
+    name: 'test-cm-switch-approval',
+    inject: codeMode.inject,
+    apply(child) {
+      rt = {
+        ctx: child,
+        home: dir,
+        state: { bots: { 'bot-w': bot }, capabilities: { items: {} } },
+        chatOwners: new Map([['sess-w', 'bot-w']]),
+        groupOwners: new Set(),
+        taskOwners: new Set(),
+        live: new Map(),
+        chatOf: id => (id === 'bot-w' ? 'sess-w' : undefined),
+        isBotSession: id => id === 'sess-w',
+        selfOf: id => (id === 'sess-w' ? 'bot-w' : id),
+        botOf: id => (id === 'bot-w' ? bot : undefined),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: codeMode.Config({ foregroundWaitMs: 60_000, foldMcpInHybrid: false }), defaultEnabled: false })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+  const listeners = () => ctx.events._hooks['ds-bot/local-approval-wait']?.length ?? 0
+
+  let reached
+  let release
+  const hold = async exec => {
+    reached.resolve()
+    await new Promise((resolve, reject) => {
+      release = resolve
+      exec.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  }
+  const localWait = (exec, action) => ctx.emit('ds-bot/local-approval-wait', { id: 'w-switch', action, callId: exec.callId, signal: exec.signal })
+  const approvalMs = 1_800
+  const gated = (name, execute) => ctx.tools.register(defineTool({
+    name: `mcp__test__${name}`,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async (_args, exec) => { await execute(exec); return name },
+  }))
+  // The user is asked first, and the mode changes while the question is open.
+  gated('asked_before', async exec => {
+    localWait(exec, 'pause')
+    try { await hold(exec) } finally { localWait(exec, 'resume') }
+  })
+  // The mode changes first, and each kind of approval then takes longer than the time limit.
+  gated('hold', hold)
+  gated('asked_locally', async exec => {
+    localWait(exec, 'pause')
+    try { await new Promise(resolve => setTimeout(resolve, approvalMs)) } finally { localWait(exec, 'resume') }
+    exec.signal?.throwIfAborted()
+  })
+  gated('asked_through_dsh', async exec => {
+    await ctx.waterfall('approval/request', { agent: exec.agent, callId: exec.callId, signal: exec.signal }, () => new Promise(resolve => setTimeout(resolve, approvalMs)))
+    exec.signal?.throwIfAborted()
+  })
+
+  const runAcrossSwitch = async (id, body, from, to) => {
+    bot.codeMode = from
+    rt.scopeCodeMode(agent)
+    const before = codeModeRegistries.get(ctx.tools.get('run_code', agent))
+    reached = Promise.withResolvers()
+    const running = before.execute({
+      calls: [call('run_code', { code: `// @options: {"timeout_ms": 1500}\n${body}` }, id)],
+      agent,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await reached.promise
+    bot.codeMode = to
+    rt.scopeCodeMode(agent)
+    assert.notEqual(codeModeRegistries.get(ctx.tools.get('run_code', agent)), before, 'the new mode takes over at once')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(listeners(), 2, 'the running script keeps its listeners')
+    release()
+    const stuck = Symbol('stuck')
+    const result = await Promise.race([running, new Promise(resolve => { setTimeout(resolve, 15_000, stuck).unref() })])
+    assert.notEqual(result, stuck, 'the time limit must run again after the answer')
+    // The replaced scope goes with its last script.
+    for (let i = 0; i < 50 && listeners() > 1; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(listeners(), 1)
+    return result
+  }
+
+  const resumed = await runAcrossSwitch('switch-1', 'await tools.mcp.test.asked_before({}); while (true) await new Promise(r => setTimeout(r, 20))', 'layered', 'hybrid')
+  assert.equal(resumed.results[0].result.isError, true, textOf(resumed))
+  assert.match(textOf(resumed), /1500 ?ms|timed out|time limit/i)
+
+  // The mode changes while the script is still being checked, before it runs.
+  const pool = codeModeRegistries.get(ctx.tools.get('run_code', agent)).workerPool
+  const check = pool.runDryRun
+  const heldCheck = async function (...args) {
+    reached.resolve()
+    await new Promise(resolve => { release = resolve })
+    return check.apply(this, args)
+  }
+  pool.runDryRun = heldCheck
+  const checked = await runAcrossSwitch('switch-3', 'await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("checked")', 'hybrid', 'layered')
+  pool.runDryRun = check
+  assert.equal(checked.results[0].result.isError, false, textOf(checked))
+  assert.match(textOf(checked), /checked/)
+
+  const later = await runAcrossSwitch('switch-2', 'await tools.mcp.test.hold({}); await tools.mcp.test.asked_locally({}); await tools.mcp.test.asked_through_dsh({}); text("finished")', 'hybrid', 'layered')
+  assert.equal(later.results[0].result.isError, false, textOf(later))
+  assert.match(textOf(later), /finished/)
+
+  const start = (...calls) => codeModeRegistries.get(ctx.tools.get('run_code', agent)).execute({
+    calls,
+    agent,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  const switchTo = mode => {
+    bot.codeMode = mode
+    rt.scopeCodeMode(agent)
+  }
+  const scopesLeft = async count => {
+    for (let i = 0; i < 50 && listeners() > count; i++) await new Promise(resolve => setTimeout(resolve, 10))
+    return listeners()
+  }
+
+  // A tool that is called directly needs none of this, however long it takes, also after a script.
+  for (const beside of [[], [call('run_code', { code: 'text("done")' }, 'switch-6')]]) {
+    switchTo('hybrid')
+    reached = Promise.withResolvers()
+    const dbgReg = codeModeRegistries.get(ctx.tools.get('run_code', agent))
+    const direct = start(...beside, call('mcp__test__hold', {}, 'switch-5'))
+    await reached.promise
+    switchTo('layered')
+    assert.equal(await scopesLeft(1), 1, 'the replaced scope does not wait for it')
+    release()
+    assert.deepEqual((await direct).results.map(({ result }) => result.isError), [...beside.map(() => false), false])
+  }
+
+  // Waiting for a script of an earlier scope: new messages reach the wait through its own.
+  switchTo('hybrid')
+  reached = Promise.withResolvers()
+  await start(call('run_code', { code: '// @script: {"startInBackground": true}\nawait tools.mcp.test.hold({})' }, 'switch-7'))
+  await reached.promise
+  switchTo('layered')
+  const waiting = start(call('wait_for_script', { toolCallId: 'switch-7' }, 'switch-8'))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  switchTo('hybrid')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(listeners(), 3, 'the script, the wait and the new mode')
+  release()
+  assert.match(textOf(await waiting), /\[Script completed/)
+  assert.equal(await scopesLeft(1), 1)
+
+  // Switched off while the script is being checked: it does not start.
+  for (const first of ['// @script: {"startInBackground": true}\n', '']) {
+    switchTo('layered')
+    const own = codeModeRegistries.get(ctx.tools.get('run_code', agent)).workerPool
+    own.runDryRun = heldCheck
+    reached = Promise.withResolvers()
+    const stopped = start(call('run_code', { code: `${first}while (true) await new Promise(r => setTimeout(r, 20))` }, `switch-4${first && '-background'}`))
+    await reached.promise
+    switchTo('off')
+    release()
+    assert.match(textOf(await stopped), /disposed before the script started/)
+    assert.equal(own._active.size, 0, 'nothing is left running that nobody can stop')
+  }
+})
+
+test('every wait for a script ends at once as cancelled when its manager goes', async () => {
+  const slowToEnd = ({ runSignal }) => new Promise(resolve => {
+    runSignal.addEventListener('abort', () => setTimeout(() => resolve({ status: 'cancelled' }), 20))
+  })
+  const manager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+  const at = { sessionId: 'chief', toolCallId: 'background' }
+  await manager.startRun({ ...at, startInBackground: true, executeFn: slowToEnd })
+  const steer = new AbortController()
+  const waits = [
+    // Also when the user writes at that moment.
+    manager.waitForScript({ ...at, yieldSignal: steer.signal }),
+    manager.startRun({ sessionId: 'chief', toolCallId: 'steered', yieldSignal: steer.signal, executeFn: slowToEnd }),
+    // Even one that is asking the user something: its wait has no time limit then.
+    manager.startRun({
+      sessionId: 'chief',
+      toolCallId: 'asking',
+      executeFn: options => { options.pauseTimer(); return slowToEnd(options) },
+    }),
+  ]
+  await new Promise(resolve => setTimeout(resolve, 10))
+  steer.abort()
+  manager.disposeAll()
+  const ended = await Promise.race([Promise.all(waits), new Promise(resolve => { setTimeout(resolve, 2_000, []).unref() })])
+  assert.deepEqual(ended.map(({ status }) => status), ['cancelled', 'cancelled', 'cancelled'])
 })

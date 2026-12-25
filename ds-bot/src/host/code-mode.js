@@ -4,18 +4,43 @@ import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { NativeToolRegistry, ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
 
 import { parseScriptCall, ScriptCallError } from './code-mode/parser.js'
+import { stripTypeScriptSyntax } from './code-mode/ts-strip.js'
+import { ScriptSessionStore } from './code-mode/session-store.js'
+import {
+  buildAllToolsList,
+  buildToolCatalog,
+  describeToolCatalog,
+  searchToolCatalog,
+} from './code-mode/discovery.js'
+import {
+  CONTROL_PLANE_TOOLS,
+  SessionCatalogLock,
+  buildSoftDirectCallNudge,
+  classifyToolTier,
+} from './code-mode/catalog-lock.js'
 import {
   TOP_LEVEL_ONLY_TOOLS,
   buildBindings,
+  dotPathForToolName,
   formatBindingAccess,
   isDirectTool,
   isProgramTool,
+  renderAddedTools,
+  renderRemovedTools,
   renderDeltaBindings,
   renderScriptSdk,
 } from './code-mode/sdk-gen.js'
+import {
+  RUN_CODE_DESCRIPTION,
+  TOOL_SEARCH_DESCRIPTION,
+  WAIT_FOR_SCRIPT_DESCRIPTION,
+  runCodeSchema,
+  toolSearchSchema,
+  waitForScriptSchema,
+} from './code-mode/meta-tools.js'
 import { preflightScript } from './code-mode/preflight.js'
 import { dryRunScript } from './code-mode/dry-run.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
@@ -31,7 +56,7 @@ import { codeModeRegistries } from './code-mode/registry-view.js'
 
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
-export const VALID_CODE_MODES = new Set(['off', 'hybrid', 'script', 'code-only'])
+export const VALID_CODE_MODES = new Set(['off', 'layered', 'hybrid', 'script', 'code-only'])
 
 // Tracks the chain of active `run_code` execution hooks along the current async call
 // stack (including nested subagent runs spawned inside a `run_code` call) so approval
@@ -39,7 +64,7 @@ export const VALID_CODE_MODES = new Set(['off', 'hybrid', 'script', 'code-only']
 const activeRunApprovalScope = new AsyncLocalStorage()
 
 export const Config = z.object({
-  mode: z.union([z.const('hybrid'), z.const('script'), z.const('code-only')]).default('hybrid'),
+  mode: z.union([z.const('layered'), z.const('hybrid'), z.const('script'), z.const('code-only')]).default('layered'),
   maxResultChars: z.natural().min(256),
   sharedTextBudget: z.natural().min(256).default(DEFAULT_SHARED_TEXT_BUDGET),
   toolEchoBudget: z.natural().min(256).default(DEFAULT_TOOL_ECHO_BUDGET),
@@ -48,6 +73,9 @@ export const Config = z.object({
   dryRunPreflight: z.boolean().default(true),
   dryRunTimeoutMs: z.natural().min(50).default(500),
   strictScriptDirectCalls: z.boolean().default(false),
+  // For an executor that serves one Session, as DS Bot mounts it: DSH renders the prompt section
+  // from the tools alone, so the lock cannot tell Sessions apart. Turn it off for a shared one.
+  lockPrefixInLayered: z.boolean().default(true),
   heapBytes: z.natural().min(8 * 1024 * 1024).default(DEFAULT_HEAP_BYTES),
   cpuMs: z.natural().min(50).default(DEFAULT_CPU_MS),
   maxConcurrentTools: z.natural().min(1).default(MAX_CONCURRENT_DISPATCH),
@@ -87,15 +115,6 @@ export function renderCompactSdk(tools, mode = 'hybrid') {
   return renderScriptSdk(tools, { mode, includeGuidance: true })
 }
 
-const RUN_CODE_DESCRIPTION = [
-  'Execute JavaScript with top-level `await` in an isolated sandbox to orchestrate multiple tool calls, loops, branches, and parallel reads in one turn.',
-  'Only values passed to `text()`, `console.*`, `image()`, `notify()`, or returned from the script reach you; intermediate tool outputs stay inside the script.',
-  'Pass multiline file bodies, patches, or scripts via the `inputs` object or leading/interleaved `// @input: name <<\'TAG\'` blocks and read them as `inputs.<name>`.',
-  'Prefix `// @script: {"startInBackground": true}` to launch a long job immediately and inspect or stop it later with `wait_for_script`.',
-].join(' ')
-
-const WAIT_FOR_SCRIPT_DESCRIPTION = 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.'
-
 function formatFailureMessage(err, statementAt) {
   let message = err?.message || String(err ?? 'Script execution failed')
   if (err?.position?.line !== undefined && typeof statementAt === 'function') {
@@ -121,6 +140,13 @@ function shapeDispatchLog(ctx, payload) {
   }
 }
 
+// The path of the log is kept whole or left out: with a part of it, nobody finds the log.
+function capClosingLine(line, maxChars) {
+  const [, head, log] = /^(.*)( · log: .*\])$/s.exec(line) ?? [undefined, line, ']']
+  const end = maxChars - log.length >= 24 ? log : ']'
+  return Array.from(head).slice(0, maxChars - end.length).join('') + end
+}
+
 function capResultContent(result, maxChars) {
   if (!result || !Array.isArray(result.content)) return result
   const textBlocks = result.content.filter(block => block?.type === 'text')
@@ -128,6 +154,28 @@ function capResultContent(result, maxChars) {
   const joined = textBlocks.map(block => String(block.text ?? '')).join('\n')
   if (Array.from(joined).length <= maxChars) return result
   const nonText = result.content.filter(block => block?.type !== 'text')
+  // Preserve valid compacted JSON in leading block(s) by trimming trailing closingLine first.
+  if (textBlocks.length >= 2) {
+    const bodyText = textBlocks.slice(0, -1).map(block => String(block.text ?? '')).join('\n')
+    const trimmedBody = bodyText.trim()
+    const isValidJsonBody = (trimmedBody.startsWith('{') || trimmedBody.startsWith('[')) && (() => {
+      try { JSON.parse(trimmedBody); return true } catch { return false }
+    })()
+    const bodyLen = Array.from(bodyText).length
+    if (isValidJsonBody && bodyLen <= maxChars) {
+      const remaining = maxChars - bodyLen - 1
+      if (remaining >= 24) {
+        return {
+          ...result,
+          content: [{ type: 'text', text: `${bodyText}\n${capClosingLine(String(textBlocks.at(-1).text ?? ''), remaining)}` }, ...nonText],
+        }
+      }
+      return {
+        ...result,
+        content: [{ type: 'text', text: bodyText }, ...nonText],
+      }
+    }
+  }
   return {
     ...result,
     content: [{ type: 'text', text: capResultText(joined, maxChars) }, ...nonText],
@@ -139,10 +187,13 @@ export class CodeModeRegistry extends NativeToolRegistry {
     super()
     this.ctx = ctx
     const parsed = Config(config)
-    // Legacy `maxResultChars` overrides `sharedTextBudget` when explicitly supplied.
+    // `maxResultChars` caps the whole result, so the text leaves room for the closing line: 512, or
+    // half of a small cap. A larger cap never gives the text less.
     this.config = {
       ...parsed,
-      sharedTextBudget: parsed.maxResultChars ?? parsed.sharedTextBudget,
+      sharedTextBudget: parsed.maxResultChars !== undefined
+        ? parsed.maxResultChars - Math.min(512, Math.floor(parsed.maxResultChars / 2))
+        : parsed.sharedTextBudget,
     }
     this.filterTools = typeof options.filterTools === 'function' ? options.filterTools : undefined
     this.filterConnectorTools = typeof options.filterConnectorTools === 'function' ? options.filterConnectorTools : undefined
@@ -158,15 +209,32 @@ export class CodeModeRegistry extends NativeToolRegistry {
       onNotify: options.onNotify,
     })
     this.ownsManager = options.manager === undefined
+    this._injectedSessionStore = options.sessionStore ?? null
+    this._sessionStores = new Map()
+    this.ownsSessionStore = options.sessionStore === undefined
+    this.catalogLock = new SessionCatalogLock()
+    this._lockedPolicyFingerprint = null
+    this._lockedToolNames = null
+    this.policyFingerprintOf = typeof options.policyFingerprint === 'function' ? options.policyFingerprint : null
     this.liveApprovalHooks = new Set()
     this.activeApprovalHooks = new Map()
     this.activeCallApprovalHooks = new Map()
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
+    this.liveToolPruners = new Set()
+    this.livePendingRuns = new Set()
+    this._disposed = false
+    this._waitCalls = 0
+    // Resolves once this executor is disposed and its last script has ended.
+    const settled = Promise.withResolvers()
+    this.settled = settled.promise
+    this._settle = settled.resolve
 
+    this.nonEnumerableToolSurface = true
     this.runCodeTool = this.#createRunCodeTool()
     codeModeRegistries.set(this.runCodeTool, this)
     this.waitForScriptTool = this.#createWaitForScriptTool()
+    this.toolSearchTool = this.#createToolSearchTool()
 
     this.stepBindings = new WeakMap()
     this.pipeline = new ToolExecutionPipeline(ctx, {
@@ -232,6 +300,35 @@ export class CodeModeRegistry extends NativeToolRegistry {
           }
         }
       })
+      this._disposeToolsChange = ctx.on('tools/change', () => {
+        for (const prune of Array.from(this.liveToolPruners)) {
+          try { prune() } catch {}
+        }
+      })
+    }
+  }
+
+  #computeSectionPolicyFingerprint(visibleTools) {
+    // Key prefix lock strictly on Tier-1 (control) + Tier-2 (hot-data) membership from classifyToolTier
+    // plus caller policy (hidden/connector revocations), so late-arriving Tier-3 long-tail tools
+    // (whether prefixed like mcp__* or non-prefixed like read_browser / custom plugin tools) never bust prefix cache.
+    const tier12 = visibleTools
+      .filter(tool => {
+        const name = typeof tool === 'string' ? tool : tool?.name
+        return typeof name === 'string' && classifyToolTier(tool) !== 'long-tail'
+      })
+      .map(tool => (typeof tool === 'string' ? tool : tool?.name))
+      .sort()
+    const extraPolicy = this.policyFingerprintOf ? String(this.policyFingerprintOf() ?? '') : ''
+    return `${tier12.join(',')}|${extraPolicy}`
+  }
+
+  invalidatePrefixLock(sessionId = 'section', reason = 'boundary') {
+    this._lockedPolicyFingerprint = null
+    this._lockedToolNames = null
+    this.catalogLock.invalidateOnBoundary('section', reason)
+    if (sessionId && sessionId !== 'section') {
+      this.catalogLock.invalidateOnBoundary(sessionId, reason)
     }
   }
 
@@ -287,7 +384,8 @@ export class CodeModeRegistry extends NativeToolRegistry {
     const captured = step === undefined ? undefined : this.stepBindings.get(step)
     if (captured !== undefined) return captured
     const entries = this.visibleTools(this.registrations(scope))
-      .filter(tool => tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'browser_exec'
+      .filter(tool => tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'tool_search'
+        && tool.name !== 'browser_exec'
         && (this.config.mode === 'code-only' || isProgramTool(tool, this.config.mode)))
     const bindings = new Map(entries.map(tool => [tool.name, tool]))
     if (step !== undefined) this.stepBindings.set(step, bindings)
@@ -308,13 +406,19 @@ export class CodeModeRegistry extends NativeToolRegistry {
   getAll(scope) {
     // DSH admits model calls only for definitions captured from this list.
     const direct = this.config.mode === 'code-only' ? [] : this.visibleTools(this.registrations(scope)).filter(tool =>
-      tool.name !== 'run_code' && tool.name !== 'wait_for_script' && this.#allowsDirectTool(tool))
-    return [...direct, this.runCodeTool, this.waitForScriptTool]
+      tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'tool_search' && this.#allowsDirectTool(tool))
+    return [
+      ...direct,
+      this.runCodeTool,
+      this.waitForScriptTool,
+      ...(this.config.mode === 'layered' ? [this.toolSearchTool] : []),
+    ]
   }
 
   get(name, scope) {
     if (name === 'run_code') return this.runCodeTool
     if (name === 'wait_for_script') return this.waitForScriptTool
+    if (name === 'tool_search') return this.config.mode === 'layered' ? this.toolSearchTool : undefined
     const tool = super.get(name, scope)
     if (tool === undefined || this.config.mode === 'code-only' || this.visibleTools([tool]).length === 0) return undefined
     return this.#allowsDirectTool(tool) ? tool : undefined
@@ -324,7 +428,29 @@ export class CodeModeRegistry extends NativeToolRegistry {
     if (toolStep === undefined
       ? this.ctx.tools.get('run_code', scope) !== this.runCodeTool
       : !toolStep.declares(this.runCodeTool)) return ''
-    return renderScriptSdk([...this.bindings(toolStep?.agent ?? scope, toolStep).values()], {
+    const visible = [...this.bindings(toolStep?.agent ?? scope, toolStep).values()]
+    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
+      const policyFp = this.#computeSectionPolicyFingerprint(visible)
+      if (this._lockedPolicyFingerprint !== null && this._lockedPolicyFingerprint !== policyFp) {
+        this.catalogLock.invalidateOnBoundary('section', 'policy')
+      }
+      const locked = this.catalogLock.lockOrGet('section', () => {
+        const staticSdkText = renderScriptSdk(visible, {
+          mode: this.config.mode,
+          includeGuidance: true,
+          foldMcpInHybrid: this.config.foldMcpInHybrid,
+        })
+        const topLevelNames = visible
+          .filter(tool => isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }))
+          .map(tool => tool?.name)
+          .filter(Boolean)
+        this._lockedToolNames = new Set(visible.map(tool => tool?.name))
+        return { mode: this.config.mode, topLevelNames, staticSdkText }
+      })
+      this._lockedPolicyFingerprint = policyFp
+      return locked.staticSdkText
+    }
+    return renderScriptSdk(visible, {
       mode: this.config.mode,
       includeGuidance: true,
       foldMcpInHybrid: this.config.foldMcpInHybrid,
@@ -333,12 +459,39 @@ export class CodeModeRegistry extends NativeToolRegistry {
 
   install() {
     const { ctx } = this
+    const sectionOrder = typeof ctx.systemPrompt?.getSectionOrder === 'function'
+      ? ctx.systemPrompt.getSectionOrder('TOOLS_SDK')
+      : 5000
     this._disposePrompt = ctx.systemPrompt.section({
       name: 'tools:code-mode',
-      order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
+      order: sectionOrder,
       interpolate: false,
       text: context => this.renderSdk(context),
     })
+    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered) {
+      // Without this a Bot would not hear of an MCP server attached or lost mid-chat until the
+      // next summary. The text is empty at first. createSystemPromptPinner() keeps `mcp:` sections as
+      // they were and sends a later change after the history, so the cached prompt stays valid.
+      this._disposeAddedTools = ctx.systemPrompt.section({
+        name: 'mcp:__dsbot_added_tools__',
+        order: sectionOrder + 1,
+        interpolate: false,
+        text: context => {
+          const { toolStep, scope } = context ?? {}
+          if (toolStep === undefined
+            ? this.ctx.tools.get('run_code', scope) !== this.runCodeTool
+            : !toolStep.declares(this.runCodeTool)) return ''
+          const locked = this._lockedToolNames
+          if (locked === null || locked === undefined) return ''
+          const visible = [...this.bindings(toolStep?.agent ?? scope, toolStep).values()]
+          const names = new Set(visible.map(tool => tool.name))
+          return [
+            renderAddedTools(visible.filter(tool => !locked.has(tool.name))),
+            renderRemovedTools([...locked].filter(name => !names.has(name)), visible),
+          ].filter(Boolean).join('\n\n')
+        },
+      })
+    }
     this._disposeResult = ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
       if (decision.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision
@@ -349,18 +502,28 @@ export class CodeModeRegistry extends NativeToolRegistry {
         : exec.agent !== undefined && ctx.tools.get('run_code', exec.agent) === this.runCodeTool
       if (!ownsStep) return decision
       const definition = exec.definition
-      if (this.config.mode !== 'script' || this.config.strictScriptDirectCalls || exec.parent
+      const mode = this.config.mode
+      if ((mode !== 'script' && mode !== 'layered') || this.config.strictScriptDirectCalls || exec.parent
         || result.isError || this.get(exec.name, exec.agent) !== definition) return decision
       const programTools = this.bindings(exec.agent, exec.toolStep)
       if (programTools.get(exec.name) !== definition) return decision
-      const binding = buildBindings([...programTools.values()], this.config.mode).find(entry => entry.toolName === exec.name)
-      if (binding === undefined) return decision
+      const topSet = mode === 'layered' ? CONTROL_PLANE_TOOLS : TOP_LEVEL_ONLY_TOOLS
+      if (topSet.has(exec.name)) return decision
+      const dotPath = dotPathForToolName(exec.name)
+      let text
+      if (mode === 'layered') {
+        text = buildSoftDirectCallNudge(exec.name, dotPath)
+      } else {
+        const binding = buildBindings([...programTools.values()], mode).find(entry => entry.toolName === exec.name)
+        if (binding === undefined) return decision
+        text = `[code-mode] Note: "${exec.name}" is bound inside run_code as ${formatBindingAccess(binding)}(args). Next time, call it inside run_code to batch related steps in one turn.`
+      }
       return {
         ...decision,
         additionalContexts: [...(decision.additionalContexts ?? []), createUserMessage({
           content: [{
             type: 'text',
-            text: `[code-mode] Note: "${exec.name}" is bound inside run_code as ${formatBindingAccess(binding)}(args). Next time, call it inside run_code to batch related steps in one turn.`,
+            text,
           }],
           source: { kind: 'code-mode', internal: true },
         })],
@@ -371,6 +534,137 @@ export class CodeModeRegistry extends NativeToolRegistry {
   finalizeContent(result) {
     const capped = capResultContent(result, this.config.maxResultChars ?? (this.config.sharedTextBudget + 1024))
     return capped === result ? undefined : capped.content
+  }
+
+  #storeFor(sessionId = 'default') {
+    if (this._injectedSessionStore) return this._injectedSessionStore
+    const key = String(sessionId ?? 'default')
+    let store = this._sessionStores.get(key)
+    if (store === undefined) {
+      // If a single-session standalone caller pre-populated `executor.sessionStore`
+      // ('default') before the first named session executes, adopt it for that first session
+      // while keeping any subsequent distinct sessionId strictly isolated.
+      if (key !== 'default' && this._sessionStores.size === 1 && this._sessionStores.has('default')) {
+        store = this._sessionStores.get('default')
+        this._sessionStores.delete('default')
+        this._sessionStores.set(key, store)
+        return store
+      }
+      store = new ScriptSessionStore({ redact: this.redactSecrets })
+      this._sessionStores.set(key, store)
+    }
+    return store
+  }
+
+  get sessionStore() {
+    if (this._injectedSessionStore) return this._injectedSessionStore
+    if (this._sessionStores.size === 1) return this._sessionStores.values().next().value
+    return this.#storeFor('default')
+  }
+
+  #buildToolDocsMap(catalog) {
+    // Emit each tool's TS doc ONCE keyed by canonical tool name; sandbox-worker resolves
+    // dotPath, namespace, and "mcp" selectors lazily from ALL_TOOLS + toolDocs.
+    const docs = Object.create(null)
+    for (const entry of catalog) {
+      docs[entry.name] = describeToolCatalog(catalog, entry.name)
+    }
+    return docs
+  }
+
+  #buildStoreSnapshot(sessionId) {
+    const store = this.#storeFor(sessionId)
+    const snapshot = Object.create(null)
+    // Include ALL tracked revisions (including deleted-key tombstones) so sequential
+    // delete -> re-create succeeds while concurrent overlapping scripts still detect conflicts.
+    const baseRevisions = typeof store?.revisionsSnapshot === 'function'
+      ? store.revisionsSnapshot()
+      : new Map()
+    if (!store) return { snapshot, baseRevisions }
+    // Transfer raw JSON strings so binary-slot IPC handles large entries zero-copy and
+    // QuickJS allocates only compact strings, parsing lazily on load(key) without OOM risk.
+    const entries = typeof store.rawEntries === 'function' ? store.rawEntries() : []
+    for (const entry of entries) {
+      snapshot[entry.key] = { json: entry.json, bytes: entry.bytes, desc: entry.desc }
+      baseRevisions.set(entry.key, entry.rev ?? 0)
+    }
+    return { snapshot, baseRevisions }
+  }
+
+  /** Returns `rolledBack` when nothing changed, `unsaved` when the change is only in memory. */
+  #commitStoreOps(sessionId, ops, baseRevisions) {
+    const store = this.#storeFor(sessionId)
+    if (!store || !Array.isArray(ops) || ops.length === 0) return {}
+    const expectedRevisions = new Map()
+    for (const op of ops) {
+      if (!op || typeof op.key !== 'string') continue
+      expectedRevisions.set(op.key, baseRevisions?.get(op.key) ?? 0)
+    }
+    // Defer aggregate maxTotalBytes/maxKeys checks until commit() and apply deletes
+    // before sets so delete-then-grow and shrink-then-grow batches commit atomically.
+    const tx = store.beginTransaction({ expectedRevisions, deferAggregateLimits: true })
+    try {
+      for (const op of ops) {
+        if (!op || typeof op.key !== 'string') continue
+        if (op.op === 'delete') tx.delete(op.key)
+      }
+      for (const op of ops) {
+        if (!op || typeof op.key !== 'string') continue
+        if (op.op === 'set') {
+          const val = typeof op.json === 'string' ? JSON.parse(op.json) : op.value
+          tx.set(op.key, val, op.desc)
+        }
+      }
+      return tx.commit()
+    } catch (error) {
+      try { tx.rollback() } catch {}
+      return { rolledBack: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  #createToolSearchTool() {
+    const self = this
+    return defineTool({
+      name: 'tool_search',
+      description: TOOL_SEARCH_DESCRIPTION,
+      parameters: {
+        query: { type: 'string', required: true, description: 'Keyword, tool name, or namespace.' },
+        namespace: { type: 'string', description: 'Optional namespace filter.' },
+        unlock: { type: 'boolean', description: 'Return full TypeScript signatures for matched tools (default true).' },
+        limit: { type: 'integer', description: 'Maximum matches to return (default 10, max 25).' },
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+      },
+      async execute(args, exec) {
+        const admittedDefs = [...self.bindings(exec.agent, exec.toolStep).values()]
+        const admittedSchemas = admittedDefs.map(def => ({
+          name: def.name,
+          description: def.description,
+          parameters: def.parameters,
+        }))
+        const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode })
+        const limit = Math.max(1, Math.min(25, Number.isInteger(args?.limit) ? args.limit : 10))
+        const query = typeof args?.query === 'string' ? args.query.trim() : ''
+        const namespace = typeof args?.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined
+        const { matches, total } = searchToolCatalog(catalog, query, { limit, namespace })
+        if (matches.length === 0) {
+          const namespaces = [...new Set(catalog.map(entry => entry.namespace))].sort()
+          return `No tools matched "${query}"${namespace ? ` in namespace "${namespace}"` : ''}. Available namespaces: ${namespaces.join(', ') || '(none)'}.`
+        }
+        const matchedNames = matches.map(m => m.name)
+        const includeDocs = args?.unlock !== false
+        const lines = [
+          `Found ${matches.length} of ${total} matching tool(s)${includeDocs ? ' (ready to call in run_code)' : ''}:`,
+          ...matches.map(m => `- ${m.path} (${m.name}): ${m.description}`),
+        ]
+        if (includeDocs) {
+          lines.push('', describeToolCatalog(catalog, matchedNames))
+        }
+        return lines.join('\n')
+      },
+    })
   }
 
   #createRunCodeTool() {
@@ -393,6 +687,9 @@ export class CodeModeRegistry extends NativeToolRegistry {
         },
       },
       async execute(args, exec) {
+        if (self._disposed || self.manager?.disposed === true) {
+          throw new Error('Code Mode was disposed before the script started.')
+        }
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
         const cwd = exec.agent?.session?.header?.cwd ?? process.cwd()
 
@@ -408,18 +705,35 @@ export class CodeModeRegistry extends NativeToolRegistry {
         }
 
         // 2. Snapshot admitted program tools and build deterministic bindings.
+        const pendingRun = {}
+        self.livePendingRuns.add(pendingRun)
+        let toolSetOwnedByRun = false
+        let releasedRun = false
+        const releaseRun = () => {
+          if (releasedRun) return
+          releasedRun = true
+          self.livePendingRuns.delete(pendingRun)
+          self.#finalizeWhenDone()
+        }
+        let snapshot
+        try {
         const admittedMap = self.bindings(exec.agent, exec.toolStep)
         const admittedSchemas = [...admittedMap.values()]
         const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
         const bindings = buildBindings(admittedSchemas, self.config.mode)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
-        // 3. Zero-side-effect static preflight + taint-tracking dry-run oracle.
+        // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
         const topLevelTools = self.config.mode === 'code-only'
           ? new Set(['run_code', 'wait_for_script'])
-          : TOP_LEVEL_ONLY_TOOLS
+          : self.config.mode === 'layered'
+            ? CONTROL_PLANE_TOOLS
+            : TOP_LEVEL_ONLY_TOOLS
+        const erased = stripTypeScriptSyntax(parsed.code)
+        const execCode = erased.code
         const check = preflightScript({
           code: parsed.code,
+          erased,
           bindings,
           toolSchemas: schemaByName,
           topLevelTools,
@@ -428,31 +742,54 @@ export class CodeModeRegistry extends NativeToolRegistry {
         if (!check.ok) {
           throw new Error(check.message)
         }
+        const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode, bindings })
+        const allTools = buildAllToolsList(catalog)
+        const toolDocs = self.#buildToolDocsMap(catalog)
+        const sessionStore = self.#storeFor(sessionId)
+        const storeKeysMeta = sessionStore ? sessionStore.keys() : []
+
         if (self.config.dryRunPreflight && typeof self.workerPool.runDryRun === 'function') {
           const oracle = await dryRunScript({
             workerPool: self.workerPool,
-            code: parsed.code,
+            code: execCode,
             inputs: parsed.inputs,
             bindings,
+            catalog: allTools,
+            toolDocs,
+            storeKeysMeta,
             toolSchemas: schemaByName,
             topLevelTools,
             unloadedPacks,
             timeoutMs: self.config.dryRunTimeoutMs,
             signal: exec.signal,
+            alreadyStripped: true,
           })
           if (!oracle.ok) {
             throw new Error(oracle.message)
           }
         }
+        if (self.manager?.disposed === true) {
+          throw new Error('Code Mode was disposed before the script started.')
+        }
 
-        // 4. Create output ledger and nested dispatcher.
+        // 4. Create output ledger and nested dispatcher (honoring parsed @options budgets).
+        const requestedMaxTokens = parsed.options?.max_output_tokens ?? parsed.options?.maxOutputTokens
+        const effectiveSharedBudget = Number.isInteger(requestedMaxTokens) && requestedMaxTokens > 0
+          ? Math.max(256, Math.min(self.config.sharedTextBudget, requestedMaxTokens * 4))
+          : self.config.sharedTextBudget
+        const requestedTimeoutMs = parsed.options?.timeout_ms ?? parsed.options?.timeoutMs
+        const effectiveWallTimeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+          ? Math.max(50, Math.min(Math.max(self.config.foregroundWaitMs, 600_000), Math.floor(requestedTimeoutMs)))
+          : null
+
         const ledger = new ScriptOutputLedger({
           logDir: self.logDir,
           sessionId,
           callId: exec.callId,
-          sharedTextBudget: self.config.sharedTextBudget,
-          toolEchoBudget: self.config.toolEchoBudget,
+          sharedTextBudget: effectiveSharedBudget,
+          toolEchoBudget: Math.min(self.config.toolEchoBudget, effectiveSharedBudget),
           redact: self.redactSecrets,
+          storeImage: block => self.#storedImage(block),
         })
 
         let subCallCounter = 0
@@ -550,7 +887,6 @@ export class CodeModeRegistry extends NativeToolRegistry {
         const steerYield = parsed.control?.startInBackground === true
           ? { signal: undefined, dispose: () => {} }
           : self.#createSteerYieldController(exec, sessionId)
-        let snapshot
         try {
         snapshot = await self.manager.startRun({
           sessionId,
@@ -561,7 +897,62 @@ export class CodeModeRegistry extends NativeToolRegistry {
           yieldSignal: steerYield.signal,
           getProgressStats: () => dispatcher.stats(),
           executeFn: async ({ runSignal, pauseTimer, resumeTimer, notify }) => {
-            const hook = { pause: pauseTimer, resume: resumeTimer, sessionId, toolCallId: exec.callId }
+            toolSetOwnedByRun = true
+            let wallAbort = null
+            let wallTimer = null
+            let wallTimedOut = false
+            let wallRemainingMs = effectiveWallTimeoutMs ?? 0
+            let wallStartedAt = 0
+            let wallPauseDepth = 0
+            let onRunAbort = null
+            let effectiveRunSignal = runSignal
+            const clearWallTimer = () => {
+              if (wallTimer !== null) {
+                clearTimeout(wallTimer)
+                wallTimer = null
+              }
+            }
+            const armWallTimer = () => {
+              if (effectiveWallTimeoutMs === null || wallTimedOut || wallPauseDepth > 0 || wallAbort?.signal.aborted) {
+                return
+              }
+              clearWallTimer()
+              wallStartedAt = Date.now()
+              wallTimer = setTimeout(() => {
+                wallTimer = null
+                wallRemainingMs = 0
+                wallTimedOut = true
+                wallAbort.abort(new Error(`Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`))
+              }, Math.max(0, wallRemainingMs))
+              wallTimer.unref?.()
+            }
+            const pauseWallTimer = () => {
+              if (effectiveWallTimeoutMs === null) return
+              wallPauseDepth++
+              if (wallPauseDepth === 1 && wallTimer !== null) {
+                clearWallTimer()
+                wallRemainingMs = Math.max(0, wallRemainingMs - (Date.now() - wallStartedAt))
+              }
+            }
+            const resumeWallTimer = () => {
+              if (effectiveWallTimeoutMs === null || wallPauseDepth === 0) return
+              wallPauseDepth--
+              if (wallPauseDepth === 0) {
+                armWallTimer()
+              }
+            }
+            const hook = {
+              pause: () => {
+                pauseTimer()
+                pauseWallTimer()
+              },
+              resume: () => {
+                resumeTimer()
+                resumeWallTimer()
+              },
+              sessionId,
+              toolCallId: exec.callId,
+            }
             const scopeEntries = [
               ...parentScopeEntries.filter(entry => entry.executor.liveApprovalHooks.has(entry.hook)),
               { executor: self, hook },
@@ -571,18 +962,44 @@ export class CodeModeRegistry extends NativeToolRegistry {
             let set = self.activeApprovalHooks.get(sessionId)
             if (set === undefined) self.activeApprovalHooks.set(sessionId, set = new Set())
             set.add(hook)
-            const unbindRunSignal = self.#bindSignalHooks(runSignal, scopeEntries)
+            if (effectiveWallTimeoutMs !== null) {
+              wallAbort = new AbortController()
+              effectiveRunSignal = wallAbort.signal
+              if (runSignal?.aborted) {
+                wallAbort.abort(runSignal.reason)
+              } else {
+                if (runSignal) {
+                  onRunAbort = () => {
+                    clearWallTimer()
+                    wallAbort.abort(runSignal.reason)
+                  }
+                  runSignal.addEventListener('abort', onRunAbort, { once: true })
+                }
+              }
+            }
+            const unbindRunSignal = self.#bindSignalHooks(effectiveRunSignal, scopeEntries)
             try {
+              const { snapshot: storeSnapshot, baseRevisions } = self.#buildStoreSnapshot(sessionId)
+              const activeStore = self.#storeFor(sessionId)
+              const storeLimits = activeStore ? {
+                maxEntryBytes: activeStore.maxEntryBytes,
+                maxTotalBytes: activeStore.maxTotalBytes,
+                maxKeys: activeStore.maxKeys,
+              } : undefined
               const run = self.workerPool.run({
-                code: parsed.code,
+                code: execCode,
                 inputs: parsed.inputs,
                 bindings: bindings.map(({ path, toolName }) => ({ path, toolName })),
+                catalog: allTools,
+                toolDocs,
+                storeSnapshot,
+                storeLimits,
                 limits: {
                   heapBytes: self.config.heapBytes,
                   stackBytes: DEFAULT_STACK_BYTES,
                   cpuMs: self.config.cpuMs,
                 },
-                signal: runSignal,
+                signal: effectiveRunSignal,
                 scriptOrigin: 'script.js',
                 onToolCall: async ({ id, toolName, input, signal: callSignal }) => {
                   const dispatched = await dispatcher.dispatch({ id, toolName, input, signal: callSignal })
@@ -620,15 +1037,42 @@ export class CodeModeRegistry extends NativeToolRegistry {
               })
 
               await run.started
+              // The time limit is the script's, so starting its sandbox does not count.
+              armWallTimer()
               const outcome = await run.result
+              clearWallTimer() // Nor does saving its images.
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored(runSignal)
 
               if (outcome.status === 'completed' || outcome.status === 'exited') {
+                // Cancelled during the waits above: a cancelled run leaves nothing in the store.
+                if (runSignal?.aborted) return { status: 'cancelled', ...dispatcher.stats() }
                 if (outcome.returnValue !== undefined) {
                   ledger.admitText({ value: outcome.returnValue })
                 }
+                if (outcome.lateErrors) {
+                  ledger.recordLateErrors(self.redactSecrets(outcome.lateErrors.join('; ')))
+                }
+                if (outcome.droppedTimers) ledger.recordDroppedTimers(outcome.droppedTimers)
+                if (outcome.storeOpsError) {
+                  ledger.recordStoreWarning(outcome.storeOpsError)
+                } else {
+                  // Record on ledger's unbudgeted closingLine channel so the warning is never
+                  // dropped even if outcome.returnValue already filled sharedTextBudget.
+                  const { rolledBack, unsaved } = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
+                  if (rolledBack) ledger.recordStoreWarning(rolledBack)
+                  if (unsaved) ledger.recordStoreUnsaved(unsaved)
+                }
                 const stats = dispatcher.stats()
+                // exit() cancels the open calls, and they may have ended by now.
+                if (outcome.status === 'exited') stats.inFlightCalls = Math.max(stats.inFlightCalls, outcome.inFlightCount ?? 0)
                 return { status: 'completed', ...stats }
+              }
+              if (wallTimedOut && outcome.status === 'cancelled') {
+                const timeoutMsg = `Script wall-clock timeout (${effectiveWallTimeoutMs} ms) exceeded`
+                const bounded = ledger.recordOverflowError(self.redactSecrets(timeoutMsg))
+                const stats = dispatcher.stats()
+                return { status: 'failed', error: bounded, ...stats }
               }
               if (outcome.status === 'cancelled') {
                 const stats = dispatcher.stats()
@@ -639,6 +1083,8 @@ export class CodeModeRegistry extends NativeToolRegistry {
               const stats = dispatcher.stats()
               return { status: 'failed', error: bounded, ...stats }
             } finally {
+              clearWallTimer()
+              if (onRunAbort && runSignal) runSignal.removeEventListener('abort', onRunAbort)
               activeScopeEntries = null
               unbindRunSignal()
               self.liveApprovalHooks.delete(hook)
@@ -646,12 +1092,17 @@ export class CodeModeRegistry extends NativeToolRegistry {
               if (set.size === 0) self.activeApprovalHooks.delete(sessionId)
               self.#releaseHookWaits(hook)
               if (logWork.size > 0) await Promise.allSettled(logWork)
+              await ledger.imagesStored(runSignal)
               ledger.close()
+              releaseRun()
             }
           },
         })
         } finally {
           steerYield.dispose()
+        }
+        } finally {
+          if (!toolSetOwnedByRun) releaseRun()
         }
 
         return self.#formatSnapshotResult(snapshot)
@@ -722,6 +1173,8 @@ export class CodeModeRegistry extends NativeToolRegistry {
         const steerYield = action === 'wait'
           ? self.#createSteerYieldController(exec, sessionId)
           : { signal: undefined, dispose: () => {} }
+        const pendingRun = {}
+        self.livePendingRuns.add(pendingRun)
         try {
           const snapshot = await self.manager.waitForScript({
             sessionId,
@@ -733,9 +1186,27 @@ export class CodeModeRegistry extends NativeToolRegistry {
           return self.#formatSnapshotResult(snapshot)
         } finally {
           steerYield.dispose()
+          self.livePendingRuns.delete(pendingRun)
+          self.#finalizeWhenDone()
         }
       },
     })
+  }
+
+  // A message refers to a stored image and never holds its bytes. DSH cannot send a block
+  // without that reference: each later request of the Session would fail. So an image that
+  // cannot be stored, or a reference to one that is not there, becomes a line of text.
+  async #storedImage(block) {
+    try {
+      const attachments = this.ctx.get?.('attachments')
+      if (attachments === undefined) throw new Error('this host has no image storage')
+      const attachment = block.attachment === undefined
+        ? await attachments.saveImage({ data: Buffer.from(block.source.data, 'base64'), mediaType: block.source.mediaType })
+        : (await attachments.readImage(block.attachment)).ref
+      return { type: 'image', attachment }
+    } catch (error) {
+      return { type: 'text', text: `[Image not shown: ${String(error?.message ?? error).slice(0, 240)}]` }
+    }
   }
 
   #formatSnapshotResult(snapshot) {
@@ -764,7 +1235,8 @@ export class CodeModeRegistry extends NativeToolRegistry {
     }
     if (snapshot.status === 'failed') {
       const parts = [
-        ...blocks.filter(b => b.type === 'text').map(b => b.text),
+        // An error is text only.
+        ...blocks.map(b => (b.type === 'text' ? b.text : '[Image not shown: the script failed]')),
         snapshot.error ? `Error: ${snapshot.error}` : 'Error: Script execution failed',
       ].filter(Boolean)
       throw new Error(parts.join('\n\n'))
@@ -780,11 +1252,109 @@ export class CodeModeRegistry extends NativeToolRegistry {
     }
   }
 
-  dispose() {
+  describe(tools) {
+    // Compatibility surface matching the earlier executor API. DSH 0.3 calls the root's
+    // getAll()/get() entries directly; this projection stays for callers and tests that
+    // inspect the model-facing surface from a list of visible tool definitions.
+    const visible = this.visibleTools(Array.isArray(tools) ? tools : [])
+    const programSchemas = this.config.mode === 'layered'
+      ? [runCodeSchema(), waitForScriptSchema(), toolSearchSchema()]
+      : [runCodeSchema(), waitForScriptSchema()]
+    const programNames = this.config.mode === 'layered'
+      ? ['run_code', 'wait_for_script', 'tool_search']
+      : ['run_code', 'wait_for_script']
+    if (this.config.mode === 'code-only') return { schemas: programSchemas }
+    const direct = visible.filter(tool => isDirectTool(tool, this.config.mode, {
+      foldMcpInHybrid: this.config.foldMcpInHybrid,
+    }))
+    const directSchemas = direct.map(tool => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    }))
+    return {
+      schemas: [...directSchemas, ...programSchemas],
+      knownNames: [...new Set([...direct.map(tool => tool.name), ...programNames])],
+    }
+  }
+
+  async execute(input) {
+    const registry = this
+    const open = new Set((input.calls ?? []).filter(call => call.name === 'wait_for_script').map(call => call.id))
+    this._waitCalls += open.size
+    const close = id => {
+      if (!open.delete(id)) return
+      this._waitCalls -= 1
+      this.#finalizeWhenDone()
+    }
+    const outerCap = this.config.maxResultChars ?? (this.config.sharedTextBudget + 1024)
+    const pipeline = new ToolExecutionPipeline(this.ctx, {
+      get: (name, scope, step) => registry.get(name, scope),
+    })
+    const batchPipeline = {
+      executionMode: exec => pipeline.executionMode(exec),
+      prepare: exec => pipeline.prepare(exec),
+      dispatch: exec => pipeline.dispatch(exec),
+      complete: async (exec, outcome) => {
+        const result = await pipeline.complete(exec, outcome)
+        close(exec.callId)
+        if (exec.name === 'run_code' || exec.name === 'wait_for_script' || exec.name === 'tool_search') {
+          return capResultContent(result, outerCap)
+        }
+        if (
+          (registry.config.mode === 'script' || registry.config.mode === 'layered')
+          && !registry.config.strictScriptDirectCalls
+          && !exec.parent
+          && !result.isError
+          && !(registry.config.mode === 'layered' ? CONTROL_PLANE_TOOLS : TOP_LEVEL_ONLY_TOOLS).has(exec.name)
+        ) {
+          const dotPath = dotPathForToolName(exec.name)
+          const reminderText = registry.config.mode === 'layered'
+            ? buildSoftDirectCallNudge(exec.name, dotPath)
+            : `[code-mode] Note: "${exec.name}" is bound inside run_code as tools.${dotPath}(args). Next time, call it inside run_code to batch related steps in one turn.`
+          const reminder = createUserMessage({
+            content: [{
+              type: 'text',
+              text: reminderText,
+            }],
+            source: { kind: 'code-mode', internal: true },
+          })
+          return {
+            ...result,
+            additionalContexts: [...(result.additionalContexts ?? []), reminder],
+          }
+        }
+        return result
+      },
+    }
+    try {
+      return await executeToolBatch(input, batchPipeline)
+    } finally {
+      for (const id of [...open]) close(id)
+    }
+  }
+
+  // A call that waits for a script hears of new messages through this scope.
+  #finalizeWhenDone() {
+    if (this._disposed && this._waitCalls === 0 && this.liveApprovalHooks.size === 0 && this.livePendingRuns.size === 0) {
+      this.#finalizeApprovalDisposal()
+    }
+  }
+
+  #finalizeApprovalDisposal() {
     this._disposePrompt?.()
+    this._disposePrompt = undefined
+    this._disposeAddedTools?.()
+    this._disposeAddedTools = undefined
     this._disposeResult?.()
+    this._disposeResult = undefined
     this._disposeApproval?.()
+    this._disposeApproval = undefined
     this._disposeLocalApproval?.()
+    this._disposeLocalApproval = undefined
+    this._disposeToolsChange?.()
+    this._disposeToolsChange = undefined
+    this.liveToolPruners.clear()
     for (const paused of this.activeLocalApprovalWaits.values()) {
       for (const hook of paused) {
         try { hook.resume() } catch {}
@@ -795,8 +1365,28 @@ export class CodeModeRegistry extends NativeToolRegistry {
     this.activeApprovalHooks.clear()
     this.activeCallApprovalHooks.clear()
     this.activeSignalApprovalHooks.clear()
+    this.livePendingRuns.clear()
+    this._settle()
+  }
+
+  dispose() {
+    this._disposed = true
+    this._disposeToolOrder?.()
+    this._disposeToolOrder = undefined
+    // If active runs survive a hot mode switch (because the session's ScriptRunManager is
+    // preserved), keep approval and tools/change listeners attached until the last live or
+    // dry-running script settles so surviving runs never lose revocations or approval pauses.
+    // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
+    this.#finalizeWhenDone()
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
+    if (this.ownsSessionStore) {
+      for (const store of this._sessionStores.values()) store.clear()
+      this._sessionStores.clear()
+    }
+    this._lockedPolicyFingerprint = null
+    this._lockedToolNames = null
+    this.catalogLock.clear()
   }
 }
 

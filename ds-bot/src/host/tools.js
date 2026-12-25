@@ -90,6 +90,39 @@ export function projectToolSchemaEntry(entry) {
   }
 }
 
+function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false } = {}) {
+  if (fromModelSurface) {
+    const tools = ctx?.tools ?? agent?.ctx?.tools
+    if (typeof tools?.selectExecutor === 'function') {
+      try {
+        if (tools.selectExecutor(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
+    if (typeof tools?.selectRoot === 'function') {
+      try {
+        if (tools.selectRoot(agent)?.nonEnumerableToolSurface === true) return true
+      } catch {}
+    }
+  }
+  if (!Array.isArray(entries)) return false
+  // A DSH native PTC root serves `run_code` as its sole model-facing entry.
+  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') {
+    return true
+  }
+  // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
+  // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
+  // registered tools behind the programmatic sandbox surface.
+  let hasRunCode = false
+  let hasCodeModeCompanion = false
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (entry.name === 'run_code') hasRunCode = true
+    else if (entry.name === 'wait_for_script' || entry.name === 'tool_search') hasCodeModeCompanion = true
+    if (hasRunCode && hasCodeModeCompanion) return true
+  }
+  return false
+}
+
 function rawToolEntriesOf(ctx, agent, { preferDefinitions = false, modelFacing = false } = {}) {
   const tools = ctx?.tools
   // On DSH <= 0.2.2, `tools.schemas(agent)` calls `definitions(agent).map(projectToolSchema)`
@@ -97,6 +130,7 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false, modelFacing =
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
+  const fromModelSurface = typeof tools?.getAll === 'function'
   const enumerate = typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
     : preferDefinitions && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
@@ -121,11 +155,18 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false, modelFacing =
   } catch {
     return undefined
   }
-  // A PTC-rooted host serves `run_code` as its whole model-facing list: the
-  // underlying tools never enumerate, so masking and bridging decisions must
-  // treat this as non-enumerable (undefined), not as "the Agent serves exactly
-  // one tool" — or every bridged and blind-denied tool falls away (#2553).
-  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+  if (modelFacing) {
+    // Model-facing declarations are exactly what the selected root returns; only a native
+    // PTC root (sole `run_code`) hides its underlying tools (#2553). DS Bot's Code Mode root
+    // enumerates its direct tools alongside `run_code`/`wait_for_script`/`tool_search`.
+    if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+    return entries
+  }
+  // A PTC/Code-Mode-rooted host folds underlying registered tools behind `run_code`
+  // (either sole `run_code` or multi-tool top-level surface): the underlying tools never
+  // enumerate in bulk, so masking and bridging decisions must treat this as non-enumerable
+  // (undefined) — or every bridged and blind-denied tool falls away (#2553).
+  if (isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface })) return undefined
   return entries
 }
 
