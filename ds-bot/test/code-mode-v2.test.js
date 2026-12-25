@@ -1114,7 +1114,7 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
   assert.match(textOf(await waiting), /\[Script completed/)
   assert.equal(await scopesLeft(1), 1)
 
-  // Switched off while the script is being checked: it ends like one that was running.
+  // Switched off while the script is being checked: it does not start.
   for (const first of ['// @script: {"startInBackground": true}\n', '']) {
     switchTo('layered')
     const own = ctx.tools.selectExecutor(agent).workerPool
@@ -1124,23 +1124,9 @@ test('switching Code Mode mid-script keeps the approval pause of the script that
     await reached.promise
     switchTo('off')
     release()
-    assert.match(textOf(await stopped), /\[Script cancelled/)
+    assert.match(textOf(await stopped), /disposed before the script started/)
     assert.equal(own._active.size, 0, 'nothing is left running that nobody can stop')
   }
-})
-
-test('a script that is stopped with its manager is not reported as running, even when the user writes meanwhile', async () => {
-  const manager = new ScriptRunManager({ foregroundWaitMs: 10_000 })
-  manager.disposeAll()
-  const result = await manager.startRun({
-    sessionId: 'chief',
-    toolCallId: 'steered',
-    yieldSignal: AbortSignal.abort(),
-    executeFn: ({ runSignal }) => new Promise(resolve => {
-      setTimeout(() => resolve({ status: runSignal.aborted ? 'cancelled' : 'completed' }), 20)
-    }),
-  })
-  assert.equal(result.status, 'cancelled')
 })
 
 test('every wait for a script ends at once as cancelled when its manager goes', async () => {
@@ -1152,7 +1138,9 @@ test('every wait for a script ends at once as cancelled when its manager goes', 
   await manager.startRun({ ...at, startInBackground: true, executeFn: slowToEnd })
   const steer = new AbortController()
   const waits = [
+    // Also when the user writes at that moment.
     manager.waitForScript({ ...at, yieldSignal: steer.signal }),
+    manager.startRun({ sessionId: 'chief', toolCallId: 'steered', yieldSignal: steer.signal, executeFn: slowToEnd }),
     // Even one that is asking the user something: its wait has no time limit then.
     manager.startRun({
       sessionId: 'chief',
@@ -1164,5 +1152,5 @@ test('every wait for a script ends at once as cancelled when its manager goes', 
   steer.abort()
   manager.disposeAll()
   const ended = await Promise.race([Promise.all(waits), new Promise(resolve => { setTimeout(resolve, 2_000, []).unref() })])
-  assert.deepEqual(ended.map(({ status }) => status), ['cancelled', 'cancelled'])
+  assert.deepEqual(ended.map(({ status }) => status), ['cancelled', 'cancelled', 'cancelled'])
 })

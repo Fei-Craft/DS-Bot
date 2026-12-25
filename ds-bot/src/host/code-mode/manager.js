@@ -44,7 +44,6 @@ function formatErrorValue(error, ledger) {
 
 function waitWithApprovalPause(run, waitMs, signal, yieldSignal) {
   if (run.status !== 'running') return Promise.resolve('done')
-  if (run.disposed) return Promise.resolve('stopped')
   if (signal?.aborted) return Promise.resolve('aborted')
   if (yieldSignal?.aborted && run.pauseDepth === 0) return Promise.resolve('yielded')
 
@@ -268,6 +267,7 @@ export class ScriptRunManager {
     getProgressStats,
   }) {
     if (typeof executeFn !== 'function') throw new TypeError('startRun requires an executeFn function')
+    if (this.disposed) throw new Error('Script run manager is disposed')
     const key = this.runKey(sessionId, toolCallId)
 
     let resolveDone
@@ -342,8 +342,6 @@ export class ScriptRunManager {
     run.notify = notify
 
     this.runs.set(key, run)
-    // Code Mode was switched off, or the Bot deleted, while the script was still being checked.
-    if (this.disposed) this.#stopRun(run, 'Manager disposed')
 
     let resolveStarted
     const startedPromise = new Promise(r => {
@@ -405,14 +403,13 @@ export class ScriptRunManager {
       }
     }
 
-    const inBackground = startInBackground && !run.disposed
-    if (!inBackground) {
+    if (!startInBackground) {
       run.activeWaiters += 1
     }
 
     void runExecution()
 
-    if (inBackground) {
+    if (startInBackground) {
       await startedPromise
       return this.snapshotRunning(run)
     }
@@ -510,6 +507,12 @@ export class ScriptRunManager {
     throw new Error(`Unsupported wait_for_script action "${action}"`)
   }
 
+  // For a run that was told to end: it does not go on in the background, so it is never reported as running.
+  async #awaitCancelled(run) {
+    if (run.status === 'running') await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
+    if (run.status === 'running') this.finalizeRun(run, { status: 'cancelled' })
+  }
+
   hasRunning(sessionId) {
     for (const run of this.runs.values()) {
       if ((sessionId === undefined || run.sessionId === sessionId) && run.status === 'running') {
@@ -538,30 +541,28 @@ export class ScriptRunManager {
   disposeSession(sessionId) {
     for (const [key, run] of this.runs.entries()) {
       if (run.sessionId !== sessionId) continue
-      this.#stopRun(run, 'Session disposed')
+      run.disposed = true
+      run.notifiedBackgroundComplete = true
+      if (run.status === 'running') {
+        run.killRequested = true
+        run.controller.abort(new Error('Session disposed'))
+      }
+      run.ledger?.close?.()
       this.runs.delete(key)
     }
   }
 
-  // For a run that was told to end: it does not go on in the background, so it is never reported as running.
-  async #awaitCancelled(run) {
-    if (run.status === 'running') await Promise.race([run.donePromise, sleepUnref(KILL_GRACE_MS)])
-    if (run.status === 'running') this.finalizeRun(run, { status: 'cancelled' })
-  }
-
-  #stopRun(run, reason) {
-    run.disposed = true
-    run.notifiedBackgroundComplete = true
-    if (run.status === 'running') {
-      run.killRequested = true
-      run.controller.abort(new Error(reason))
-    }
-    run.ledger?.close?.()
-  }
-
   disposeAll() {
     this.disposed = true
-    for (const run of this.runs.values()) this.#stopRun(run, 'Manager disposed')
+    for (const run of this.runs.values()) {
+      run.disposed = true
+      run.notifiedBackgroundComplete = true
+      if (run.status === 'running') {
+        run.killRequested = true
+        run.controller.abort(new Error('Manager disposed'))
+      }
+      run.ledger?.close?.()
+    }
     this.runs.clear()
   }
 }

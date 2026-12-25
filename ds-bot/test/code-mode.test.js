@@ -922,3 +922,698 @@ for (const mode of ['code-only', 'layered']) test(`${mode} mode excludes browser
   assert.match(content(direct), /bound browser_\* tools/)
   assert.doesNotMatch(content(direct), /tools\.browser_exec/)
 })
+
+test('background scripts keep calling step-admitted tools after toolSet.dispose() across all three transition modes', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  for (const transition of ['startInBackground', 'timeout', 'user_steer']) {
+    const notices = []
+    let releaseGate
+    const gateStarted = Promise.withResolvers()
+    const gate = new Promise(resolve => { releaseGate = resolve })
+    const config = transition === 'timeout'
+      ? { mode: 'hybrid', foregroundWaitMs: 1_000, dryRunPreflight: false }
+      : { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false }
+    const { ctx, agent, executor, register, run } = await boot(t, config)
+    // Use real ScriptRunManager callback wiring for background completion notices.
+    executor.manager.onBackgroundComplete = payload => { notices.push(payload) }
+
+    let whenFlag = true
+    register('mcp__bg__gate', async () => {
+      gateStarted.resolve()
+      await gate
+      return 'gate-open'
+    })
+    register('read', async () => 'after-dispose-read')
+    register('web_search', async () => 'after-dispose-search', { when: () => whenFlag })
+    register('mcp__bg__never_admitted', async () => 'nope', { when: () => false })
+    agent.inbox = { nextStep: [], nextTurn: [] }
+
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    whenFlag = false
+
+    const code = [
+      ...(transition === 'startInBackground' ? ['// @script: {"startInBackground": true}'] : []),
+      'await tools.mcp.bg.gate({})',
+      'const readVal = await tools.read({})',
+      'const searchVal = await tools.web_search({})',
+      'text(JSON.stringify({ readVal, searchVal }))',
+    ].join('\n')
+
+    const callId = `bg-${transition}`
+    const runPromise = run([call('run_code', { code, description: transition }, callId)], { toolSet, log: { turn: 1, step: 1 } })
+
+    if (transition !== 'startInBackground') {
+      await gateStarted.promise
+    }
+    if (transition === 'user_steer') {
+      const steerMsg = { id: `steer-${transition}`, role: 'user', content: [{ type: 'text', text: '先处理这条' }], source: { kind: 'user' } }
+      agent.inbox.nextStep.push(steerMsg)
+      ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
+    }
+
+    const returned = await runPromise
+    assert.equal(returned.results[0].result.isError, false, `${transition}: ${content(returned)}`)
+    assert.match(content(returned), /"status":"running"/, transition)
+    if (transition === 'user_steer') {
+      assert.match(content(returned), /"yieldedBy":"user_steer"/, transition)
+    }
+
+    // Mirror dsh-agent-loop's finally block: dispose the step toolSet right after run_code returns.
+    toolSet.dispose()
+    assert.equal(toolSet.view(agent).size, 0, `${transition}: disposed toolSet must return empty view`)
+
+    releaseGate()
+    await waitFor(() => notices.length === 1, `${transition} background completion notice`)
+    assert.equal(notices[0].status, 'completed', `${transition}: ${notices[0].error ?? ''}`)
+    const body = notices[0].blocks.map(b => b.text ?? '').join('\n')
+    assert.match(body, /"readVal":"after-dispose-read"/, transition)
+    assert.match(body, /"searchVal":"after-dispose-search"/, transition)
+  }
+})
+
+test('background scripts cannot call hidden, connector-disabled, unloaded, replaced, restricted, guarded, or never-admitted tools after toolSet.dispose()', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  const hidden = new Set()
+  const disabledPrefixes = []
+  const notices = []
+  let guardDenied = false
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  const { ctx, agent, executor, register, run } = await boot(t, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
+  executor.filterTools = tools => tools.filter(tool => !hidden.has(tool.name))
+  executor.filterConnectorTools = tools => (
+    disabledPrefixes.length === 0
+      ? tools
+      : tools.filter(tool => !disabledPrefixes.some(prefix => tool.name.startsWith(prefix)))
+  )
+  executor.manager.onBackgroundComplete = payload => { notices.push(payload) }
+
+  register('mcp__bg__gate', async () => { await gate; return 'go' })
+  register('mcp__bg__alive', async () => 'still-ok')
+  register('mcp__bg__hide', async () => 'should-be-hidden')
+  register('mcp__conn__op', async () => 'connector-should-be-off')
+  const unloadDef = defineTool({
+    name: 'mcp__plug__unload',
+    description: 'unloadable',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => 'unloaded-should-not-run',
+  })
+  const unregisterUnload = ctx.tools.register(unloadDef)
+  const replaceDef = defineTool({
+    name: 'mcp__plug__replace',
+    description: 'replaceable',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => 'old-should-not-run',
+  })
+  const unregisterReplace = ctx.tools.register(replaceDef)
+  register('mcp__plug__restrict', async () => 'restricted-should-not-run')
+  register('mcp__plug__guarded', async () => 'guarded-should-not-run')
+  register('mcp__plug__unadmitted', async () => 'never-admitted', { when: () => false })
+
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+  ctx.tools.guard(exec => (guardDenied && exec.name === 'mcp__plug__guarded' ? 'guard denied in background' : undefined))
+
+  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+  const probeCalls = [
+    'const out = {}',
+    'await tools.mcp.bg.gate({})',
+    'out.alive = await tools.mcp.bg.alive({})',
+    'const unadmittedName = "un" + "admitted"',
+    'for (const [k, fn] of [',
+    '  ["hide", () => tools.mcp.bg.hide({})],',
+    '  ["conn", () => tools.mcp.conn.op({})],',
+    '  ["unload", () => tools.mcp.plug.unload({})],',
+    '  ["replace", () => tools.mcp.plug.replace({})],',
+    '  ["restrict", () => tools.mcp.plug.restrict({})],',
+    '  ["guarded", () => tools.mcp.plug.guarded({})],',
+    '  ["unadmitted", () => tools.mcp.plug[unadmittedName]({})],',
+    ']) {',
+    '  try { out[k] = { ok: await fn() } } catch (e) { out[k] = { err: String(e?.message ?? e) } }',
+    '}',
+    'out.hasUnadmittedKey = Object.keys(tools.mcp.plug).includes("unadmitted")',
+    'text(JSON.stringify(out))',
+  ].join('\n')
+
+  const started = await run([call('run_code', {
+    code: `// @script: {"startInBackground": true}\n${probeCalls}`,
+  }, 'bg-revocation')], { toolSet, log: { turn: 1, step: 1 } })
+  assert.equal(started.results[0].result.isError, false, content(started))
+
+  toolSet.dispose()
+
+  // Apply every revocation after toolSet.dispose().
+  hidden.add('mcp__bg__hide')
+  disabledPrefixes.push('mcp__conn__')
+  unregisterUnload()
+  unregisterReplace()
+  ctx.tools.register(defineTool({
+    name: 'mcp__plug__replace',
+    description: 'replaced',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => 'new-should-not-run',
+  }))
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(scopedCtx) { scopedCtx.tools.restrict({ deny: ['mcp__plug__restrict'] }) },
+  })
+  guardDenied = true
+
+  releaseGate()
+  await waitFor(() => notices.length === 1, 'revocation background completion notice')
+  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
+  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
+  assert.equal(parsed.alive, 'still-ok')
+  for (const key of ['hide', 'conn', 'unload', 'replace', 'restrict', 'guarded', 'unadmitted']) {
+    assert.equal(typeof parsed[key]?.err, 'string', `${key} must be denied: ${JSON.stringify(parsed[key])}`)
+  }
+  assert.match(parsed.guarded.err, /guard denied in background/)
+  assert.match(parsed.unadmitted.err, /Unknown tool binding/)
+  assert.equal(parsed.hasUnadmittedKey, false)
+})
+
+test('tool removed and re-registered with the same object reference cannot resurrect in an open or disposed background run', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  const notices = []
+  const noticeReady = Promise.withResolvers()
+  let releaseGate1
+  let releaseGate2
+  const gate1 = new Promise(resolve => { releaseGate1 = resolve })
+  const gate2 = new Promise(resolve => { releaseGate2 = resolve })
+  const { ctx, agent, executor, register, run } = await boot(t, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
+  executor.manager.onBackgroundComplete = payload => {
+    notices.push(payload)
+    noticeReady.resolve(payload)
+  }
+
+  const aliveRan = Promise.withResolvers()
+  register('mcp__bg__gate1', async () => { await gate1; return 'g1' })
+  register('mcp__bg__gate2', async () => { await gate2; return 'g2' })
+  register('mcp__bg__alive', async () => { aliveRan.resolve(); return 'alive' })
+  const sameDef = defineTool({
+    name: 'mcp__bg__flappy',
+    description: 'flappy',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => 'flappy-ran',
+  })
+  const openDef = defineTool({
+    name: 'mcp__bg__open_removed',
+    description: 'open removed',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => 'open-removed-ran',
+  })
+  let unregister = ctx.tools.register(sameDef)
+  let unregisterOpen = ctx.tools.register(openDef)
+  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+
+  // Direct programToolSet check: tool removed while the step is open cannot resurrect after dispose.
+  const directSet = executor.programToolSet({ agent, toolSet }, { mode: 'hybrid' })
+  assert.equal(directSet.view(agent).has('mcp__bg__open_removed'), true)
+  unregisterOpen()
+  assert.equal(directSet.view(agent).has('mcp__bg__open_removed'), false)
+  unregisterOpen = ctx.tools.register(openDef)
+  t.after(() => unregisterOpen())
+
+  const started = await run([call('run_code', {
+    code: [
+      '// @script: {"startInBackground": true}',
+      'const out = {}',
+      'await tools.mcp.bg.gate1({})',
+      'out.aliveAfterDispose = await tools.mcp.bg.alive({})',
+      'await tools.mcp.bg.gate2({})',
+      'try { out.flappy = { ok: await tools.mcp.bg.flappy({}) } } catch (e) { out.flappy = { err: String(e?.message ?? e) } }',
+      'text(JSON.stringify(out))',
+    ].join('\n'),
+  }, 'bg-no-resurrect')], { toolSet, log: { turn: 1, step: 1 } })
+  assert.equal(started.results[0].result.isError, false, content(started))
+
+  toolSet.dispose()
+  assert.equal(directSet.view(agent).has('mcp__bg__open_removed'), false, 'open-step removal must not resurrect after dispose')
+  // Unregister flappy before gate1 releases so the alive check observes flappy absent and prunes it.
+  unregister()
+  releaseGate1()
+  const race = await Promise.race([
+    aliveRan.promise.then(() => 'alive'),
+    noticeReady.promise.then(n => `ended:${n.status}:${n.error ?? ''}`),
+  ])
+  assert.equal(race, 'alive', `script ended before alive check ran (${race})`)
+  // Re-register the exact same definition object before gate2 releases.
+  unregister = ctx.tools.register(sameDef)
+  t.after(() => unregister())
+  releaseGate2()
+
+  await waitFor(() => notices.length === 1, 'no-resurrect notice')
+  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
+  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
+  assert.equal(parsed.aliveAfterDispose, 'alive')
+  assert.equal(typeof parsed.flappy?.err, 'string', `flappy must not resurrect: ${JSON.stringify(parsed.flappy)}`)
+})
+
+test('toolSet already disposed before run_code starts does not admit any tools', async t => {
+  const { ctx, agent, register, run } = await boot(t, { mode: 'hybrid', dryRunPreflight: false })
+  register('read', async () => 'should-not-run')
+  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+  toolSet.dispose()
+  const res = await run([program('return await tools.read({})')], { toolSet, log: { turn: 1, step: 1 } })
+  assert.equal(res.results[0].result.isError, true)
+  assert.match(content(res), /Unknown tool binding/)
+})
+
+test('same-object unregister/re-register and restrict/unrestrict between dispose and first lookup cannot resurrect tools, and pruners are released', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  await provideWorkingDirectoryFixture(ctx)
+
+  const events = []
+  const agent = {
+    id: 'scoped-bg',
+    ctx,
+    session: {
+      id: 'scoped-bg',
+      header: { cwd: process.cwd() },
+      append(type, data) {
+        const event = { seq: events.length, type, data }
+        events.push(event)
+        return event
+      },
+    },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+  const executorScope = createScope(ctx, agent)
+  t.after(() => executorScope.dispose())
+  let scopedExecutor
+  await executorScope.ctx.plugin({
+    inject: codeMode.inject,
+    apply(child) {
+      scopedExecutor = codeMode.apply(child, { mode: 'hybrid', foregroundWaitMs: 60_000, dryRunPreflight: false })
+    },
+  })
+  const notices = []
+  scopedExecutor.manager.onBackgroundComplete = payload => { notices.push(payload) }
+
+  const makeTool = (name, result) => defineTool({
+    name,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => result,
+  })
+  const sameDef = makeTool('mcp__bg__flappy', 'flappy-should-not-run')
+  const restrDef = makeTool('mcp__bg__restr', 'restr-should-not-run')
+  const aliveDef = makeTool('mcp__bg__alive', 'alive-ok')
+  const gateStarted = Promise.withResolvers()
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  const gateDef = defineTool({
+    name: 'mcp__bg__gate',
+    description: 'gate',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute: async () => { gateStarted.resolve(); await gate; return 'gate-done' },
+  })
+
+  let unregFlappy = ctx.tools.register(sameDef)
+  const unregRestr = ctx.tools.register(restrDef)
+  const unregAlive = ctx.tools.register(aliveDef)
+  const unregGate = ctx.tools.register(gateDef)
+  t.after(() => { unregFlappy(); unregRestr(); unregAlive(); unregGate() })
+
+  // 1. Direct programToolSet check with zero intervening view() calls after dispose().
+  const directToolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+  const directSet = scopedExecutor.programToolSet({ agent, toolSet: directToolSet }, { mode: 'hybrid' })
+  assert.deepEqual([...directSet.view(agent).keys()].sort(), ['mcp__bg__alive', 'mcp__bg__flappy', 'mcp__bg__gate', 'mcp__bg__restr'])
+  directToolSet.dispose()
+  assert.equal(directToolSet.view(agent).size, 0)
+  unregFlappy()
+  unregFlappy = ctx.tools.register(sameDef)
+  let liftRestrict
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(c) { liftRestrict = c.tools.restrict({ deny: ['mcp__bg__restr'] }) },
+  })
+  liftRestrict()
+  const unregExtra = ctx.tools.register(makeTool('mcp__bg__extra', 'extra'))
+  t.after(() => unregExtra())
+  // First view() after dispose(): both flappy and restr must be gone; alive must remain.
+  const afterView = directSet.view(agent)
+  assert.equal(afterView.has('mcp__bg__flappy'), false, 'same-object re-register must not resurrect')
+  assert.equal(afterView.has('mcp__bg__restr'), false, 'restrict/unrestrict must not resurrect')
+  assert.equal(afterView.has('mcp__bg__alive'), true, 'unrelated tool change must keep alive tool')
+  directSet.dispose()
+  assert.equal(directSet.view(agent).size, 0)
+  assert.equal(scopedExecutor.liveToolPruners.size, 0)
+
+  // 2. Full background run_code check: tools/change fires between dispose and the script's calls.
+  const bgToolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+  const started = await scopedExecutor.execute({
+    calls: [call('run_code', {
+      code: [
+        '// @script: {"startInBackground": true}',
+        'const out = {}',
+        'await tools.mcp.bg.gate({})',
+        'for (const [k, fn] of [',
+        '  ["flappy", () => tools.mcp.bg.flappy({})],',
+        '  ["restr", () => tools.mcp.bg.restr({})],',
+        '  ["alive", () => tools.mcp.bg.alive({})],',
+        ']) {',
+        '  try { out[k] = { ok: await fn() } } catch (e) { out[k] = { err: String(e?.message ?? e) } }',
+        '}',
+        'text(JSON.stringify(out))',
+      ].join('\n'),
+    }, 'bg-zero-view-gap')],
+    agent,
+    toolSet: bgToolSet,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(started.results[0].result.isError, false, content(started))
+  await gateStarted.promise
+  assert.equal(scopedExecutor.liveToolPruners.size, 1)
+
+  bgToolSet.dispose()
+  unregFlappy()
+  unregFlappy = ctx.tools.register(sameDef)
+  let liftBgRestrict
+  await agent.ctx.plugin({
+    inject: ['tools'],
+    apply(c) { liftBgRestrict = c.tools.restrict({ deny: ['mcp__bg__restr'] }) },
+  })
+  liftBgRestrict()
+  releaseGate()
+
+  await waitFor(() => notices.length === 1, 'zero-view-gap background notice')
+  assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
+  const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
+  assert.equal(typeof parsed.flappy?.err, 'string', `flappy must not resurrect: ${JSON.stringify(parsed.flappy)}`)
+  assert.equal(typeof parsed.restr?.err, 'string', `restr must not resurrect: ${JSON.stringify(parsed.restr)}`)
+  assert.equal(parsed.alive?.ok, 'alive-ok')
+  assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when background script finishes')
+
+  // 3. Preflight-rejected run_code must also release its pruner immediately.
+  const preflightFail = await scopedExecutor.execute({
+    calls: [program('return await tools.nonexistent_tool({})')],
+    agent,
+    log: { turn: 1, step: 2 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(preflightFail.results[0].result.isError, true)
+  assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when preflight fails')
+})
+
+test('dispose during dryRunScript keeps tools/change active on hot switch, blocks orphaned runs after manager.disposeAll(), and isolates throwing pruners', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  const makeTool = (name, execute) => defineTool({
+    name,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute,
+  })
+
+  // 1. Hot mode switch during async dryRunScript keeps tools/change pruning alive until run settles.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    const dryStarted = Promise.withResolvers()
+    let releaseDry
+    const dryGate = new Promise(resolve => { releaseDry = resolve })
+    const fakePool = {
+      async runDryRun() {
+        dryStarted.resolve()
+        await dryGate
+        return { ok: true }
+      },
+      run() { throw new Error('unexpected workerPool.run call') },
+      dispose() {},
+    }
+    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
+    const { ScriptWorkerPool } = await import('../src/host/code-mode/sandbox-host.js')
+    const realPool = new ScriptWorkerPool({ idleTtlMs: 1_000 })
+    t.after(() => realPool.dispose())
+    fakePool.run = opts => realPool.run(opts)
+    const notices = []
+    const sharedManager = new ScriptRunManager({
+      foregroundWaitMs: 60_000,
+      onBackgroundComplete: payload => { notices.push(payload) },
+    })
+    t.after(() => sharedManager.disposeAll())
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
+      workerPool: fakePool,
+      manager: sharedManager,
+    })
+    const sameDef = makeTool('mcp__dry__flappy', async () => 'flappy-should-not-run')
+    let unregFlappy = ctx.tools.register(sameDef)
+    const unregAlive = ctx.tools.register(makeTool('mcp__dry__alive', async () => 'alive-ok'))
+    t.after(() => { unregFlappy(); unregAlive() })
+    const agent = { id: 'dry-hot', ctx, session: { id: 'dry-hot', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+
+    let settledFlag = false
+    void executor.settled.then(() => { settledFlag = true })
+
+    const execPromise = executor.execute({
+      calls: [call('run_code', {
+        code: [
+          '// @script: {"startInBackground": true}',
+          'const out = {}',
+          'try { out.flappy = { ok: await tools.mcp.dry.flappy({}) } } catch (e) { out.flappy = { err: String(e?.message ?? e) } }',
+          'out.alive = await tools.mcp.dry.alive({})',
+          'text(JSON.stringify(out))',
+        ].join('\n'),
+      }, 'dry-hot-1')],
+      agent,
+      toolSet,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+
+    await dryStarted.promise
+    // Hot switch disposes executor while dryRunScript is suspended and liveApprovalHooks is empty.
+    executor.dispose()
+    assert.equal(settledFlag, false, 'executor.settled must wait for in-flight dry-run script')
+    assert.equal(executor.livePendingRuns.size, 1)
+    assert.equal(executor.liveToolPruners.size, 1)
+
+    // Unregister and re-register the exact same def while tools/change must still be attached.
+    unregFlappy()
+    unregFlappy = ctx.tools.register(sameDef)
+    releaseDry()
+
+    const started = await execPromise
+    assert.equal(started.results[0].result.isError, false, content(started))
+    toolSet.dispose()
+
+    await waitFor(() => notices.length === 1, 'dry-run hot-switch completion notice')
+    assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
+    const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
+    assert.equal(typeof parsed.flappy?.err, 'string', `flappy must stay pruned across hot switch: ${JSON.stringify(parsed.flappy)}`)
+    assert.equal(parsed.alive, 'alive-ok')
+    await executor.settled
+    assert.equal(executor.livePendingRuns.size, 0)
+    assert.equal(executor.liveToolPruners.size, 0)
+  }
+
+  // 2. Switching mode -> off (manager.disposeAll()) during dryRunScript prevents launching an orphaned run.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    const dryStarted = Promise.withResolvers()
+    let releaseDry
+    const dryGate = new Promise(resolve => { releaseDry = resolve })
+    const fakePool = {
+      async runDryRun() {
+        dryStarted.resolve()
+        await dryGate
+        return { ok: true }
+      },
+      run() { throw new Error('orphaned script must never start after manager.disposeAll()') },
+      dispose() {},
+    }
+    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
+    const manager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
+      workerPool: fakePool,
+      manager,
+    })
+    ctx.tools.register(makeTool('mcp__dry__alive', async () => 'nope'))
+    const agent = { id: 'dry-off', ctx, session: { id: 'dry-off', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    t.after(() => toolSet.dispose())
+
+    const execPromise = executor.execute({
+      calls: [call('run_code', { code: '// @script: {"startInBackground": true}\nreturn await tools.mcp.dry.alive({})' }, 'dry-off-1')],
+      agent,
+      toolSet,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await dryStarted.promise
+    manager.disposeAll()
+    executor.dispose()
+    releaseDry()
+
+    const res = await execPromise
+    assert.equal(res.results[0].result.isError, true)
+    assert.match(content(res), /disposed/)
+    assert.equal(manager.hasRunning('dry-off'), false)
+    await executor.settled
+    assert.equal(executor.livePendingRuns.size, 0)
+    assert.equal(executor.liveToolPruners.size, 0)
+  }
+
+  // 3. Throwing pruner does not block sibling pruners or escape tools/change, and throwing lookup fails closed.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: false })
+    t.after(() => executor.dispose())
+    const boom = () => { throw new Error('pruner boom') }
+    executor.liveToolPruners.add(boom)
+    const sameDef = makeTool('mcp__iso__flappy', async () => 'nope')
+    let unregFlappy = ctx.tools.register(sameDef)
+    const unregAlive = ctx.tools.register(makeTool('mcp__iso__alive', async () => 'ok'))
+    t.after(() => { unregFlappy(); unregAlive() })
+    const agent = { id: 'iso-agent', ctx, session: { id: 'iso-agent', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    const pSet = executor.programToolSet({ agent, toolSet }, { mode: 'hybrid' })
+    assert.equal(pSet.view(agent).has('mcp__iso__flappy'), true)
+    toolSet.dispose()
+
+    // unregister emits tools/change; boom runs first and throws, yet pSet must still prune flappy.
+    assert.doesNotThrow(() => unregFlappy())
+    unregFlappy = ctx.tools.register(sameDef)
+    assert.equal(pSet.view(agent).has('mcp__iso__flappy'), false, 'sibling pruner must run even when an earlier pruner throws')
+    assert.equal(pSet.view(agent).has('mcp__iso__alive'), true)
+
+    // Throwing tools.get inside pruneCaptured fails closed.
+    const origGet = ctx.tools.get
+    ctx.tools.get = (name, scope) => {
+      if (name === 'mcp__iso__alive') throw new Error('scope disposed')
+      return origGet.call(ctx.tools, name, scope)
+    }
+    try {
+      assert.equal(pSet.view(agent).has('mcp__iso__alive'), false)
+    } finally {
+      ctx.tools.get = origGet
+      executor.liveToolPruners.delete(boom)
+      pSet.dispose()
+    }
+  }
+
+  // 4. Hot-switch dispose() while run_code is queued behind an earlier batch call refuses to start on a detached executor.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    let dryRunCalls = 0
+    let runCalls = 0
+    const fakePool = {
+      async runDryRun() { dryRunCalls += 1; return { ok: true } },
+      run() { runCalls += 1; throw new Error('must not start script on disposed executor') },
+      dispose() {},
+    }
+    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
+    const sharedManager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+    t.after(() => sharedManager.disposeAll())
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
+      workerPool: fakePool,
+      manager: sharedManager,
+    })
+    const firstStarted = Promise.withResolvers()
+    let releaseFirst
+    const firstGate = new Promise(resolve => { releaseFirst = resolve })
+    ctx.tools.register(makeTool('first_tool', async () => {
+      firstStarted.resolve()
+      await firstGate
+      return 'first-ok'
+    }))
+    ctx.tools.register(makeTool('mcp__queued__target', async () => 'nope'))
+    const agent = { id: 'queued-hot', ctx, session: { id: 'queued-hot', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    t.after(() => toolSet.dispose())
+
+    const batchPromise = executor.execute({
+      calls: [
+        call('first_tool', {}, 'first-1'),
+        call('run_code', { code: 'return await tools.mcp.queued.target({})' }, 'queued-rc-1'),
+      ],
+      agent,
+      toolSet,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await firstStarted.promise
+    // Hot switch disposes executor while sharedManager stays live and run_code has not entered execute().
+    executor.dispose()
+    assert.equal(sharedManager.disposed, false)
+    await executor.settled
+    releaseFirst()
+
+    const res = await batchPromise
+    assert.equal(res.results[0].result.isError, false)
+    assert.equal(res.results[1].result.isError, true)
+    assert.match(content({ results: [res.results[1]] }), /disposed/)
+    assert.equal(dryRunCalls, 0)
+    assert.equal(runCalls, 0)
+    assert.equal(sharedManager.hasRunning('queued-hot'), false)
+    assert.equal(executor.livePendingRuns.size, 0)
+    assert.equal(executor.liveToolPruners.size, 0)
+  }
+})
