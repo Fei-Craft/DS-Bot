@@ -489,7 +489,7 @@ test('delete_bot stops the in-flight work of the deleted Bot', async (t) => {
   const { rt, tool, stop } = await start(team())
   t.after(stop)
   rt.requestActionApproval = async () => 'allowed-once'
-  await tool('delegate_work', { to: 'Writer', goal: 'check it', when: 'queue' }, 'a')
+  await tool('delegate_work', { to: 'Writer', goal: 'check it', when: 'queue', deliver_to: 'me' }, 'a')
   assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 1)
 
   const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
