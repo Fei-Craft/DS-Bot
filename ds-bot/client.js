@@ -77715,7 +77715,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
-    !botEngineOf(bot) ? (0, import_react61.createElement)(
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? (0, import_react61.createElement)(
       SettingCard,
       { title: t("Code mode") },
       (0, import_react61.createElement)(
@@ -115364,6 +115364,30 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   };
   const BoundSettingsShell = (props) => (0, import_react120.createElement)(SettingsShell, { ...props, actions: resolveActions(props.actions) });
   BoundSettingsShell.displayName = "DsBot(SettingsShell)";
+  let dshOwnsShell = false;
+  const companionCleanups = /* @__PURE__ */ new Set();
+  const trackCompanion = (off) => {
+    if (typeof off !== "function") return () => {
+    };
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      companionCleanups.delete(cleanup);
+      off();
+    };
+    companionCleanups.add(cleanup);
+    return cleanup;
+  };
+  const registerSlotIfFree = (options, component, label) => {
+    try {
+      return slots.register(options, component);
+    } catch (error) {
+      console.warn(`[ds-bot] ${label} is already registered; keeping existing entry`, error);
+      return () => {
+      };
+    }
+  };
   const disposers = [
     () => update.dispose(),
     // A profile that turned DSH's shell back on keeps it: the seat's child slots are then
@@ -115381,10 +115405,13 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         }, BoundSettingsShell);
       } catch (error) {
         mirror2.dispose();
+        dshOwnsShell = true;
+        for (const cleanup of [...companionCleanups]) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; DS Bot settings show its own pages only", error);
         return () => {
         };
       }
+      dshOwnsShell = false;
       let trigger;
       try {
         trigger = slots.inject("settings.trigger", () => slots.register({ name: "settings.trigger" }, TriggerContent));
@@ -115423,37 +115450,51 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
-      scope.effect(() => scope.shortcuts.register({
-        id: "settings.open",
-        label: () => t("Open settings"),
-        aliases: ["settings", "preferences"],
-        defaults: {
-          "desktop:macos": { code: "Comma", modifiers: ["primary"] },
-          "desktop:windows": { code: "Comma", modifiers: ["primary"] },
-          "desktop:linux": { code: "Comma", modifiers: ["primary"] },
-          "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
-          "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
-        },
-        regions: ["page", "editable", "terminal"],
-        modals: ["settings"],
-        resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
-          if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
-          if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
-          return { status: "handled", run: () => actions.openSettings("overview") };
+      scope.effect(() => {
+        if (dshOwnsShell) return () => {
+        };
+        try {
+          return trackCompanion(scope.shortcuts.register({
+            id: "settings.open",
+            label: () => t("Open settings"),
+            aliases: ["settings", "preferences"],
+            defaults: {
+              "desktop:macos": { code: "Comma", modifiers: ["primary"] },
+              "desktop:windows": { code: "Comma", modifiers: ["primary"] },
+              "desktop:linux": { code: "Comma", modifiers: ["primary"] },
+              "web:macos": { code: "Comma", modifiers: ["primary", "alt"] },
+              "web:windows": { code: "Comma", modifiers: ["primary", "alt"] }
+            },
+            regions: ["page", "editable", "terminal"],
+            modals: ["settings"],
+            resolve: ({ modal }) => {
+              if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
+              if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+              if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
+              return { status: "handled", run: () => actions.openSettings("overview") };
+            }
+          }));
+        } catch (error) {
+          console.warn("[ds-bot] settings.open shortcut is already registered; keeping existing command", error);
+          return () => {
+          };
         }
-      }), "ds-bot: settings command");
+      }, "ds-bot: settings command");
     }),
     ctx.inject(["modules"], (scope) => {
-      scope.effect(() => slots.inject("shell.overlay", () => slots.register({
-        name: "shell.overlay",
-        id: "host-release-change",
-        inject: () => ({
-          dismissRelease: () => scope.modules.entries.dismissRelease(),
-          reloadPage: () => globalThis.location.reload(),
-          hooks: { releaseChange: scope.modules.entries.releaseChange }
-        })
-      }, HostReleasePrompt)), "ds-bot: host release prompt");
+      scope.effect(() => slots.inject("shell.overlay", () => {
+        if (dshOwnsShell) return () => {
+        };
+        return trackCompanion(registerSlotIfFree({
+          name: "shell.overlay",
+          id: "host-release-change",
+          inject: () => ({
+            dismissRelease: () => scope.modules.entries.dismissRelease(),
+            reloadPage: () => globalThis.location.reload(),
+            hooks: { releaseChange: scope.modules.entries.releaseChange }
+          })
+        }, HostReleasePrompt, "shell.overlay/host-release-change"));
+      }), "ds-bot: host release prompt");
     }),
     // Notifications are this window's own switches, so the row registers without a form.
     // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
@@ -115464,11 +115505,11 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
       const offs = [];
       try {
         for (const name of ["settings.general.item", "settings.general.group.notifications.item"]) {
-          offs.push(slots.inject(name, () => slots.register({
+          offs.push(slots.inject(name, () => registerSlotIfFree({
             name,
             id: "notifications",
             order: 5
-          }, NotificationsRow)));
+          }, NotificationsRow, `${name}/notifications`)));
         }
       } catch (error) {
         for (const off of offs.reverse()) off();
@@ -115495,12 +115536,16 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         const offs = [];
         try {
           for (const name of ["settings.general.item", "settings.general.group.display.item"]) {
-            offs.push(slots.inject(name, () => slots.register({
-              name,
-              id: "developer-tools",
-              order: 15,
-              inject: injectDev
-            }, DeveloperToolsRow)));
+            offs.push(slots.inject(name, () => {
+              if (dshOwnsShell) return () => {
+              };
+              return trackCompanion(registerSlotIfFree({
+                name,
+                id: "developer-tools",
+                order: 15,
+                inject: injectDev
+              }, DeveloperToolsRow, `${name}/developer-tools`));
+            }));
           }
         } catch (error) {
           for (const off of offs.reverse()) off();
@@ -115523,7 +115568,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         off?.();
       };
       const rebind = () => {
-        if (disposed) return;
+        if (disposed || dshOwnsShell) return;
         const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
         if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
         releaseAction();
@@ -115531,16 +115576,20 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         activeBinding = nextBinding;
         const { configForms, settings } = nextBinding;
         const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
-        const off = slots.inject("settings.action", () => slots.register({
-          name: "settings.action",
-          id: "open-document",
-          order: 0,
-          inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
-            void doc.open();
-          }, loadDocument: () => {
-            void doc.load();
-          } })
-        }, OpenDocumentAction));
+        const off = slots.inject("settings.action", () => {
+          if (dshOwnsShell) return () => {
+          };
+          return trackCompanion(registerSlotIfFree({
+            name: "settings.action",
+            id: "open-document",
+            order: 0,
+            inject: () => ({ hooks: { document: doc.store }, openDocument: () => {
+              void doc.open();
+            }, loadDocument: () => {
+              void doc.load();
+            } })
+          }, OpenDocumentAction, "settings.action/open-document"));
+        });
         cleanupAction = () => {
           off();
           doc.dispose();

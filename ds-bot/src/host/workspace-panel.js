@@ -43,6 +43,59 @@ import {
 } from './preview-formats.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
 
+export function spawnFallbackTerminal(argv, { cwd, env, platform = process.platform, spawnImpl = spawn } = {}) {
+  const useProcessGroup = platform !== 'win32'
+  const child = spawnImpl(argv[0], argv.slice(1), {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: useProcessGroup,
+    windowsHide: true,
+  })
+  const signalGroup = (sig) => {
+    if (platform === 'win32') {
+      if (child.exitCode != null || child.signalCode != null) return false
+      const pid = child.pid
+      const fallback = () => {
+        if (child.exitCode == null && child.signalCode == null) {
+          try { child.kill() } catch { /* already gone */ }
+        }
+      }
+      if (!Number.isSafeInteger(pid) || pid <= 0) {
+        fallback()
+        return true
+      }
+      try {
+        // On Windows, child.kill() terminates only the shell process and orphans
+        // descendants. Terminate the whole process tree with taskkill /T /F and
+        // fall back to child.kill() only if taskkill itself fails while alive.
+        const killer = spawnImpl('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        let fellBack = false
+        const onFail = () => {
+          if (fellBack) return
+          fellBack = true
+          fallback()
+        }
+        killer?.once?.('error', onFail)
+        killer?.once?.('close', (code) => { if (code !== 0) onFail() })
+        killer?.unref?.()
+        return true
+      } catch {
+        fallback()
+        return false
+      }
+    }
+    if (useProcessGroup && Number.isSafeInteger(child.pid) && child.pid > 1) {
+      try { process.kill(-child.pid, sig); return true } catch { /* fall back to direct child */ }
+    }
+    try { child.kill(sig); return true } catch { return false }
+  }
+  return { child, signalGroup }
+}
+
 const MAX_LIST_ENTRIES = 500
 const PARALLEL_LIST_INSPECTS = 8
 const MAX_TEXT_BYTES = 512 * 1024
@@ -4179,23 +4232,14 @@ export function install(rt, hooks = {}) {
         })
         void handle.done.then(outcome => onExit(outcome?.exitCode ?? null), () => onExit(null))
       } else {
-        const useProcessGroup = process.platform !== 'win32'
-        const child = spawn(argv[0], argv.slice(1), {
+        const { child, signalGroup } = spawnFallbackTerminal(argv, {
           cwd,
           env: fallbackTerminalEnv(),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          detached: useProcessGroup,
         })
         const outDecoder = new StringDecoder('utf8')
         const errDecoder = new StringDecoder('utf8')
         let resolveClose
         const closedPromise = new Promise((done) => { resolveClose = done })
-        const signalGroup = (sig) => {
-          if (useProcessGroup && Number.isInteger(child.pid) && child.pid > 0) {
-            try { process.kill(-child.pid, sig); return true } catch { /* fall back to direct child */ }
-          }
-          try { child.kill(sig); return true } catch { return false }
-        }
         record = {
           id,
           sessionId: termSessionId,
