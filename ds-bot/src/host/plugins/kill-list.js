@@ -172,6 +172,10 @@ export function createKillListStore({
     return clean !== '' && allowedSet.has(clean)
   }
   const droppedDisallowedOnLoad = new Set()
+  /** @type {Map<string, number>} */
+  const pendingDiskRemovals = new Map()
+  let mutationSeq = 0
+  let persistedSeq = 0
   let loadPromise = null
   let loaded = false
   let writeChain = Promise.resolve()
@@ -217,6 +221,57 @@ export function createKillListStore({
   const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const isWritable = () => (typeof writable === 'function' ? Boolean(writable()) : writable !== false)
 
+  async function mergeNewerDiskState() {
+    let diskNeedsWrite = false
+    let parsed = null
+    try {
+      const text = await readFile(cachePath, 'utf8')
+      const raw = JSON.parse(text)
+      if (raw && typeof raw === 'object' && raw.schemaVersion === 1 && raw.sources && typeof raw.sources === 'object') {
+        parsed = raw
+      } else {
+        diskNeedsWrite = true
+      }
+    } catch {
+      diskNeedsWrite = true
+    }
+    if (!parsed) return true
+
+    const diskSources = parsed.sources
+    for (const [diskId, rawDiskDoc] of Object.entries(diskSources)) {
+      const cleanId = String(diskId ?? '').trim()
+      if (!isAllowedSource(cleanId) || pendingDiskRemovals.has(cleanId)) {
+        diskNeedsWrite = true
+        continue
+      }
+      let diskDoc
+      try {
+        diskDoc = validateKillListDocument(rawDiskDoc, { now: () => Number.POSITIVE_INFINITY })
+      } catch {
+        diskNeedsWrite = true
+        continue
+      }
+      const memDoc = perSource.get(diskId)
+      if (!memDoc || diskDoc.issuedAtMs > memDoc.issuedAtMs) {
+        // Anti-rollback across hosts: another host wrote a strictly newer kill list
+        // while this window was read-only or lost its lock. Adopt it instead of rolling back.
+        perSource.set(diskId, diskDoc)
+      } else if (
+        memDoc.issuedAtMs > diskDoc.issuedAtMs
+        || JSON.stringify(memDoc.entries) !== JSON.stringify(diskDoc.entries)
+      ) {
+        diskNeedsWrite = true
+      }
+    }
+    for (const memId of perSource.keys()) {
+      if (!Object.prototype.hasOwnProperty.call(diskSources, memId)) {
+        diskNeedsWrite = true
+        break
+      }
+    }
+    return diskNeedsWrite
+  }
+
   async function persist(capturedLease = NO_LEASE_ARG) {
     // Read-only windows share the team directory and must never write into it; their
     // kill evaluation is in-memory for the session, and the writable window owns the
@@ -238,9 +293,19 @@ export function createKillListStore({
         throw new Error('kill-list cache is read-only')
       }
     }
-    const payload = JSON.stringify(snapshotSources(), null, 2)
     const op = writeChain.then(async () => {
       ensureWritable()
+      const diskNeedsWrite = await mergeNewerDiskState()
+      ensureWritable()
+      const seqAtSnapshot = mutationSeq
+      if (!diskNeedsWrite) {
+        if (seqAtSnapshot > persistedSeq) persistedSeq = seqAtSnapshot
+        for (const [removedId, removedSeq] of pendingDiskRemovals) {
+          if (removedSeq <= persistedSeq) pendingDiskRemovals.delete(removedId)
+        }
+        return true
+      }
+      const payload = JSON.stringify(snapshotSources(), null, 2)
       const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(dirname(cachePath), { recursive: true })
@@ -248,6 +313,10 @@ export function createKillListStore({
         await writeFile(temp, payload, 'utf8')
         ensureWritable()
         await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
+        if (seqAtSnapshot > persistedSeq) persistedSeq = seqAtSnapshot
+        for (const [removedId, removedSeq] of pendingDiskRemovals) {
+          if (removedSeq <= persistedSeq) pendingDiskRemovals.delete(removedId)
+        }
         return true
       } catch {
         await unlink(temp).catch(() => {})
@@ -269,12 +338,17 @@ export function createKillListStore({
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim()
     if (!id) return { removed: false }
-    const removedMemory = perSource.delete(id)
     const hadLegacyDisk = droppedDisallowedOnLoad.has(id)
-    if (!removedMemory && !hadLegacyDisk) return { removed: false }
+    const hadPendingRemoval = pendingDiskRemovals.has(id)
+    const removedMemory = perSource.delete(id)
+    if (removedMemory) {
+      mutationSeq += 1
+      pendingDiskRemovals.set(id, mutationSeq)
+    }
+    if (!removedMemory && !hadLegacyDisk && !hadPendingRemoval) return { removed: false }
     const persisted = await persist(lease)
     if (hadLegacyDisk && persisted) droppedDisallowedOnLoad.delete(id)
-    return { removed: removedMemory || (hadLegacyDisk && persisted) }
+    return { removed: removedMemory || ((hadLegacyDisk || hadPendingRemoval) && persisted) }
   }
 
   /**
@@ -290,18 +364,24 @@ export function createKillListStore({
         ? [...activeSourceIds].map(id => String(id ?? '').trim()).filter(Boolean)
         : [],
     )
-    let removedMemoryCount = 0
-    for (const id of perSource.keys()) {
-      if (!keep.has(id)) {
-        perSource.delete(id)
-        removedMemoryCount += 1
-      }
-    }
     const legacyToDrop = []
     for (const id of droppedDisallowedOnLoad) {
       if (!keep.has(id)) legacyToDrop.push(id)
     }
-    if (removedMemoryCount === 0 && legacyToDrop.length === 0) {
+    const pendingToDrop = []
+    for (const id of pendingDiskRemovals.keys()) {
+      if (!keep.has(id)) pendingToDrop.push(id)
+    }
+    let removedMemoryCount = 0
+    for (const id of perSource.keys()) {
+      if (!keep.has(id)) {
+        perSource.delete(id)
+        mutationSeq += 1
+        pendingDiskRemovals.set(id, mutationSeq)
+        removedMemoryCount += 1
+      }
+    }
+    if (removedMemoryCount === 0 && legacyToDrop.length === 0 && pendingToDrop.length === 0) {
       return { removed: false, removedCount: 0 }
     }
     const persisted = await persist(lease)
@@ -309,6 +389,9 @@ export function createKillListStore({
     if (persisted) {
       for (const id of legacyToDrop) {
         if (droppedDisallowedOnLoad.delete(id)) removedDiskCount += 1
+      }
+      for (const id of pendingToDrop) {
+        if (!pendingDiskRemovals.has(id)) removedDiskCount += 1
       }
     }
     const removedCount = removedMemoryCount + removedDiskCount
@@ -341,11 +424,17 @@ export function createKillListStore({
     }
     // Re-applying the byte-identical document is a no-op: only genuinely new or
     // changed kill state may wake reconciliation, or every catalog refresh would loop.
+    // Still retry disk persistence if an earlier update/removal could not be flushed
+    // (for example, while this window was read-only or lost its write lease).
     const unchanged = existing
       && existing.issuedAtMs === doc.issuedAtMs
       && JSON.stringify(existing.entries) === JSON.stringify(doc.entries)
     perSource.set(id, doc)
-    if (!unchanged) await persist(lease)
+    pendingDiskRemovals.delete(id)
+    if (!unchanged) mutationSeq += 1
+    if (!unchanged || (cachePath && mutationSeq > persistedSeq)) {
+      await persist(lease)
+    }
     return { applied: true, changed: !unchanged }
   }
 

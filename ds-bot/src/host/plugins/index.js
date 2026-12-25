@@ -2474,22 +2474,6 @@ export function install(rt) {
     return null
   }
 
-  async function isOpaqueInstallSpec(spec, depth = 0) {
-    if (depth > 4) return true
-    const text = String(spec ?? '').trim()
-    if (!text) return true
-    const directPkg = registrySpecPackageName(text)
-    if (directPkg) {
-      const at = text.startsWith('@') ? text.indexOf('@', 1) : text.indexOf('@')
-      const range = at === -1 ? '' : text.slice(at + 1).trim()
-      if (!range) return false
-      if (/^npm:/i.test(range)) return await isOpaqueInstallSpec(range.slice(4), depth + 1)
-      if (!/[:\\/\s]/.test(range)) return false
-    }
-    const localPkg = await readLocalPackageName(localSpecPathOf(text))
-    return !localPkg
-  }
-
   function snapshotBundleMeta(b) {
     if (!b || typeof b !== 'object') return null
     return {
@@ -10290,7 +10274,6 @@ function oversizedConsentMessage(hashError) {
     reconcileAll,
     runSerializedOp: fn => runSerializedPluginOp(fn),
     assertInstallAllowed,
-    isOpaqueInstallSpec,
     snapshotPreInstallState,
     enforcePostInstallPackagePolicy,
     enableDshBundleGated,

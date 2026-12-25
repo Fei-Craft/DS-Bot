@@ -1431,18 +1431,29 @@ export function install(rt) {
 
   let queued
   const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
-    if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    if (stopped) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    }
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
     }
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
-    if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    if (!writable()) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required || lease !== undefined ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    }
     // If reclaiming the lock or an earlier check queued an external-state adoption,
     // a required save's pre-adopt mutation is superseded and must never report success
     // by riding the write of the adopted state (#2576).
     if ((required || lease !== undefined) && adopting !== undefined) {
       const rejectSuperseded = () => {
+        if (lease !== undefined) assertTeamWriteLease(lease)
         const ro = readOnly()
         if (ro !== undefined) throw new Error(`This host cannot save the Bot team: ${ro}`)
         throw adoptedSaveError()
@@ -1452,8 +1463,14 @@ export function install(rt) {
     const epoch = lockEpoch
     const serial = lockLeaseSerial
     const settle = result => {
-      if (result?.skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
-      if (required && (lockEpoch !== epoch || result?.epoch !== epoch)) throw adoptedSaveError()
+      if (result?.skipped !== undefined && (required || lease !== undefined)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
+      }
+      if ((required || lease !== undefined) && (lockEpoch !== epoch || result?.epoch !== epoch)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw adoptedSaveError()
+      }
       return result
     }
     // Transactional saves serialize on `writing` with their own dedicated write step,
@@ -1492,13 +1509,13 @@ export function install(rt) {
   const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
+      if (lease !== undefined) assertTeamWriteLease(lease)
       // Re-check writability once the queued write runs: an adopt queued before
       // it may have made this host read-only (e.g. a file a newer DS Bot wrote).
       if (stuck !== undefined || holder !== undefined) {
         warnReadOnly()
         return { skipped: readOnly(), epoch: lockEpoch, durable: false }
       }
-      if (lease !== undefined) assertTeamWriteLease(lease)
       if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
         throw adoptedSaveError()
       }

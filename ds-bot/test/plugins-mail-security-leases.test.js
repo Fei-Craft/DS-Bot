@@ -374,7 +374,7 @@ test('P1-02: per-Bot offFor blocks ownedTools and prefixes of native-backed cata
 
 test('P1-03: Gmail transport and mail tools reject path-traversal uid, threadId, and attachmentId before any HTTP request', async (t) => {
   const fetchUrls = []
-  const gmail = connectGmail({ address: 'user@gmail.com' }, {
+  const gmail = connectGmail({ address: 'user@example.com' }, {
     token: () => 'tok',
     fetch: async (url) => {
       fetchUrls.push(String(url))
@@ -443,7 +443,7 @@ test('P1-03: Gmail transport and mail tools reject path-traversal uid, threadId,
       mainBotIds: ['bot-1'],
       bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'MailBot', role: 'Helper', capabilities: [], packs: [] } },
       rooms: {},
-      connectors: { mail: { accounts: { m1: { id: 'm1', address: 'me@gmail.com', provider: 'gmail', auth: 'oauth' } } } },
+      connectors: { mail: { accounts: { m1: { id: 'm1', address: 'me@example.com', provider: 'gmail', auth: 'oauth' } } } },
     },
     config: {
       github: false,
@@ -1261,12 +1261,20 @@ test('Review P1: engine-plugins-install enforces post-install system/blocked pol
   assert.equal(refusedOpaqueNoGate.error?.code, 'bot/refused')
   assert.equal(noToggleEvents.length, 0, 'non-gated fallback must refuse opaque enabled=true before calling pm.installBundle')
 
-  const okPlainNoGate = await hNoToggle.call('engine-plugins-install', {
+  const refusedPlainNoGate = await hNoToggle.call('engine-plugins-install', {
     spec: '@example/plain-ok@1.0.0',
     enabled: true,
   })
-  assert.equal(okPlainNoGate.ok, true, JSON.stringify(okPlainNoGate.error))
-  assert.deepEqual(noToggleEvents, [{ op: 'installBundle', spec: '@example/plain-ok@1.0.0', enabled: true }])
+  assert.equal(refusedPlainNoGate.ok, false)
+  assert.equal(refusedPlainNoGate.error?.code, 'bot/refused')
+  assert.equal(noToggleEvents.length, 0, 'non-gated fallback must also refuse plain enabled=true before calling pm.installBundle')
+
+  const okPlainDisabledNoGate = await hNoToggle.call('engine-plugins-install', {
+    spec: '@example/plain-ok@1.0.0',
+    enabled: false,
+  })
+  assert.equal(okPlainDisabledNoGate.ok, true, JSON.stringify(okPlainDisabledNoGate.error))
+  assert.deepEqual(noToggleEvents, [{ op: 'installBundle', spec: '@example/plain-ok@1.0.0', enabled: false }])
 
   noToggleEvents.length = 0
   const opaqueDisabledNoGate = await hNoToggle.call('engine-plugins-install', {
@@ -2864,4 +2872,369 @@ test('R6-P2-3: read-only pruneSources preserves droppedDisallowedOnLoad so subse
   const noopPrune = await store.pruneSources(['official', 'bundled'])
   assert.equal(noopPrune.removed, false)
   assert.equal(noopPrune.removedCount, 0)
+})
+
+// --- R7 Review Fixup #1 (P1): queued save({ lease }) rejects on lock takeover / stuck instead of resolving silently ---
+
+test('R7-P1-1: queued save({ lease }) rejects with bot/read-only (without required:true) when holder or stuck is set before queueWrite runs', async (t) => {
+  // Part A: Another host takes over state.lock (sets holder) while save({ lease }) is queued behind an in-flight save.
+  const h1 = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+    config: { ownWindow: true },
+  })
+  t.after(h1.stop)
+  await h1.rt.load()
+
+  const statePath1 = join(h1.home, 'state.json')
+  const lockPath1 = join(h1.home, 'state.lock')
+  const lease1 = h1.rt.teamWriteLease()
+  assert.ok(lease1)
+
+  let releaseFirst1 = null
+  const firstGate1 = new Promise(resolve => { releaseFirst1 = resolve })
+  let firstEnteredResolve1 = null
+  const firstEntered1 = new Promise(resolve => { firstEnteredResolve1 = resolve })
+  const origWriteFile1 = fsp.writeFile
+  let blocked1 = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile1(path, ...args)
+    if (!blocked1 && String(path).startsWith(`${statePath1}.`)) {
+      blocked1 = true
+      firstEnteredResolve1()
+      await firstGate1
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+
+  let stagedCount1 = 0
+  let committedCount1 = 0
+  try {
+    const firstSave = h1.rt.save({ required: true })
+    await firstEntered1
+
+    // Queue BOTH a non-required lease save and a required lease save while firstSave is in flight.
+    const queuedLeaseSave = h1.rt.save({
+      lease: lease1,
+      stage: () => {
+        stagedCount1 += 1
+        return () => {}
+      },
+      commit: () => { committedCount1 += 1 },
+    })
+    const queuedRequiredLeaseSave = h1.rt.save({
+      required: true,
+      lease: lease1,
+      commit: () => { committedCount1 += 1 },
+    })
+
+    // Simulate another live host taking state.lock and trigger refresh so `holder` is set.
+    writeFileSync(lockPath1, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-b-r7', since: Date.now() }))
+    await h1.rt.refresh()
+    assert.ok(h1.rt.readOnly(), 'refresh after live host lock takeover must mark host read-only')
+
+    releaseFirst1()
+    await firstSave.catch(() => {})
+
+    await assert.rejects(
+      () => queuedLeaseSave,
+      err => err?.code === 'bot/read-only',
+      'queued save({ lease }) without required:true must reject with structured bot/read-only on holder takeover',
+    )
+    await assert.rejects(
+      () => queuedRequiredLeaseSave,
+      err => err?.code === 'bot/read-only',
+      'queued save({ required: true, lease }) must preserve assertTeamWriteLease bot/read-only error',
+    )
+  } finally {
+    fsp.writeFile = origWriteFile1
+    syncBuiltinESMExports()
+  }
+  assert.equal(stagedCount1, 0, 'queued lease save must not run stage() after lock takeover')
+  assert.equal(committedCount1, 0, 'queued lease save must not run commit() after lock takeover')
+
+  // Part B: State file becomes unreadable/future-version (`stuck` set) while save({ lease }) is queued.
+  const h2 = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+    config: { ownWindow: true },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+
+  const statePath2 = join(h2.home, 'state.json')
+  const lockPath2 = join(h2.home, 'state.lock')
+  const lease2 = h2.rt.teamWriteLease()
+  assert.ok(lease2)
+
+  let releaseFirst2 = null
+  const firstGate2 = new Promise(resolve => { releaseFirst2 = resolve })
+  let firstEnteredResolve2 = null
+  const firstEntered2 = new Promise(resolve => { firstEnteredResolve2 = resolve })
+  const origWriteFile2 = fsp.writeFile
+  let blocked2 = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile2(path, ...args)
+    if (!blocked2 && String(path).startsWith(`${statePath2}.`)) {
+      blocked2 = true
+      firstEnteredResolve2()
+      await firstGate2
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+
+  let stagedCount2 = 0
+  let committedCount2 = 0
+  const futureState = JSON.stringify({ version: 999, revision: 77, prefs: { marker: 'future' } })
+  try {
+    const firstSave2 = h2.rt.save({ required: true })
+    await firstEntered2
+
+    const queuedStuckSave = h2.rt.save({
+      lease: lease2,
+      stage: () => {
+        stagedCount2 += 1
+        return () => {}
+      },
+      commit: () => { committedCount2 += 1 },
+    })
+
+    // Trigger stuck state without leaving holder set: live peer takes lock + writes future state -> refresh sets stuck -> peer releases lock -> refresh clears holder while keeping stuck.
+    writeFileSync(lockPath2, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-b-future', since: Date.now() }))
+    writeFileSync(statePath2, futureState, 'utf8')
+    await h2.rt.refresh()
+    rmSync(lockPath2, { force: true })
+    await h2.rt.refresh()
+    assert.match(h2.rt.readOnly() ?? '', /could not be read/i)
+
+    releaseFirst2()
+    await firstSave2.catch(() => {})
+
+    await assert.rejects(
+      () => queuedStuckSave,
+      err => err?.code === 'bot/read-only',
+      'queued save({ lease }) without required:true must reject with bot/read-only when stuck is set',
+    )
+  } finally {
+    fsp.writeFile = origWriteFile2
+    syncBuiltinESMExports()
+  }
+  assert.equal(stagedCount2, 0)
+  assert.equal(committedCount2, 0)
+  assert.equal(readFileSync(statePath2, 'utf8'), futureState, 'aborted lease save must not overwrite future state.json')
+})
+
+// --- R7 Review Fixup #2 (P1): engine-plugins-install never activates bundles ungated when pre-enable gate is unavailable ---
+
+test('R7-P1-2: engine-plugins-install refuses enabled=true and omitted enabled when setBundleEnabled or enableDshBundleGated is unavailable', async (t) => {
+  // Case A: pm lacks setBundleEnabled on a full runtime.
+  const callsA = []
+  const pmA = {
+    async listBundles() { return [] },
+    async listPlugins() { return [] },
+    async installBundle(spec, opts = {}) {
+      callsA.push({ spec, enabled: opts.enabled })
+      return { changed: true, application: 'applied', bundle: spec.replace(/@[^@]+$/, '') }
+    },
+  }
+  const hA = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: pmA },
+  })
+  t.after(hA.stop)
+  await hA.rt.load()
+
+  for (const payload of [
+    { spec: '@example/plain-a@1.0.0', enabled: true },
+    { spec: '@example/plain-a@1.0.0' },
+    { spec: 'https://example.invalid/plugin.tgz', enabled: true },
+  ]) {
+    const res = await hA.call('engine-plugins-install', payload)
+    assert.equal(res.ok, false, `expected fail-closed refusal for ${JSON.stringify(payload)}`)
+    assert.equal(res.error?.code, 'bot/refused')
+  }
+  assert.equal(callsA.length, 0, 'pm.installBundle must never be invoked ungated when setBundleEnabled is missing')
+
+  const disabledA = await hA.call('engine-plugins-install', { spec: '@example/plain-a@1.0.0', enabled: false })
+  assert.equal(disabledA.ok, true, JSON.stringify(disabledA.error))
+  assert.deepEqual(callsA, [{ spec: '@example/plain-a@1.0.0', enabled: false }])
+
+  // Case B: pm has setBundleEnabled, but rt.plugins.enableDshBundleGated is unavailable.
+  const callsB = []
+  const pmB = {
+    async listBundles() { return [] },
+    async listPlugins() { return [] },
+    async setBundleEnabled() { return { changed: true, application: 'applied' } },
+    async installBundle(spec, opts = {}) {
+      callsB.push({ spec, enabled: opts.enabled })
+      return { changed: true, application: 'applied', bundle: spec.replace(/@[^@]+$/, '') }
+    },
+  }
+  const hB = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: pmB },
+  })
+  t.after(hB.stop)
+  await hB.rt.load()
+  hB.rt.plugins.enableDshBundleGated = undefined
+
+  for (const payload of [
+    { spec: '@example/plain-b@1.0.0', enabled: true },
+    { spec: '@example/plain-b@1.0.0' },
+  ]) {
+    const res = await hB.call('engine-plugins-install', payload)
+    assert.equal(res.ok, false, `expected fail-closed refusal without enableDshBundleGated for ${JSON.stringify(payload)}`)
+    assert.equal(res.error?.code, 'bot/refused')
+  }
+  assert.equal(callsB.length, 0, 'pm.installBundle must never be invoked ungated when enableDshBundleGated is unavailable')
+
+  const disabledB = await hB.call('engine-plugins-install', { spec: '@example/plain-b@1.0.0', enabled: false })
+  assert.equal(disabledB.ok, true, JSON.stringify(disabledB.error))
+  assert.deepEqual(callsB, [{ spec: '@example/plain-b@1.0.0', enabled: false }])
+})
+
+// --- R7 Review Fixup #3 (P2): killListStore.updateFromSource retries disk persist after read-only/failed write even when doc is unchanged ---
+
+test('R7-P2-3: killListStore.updateFromSource persists on subsequent unchanged call after becoming writable or after lease-loss failure', async (t) => {
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-r7-kill-dirty-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+
+  let writable = false
+  let activeSerial = 1
+  const store = createKillListStore({
+    cachePath: kCache,
+    allowedSources: new Set(['official', 'bundled']),
+    captureWriteLease: () => (writable ? { serial: activeSerial } : undefined),
+    assertWriteLease: (lease) => {
+      if (!writable || !lease || lease.serial !== activeSerial) {
+        throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+      }
+    },
+  })
+
+  const doc1 = {
+    schemaVersion: 1,
+    issuedAt: '2026-06-01T00:00:00.000Z',
+    entries: [{ id: 'dsh:revoked-ro', versions: '*', reason: 'revoked during read-only window' }],
+  }
+
+  // 1. Read-only update applies in memory, skips disk write, and leaves pending dirty state.
+  const ro1 = await store.updateFromSource('official', doc1)
+  assert.deepEqual(ro1, { applied: true, changed: true })
+  assert.ok(store.evaluate({ id: 'dsh:revoked-ro' }), 'revocation must still evaluate in memory while read-only')
+  assert.equal(existsSync(kCache), false, 'read-only update must not create plugin-kill-list.json')
+
+  // 2. Second identical read-only call still does not write disk.
+  const ro2 = await store.updateFromSource('official', doc1)
+  assert.deepEqual(ro2, { applied: true, changed: false })
+  assert.equal(existsSync(kCache), false)
+
+  // 3. Host takes over state.lock (becomes writable): identical doc flushes to disk while keeping changed:false.
+  writable = true
+  const rwFlush = await store.updateFromSource('official', doc1)
+  assert.deepEqual(rwFlush, { applied: true, changed: false })
+  assert.equal(existsSync(kCache), true, 'unchanged call after becoming writable must flush pending kill list to disk')
+  const persisted1 = JSON.parse(readFileSync(kCache, 'utf8'))
+  assert.equal(persisted1.sources.official.entries[0].id, 'dsh:revoked-ro')
+
+  // 4. Once flushed, another identical call does NOT perform redundant disk writes.
+  let writeCount = 0
+  const origWriteFile = fsp.writeFile
+  fsp.writeFile = async (path, ...args) => {
+    if (String(path).startsWith(`${kCache}.`)) writeCount += 1
+    return origWriteFile(path, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    const rwNoop = await store.updateFromSource('official', doc1)
+    assert.deepEqual(rwNoop, { applied: true, changed: false })
+    assert.equal(writeCount, 0, 'clean unchanged updateFromSource must not rewrite disk')
+  } finally {
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+
+  // 5. Mid-write lease loss on doc2 leaves dirty state; identical retry with fresh lease flushes doc2.
+  const doc2 = {
+    schemaVersion: 1,
+    issuedAt: '2026-06-02T00:00:00.000Z',
+    entries: [{ id: 'dsh:revoked-after-retry', versions: '*', reason: 'revoked after mid-write lease loss' }],
+  }
+  let failedOnce = false
+  const origWriteFile2 = fsp.writeFile
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile2(path, ...args)
+    if (!failedOnce && String(path).startsWith(`${kCache}.`)) {
+      failedOnce = true
+      activeSerial += 1
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    const failWrite = await store.updateFromSource('official', doc2)
+    assert.deepEqual(failWrite, { applied: true, changed: true })
+  } finally {
+    fsp.writeFile = origWriteFile2
+    syncBuiltinESMExports()
+  }
+  assert.equal(failedOnce, true)
+  assert.equal(
+    JSON.parse(readFileSync(kCache, 'utf8')).sources.official.entries[0].id,
+    'dsh:revoked-ro',
+    'aborted mid-write persist must leave previous disk cache intact',
+  )
+
+  const retryFlush = await store.updateFromSource('official', doc2)
+  assert.deepEqual(retryFlush, { applied: true, changed: false })
+  assert.equal(
+    JSON.parse(readFileSync(kCache, 'utf8')).sources.official.entries[0].id,
+    'dsh:revoked-after-retry',
+    'identical retry with fresh lease must flush previously failed updateFromSource to disk',
+  )
+
+  // 6. Anti-rollback across read-only takeover: if another host wrote a strictly newer kill list
+  // while this store was read-only, retrying the older doc after takeover adopts the newer disk doc
+  // instead of rolling disk back.
+  const kHome2 = mkdtempSync(join(tmpdir(), 'ds-bot-r7-kill-norollback-'))
+  t.after(() => rmSync(kHome2, { recursive: true, force: true }))
+  const kCache2 = join(kHome2, 'plugin-kill-list.json')
+  let writable2 = false
+  const store2 = createKillListStore({
+    cachePath: kCache2,
+    allowedSources: new Set(['official', 'bundled']),
+    captureWriteLease: () => (writable2 ? { serial: 1 } : undefined),
+    assertWriteLease: (lease) => {
+      if (!writable2 || !lease || lease.serial !== 1) {
+        throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+      }
+    },
+  })
+  await store2.updateFromSource('official', doc1)
+  const newerOnDisk = JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-05T00:00:00.000Z',
+        entries: [{ id: 'dsh:host-b-newer', versions: '*', reason: 'newer host B kill' }],
+      },
+    },
+  }, null, 2)
+  writeFileSync(kCache2, newerOnDisk, 'utf8')
+  writable2 = true
+  await store2.updateFromSource('official', doc1)
+  assert.equal(readFileSync(kCache2, 'utf8'), newerOnDisk, 'post-takeover flush must not roll back a newer on-disk kill list')
+  assert.ok(store2.evaluate({ id: 'dsh:host-b-newer' }), 'post-takeover flush must adopt newer on-disk kill list into memory')
 })
