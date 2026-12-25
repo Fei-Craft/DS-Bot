@@ -4861,3 +4861,55 @@ test('PR #4632 R2b: first/last, suffix, nested, and cross-substitution brace alt
   }
   assert.deepEqual(failures, [], `expected all brace alternatives blocked:\n${failures.join('\n')}`)
 })
+
+test('PR #4632 R2c: brace alternatives sandwiched between command substitutions undergo exact path checks', async (t) => {
+  const failures = []
+  {
+    const { run, home, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = workspace
+    for (const command of [
+      'cat {../secrets.json,$(echo x),a}',
+      'cat {$(echo x),../secrets.json,$(echo y)}',
+      'cat {`echo x`,../secrets.json,`echo y`}',
+      'cat {$(echo x),a,../secrets.json,b,$(echo y)}',
+      'cat {a,$(echo x),../secrets.json}',
+      'cat {a,`echo x`,../secrets.json}',
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`host-data allowed: ${command}`)
+    }
+    for (const command of [
+      "printf '%s\\n' {$(echo x),foo,$(echo y)}",
+      "printf '%s\\n' ${UNSET_XYZ:-{mcp,other}}",
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      assert.deepEqual(res, { ran: true }, `expected allowed (anti-FP): bash ${command}`)
+    }
+  }
+  {
+    const { run, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    mkdirSync(diary, { recursive: true })
+    writeFileSync(join(diary, 'notes.txt'), 'secret diary note')
+    const sibling = join(dirname(diary), 'sibling-work')
+    mkdirSync(sibling, { recursive: true })
+    const agent = agentOf('b')
+    agent.session.header.cwd = sibling
+    const diaryDirName = relative(dirname(diary), diary)
+    for (const command of [
+      `cat {../${diaryDirName}/notes.txt,$(echo x),b}`,
+      `cat {$(echo x),../${diaryDirName}/notes.txt,$(echo y)}`,
+      `cat {\`echo x\`,../${diaryDirName}/notes.txt,\`echo y\`}`,
+      `cat {$(echo x),a,../${diaryDirName}/notes.txt,b,$(echo y)}`,
+      `cat {b,$(echo x),../${diaryDirName}/notes.txt}`,
+    ]) {
+      const res = await run('bash', { command }, 'b', agent)
+      if (res.ran !== false) failures.push(`private-bot allowed: ${command}`)
+    }
+  }
+  assert.deepEqual(failures, [], `expected all sandwiched brace alternatives blocked:\n${failures.join('\n')}`)
+})
