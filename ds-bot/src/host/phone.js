@@ -1605,6 +1605,7 @@ export function install(rt, {
       ...commonHandlers(myGen),
       url: targetServer,
       accessToken: data.accessToken,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
       ...(allowCloudToken ? {
         getAccountToken: async (opts) => {
           const view = rt.cloudAuthView?.()
@@ -1941,6 +1942,7 @@ export function install(rt, {
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
+      ...(link?.errorCode ? { errorCode: link.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
       phones: [
         ...registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({
