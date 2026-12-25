@@ -734,29 +734,42 @@ function extractTraversalTailVariants(allSegs) {
     seen.add(key)
     variants.push(trimmed)
   }
+  const MAX_COLLAPSE_STATES = 64
+  let collapseOverflow = false
   const collapse = (segs) => {
-    const stack = []
+    let states = [[]]
+    let seenStates = new Set([''])
     for (const seg of segs) {
-      if (segCanExplicitlyMatchDotDot(seg)) {
-        // Strip preceding explicit dot-matching globs (e.g. `[.]`) so `<dir>/[.]/..`
-        // and `<dir>/.?` collapse cleanly to `<dir>`'s parent instead of leaving `..`.
-        while (stack.length > 0 && segCanExplicitlyMatchDot(stack.at(-1)) && !segCanExplicitlyMatchDotDot(stack.at(-1))) {
-          stack.pop()
+      const canPop = segCanExplicitlyMatchDotDot(seg)
+      const canNoop = !isDotDotSegment(seg) && segCanExplicitlyMatchDot(seg)
+      const canPush = !isDotDotSegment(seg) && seg !== '.[.]' && seg !== '[.][.]'
+      const next = []
+      const nextSeen = new Set()
+      const pushState = (stack) => {
+        const key = stack.join('\0')
+        if (nextSeen.has(key)) return true
+        if (next.length >= MAX_COLLAPSE_STATES) {
+          collapseOverflow = true
+          return false
         }
-        if (stack.length > 0 && !segCanExplicitlyMatchDotDot(stack.at(-1))) {
-          stack.pop()
-        } else {
-          stack.push(seg)
-        }
-      } else {
-        stack.push(seg)
+        nextSeen.add(key)
+        next.push(stack)
+        return true
       }
+      for (const stack of states) {
+        if (canPop && stack.length > 0 && !pushState(stack.slice(0, -1))) return next
+        if (canNoop && !pushState(stack)) return next
+        if (canPush && !pushState([...stack, seg])) return next
+      }
+      states = next
+      seenStates = nextSeen
+      if (states.length === 0 || seenStates.size === 0) break
     }
-    return stack
+    return states
   }
   // Evaluate segments after every `..` (or glob matching `..`):
   // 1) contiguous non-`..` run before any following `..` (catches `*/../../../.ds-bot/connectors/..`)
-  // 2) collapsed suffix through end (catches `*/../private-bot/sub/../secret.txt` and `*/../../../workspace/.?`)
+  // 2) NFA-collapsed suffixes through end (handles dual dot/dotdot globs like `workspace/.*/..`)
   for (let i = 0; i < clean.length; i += 1) {
     if (!segCanMatchDotDot(clean[i])) continue
     const run = []
@@ -766,14 +779,15 @@ function extractTraversalTailVariants(allSegs) {
     if (run.length > 0) add(run)
     const rest = clean.slice(i + 1)
     if (rest.some(segCanExplicitlyMatchDotDot)) {
-      const collapsed = collapse(rest)
-      if (collapsed.length > 0 && !collapsed.some(segCanExplicitlyMatchDotDot)) add(collapsed)
+      for (const collapsed of collapse(rest)) {
+        if (collapsed.length > 0) add(collapsed)
+      }
     }
   }
   const lastDotDot = findLastDotDotIndex(clean)
   const dotDotCount = Math.max(1, clean.filter(segCanExplicitlyMatchDotDot).length)
   const hasEmptyTail = lastDotDot === clean.length - 1 || variants.length === 0
-  return { variants, dotDotCount, hasEmptyTail }
+  return { variants, dotDotCount, hasEmptyTail, collapseOverflow }
 }
 
 // Iterative DP glob path matcher with an explicit cell cap (fails closed if exceeded).
@@ -6062,7 +6076,8 @@ export function install(rt) {
     const hasDotDotGlob = allSegs.some(segCanExplicitlyMatchDotDot)
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
-      const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
+      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
+      if (collapseOverflow && other !== undefined) return other
       const parentPrefix = dirPart === '.' ? '' : dirPart
       const parentKeyLists = []
       for (let depth = 1; depth <= dotDotCount; depth += 1) {
@@ -6746,7 +6761,8 @@ export function install(rt) {
     const hasDotDotGlob = allSegs.some(segCanExplicitlyMatchDotDot)
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
-      const { variants, dotDotCount, hasEmptyTail } = extractTraversalTailVariants(allSegs)
+      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
+      if (collapseOverflow) return true
       const parentPrefix = dirPart === '.' ? '' : dirPart
       const parentKeyLists = []
       for (let depth = 1; depth <= dotDotCount; depth += 1) {
