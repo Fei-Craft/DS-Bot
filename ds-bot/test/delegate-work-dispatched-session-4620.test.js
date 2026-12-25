@@ -2275,4 +2275,63 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   host2.rt.hydrateDispatchedSessions()
   assert.equal(host2.rt.hasDispatchedSessions('b', wCId), true, 'hydrateDispatchedSessions must prefer live logicalAddress over stale archived work.sessionId')
   await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wCId).workRef, reason: 'cleanup' }, 'a')
+
+  // 6) R23-P1: A late explicit receipt (`session-receipt`) from a previously stopped/cancelled
+  //    dispatched child (`wC-child-2`) must NOT bypass stoppedDispatchedSessions suppression and
+  //    falsely settle an unrelated live `#W_D` synthetic `call:*` wait on the same Bot session.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Synthetic wait immune to stopped child receipt', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId].includes(m.source.coordWorkId)))
+  const wDMsg = h2Followups().findLast(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId].includes(m.source.coordWorkId))
+  const wDId = wDMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 9 })
+  host2.emit('b', 'user/message', { content: wDMsg.content, source: wDMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wD-synth', name: 'create_session', arguments: '{"title":"opaque-child"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wD-synth', content: [{ type: 'text', text: '{"ok":true}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on opaque child.'))
+  host2.emit('b', 'turn/end', { turn: 9, reason: { kind: 'completed' } })
+  assert.equal(host2.rt.coordDb.getWork(wDId).status, 'waiting')
+  assert.equal(host2.rt.hasDispatchedSessions('b', wDId), true)
+
+  // Late explicit receipt from stopped `wC-child-2` arrives on Turn 10 -> must be suppressed, NOT settle `#W_D`.
+  const cancelsBeforeStoppedReceipt = host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  host2.emit('b', 'turn/start', { turn: 10 })
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Late stale result from cancelled wC-child-2' }],
+    source: { kind: 'session-receipt', senderSessionId: 'wC-child-2' },
+  })
+  assert.equal(host2.rt.hasDispatchedSessions('b', wDId), true, 'stopped child receipt must NOT settle unrelated synthetic wait')
+  assert.equal(host2.rt.coordDb.getWork(wDId).status, 'waiting', '#W_D must remain waiting after stopped child receipt')
+  assert.ok(host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBeforeStoppedReceipt, 'stopped child receipt turn must be suppressed/cancelled')
+  host2.emit('b', 'turn/end', { turn: 10, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } })
+
+  // Real explicit receipt for `#W_D`'s own synthetic wait arrives on Turn 11 -> adopts and completes `#W_D`.
+  host2.emit('b', 'turn/start', { turn: 11 })
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Real opaque child result for c-wD-synth' }],
+    source: { kind: 'session-receipt', senderSessionId: 'fresh-opaque-worker-99' },
+  })
+  assert.equal(host2.rt.coordDb.getWork(wDId).status, 'running')
+  host2.emit('b', 'assistant/message', assistantText('Finished W_D with real opaque receipt.'))
+  host2.emit('b', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  await settled(() => host2.rt.coordDb.getWork(wDId).status === 'done')
+  assert.equal(host2.rt.coordDb.getWork(wDId).status, 'done')
+
+  // Also verify emitWorkSettled stops dispatched sessions migrated across part rollover even if work.sessionId is stale.
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Cross-rollover settlement cleanup', deliver_to: 'me' }, 'a')
+  await settled(() => h2Followups().some(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId, wDId].includes(m.source.coordWorkId)))
+  const wEMsg = h2Followups().findLast(m => m.source?.coordWorkId && ![wReuseId, wAId, wBId, wCId, wDId].includes(m.source.coordWorkId))
+  const wEId = wEMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 12 })
+  host2.emit('b', 'user/message', { content: wEMsg.content, source: wEMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-wE', name: 'create_session', arguments: '{"title":"wE-child"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-wE', content: [{ type: 'text', text: '{"session_id":"wE-child-1"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on wE-child-1.'))
+  host2.emit('b', 'turn/end', { turn: 12, reason: { kind: 'completed' } })
+  assert.equal(host2.rt.hasDispatchedSessions('b', wEId), true)
+  // Migrate dispatched records to a rolled-over part ID while leaving work.sessionId pointing to old 'b'.
+  host2.rt.moveDispatchedSessions('b', 'b-part-2')
+  assert.equal(host2.rt.hasDispatchedSessions('b-part-2', wEId), true)
+  await host2.tool('cancel_work', { target: host2.rt.coordDb.getWork(wEId).workRef, reason: 'rollover cleanup' }, 'a')
+  await settled(() => !host2.rt.hasDispatchedSessions('b-part-2', wEId))
+  assert.equal(host2.rt.hasDispatchedSessions('b-part-2', wEId), false, 'settling work must clean up dispatched records migrated to a new part session')
 })

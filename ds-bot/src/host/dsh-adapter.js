@@ -887,8 +887,9 @@ export function install(rt) {
     const work = payload?.work
     if (typeof work?.workId === 'string') {
       clearAdoptionRecovery(work.workId)
-      const sid = typeof work.sessionId === 'string' && work.sessionId !== '' ? work.sessionId : undefined
-      void rt.stopDispatchedSessions?.(sid, { workId: work.workId })?.catch?.(() => {})
+      // Scan all parent sessions for `work.workId` so records migrated across part rollovers
+      // are always stopped even if `work.sessionId` still references an earlier part ID.
+      void rt.stopDispatchedSessions?.(undefined, { workId: work.workId })?.catch?.(() => {})
     }
     if (work && typeof work === 'object') {
       if (emittedWorkRefs.has(work)) return

@@ -1334,6 +1334,7 @@ export function install(rt) {
           return record
         }
       }
+      if (sourceWorkId !== undefined) return undefined
       const opaqueAt = foregroundOpaqueDispatches.get(parentSessionId)
       if (opaqueAt !== undefined && (Date.now() - opaqueAt) < dispatchedSessionTimeoutMs) return undefined
       for (const record of map.values()) {
@@ -1346,10 +1347,10 @@ export function install(rt) {
       const direct = map.get(senderSid)
       if (direct !== undefined) return direct
       if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
-      // Never let a known team Bot, group room, tracked DSH subagent, or untracked foreground
-      // helper session match a synthetic wait, and never fall through to body-text matching
-      // against a DIFFERENT concrete childSessionId.
-      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid) || foregroundDispatchedSessions.has(senderSid)) {
+      // Never let a known team Bot, group room, tracked DSH subagent, untracked foreground
+      // helper session, or stopped/timed-out dispatched session match a synthetic wait, and
+      // never fall through to body-text matching against a DIFFERENT concrete childSessionId.
+      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid) || foregroundDispatchedSessions.has(senderSid) || isStoppedDispatchedSession(senderSid)) {
         return undefined
       }
       return matchSyntheticRecord()
