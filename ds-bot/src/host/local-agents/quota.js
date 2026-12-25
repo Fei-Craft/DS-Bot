@@ -11,9 +11,9 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join, posix, win32 } from 'node:path'
+import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { satisfies } from 'semver'
 import {
@@ -134,7 +134,10 @@ export function isCodexCustomProvider(spec, { env = process.env, home = homedir(
     const info = inspectCodexProviderConfig(home, platform, fileEnv, isolated)
     if (info.status === 'malformed' || info.status === 'relative-override') return false
 
-    const envBaseUrl = resolveEffectiveEnvValue(specEnv, env, 'OPENAI_BASE_URL', platform)
+    // Codex loads `$CODEX_HOME/.env` after spawning, overriding inherited env values.
+    const envBaseUrl = info.dotEnvOpenAiBaseUrl !== undefined
+      ? (info.dotEnvOpenAiBaseUrl.value.trim() === '' ? undefined : info.dotEnvOpenAiBaseUrl.value.trim())
+      : resolveEffectiveEnvValue(specEnv, env, 'OPENAI_BASE_URL', platform)
     if (info.status === 'missing') {
       return envBaseUrl !== undefined ? isCustomOpenAiUrl(envBaseUrl) : false
     }
@@ -162,40 +165,83 @@ export function isCodexCustomProvider(spec, { env = process.env, home = homedir(
   }
 }
 
+const normPathForCompare = (filePath, platform) => {
+  const abs = platform === 'win32' ? win32.resolve(filePath) : resolve(filePath)
+  return platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+function collectClaudeProjectSettingsDirs(cwd, home, platform) {
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteFor(cwd, platform)) return []
+  const dirs = []
+  const homeNorm = typeof home === 'string' && home !== '' ? normPathForCompare(home, platform) : undefined
+  let cursor = platform === 'win32' ? win32.resolve(cwd) : resolve(cwd)
+  for (;;) {
+    if (homeNorm !== undefined && normPathForCompare(cursor, platform) === homeNorm) break
+    dirs.push(cursor)
+    if (existsSync(join(cursor, '.git'))) break
+    const parent = platform === 'win32' ? win32.dirname(cursor) : dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+  return dirs.reverse()
+}
+
+function applyClaudeSettings(target, settings) {
+  if (settings === undefined || settings.malformed === true) return
+  if (Object.hasOwn(settings, 'apiKeyHelper') && typeof settings.apiKeyHelper === 'string') {
+    target.apiKeyHelper = settings.apiKeyHelper.trim()
+  }
+  if (!isRecord(settings.env)) return
+  for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']) {
+    if (Object.hasOwn(settings.env, key) && typeof settings.env[key] === 'string') {
+      target[key] = settings.env[key].trim()
+    }
+  }
+}
+
 /**
  * Whether a Claude Code route targets a third-party/API-key endpoint rather than an
  * official Claude subscription. Host `process.env.ANTHROPIC_*` variables are stripped
  * by `discover.js` `cleanEnv()` before spawn and are intentionally NOT read here; only
- * `spec.env` overrides and `$CLAUDE_CONFIG_DIR/settings.json` actually reach the CLI.
+ * `spec.env`, `$CLAUDE_CONFIG_DIR/settings.json`, and (when `cwd` is supplied) project
+ * `.claude/settings.json` / `.claude/settings.local.json` actually reach the CLI.
  */
-export function isClaudeCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform } = {}) {
+export function isClaudeCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform, cwd } = {}) {
   try {
     if (spec?.kind !== 'claude') return false
     const specEnv = isRecord(spec.env) ? spec.env : {}
-    if (envString(specEnv, 'ANTHROPIC_AUTH_TOKEN', platform) !== undefined) return true
-    if (envString(specEnv, 'ANTHROPIC_API_KEY', platform) !== undefined) return true
-    const specBaseUrl = envString(specEnv, 'ANTHROPIC_BASE_URL', platform)
-    if (specBaseUrl !== undefined && isCustomAnthropicUrl(specBaseUrl)) return true
+    const effective = {
+      ANTHROPIC_BASE_URL: envString(specEnv, 'ANTHROPIC_BASE_URL', platform) ?? '',
+      ANTHROPIC_AUTH_TOKEN: envString(specEnv, 'ANTHROPIC_AUTH_TOKEN', platform) ?? '',
+      ANTHROPIC_API_KEY: envString(specEnv, 'ANTHROPIC_API_KEY', platform) ?? '',
+      apiKeyHelper: '',
+    }
 
     const isolated = spec.profile === true
     const configDirRaw = resolveEnvConfigDir(spec, specEnv, env, 'CLAUDE_CONFIG_DIR', platform)
-    let dir
+    let userSettingsFile
     if (configDirRaw !== '') {
-      if (!isAbsoluteFor(configDirRaw, platform)) return false
-      dir = configDirRaw
-    } else {
-      if (isolated || typeof home !== 'string' || home === '') return false
-      dir = join(home, '.claude')
+      if (isAbsoluteFor(configDirRaw, platform)) userSettingsFile = join(configDirRaw, 'settings.json')
+    } else if (!isolated && typeof home === 'string' && home !== '') {
+      userSettingsFile = join(home, '.claude', 'settings.json')
     }
-    const settings = readClaudeSettingsJson(join(dir, 'settings.json'))
-    if (settings === undefined || settings.malformed === true) return false
-    if (typeof settings.apiKeyHelper === 'string' && settings.apiKeyHelper.trim() !== '') return true
-    const settingsEnv = isRecord(settings.env) ? settings.env : {}
-    if (typeof settingsEnv.ANTHROPIC_AUTH_TOKEN === 'string' && settingsEnv.ANTHROPIC_AUTH_TOKEN.trim() !== '') return true
-    if (typeof settingsEnv.ANTHROPIC_API_KEY === 'string' && settingsEnv.ANTHROPIC_API_KEY.trim() !== '') return true
-    if (typeof settingsEnv.ANTHROPIC_BASE_URL === 'string' && settingsEnv.ANTHROPIC_BASE_URL.trim() !== '') {
-      return isCustomAnthropicUrl(settingsEnv.ANTHROPIC_BASE_URL)
+    if (userSettingsFile !== undefined) {
+      applyClaudeSettings(effective, readClaudeSettingsJson(userSettingsFile))
     }
+
+    const userSettingsNorm = userSettingsFile === undefined ? undefined : normPathForCompare(userSettingsFile, platform)
+    for (const dir of collectClaudeProjectSettingsDirs(cwd, home, platform)) {
+      const shared = join(dir, '.claude', 'settings.json')
+      if (userSettingsNorm === undefined || normPathForCompare(shared, platform) !== userSettingsNorm) {
+        applyClaudeSettings(effective, readClaudeSettingsJson(shared))
+      }
+      applyClaudeSettings(effective, readClaudeSettingsJson(join(dir, '.claude', 'settings.local.json')))
+    }
+
+    if (effective.apiKeyHelper !== '') return true
+    if (effective.ANTHROPIC_AUTH_TOKEN !== '') return true
+    if (effective.ANTHROPIC_API_KEY !== '') return true
+    if (effective.ANTHROPIC_BASE_URL !== '') return isCustomAnthropicUrl(effective.ANTHROPIC_BASE_URL)
     return false
   } catch {
     return false

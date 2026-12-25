@@ -935,6 +935,7 @@ export const CODEX_CONFIG_MAX_BYTES = 256 * 1024
 export const CODEX_BUILTIN_PROVIDERS = new Set(['oss', 'ollama', 'lmstudio'])
 const CONFIG_CACHE_MAX = 16
 const codexConfigCache = new Map()
+const codexDotEnvCache = new Map()
 
 function isTomlBareKeyChar(ch) {
   return typeof ch === 'string' && /[A-Za-z0-9_-]/u.test(ch)
@@ -1481,9 +1482,82 @@ function readCodexConfigSummary(file) {
   }
 }
 
+function parseDotEnvValue(raw) {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { ok: true, value: '' }
+  const quote = trimmed[0]
+  if (quote === '"') {
+    let out = ''
+    for (let i = 1; i < trimmed.length; i += 1) {
+      const ch = trimmed[i]
+      if (ch === '\\') {
+        const next = trimmed[i + 1]
+        if (next === undefined) return { ok: false }
+        if (next === 'n') out += '\n'
+        else if (next === 'r') out += '\r'
+        else if (next === 't') out += '\t'
+        else out += next
+        i += 1
+        continue
+      }
+      if (ch === '"') {
+        const tail = trimmed.slice(i + 1).trimStart()
+        if (tail !== '' && !tail.startsWith('#')) return { ok: false }
+        return { ok: true, value: out }
+      }
+      out += ch
+    }
+    return { ok: false }
+  }
+  if (quote === "'") {
+    const end = trimmed.indexOf("'", 1)
+    if (end === -1) return { ok: false }
+    const tail = trimmed.slice(end + 1).trimStart()
+    if (tail !== '' && !tail.startsWith('#')) return { ok: false }
+    return { ok: true, value: trimmed.slice(1, end) }
+  }
+  const comment = /\s+#/.exec(trimmed)
+  return { ok: true, value: (comment === null ? trimmed : trimmed.slice(0, comment.index)).trim() }
+}
+
+function readCodexDotEnvVar(file, targetKey, platform) {
+  const cacheKey = `${platform}:${targetKey}:${file}`
+  try {
+    const info = statSync(file, { bigint: true, throwIfNoEntry: false })
+    if (info === undefined || !info.isFile() || Number(info.size) > CODEX_CONFIG_MAX_BYTES) {
+      codexDotEnvCache.delete(cacheKey)
+      return undefined
+    }
+    const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
+    const cached = codexDotEnvCache.get(cacheKey)
+    if (cached?.stamp === stamp) return cached.entry
+    let text = readFileSync(file, 'utf8')
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1)
+    let entry
+    for (const rawLine of text.split(/\r?\n/u)) {
+      let line = rawLine.trimStart()
+      if (line === '' || line.startsWith('#')) continue
+      if (/^export\s+/u.test(line)) line = line.replace(/^export\s+/u, '')
+      const eq = line.indexOf('=')
+      if (eq <= 0) continue
+      const key = line.slice(0, eq).trim()
+      const matches = platform === 'win32' ? key.toUpperCase() === targetKey : key === targetKey
+      if (!matches) continue
+      const parsed = parseDotEnvValue(line.slice(eq + 1))
+      if (parsed.ok) entry = { declared: true, value: parsed.value }
+    }
+    codexDotEnvCache.delete(cacheKey)
+    codexDotEnvCache.set(cacheKey, { stamp, entry })
+    if (codexDotEnvCache.size > CONFIG_CACHE_MAX) codexDotEnvCache.delete(codexDotEnvCache.keys().next().value)
+    return entry
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * Single source of truth for Codex CLI `config.toml` provider resolution, shared by
- * sign-in probing (#4080) and official ChatGPT quota gating (#3926, #4081).
+ * Single source of truth for Codex CLI `config.toml` and `$CODEX_HOME/.env` provider
+ * resolution, shared by sign-in probing (#4080) and official ChatGPT quota gating (#3926, #4081).
  */
 export function inspectCodexProviderConfig(home, platform, fileEnv, isolated) {
   const codexHome = envValue(fileEnv, 'CODEX_HOME', platform)
@@ -1495,7 +1569,9 @@ export function inspectCodexProviderConfig(home, platform, fileEnv, isolated) {
     if (isolated === true || typeof home !== 'string' || home === '') return { status: 'missing', skipsOpenAiAuth: false }
     dir = join(home, '.codex')
   }
-  return readCodexConfigSummary(join(dir, 'config.toml'))
+  const summary = readCodexConfigSummary(join(dir, 'config.toml'))
+  const dotEnvOpenAiBaseUrl = readCodexDotEnvVar(join(dir, '.env'), 'OPENAI_BASE_URL', platform)
+  return dotEnvOpenAiBaseUrl === undefined ? summary : { ...summary, dotEnvOpenAiBaseUrl }
 }
 
 function codexConfigSkipsOpenAiAuth(home, platform, fileEnv, isolated) {

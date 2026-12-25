@@ -287,3 +287,83 @@ test('Claude custom provider detection inspects spec.env and settings.json while
   assert.equal(isCustomProviderRoute({ kind: 'acp', id: 'antigravity' }, { home, env: {} }), false)
   assert.equal(isCustomProviderRoute({ kind: 'acp', id: 'grok-cli' }, { home, env: {} }), false)
 })
+
+test('Codex $CODEX_HOME/.env OPENAI_BASE_URL overrides config and inherited env with platform case rules and profile isolation', (t) => {
+  const { root, home, codexHome } = makeSandbox(t, 'dsb-4081-dotenv-')
+  const configFile = join(codexHome, 'config.toml')
+  const envFile = join(codexHome, '.env')
+
+  // Missing config.toml + custom .env.
+  writeFresh(envFile, 'OPENAI_BASE_URL=http://127.0.0.1:4000/v1 # local proxy\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  // Official config.toml + custom .env with export and quotes.
+  writeFresh(configFile, 'model_provider = "openai"\n')
+  writeFresh(envFile, 'export OPENAI_BASE_URL="https://api.tokenplus.cn/v1"\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  // Empty .env value clears host proxy OPENAI_BASE_URL.
+  writeFresh(envFile, 'OPENAI_BASE_URL=\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: { OPENAI_BASE_URL: 'http://127.0.0.1:4000/v1' } }), false)
+
+  // Official .env value overrides host proxy OPENAI_BASE_URL.
+  writeFresh(envFile, 'OPENAI_BASE_URL=\'https://api.openai.com/v1\'\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: { OPENAI_BASE_URL: 'http://127.0.0.1:4000/v1' } }), false)
+
+  // Custom provider requiring OpenAI auth without base_url honors .env override.
+  writeFresh(configFile, 'model_provider = "my-openai"\n[model_providers.my-openai]\nrequires_openai_auth = true\n')
+  writeFresh(envFile, 'OPENAI_BASE_URL=http://127.0.0.1:4100/v1\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, env: {} }), true)
+
+  // Case rules: POSIX ignores lowercase openai_base_url; win32 matches case-insensitively.
+  writeFresh(configFile, 'model_provider = "openai"\n')
+  writeFresh(envFile, 'openai_base_url=http://127.0.0.1:4200/v1\n')
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'linux', env: {} }), false)
+  assert.equal(isCodexCustomProvider(codexSpec(), { home, platform: 'win32', env: {} }), true)
+
+  // Isolated profile reads only its own CODEX_HOME/.env and never leaks global ~/.codex/.env.
+  writeFresh(envFile, 'OPENAI_BASE_URL=http://127.0.0.1:4300/v1\n')
+  const profileDir = join(root, 'codex-profile')
+  mkdirSync(profileDir, { recursive: true })
+  assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir }), { home, env: {} }), false)
+  writeFresh(join(profileDir, '.env'), 'OPENAI_BASE_URL=http://127.0.0.1:4400/v1\n')
+  assert.equal(isCodexCustomProvider(codexSpec({ profile: true, profileDir }), { home, env: {} }), true)
+})
+
+test('Claude project-level .claude/settings.json and settings.local.json override user settings within the git repo boundary', (t) => {
+  const { root, home, claudeHome } = makeSandbox(t, 'dsb-4081-claude-proj-')
+  const userSettings = join(claudeHome, 'settings.json')
+  writeFresh(userSettings, JSON.stringify({ env: {} }))
+
+  const outerDir = join(root, 'outer')
+  const repoDir = join(outerDir, 'repo')
+  const subDir = join(repoDir, 'packages', 'app')
+  mkdirSync(join(outerDir, '.claude'), { recursive: true })
+  mkdirSync(join(repoDir, '.git'), { recursive: true })
+  mkdirSync(join(repoDir, '.claude'), { recursive: true })
+  mkdirSync(join(subDir, '.claude'), { recursive: true })
+
+  // Ancestor outside .git must not leak into the repo.
+  writeFresh(join(outerDir, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://outer-proxy.example/v1' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), false)
+
+  // Repo-root .claude/settings.json applies to subdirectories.
+  writeFresh(join(repoDir, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://repo-proxy.example/v1' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), true)
+
+  // Subdir .claude/settings.local.json can override back to official endpoint.
+  writeFresh(join(subDir, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), false)
+
+  // Project-level ANTHROPIC_AUTH_TOKEN and apiKeyHelper also mark custom.
+  writeFresh(join(subDir, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: 'proj-token' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), true)
+  writeFresh(join(subDir, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: '' }, apiKeyHelper: 'node helper.js' }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), true)
+
+  // User custom setting can be cleared back to official by project settings.local.json.
+  writeFresh(userSettings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://user-proxy.example/v1' } }))
+  writeFresh(join(repoDir, '.claude', 'settings.json'), JSON.stringify({ env: {} }))
+  writeFresh(join(subDir, '.claude', 'settings.local.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: '' } }))
+  assert.equal(isClaudeCustomProvider(claudeSpec(), { home, env: {}, cwd: subDir }), false)
+})

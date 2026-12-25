@@ -269,6 +269,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.deps = deps
     this.engines = new Map()   // route -> engine driver
     this.engineSpecs = new Map() // route -> the spec args/env handed to spawnEngine
+    this.retiredDrivers = new Set() // superseded drivers kept alive until active holders finish
     this.live = new Map()      // sessionId -> live session
     this.modelCache = new Map()
     this.modelCatalogCwds = new Map()
@@ -395,6 +396,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     return driver.readRateLimits(options)
   }
 
+  drainRetiredDrivers() {
+    for (const driver of Array.from(this.retiredDrivers)) {
+      if (this.engineInUse(driver)) continue
+      this.retiredDrivers.delete(driver)
+      void driver.close?.().catch(() => {})
+    }
+  }
+
   engine(route) {
     let driver = this.engines.get(route)
     if (driver !== undefined) {
@@ -409,10 +418,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       const customNow = typeof this.deps.isCustomProviderRoute === 'function'
         ? this.deps.isCustomProviderRoute(route, spec)
         : undefined
-      if (spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {}) || (customNow !== undefined && baked.customProvider !== customNow)) {
+      const specChanged = spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})
+      const providerChanged = !specChanged && customNow !== undefined && baked.customProvider !== customNow
+      if (specChanged || providerChanged) {
         this.engines.delete(route)
         this.engineSpecs.delete(route)
-        void driver.close?.().catch(() => {})
+        if (providerChanged && this.engineInUse(driver)) {
+          // A hot config flip must never abort sibling running or approval-suspended
+          // turns on the shared Claude/Codex driver; drain once the last holder exits.
+          this.retiredDrivers.add(driver)
+        } else {
+          void driver.close?.().catch(() => {})
+        }
         driver = undefined
       }
     }
@@ -1152,7 +1169,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           && (existing.spec?.kind === 'codex' || existing.spec?.kind === 'claude')
           && existing.state === 'idle'
           && existing.pending.size === 0
-          && existing.customProvider !== this.deps.isCustomProviderRoute(route, spec)
+          && existing.customProvider !== this.deps.isCustomProviderRoute(route, spec, existing.cwd === undefined ? undefined : { cwd: existing.cwd })
         const envOrArgsChanged = existing.secretsStale === true
           || providerFlipped
           || supportsSecretEnv(existing.spec) !== supportsSecretEnv(spec)
@@ -1539,8 +1556,10 @@ export class LocalAgentAdapter extends LlmAdapter {
 
         if (forgotten !== undefined) await Promise.resolve(forgotten).catch(() => {})
         if (!preClosedEngine && !this.engineInUse(live.engine)) {
+          this.retiredDrivers.delete(live.engine)
           await live.engine.close?.().catch(() => {})
         }
+        this.drainRetiredDrivers()
       } finally {
         // Wake parked stream waiters only after child exit settles so callers
         // awaiting closeLive/closeRoute before attaching a rejection handler
@@ -2260,15 +2279,22 @@ export class LocalAgentAdapter extends LlmAdapter {
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
     let resolution
+    let quotaCwd
     if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
       const existingLive = this.live.get(String(sessionId))
       const warmRoute = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined
         ? existingLive.route
         : undefined
+      const requestedSpec = this.specOf(requestedRoute)
+      if (requestedSpec?.kind === 'claude') {
+        quotaCwd = existingLive?.cwd
+          ?? (typeof this.deps.cwdFor === 'function' ? await Promise.resolve(this.deps.cwdFor(sessionId, options.session)).catch(() => undefined) : undefined)
+      }
       resolution = this.deps.resolveQuotaRoute(requestedRoute, {
         sessionId: String(sessionId),
         exclude: triedRoutes,
         warmRoute,
+        ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
       })
       if (resolution?.route && resolution.route !== requestedRoute) {
         effectiveRoute = resolution.route
@@ -2301,7 +2327,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // the very cooldown that proves the account is rate-limited.
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(effectiveRoute) : undefined
     const quotaCustomProvider = typeof this.deps.isCustomProviderRoute === 'function'
-      ? this.deps.isCustomProviderRoute(effectiveRoute)
+      ? this.deps.isCustomProviderRoute(effectiveRoute, undefined, quotaCwd === undefined ? undefined : { cwd: quotaCwd })
       : undefined
     let claimedLive
     let live
@@ -2766,6 +2792,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           const next = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: nextTried,
+            ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
           })
           if (next?.route && !nextTried.has(next.route)) {
             releaseClaim()
@@ -2800,6 +2827,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           const standby = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: new Set([effectiveRoute]),
+            ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
           })
           if (standby?.route && standby.route !== effectiveRoute) {
             this.deps.onQuotaFailover?.({
@@ -4262,6 +4290,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       model,
     })
     live.cwd = cwd
+    if (typeof this.deps.isCustomProviderRoute === 'function') {
+      live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, { cwd })
+    }
     const onAbort = () => {
       if (!live.dead) {
         live.dead = true
@@ -4364,6 +4395,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? await this.openCwdFor(live, sessionId, signal)
       : live.cwd ?? await this.openCwdFor(live, sessionId, signal)
     live.cwd = cwd
+    if (typeof this.deps.isCustomProviderRoute === 'function') {
+      live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, { cwd })
+    }
     signal?.throwIfAborted()
     const hadMcpBefore = live.mcp !== undefined || live.mcpInitPromise !== undefined
     const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
@@ -4598,6 +4632,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (supportsSecretEnv(live.spec) && live.spec.kind !== 'codex' && hasSecretEnv(live.secrets)) {
         openArgs.env = live.secrets
       }
+      if (live.spec.kind === 'claude' && live.customProvider !== undefined) {
+        openArgs.customProvider = live.customProvider
+      }
       if (isSharedAcp && openArgs.mcp !== undefined) {
         const syncClaimedGeneration = (meta) => {
           if (live.claimedMcpMeta !== undefined
@@ -4649,6 +4686,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
             live.engine.forget?.(sessionId, { expectedSession: lateSession })
             if (live.spec.kind === 'codex' && !this.engineInUse(live.engine)) {
+              this.retiredDrivers.delete(live.engine)
               await live.engine.close?.().catch(() => {})
             }
           }, () => {}).finally(finishAttempt)
@@ -4744,6 +4782,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       const cwd = await this.openCwdFor(live, sessionId, signal)
       signal?.throwIfAborted()
       live.cwd = cwd
+      if (typeof this.deps.isCustomProviderRoute === 'function') {
+        live.customProvider = this.deps.isCustomProviderRoute(live.route, live.spec, { cwd })
+      }
       const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
       const extraDirsSig = JSON.stringify(extraDirs)
       await this.openEngineSession(live, sessionId, this.buildSessionOpenOptions(live, {
@@ -4956,7 +4997,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // successfully may only clear a cooldown when none fresher was written since
     // this attempt started.
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(route) : undefined
-    const quotaCustomProvider = typeof this.deps.isCustomProviderRoute === 'function'
+    let quotaCustomProvider = typeof this.deps.isCustomProviderRoute === 'function'
       ? this.deps.isCustomProviderRoute(route, spec)
       : undefined
     const isolated = spec.kind === 'codex'
@@ -4972,11 +5013,15 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
+      if (typeof this.deps.isCustomProviderRoute === 'function' && probeDir !== undefined) {
+        quotaCustomProvider = this.deps.isCustomProviderRoute(route, spec, { cwd: probeDir })
+      }
       session = await engine.open(sideId, {
         cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model: record.model, ephemeral: true,
         ...(spec.kind === 'acp' && spec.sessionPerProcess === true ? { signal: effectiveSignal } : {}),
         instructions: spec.kind === 'codex' ? system : undefined,
         system: spec.kind === 'claude' ? system : undefined,
+        ...(spec.kind === 'claude' && quotaCustomProvider !== undefined ? { customProvider: quotaCustomProvider } : {}),
       }).catch((error) => {
         effectiveSignal.throwIfAborted()
         throw toLlmError(error, { spec, route })
@@ -5028,9 +5073,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
       } finally {
         engine.forget?.(sideId)
-        if (isolated || !this.engineInUse(engine, request)) await engine.close?.().catch(() => {})
+        if (isolated || !this.engineInUse(engine, request)) {
+          this.retiredDrivers.delete(engine)
+          await engine.close?.().catch(() => {})
+        }
         await cleanupProbeDir(probeDir)
         this.sideRequests.delete(request)
+        this.drainRetiredDrivers()
         request.done.resolve()
       }
     }
@@ -5074,8 +5123,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     await Promise.all(requests.map(request => request.done.promise))
     for (const live of Array.from(this.live.values())) await this.closeLive(live, { forceCloseMcp: true })
     for (const engine of Array.from(this.engines.values())) await engine.close?.().catch(() => {})
+    for (const engine of Array.from(this.retiredDrivers)) await engine.close?.().catch(() => {})
     this.engines.clear()
     this.engineSpecs.clear()
+    this.retiredDrivers.clear()
     this.carriedSessionState.clear()
   }
 }

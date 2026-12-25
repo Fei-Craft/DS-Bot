@@ -388,11 +388,11 @@ export function install(rt, {
     if (split !== null) return profileProbes.get(route)?.signedIn ?? null
     return found.get(route)?.signedIn ?? null
   }
-  const isCustomRoute = (routeOrSpec) => {
+  const isCustomRoute = (routeOrSpec, options) => {
     if (routeOrSpec === undefined || routeOrSpec === null || routeOrSpec === '') return false
     try {
       const spec = typeof routeOrSpec === 'string' ? adapter.specOf(routeOrSpec) : routeOrSpec
-      return isCustomProviderSpec(spec)
+      return isCustomProviderSpec(spec, options)
     } catch {
       return false
     }
@@ -463,9 +463,11 @@ export function install(rt, {
     }
   }
   const spawnEngine = (kind, route, spec) => {
-    const customProvider = isCustomRoute(spec)
+    const engineCustomProvider = isCustomRoute(spec)
     return spawnEngineWithHooks(kind, route, spec, {
-      onQuotaUpdate: (r, payload) => onQuotaUpdate(r, payload, { customProvider }),
+      onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
+        customProvider: meta?.customProvider ?? engineCustomProvider,
+      }),
     })
   }
 
@@ -477,13 +479,18 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
-    isCustomProviderRoute: (route, spec) => isCustomRoute(spec ?? route),
+    isCustomProviderRoute: (route, spec, options) => isCustomRoute(spec ?? route, options),
     resolveQuotaRoute: (requestedRoute, opts = {}) => {
-      // Custom/third-party API routes serve their own limits: release any stale
-      // official cooldown or block on this exact route and never enter the official
-      // subscription failover pool (nor fail over out into official accounts).
-      if (isCustomRoute(requestedRoute)) {
-        releaseCustomRouteCooldown(requestedRoute)
+      // Custom/third-party API routes serve their own limits and never enter the
+      // official subscription failover pool (nor fail over out into official accounts).
+      // Only clear the route-wide official cooldown when the route config itself moved
+      // to a custom API — a project-level .claude/settings.json override must not wipe
+      // another official session's real subscription cooldown.
+      const routeLevelCustom = isCustomRoute(requestedRoute)
+      const cwdCustom = !routeLevelCustom && typeof opts.cwd === 'string' && opts.cwd !== ''
+        && isCustomRoute(requestedRoute, { cwd: opts.cwd })
+      if (routeLevelCustom || cwdCustom) {
+        if (routeLevelCustom) releaseCustomRouteCooldown(requestedRoute)
         const excluded = opts.exclude instanceof Set ? opts.exclude : new Set(opts.exclude ?? [])
         return {
           route: excluded.has(requestedRoute) ? null : requestedRoute,

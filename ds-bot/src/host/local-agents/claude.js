@@ -100,13 +100,14 @@ export class ClaudeEngine {
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env, customProvider }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
+    if (customProvider !== undefined) session.customProvider = customProvider
     return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs, env })
   }
 
@@ -671,7 +672,7 @@ class ClaudeSession {
         this.checkMcpReconnectResponse(event)
         break
       case 'rate_limit_event': {
-        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event)
+        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event, { customProvider: this.customProvider })
         break
       }
       case 'result':

@@ -78,6 +78,7 @@ function makeFakeSession(route, seq) {
     acpSessionId: `${route}-sess-${seq}`,
     cliSessionId: `${route}-cli-${seq}`,
     dead: false,
+    cancel() {},
     push(event) {
       const w = waiters.shift()
       if (w !== undefined) w(event)
@@ -102,12 +103,13 @@ function patchPrototypeEngine(t, Proto, handler) {
   let seq = 0
   Proto.open = async function open(_sessionId, opts) {
     const sess = makeFakeSession(this.route, ++seq)
+    if (opts?.customProvider !== undefined) sess.customProvider = opts.customProvider
     if (opts?.resumeId) {
       sess.acpSessionId = opts.resumeId
       sess.cliSessionId = opts.resumeId
       sess.resumed = true
     }
-    handler.onOpen?.(this, sess)
+    handler.onOpen?.(this, sess, opts)
     return sess
   }
   Proto.prompt = async function prompt(session, blocks, opts) {
@@ -508,4 +510,171 @@ test('Claude Code with custom settings.json bypasses official rate_limit_event c
     err => err.code === 'LOCAL_AGENT_QUOTA',
   )
   assert.equal(calls, 4, 'official Claude route must stay pre-blocked after live 100% rate_limit_event')
+})
+
+test('Hot-flipping ~/.claude/settings.json while Session A is active retires driver without aborting Session A and closes once drained', async (t) => {
+  const closedDrivers = []
+  let releaseTurnA
+  const turnAStarted = new Promise((resolve) => {
+    patchPrototypeEngine(t, ClaudeEngine.prototype, {
+      async onPrompt(engine, session, blocks) {
+        const promptText = blocks?.[0]?.text ?? ''
+        if (promptText.includes('turn-a')) {
+          resolve(engine)
+          await new Promise((done) => { releaseTurnA = done })
+        }
+        session.push({ type: 'text', text: `ok-${promptText}` })
+        session.push({ type: 'done' })
+      },
+      onClose(engine) {
+        closedDrivers.push(engine)
+      },
+    })
+  })
+
+  const { claudeHome, adapter } = await setupHost(t, {
+    claudeSettings: OFFICIAL_CLAUDE_SETTINGS,
+    engineKey: 'local-claude-code',
+  })
+
+  const pA = collectText(adapter.stream({
+    provider: 'local-claude-code',
+    model: 'default',
+    sessionId: 'sess-a',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'turn-a' }] }],
+  }))
+  const driverA = await turnAStarted
+
+  // Flip user settings.json to custom proxy while Session A is mid-turn, then start Session B.
+  writeFresh(join(claudeHome, 'settings.json'), CUSTOM_CLAUDE_SETTINGS)
+  const replyB = await collectText(adapter.stream({
+    provider: 'local-claude-code',
+    model: 'default',
+    sessionId: 'sess-b',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'turn-b' }] }],
+  }))
+  assert.match(replyB, /ok-.*turn-b/s)
+  assert.equal(closedDrivers.includes(driverA), false, 'retired driverA must stay open while Session A is still running')
+
+  releaseTurnA()
+  const replyA = await pA
+  assert.match(replyA, /ok-.*turn-a/s)
+
+  // Closing Session A now drains driverA.
+  await adapter.closeSession('sess-a', 'test-done')
+  assert.equal(closedDrivers.includes(driverA), true, 'retired driverA must close once its last active holder exits')
+})
+
+test('Codex route configured via $CODEX_HOME/.env OPENAI_BASE_URL bypasses official meter and never fails over to official sibling', async (t) => {
+  const calls = []
+  patchPrototypeEngine(t, CodexEngine.prototype, {
+    async onPrompt(engine, session) {
+      calls.push(engine.route)
+      engine.onQuotaUpdate?.(engine.route, exhaustedCodexPayload())
+      if (calls.length === 1) {
+        session.push({ type: 'error', error: Object.assign(new Error('429 proxy limit'), { status: 429 }) })
+        return
+      }
+      session.push({ type: 'text', text: 'dotenv-proxy-ok' })
+      session.push({ type: 'done' })
+    },
+  })
+  const { root, codexHome, adapter, rt } = await setupHost(t, { codexConfig: OFFICIAL_CODEX_TOML })
+  writeFresh(join(codexHome, '.env'), 'OPENAI_BASE_URL=http://127.0.0.1:4000/v1\n')
+  const officialSiblingDir = join(root, 'codex-official')
+  mkdirSync(officialSiblingDir, { recursive: true })
+  writeFresh(join(officialSiblingDir, 'config.toml'), OFFICIAL_CODEX_TOML)
+  rt.state.localAgents.profiles.push({ id: 'official', baseRoute: 'local-codex-cli', name: 'Official', configDir: officialSiblingDir })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  const list = await rt.localAgentsEndpoint('local-agents', {})
+  const codex = list.detected.find(entry => entry.route === 'local-codex-cli')
+  assert.equal(codex.supportsQuota, false)
+
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 's-env-1', messages: [{ role: 'user', content: [{ type: 'text', text: 'first' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.deepEqual(calls, ['local-codex-cli'], 'dotenv proxy must not fail over to official sibling')
+
+  const ok = await collectText(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 's-env-1', messages: [{ role: 'user', content: [{ type: 'text', text: 'second' }] }] }))
+  assert.equal(ok, 'dotenv-proxy-ok')
+  assert.deepEqual(calls, ['local-codex-cli', 'local-codex-cli'])
+})
+
+test('Claude project-level .claude/settings.json isolates proxy cwd from official cwd on the same route', async (t) => {
+  const proxyRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-repo-proxy-'))
+  const officialRepo = mkdtempSync(join(tmpdir(), 'dsb-4081-repo-official-'))
+  t.after(() => {
+    rmSync(proxyRepo, { recursive: true, force: true })
+    rmSync(officialRepo, { recursive: true, force: true })
+  })
+  mkdirSync(join(proxyRepo, '.git'), { recursive: true })
+  mkdirSync(join(proxyRepo, '.claude'), { recursive: true })
+  writeFresh(join(proxyRepo, '.claude', 'settings.json'), CUSTOM_CLAUDE_SETTINGS)
+  mkdirSync(join(officialRepo, '.git'), { recursive: true })
+
+  const cwdBySession = { 'c-proxy': proxyRepo, 'c-official': officialRepo }
+  const calls = []
+  let proxyAttempts = 0
+  const observedCustomFlags = {}
+  patchPrototypeEngine(t, ClaudeEngine.prototype, {
+    onOpen(_engine, session, opts) {
+      observedCustomFlags[session.acpSessionId] = opts?.customProvider
+    },
+    async onPrompt(engine, session, blocks) {
+      const promptText = blocks?.[0]?.text ?? ''
+      calls.push(promptText)
+      if (promptText.includes('proxy-1')) {
+        assert.equal(session.customProvider, true, 'adapter must pass customProvider:true for project-proxy cwd')
+        engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(), { customProvider: session.customProvider })
+        proxyAttempts += 1
+        session.push({ type: 'error', error: Object.assign(new Error('429 project proxy'), { status: 429 }) })
+        return
+      }
+      if (promptText.includes('official-1')) {
+        assert.equal(session.customProvider, false, 'adapter must pass customProvider:false for official cwd')
+        engine.onQuotaUpdate?.(engine.route, exhaustedClaudeEvent(), { customProvider: session.customProvider })
+      }
+      session.push({ type: 'text', text: promptText.includes('proxy-2') ? 'ok-proxy-2' : 'ok-official-1' })
+      session.push({ type: 'done' })
+    },
+  })
+  const { adapter, rt } = await setupHost(t, {
+    claudeSettings: OFFICIAL_CLAUDE_SETTINGS,
+    engineKey: 'local-claude-code',
+  })
+  rt.sessionFolder = session => cwdBySession[session?.id] ?? officialRepo
+  rt.isFolder = async () => true
+  rt.resolveAgent = async id => ({ session: { id, header: { cwd: cwdBySession[id] ?? officialRepo } } })
+
+  // Project-proxy session's 429 and live rate_limit_event must not cool official session.
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'c-proxy', messages: [{ role: 'user', content: [{ type: 'text', text: 'proxy-1' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  assert.equal(proxyAttempts, 1)
+
+  const officialList = await rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(officialList.detected.find(entry => entry.route === 'local-claude-code')?.cooldown, null)
+
+  // Official session runs and hits its real exhausted rate_limit_event -> pre-blocks itself only.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'c-official', messages: [{ role: 'user', content: [{ type: 'text', text: 'official-1' }] }] })),
+    'ok-official-1',
+  )
+  await assert.rejects(
+    () => collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'c-official', messages: [{ role: 'user', content: [{ type: 'text', text: 'official-2' }] }] })),
+    err => err.code === 'LOCAL_AGENT_QUOTA',
+  )
+  // Project-proxy session still runs and does NOT clear official session's real cooldown.
+  assert.equal(
+    await collectText(adapter.stream({ provider: 'local-claude-code', model: 'default', sessionId: 'c-proxy', messages: [{ role: 'user', content: [{ type: 'text', text: 'proxy-2' }] }] })),
+    'ok-proxy-2',
+  )
+  assert.equal(
+    (await rt.localAgentsEndpoint('local-agents', {})).detected.find(entry => entry.route === 'local-claude-code')?.cooldown?.coolingDown,
+    true,
+    'project-level proxy turn must not wipe the official route cooldown',
+  )
 })
