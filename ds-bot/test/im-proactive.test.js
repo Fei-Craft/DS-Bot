@@ -1024,3 +1024,223 @@ test('P1-05: group proactive delivery blocks cross-channel leaks across zero-wak
     label: 'subsequent clean proactive turn delivers normally',
   })
 })
+
+test('P1-05 R2: pre-round Web turn and pre-round tainted proactive turn block room-bound IM task-report and card hijack without wiping roomWebRounds', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: true, events: true })
+  s.rt.state.im.connections[s.conn.id].chats.g2 = { kind: 'group', title: 'Other Ops IM', target: { roomId: 'r1' }, at: 2 }
+  await s.rt.save()
+
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  s.rt.botOf('a').tasks = [{
+    id: 'g2-r2-task',
+    title: 'g2 group background task',
+    roomId: 'r1',
+    from: 'g_a',
+    sessionId: 'bg-g2-r2',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+  }]
+
+  // 1) Pre-round Web turn (`nonImTurn.has(roomSid)`, empty `roomInbox`, `roomActive === false`):
+  //    room-bound g2 `task-report` must NOT hijack roomSid and must NOT delete `roomWebRounds`.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Private desktop pre-round prompt' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  s.emitEvent('g_a', 'turn/start', { turn: 1 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-r2-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g2 task during pre-round Web turn' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 task-report must not hijack pre-round Web turn')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Desktop pre-round line must not leak to g2.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // Keep member g_b working as roomSid finishes its relay turn; verify roomWebRounds was NOT wiped.
+  s.emitEvent('g_b', 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await delay(25)
+  s.emitEvent('g_a', 'turn/start', { turn: 2 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-r2-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] second g2 report while g_b still runs Web work' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'roomWebRounds must remain intact so g2 still cannot claim while Web member g_b runs')
+  s.emitEvent('g_a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'pre-round Web turn must never leak to g2 or g1')
+
+  // 2) Pre-round Web turn (`nonImTurn.has(roomSid)`, empty `roomInbox`):
+  //    room-bound g2 IM card answer (`restoreCardRoomOrigin`) must NOT hijack roomSid and must NOT wipe `roomWebRounds`.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.rt.state.questions.g_a = {
+    id: 'q-g2-r2-web',
+    question: 'Approve g2 during Web pre-round?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+    imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+  }
+  await s.rt.save()
+  await delay(25)
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Private desktop pre-round before card answer' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-r2-web:0', messageId: 1 })
+  const webCardMsg = (await s.ctx.sessionController.resolveAgent('g_a')).agent.lastFollowup
+  assert.match(String(webCardMsg?.source?.rpcId ?? ''), /^im:/)
+  s.emitEvent('g_a', 'turn/start', { turn: 3 })
+  s.emitEvent('g_a', 'user/message', { source: webCardMsg.source, content: webCardMsg.content })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 card answer must not hijack pre-round Web turn')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Desktop line after g2 card answer must stay off IM.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await delay(25)
+  s.emitEvent('g_a', 'turn/start', { turn: 4 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-r2-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] follow-up g2 report after card during Web work' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'card answer during pre-round Web turn must not wipe roomWebRounds')
+  s.emitEvent('g_a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'g2 card answer during pre-round Web turn must never leak to g2 or g1')
+
+  // 3) Pre-round tainted proactive turn (`taintRoomImOrigin` clears `proactiveTurns`, sets `proactiveTainted` + `mixed` + `roomWebRounds`, empty `roomInbox`):
+  //    room-bound g2 `task-report` must NOT hijack roomSid (either mid-turn or after roomSid ends while g_b runs).
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r2-tainted-task' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive tainted before task-report' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  s.rt.taintRoomImOrigin('r1', undefined)
+  s.emitEvent('g_a', 'turn/start', { turn: 5 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-r2-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g2 task during tainted pre-round proactive turn' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 task-report must not hijack tainted pre-round proactive turn')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Tainted proactive pre-round line must not leak to g2 or g1.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await delay(25)
+  s.emitEvent('g_a', 'turn/start', { turn: 6 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-r2-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g2 task after roomSid turn/end while tainted proactive member runs' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'tainted proactive turn must remain blocked while g_b runs')
+  s.emitEvent('g_a', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'tainted pre-round proactive turn must never leak to g2 or g1')
+
+  // 4a) Pre-round tainted proactive turn (`taintRoomImOrigin` already ran):
+  //     clicking g2's card AFTER taint is rejected at the `canAnswerCard` gate (no followup queued, no hijack).
+  const gaAgent = (await s.ctx.sessionController.resolveAgent('g_a')).agent
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.rt.state.questions.g_a = {
+    id: 'q-g2-r2-tainted-gate',
+    question: 'Approve g2 after proactive taint?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+    imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+  }
+  await s.rt.save()
+  await delay(25)
+  gaAgent.lastFollowup = undefined
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r2-tainted-gate' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive tainted before card click' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  s.rt.taintRoomImOrigin('r1', undefined)
+  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-r2-tainted-gate:0', messageId: 2 })
+  assert.equal(gaAgent.lastFollowup, undefined, 'card click after proactive taint must be rejected at canAnswerCard gate')
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'rejected card click must not claim roomSid')
+  s.fake.sent.length = 0
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Tainted proactive line after rejected g2 card must stay off IM.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'rejected g2 card click during tainted proactive turn must never leak room lines')
+
+  // 4b) Pre-round proactive turn where g2's card answer is queued BEFORE `taintRoomImOrigin`, then
+  //     tainted before `g_a` admits the card answer (`restoreCardRoomOrigin`, empty `roomInbox`):
+  //     must NOT hijack roomSid and must NOT wipe `roomWebRounds`.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.rt.state.questions.g_a = {
+    id: 'q-g2-r2-tainted-proactive',
+    question: 'Approve g2 during tainted proactive pre-round?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+    imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+  }
+  await s.rt.save()
+  await delay(25)
+  gaAgent.lastFollowup = undefined
+  s.emitEvent(roomSid, 'turn/start', { turn: 5 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r2-tainted-card' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nPre-round proactive tainted before card admission' }],
+  })
+  s.rt.roomInbox.delete('r1')
+  await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-r2-tainted-proactive:0', messageId: 3 })
+  const taintedCardMsg = gaAgent.lastFollowup
+  assert.match(String(taintedCardMsg?.source?.rpcId ?? ''), /^im:/)
+  s.fake.sent.length = 0
+  // Taint the proactive turn AFTER the card was queued and BEFORE `g_a` admits it via `restoreCardRoomOrigin`.
+  s.rt.taintRoomImOrigin('r1', undefined)
+  s.emitEvent('g_a', 'turn/start', { turn: 7 })
+  s.emitEvent('g_a', 'user/message', { source: taintedCardMsg.source, content: taintedCardMsg.content })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'g2 card answer must not hijack tainted pre-round proactive turn')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Tainted proactive line after g2 card must stay off IM.' })
+  s.emitEvent('g_a', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  await delay(25)
+  s.emitEvent('g_a', 'turn/start', { turn: 8 })
+  s.emitEvent('g_a', 'user/message', {
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'task-report', taskId: 'g2-r2-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] follow-up g2 report while g_b runs' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'card answer during tainted proactive turn must not wipe roomWebRounds')
+  s.emitEvent('g_a', 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+  s.emitEvent('g_b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await delay(40)
+  assert.equal(s.fake.sent.length, 0, 'g2 card answer during tainted pre-round proactive turn must never leak to g2 or g1')
+
+  // After room settles to true idle, a subsequent clean proactive event turn still delivers to g1!
+  s.rt.clearImOrigin(roomSid)
+  s.emitEvent(roomSid, 'turn/start', { turn: 6 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: SOURCE_KIND, role: 'event', eventId: 'ev-r2-clean-recovery' },
+    content: [{ type: 'text', text: '[External Event] All clear' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'All clear proactive update.' })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('All clear proactive update.')), {
+    label: 'clean proactive turn after idle recovery delivers to g1',
+  })
+})

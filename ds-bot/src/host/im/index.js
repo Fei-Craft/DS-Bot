@@ -1466,8 +1466,12 @@ export function install(rt) {
         roomWebRounds.add(room.id)
       }
     } else {
-      proactiveTurns.delete(roomSid)
-      proactiveTainted.add(roomSid)
+      if (proactiveTurns.has(roomSid)) {
+        dropOrigin(roomSid)
+      } else {
+        proactiveTurns.delete(roomSid)
+        proactiveTainted.add(roomSid)
+      }
       roomWebRounds.add(room.id)
     }
   }
@@ -1478,10 +1482,13 @@ export function install(rt) {
     const excludeBotId = excludeSessionId === undefined ? undefined : rt.groupOwners.get(excludeSessionId)?.botId
     const hasNonImRoomTask = (botId) => (rt.botOf(botId)?.tasks ?? [])
       .some(task => task && task.roomId === room.id && ['running', 'waiting_work', 'waiting_approval'].includes(task.status) && task.imOrigin === undefined)
-    const roomMidTurn = rt.live.get(rt.sessionOfRoom(room))?.turn !== undefined
-    const working = (roomMidTurn && (rt.roomInbox?.get(room.id)?.length ?? 0) > 0)
+    const roomSid = rt.sessionOfRoom(room)
+    const roomMidTurn = rt.live.get(roomSid)?.turn !== undefined || rt.live.get(roomSid)?.retrying === true
+    const working = roomMidTurn
+      || nonImTurn.has(roomSid)
       || rt.roomBatchPending?.(room.id) === true
       || hasCoordNonImRoomWork(room.id, excludeBotId)
+      || (room.members ?? []).some(id => id !== excludeBotId && hasNonImRoomTask(id))
       || (rt.workingInRoom?.(room) ?? []).some((entry) => {
         const id = entry.bot?.id
         if (id === undefined || id === excludeBotId) return false
@@ -1551,7 +1558,7 @@ export function install(rt) {
       dropOrigin(roomSid)
       return
     }
-    if (nonImTurn.has(sessionId) || proactiveTurns.has(roomSid)) {
+    if (nonImTurn.has(sessionId) || nonImTurn.has(roomSid) || proactiveTurns.has(roomSid)) {
       dropOrigin(roomSid)
       return
     }
@@ -5210,12 +5217,12 @@ export function install(rt) {
         && originFromSaved(saved) !== undefined
         && saved.binding === `room:${room.id}`
       if (valid) {
-        if (nonImTurn.has(sessionId) || proactiveTurns.has(roomSid)) {
+        if (nonImTurn.has(sessionId) || nonImTurn.has(roomSid) || proactiveTurns.has(roomSid)) {
           dropOrigin(roomSid)
           return
         }
         const live = origins.get(roomSid)
-        if (live === undefined && !hasActiveWebWork(room, sessionId) && !mixed.has(roomSid)) {
+        if (live === undefined && !mixed.has(roomSid) && !hasActiveWebWork(room, sessionId)) {
           // Restore after restart even while sibling IM tasks run, but never reopen
           // an active round, live Web work, or a round blocked by conflicting IM claims.
           claimOrigin(roomSid, saved.connId, saved.chatKey, saved.senderId, saved.binding)
@@ -5325,7 +5332,7 @@ export function install(rt) {
       return { ignored: false, origin: captureImOrigin(roomSid) }
     }
     nonImTurn.add(roomSid)
-    if (origins.has(roomSid)) dropOrigin(roomSid)
+    if (origins.has(roomSid) || proactiveTurns.has(roomSid)) dropOrigin(roomSid)
     proactiveTurns.delete(roomSid)
     proactiveTainted.add(roomSid)
     roomWebRounds.add(room.id)
@@ -5463,8 +5470,7 @@ export function install(rt) {
               if (!proactiveTainted.has(session.id) && !origins.has(session.id) && !mixed.has(session.id) && !apiOrigins.has(session.id)) {
                 const prior = proactiveTurns.get(session.id)
                 if (prior && prior.kind !== proactiveTrigger.kind) {
-                  proactiveTurns.delete(session.id)
-                  proactiveTainted.add(session.id)
+                  dropOrigin(session.id)
                 } else {
                   proactiveTurns.set(session.id, {
                     seq: ++proactiveSeq,
@@ -5480,7 +5486,7 @@ export function install(rt) {
               // post_to_group, or goal step) immediately cuts off external IM forwarding
               // and cancels any proactive push so private group replies never leak to IM.
               nonImTurn.add(session.id)
-              if (origins.has(session.id)) dropOrigin(session.id)
+              if (origins.has(session.id) || proactiveTurns.has(session.id)) dropOrigin(session.id)
               proactiveTurns.delete(session.id)
               proactiveTainted.add(session.id)
               roomWebRounds.add(room.id)

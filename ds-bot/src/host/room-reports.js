@@ -33,6 +33,7 @@ export function createRoomReports(rt, deps) {
     rowOf,
     saveSoon,
     nextRoomSeq,
+    isRoomIdle,
     onRoomIdle,
   } = deps
 
@@ -424,19 +425,27 @@ export function createRoomReports(rt, deps) {
     || room.members.some(id => memberBusyForReport(room, id))
     || hasActiveRoomCalls(room.id)
 
+  const clearRoomOriginState = (roomId) => {
+    if (roomOrigins.delete(roomId)) bumpOriginVersion(roomId)
+    rt.clearRoomWebRound?.(roomId)
+  }
+
   const clearRoomOriginIfIdle = (room) => {
     if (room === undefined) return
     if (isRoomWorking(room)) return
     if (listActiveReports(room.id).length > 0) return
-    if (roomOrigins.delete(room.id)) bumpOriginVersion(room.id)
-    rt.clearRoomWebRound?.(room.id)
+    if (typeof isRoomIdle === 'function' && !isRoomIdle(room)) {
+      onRoomIdle?.(room)
+      return
+    }
+    clearRoomOriginState(room.id)
     onRoomIdle?.(room)
   }
 
   // Records a new opening post or user message entering `room`, returning whether an
   // incoming IM origin collided with unrelated active/queued work in the same room.
   const applyIncomingOrigin = (room, incomingOrigin, { excludeReportId, wasWorking } = {}) => {
-    const working = wasWorking ?? isRoomWorking(room)
+    const working = wasWorking ?? (isRoomWorking(room) || (typeof isRoomIdle === 'function' && !isRoomIdle(room)))
     const origin = normalizeImOrigin(incomingOrigin)
     const otherReports = listActiveReports(room.id).filter(report => report.id !== excludeReportId)
     if (!working && otherReports.length === 0) {
@@ -1168,6 +1177,7 @@ export function createRoomReports(rt, deps) {
     expandScopedReports,
     recordRoundOnReports,
     isRoomWorking,
+    clearRoomOriginState,
     clearRoomOriginIfIdle,
     settleRoomReports,
     forgetRoomReports,

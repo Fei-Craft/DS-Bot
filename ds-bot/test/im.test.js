@@ -7095,7 +7095,173 @@ test('P1-05 review regressions: post-round idle paths (reconcileStoppedRoomTask,
   assert.ok(repId, 'expected reportId')
   const repWork = s.rt.coordDb.getWork(`room-report:${repId}`)
   assert.equal(repWork?.meta?.imOrigin?.chatKey, 'dm-u1', 'clean IM report after idle zero-wake notice must keep dm-u1 origin')
-  assert.equal(repWork?.apiMeta?.imOriginMixed, undefined, 'idle zero-wake notice must not leave roomOrigins dirty')
+  assert.equal(repWork?.meta?.imOriginMixed ?? repWork?.apiMeta?.imOriginMixed, undefined, 'idle zero-wake notice must not leave roomOrigins dirty')
   s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.rt.dropRoomReport(repId)
+})
+
+test('P1-05 R2: clearRoomOriginIfIdle preserves roomWebRounds and roomOrigins while room is not truly idle (pre-round turn & member task), then cleans up on true idle', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops IM', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const tool = (name, args, sessionId) => s.rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  room.sessions = { ...room.sessions, a: 'ga', b: 'gb' }
+  s.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  s.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+  const roomAgent = s.agentOf(roomSid)
+  s.rt.ledger.append(`group-${room.id}`, { event: 'anchor', id: 'anchor-r2-true-idle', from: 1, time: Date.now() })
+  await s.rt.ledger.written?.(`group-${room.id}`)
+
+  s.rt.botOf('a').tasks = [{
+    id: 'rt-r2-g1',
+    title: 'g1 group task',
+    roomId: 'r1',
+    from: 'ga',
+    sessionId: 'bg-r2-g1',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }]
+
+  // 1a) Zero-wake visible `openingBotPost` during a pre-round Web turn (`isRoomWorking === false`,
+  //     `isRoomTrulyIdle === false`) must NOT wipe `roomWebRounds` via `clearRoomOriginIfIdle`.
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Pre-round desktop work' }] })
+  s.rt.roomInbox.delete('r1')
+  const res1 = await tool('post_to_group', { group: 'Ops', message: 'Notice during pre-round Web turn', intent: 'notice', report_back: false }, 'a')
+  assert.match(res1, /Posted in "Ops" as a notice/)
+  // Now start member gb (Web work) and finish roomSid turn/end so nonImTurn & roomMidTurn are cleared:
+  // only preserved `roomWebRounds` stops ga's g1 task-report from hijacking roomSid!
+  s.emitEvent('gb', 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
+  s.emitEvent('ga', 'turn/start', { turn: 1 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'rt-r2-g1', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report while Web gb runs' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'clearRoomOriginIfIdle during pre-round Web turn must NOT wipe roomWebRounds')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Private Web member line must stay off g1.' })
+  s.emitEvent('ga', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.emitEvent('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.rt.settleRoomReports('r1')
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'Web work after zero-wake notice during pre-round turn must not leak to IM')
+
+  // 1b) Deferred `pendingIdleOriginClear`: after zero-wake notice during a pre-round Web turn with no
+  //     member work, ending `roomSid` (`turn/end`) settles the room to true idle and DOES clean up BOTH
+  //     `roomWebRounds` and `roomOrigins`.
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Pre-round desktop turn that ends cleanly' }] })
+  s.rt.roomInbox.delete('r1')
+  await tool('post_to_group', { group: 'Ops', message: 'Notice before clean turn/end', intent: 'notice', report_back: false }, 'a')
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await s.flush()
+  // Prove `roomWebRounds` was cleared: with a sibling IM task/turn on gb, ga's g1 task-report restores g1.
+  s.rt.botOf('b').tasks = [{
+    id: 'rt-r2-sib-im',
+    title: 'Sibling g1 task',
+    roomId: 'r1',
+    from: 'gb',
+    sessionId: 'bg-r2-sib-im',
+    segments: [],
+    status: 'running',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }]
+  s.emitEvent('gb', 'turn/start', { turn: 2 })
+  s.emitEvent('ga', 'turn/start', { turn: 2 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'rt-r2-g1', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report after deferred idle clear' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'deferred idle clear on roomSid turn/end must wipe roomWebRounds')
+  s.emitEvent('ga', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  s.emitEvent('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  s.rt.botOf('b').tasks[0].status = 'completed'
+  await s.rt.settleRoomReports('r1')
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+
+  // 2) Zero-wake visible `openingBotPost` AND `settleRoomReports` while member `gb` has a running
+  //    non-IM `bot.tasks` task (`isRoomWorking === false` because `hasRoomTasks` is retired, while
+  //    `isRoomTrulyIdle === false`): neither may wipe `roomWebRounds` until the task completes!
+  s.rt.botOf('b').tasks = [{
+    id: 'rt-r2-web-task',
+    title: 'Desktop non-IM member task',
+    roomId: 'r1',
+    from: 'gb',
+    sessionId: 'bg-r2-web-task',
+    segments: [],
+    status: 'running',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+  }]
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 3 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Kick off desktop task' }] })
+  s.rt.roomInbox.delete('r1')
+  s.emitEvent(roomSid, 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await s.flush()
+  // Trigger BOTH `clearRoomOriginIfIdle` entrypoints while `gb`'s non-IM task is running.
+  await tool('post_to_group', { group: 'Ops', message: 'Notice while gb runs non-IM task', intent: 'notice', report_back: false }, 'a')
+  await s.rt.settleRoomReports('r1')
+  await s.flush()
+  // `ga`'s g1 task-report must be blocked because `roomWebRounds` is still set AND `gb` has a running non-IM task!
+  s.emitEvent('ga', 'turn/start', { turn: 3 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'rt-r2-g1', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report during gb non-IM task' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'zero-wake notice and settleRoomReports must NOT wipe roomWebRounds while member non-IM task is running')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Non-IM member task output must not leak to g1.' })
+  s.emitEvent('ga', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'member non-IM task output must not leak to IM')
+
+  // Once `gb`'s non-IM task finishes and `settleRoomReports` runs, the room is truly idle so
+  // `clearRoomOriginIfIdle` cleans up `roomWebRounds` & `roomOrigins` and g1 restores cleanly!
+  s.rt.botOf('b').tasks[0].status = 'completed'
+  await s.rt.settleRoomReports('r1')
+  await s.flush()
+  s.emitEvent('ga', 'turn/start', { turn: 4 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'rt-r2-g1', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report after gb non-IM task finished' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'once member non-IM task completes and settles, g1 task-report restores cleanly')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'g1 report after non-IM task finished' })
+  s.emitEvent('ga', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['g1', '**Chief**: g1 report after non-IM task finished']])
+  await waitFor(() => !s.rt.roomHasImOrigin('r1'))
+
+  // 3) Verify `roomOrigins` is preserved (NOT cleared to idle) after a zero-wake visible post during a
+  //    pre-round Web turn: a concurrent `dm-u1` `post_to_group(report_back: true)` is marked `imOriginMixed: true`!
+  s.emitEvent(roomSid, 'turn/start', { turn: 4 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Pre-round Web turn checking roomOrigins' }] })
+  s.rt.roomInbox.delete('r1')
+  await tool('post_to_group', { group: 'Ops', message: 'Zero-wake notice during Web pre-round', intent: 'notice', report_back: false }, 'a')
+  await dm(s, 'u1', 'concurrent dm report during pre-round Web')
+  const dmReq = s.prompts.at(-1).requestId
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: dmReq }, content: [{ type: 'text', text: 'concurrent dm report during pre-round Web' }] })
+  await tool('post_to_group', { group: 'Ops', message: '@Writer check status', report_back: true }, 'a')
+  const repId = roomAgent.lastFollowup?.source?.reportId
+  assert.ok(repId, 'expected reportId')
+  const repWork = s.rt.coordDb.getWork(`room-report:${repId}`)
+  assert.equal(repWork?.meta?.imOriginMixed ?? repWork?.apiMeta?.imOriginMixed, true, 'zero-wake notice during pre-round Web turn must preserve mixed/non-IM roomOrigins so concurrent IM report is tainted')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   s.rt.dropRoomReport(repId)
 })

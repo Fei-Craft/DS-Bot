@@ -6495,6 +6495,7 @@ export function install(rt) {
     rowOf,
     saveSoon,
     nextRoomSeq,
+    isRoomIdle: room => isRoomTrulyIdle(room),
     onRoomIdle: room => clearRoomImOriginIfIdle(room),
   })
   const {
@@ -8747,6 +8748,7 @@ export function install(rt) {
     for (const botId of room.members) {
       if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return false
       if (activeInRoom(room, botId)) return false
+      if ((rt.botOf(botId)?.tasks ?? []).some(task => task && task.roomId === room.id && ['running', 'waiting_work', 'waiting_approval'].includes(task.status))) return false
       const sid = room.sessions?.[botId]
       if (sid !== undefined && (retryingRoomSessions.has(sid) || isLiveSessionWorkSignal(sid))) return false
     }
@@ -8760,6 +8762,7 @@ export function install(rt) {
     if (room === undefined) return
     if (isRoomTrulyIdle(room, { ignoreRoomInbox })) {
       pendingIdleOriginClear.delete(room.id)
+      roomReports.clearRoomOriginState?.(room.id)
       rt.clearImOrigin?.(rt.sessionOfRoom(room))
       return
     }
