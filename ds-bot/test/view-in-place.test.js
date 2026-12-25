@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { viewRevisionOf } from '../src/shared/view-in-place.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,7 +47,9 @@ async function bot(t) {
     const step = calls.length + 1
     rt.live.set('s1', { texts: [], shown: 0, turn, calls: new Map([[callId, { name: 'show_view', step, seq: step }]]) })
     calls.push({ turn, step, callId, args })
-    return tool.execute(args, { agent: { id: 's1' }, callId })
+    const result = await tool.execute(args, { agent: { id: 's1' }, callId })
+    calls.at(-1).result = result
+    return result
   }
   // What the phone lists, and what each call draws in the web and desktop chat.
   const items = (list = calls) => rt.displayItems('s1', list.map(({ turn, step, callId, args }, index) => (
@@ -54,10 +57,11 @@ async function bot(t) {
   ))).filter(item => item.kind === 'view')
   const phone = list => items(list).map(item => item.view.value)
   // `steps: false` is DSH's own page, whose settled calls do not tell their step.
-  const web = ({ steps = true } = {}) => calls.map(({ turn, step: ran, callId, args }) => {
+  const web = ({ steps = true } = {}) => calls.map(({ turn, step: ran, callId, args, result }) => {
     const step = steps ? ran : undefined
+    const revision = steps ? undefined : viewRevisionOf(result)
     const html = renderToStaticMarkup(h(WidgetCell, {
-      sessionId: 's1', turn, step, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
+      sessionId: 's1', turn, step, revision, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
       args: { text: key => (typeof args[key] === 'string' ? args[key] : undefined), value: key => args[key] },
     }))
     return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
@@ -113,7 +117,7 @@ test('an update that asks for an answer is a card of its own', async (t) => {
   await show(1, 'b', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
   assert.equal(rt.state.views.s1.callId, 'b')
   assert.equal(rt.state.resolvedViews.s1['@1:report'].view, undefined, 'the call that drew the card has its content')
-  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [{ callId: 'b', base: 1, step: 2 }])
+  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [{ callId: 'b', base: 1, step: 2, revision: 2 }])
   assert.deepEqual(phone().slice(0, 1), [1])
 })
 
@@ -154,6 +158,7 @@ test('a view sent again whole, under one call id, is still one card', async (t) 
   await show(1, 'call_0', { view_id: 'report', view: metric(1) })
   await show(1, 'call_0', { view_id: 'report', view: metric(2) })
   assert.deepEqual(web(), ['2', null])
+  assert.deepEqual(web({ steps: false }), ['2', null])
   assert.deepEqual(phone(), [2])
 })
 
@@ -212,4 +217,14 @@ test('a question and a card sent together under one view id are both drawn', asy
   delete rt.state.views.s1
   const all = rt.displayItems('s1', [{ type: 'tool/call', seq: 1, time: 1, data: { name: 'show_view', turn: 1, step: 1, callId: 'ask', arguments: { view_id: 'report', view: { type: 'confirm', id: 'go' } } } }])
   assert.deepEqual(all.map(item => [item.kind, item.closed]), [['closed', 'dismissed']])
+})
+
+test('an update in a turn taken over after a reload still has its content', async (t) => {
+  const { rt, show, calls, phone, web } = await bot(t)
+  await show(-1, 'a', { view_id: 'report', view: metric(1) })
+  await show(-1, 'b', { view_id: 'report', base_revision: 1, view: metric(2) })
+  assert.deepEqual(Object.keys(rt.state.resolvedViews.s1), ['b'])
+  for (const call of calls) call.turn = 7
+  assert.deepEqual(phone(), [1, 2])
+  assert.deepEqual(web(), ['1', '2'])
 })

@@ -220,7 +220,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
 }
 
 // The show_view call in the transcript.
-export function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
+export function WidgetCell({ sessionId, turn, step, revision, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId]
   const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
@@ -228,7 +228,7 @@ export function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId
   // Display-only and closed interactive cards draw from the recorded call arguments,
   // or the persisted resolved snapshot when the call drew or updated a view with a `view_id`.
   const saved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId] : undefined
-  const savedResolved = savedView(saved, { turn, step, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId })
+  const savedResolved = savedView(saved, { turn, step, revision, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId })
   const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
   const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
   const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })

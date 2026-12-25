@@ -7,8 +7,8 @@
 // stays as long as the chat does. Its content is saved once an update needs it; until then the
 // call that drew it has everything.
 // Call ids do not name a call: some models use the same short ones again and again. The id with
-// the turn and the step it ran in does. DSH's own page does not tell the step; there the
-// revision a call updates stands in for it.
+// the turn and the step it ran in does. DSH's own page does not tell the step of a settled call;
+// there the revision in its result stands in for it, or the one it updates if the result has none.
 export const placedViewKey = (turn, viewId) => `@${turn}:${viewId}`
 const isPlacedKey = key => key.startsWith('@')
 export const savedCallKey = ({ turn, step, callId }) => (
@@ -18,9 +18,21 @@ export const savedCallKey = ({ turn, step, callId }) => (
 const placeOf = value => (Number.isInteger(value) ? value : 0)
 const ownOf = (saved, key) => (saved !== undefined && Object.hasOwn(saved, key) ? saved[key] : undefined)
 
-const markOf = ({ step, baseRevision, callId }) => ({ callId, base: placeOf(baseRevision), ...(Number.isInteger(step) ? { step } : {}) })
-const isCall = (mark, { step, baseRevision, callId }) => mark.callId === callId
-  && (Number.isInteger(step) && Number.isInteger(mark.step) ? mark.step === step : mark.base === placeOf(baseRevision))
+const markOf = ({ step, revision, baseRevision, callId }) => ({
+  callId, base: placeOf(baseRevision), ...(Number.isInteger(step) ? { step } : {}), ...(Number.isInteger(revision) ? { revision } : {}),
+})
+const isCall = (mark, call) => {
+  if (mark.callId !== call.callId) return false
+  const known = ['step', 'revision'].find(key => Number.isInteger(mark[key]) && Number.isInteger(call[key]))
+  return known === undefined ? mark.base === placeOf(call.baseRevision) : mark[known] === call[known]
+}
+
+// What a call tells the Bot about the view it drew, and the revision read back from it.
+export const viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`
+export function viewRevisionOf(text) {
+  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === 'string' ? text : '')
+  return found === null ? undefined : Number(found[1])
+}
 
 // Only a call that updates a view is saved by itself; any other one has the whole view in its
 // arguments, and what is saved under its id is about another call.

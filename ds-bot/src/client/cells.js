@@ -14,6 +14,7 @@ import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
 import { closedOutcome } from '../shared/closed-cards.js'
+import { viewRevisionOf } from '../shared/view-in-place.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
@@ -2211,7 +2212,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     case 'ask_user':
       return h(AskUserCell, { sessionId, callId: call.callId, closed: closedOutcome(roster, sessionId, call), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, call), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, revision: done ? viewRevisionOf(contentText(call.content)) : undefined, callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, call), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':

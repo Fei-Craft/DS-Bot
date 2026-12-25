@@ -54232,6 +54232,63 @@ function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSe
   return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
 }
 
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var isPlacedKey = (key) => key.startsWith("@");
+var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
+var placeOf = (value) => Number.isInteger(value) ? value : 0;
+var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+var markOf = ({ step, revision, baseRevision, callId }) => ({
+  callId,
+  base: placeOf(baseRevision),
+  ...Number.isInteger(step) ? { step } : {},
+  ...Number.isInteger(revision) ? { revision } : {}
+});
+var isCall = (mark2, call2) => {
+  if (mark2.callId !== call2.callId) return false;
+  const known = ["step", "revision"].find((key) => Number.isInteger(mark2[key]) && Number.isInteger(call2[key]));
+  return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
+};
+var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
+function viewRevisionOf(text) {
+  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
+  return found === null ? void 0 : Number(found[1]);
+}
+function savedCall(saved, call2) {
+  const { turn, step, callId } = call2;
+  if (call2.baseRevision === void 0) return void 0;
+  const key = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).findLast((item) => item.startsWith(`${callId}@${turn}.`)) ?? callId : savedCallKey(call2);
+  return ownOf(saved, key) ?? ownOf(saved, callId);
+}
+function savedView(saved, call2) {
+  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
+  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
+  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
+  if (placed === void 0) return savedCall(saved, call2);
+  if (isCall(placed, call2)) return placed.view === void 0 ? void 0 : placed;
+  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2) : null;
+}
+function placeView(saved, { turn, viewId, title, view, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  const drawn = isDrawn(placed);
+  const complete = !drawn && call2.baseRevision === void 0;
+  return { ...saved, [key]: { ...placed, ...drawn ? {} : markOf(call2), ...complete ? {} : { title, view, interactive: false } } };
+}
+var isDrawn = (placed) => placed?.callId !== void 0;
+function keepViewApart(saved, { turn, viewId, ...call2 }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = ownOf(saved, key);
+  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
+}
+function trimSavedCalls(saved, max) {
+  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
+  if (calls.length <= max) return saved;
+  const kept = { ...saved };
+  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
+  return kept;
+}
+
 // src/client/handoff-card.js
 var import_react28 = require("react");
 init_i18n();
@@ -56950,49 +57007,6 @@ var DEEP_VIEW_CSS2 = [
   vendorCss,
   COMPAT_CSS
 ].join("\n");
-
-// src/shared/view-in-place.js
-var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
-var isPlacedKey = (key) => key.startsWith("@");
-var savedCallKey = ({ turn, step, callId }) => Number.isInteger(turn) && Number.isInteger(step) ? `${callId}@${turn}.${step}` : callId;
-var placeOf = (value) => Number.isInteger(value) ? value : 0;
-var ownOf = (saved, key) => saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
-var markOf = ({ step, baseRevision, callId }) => ({ callId, base: placeOf(baseRevision), ...Number.isInteger(step) ? { step } : {} });
-var isCall = (mark2, { step, baseRevision, callId }) => mark2.callId === callId && (Number.isInteger(step) && Number.isInteger(mark2.step) ? mark2.step === step : mark2.base === placeOf(baseRevision));
-function savedCall(saved, call2) {
-  const { turn, step, callId } = call2;
-  if (call2.baseRevision === void 0) return void 0;
-  const key = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).findLast((item) => item.startsWith(`${callId}@${turn}.`)) ?? callId : savedCallKey(call2);
-  return ownOf(saved, key) ?? ownOf(saved, callId);
-}
-function savedView(saved, call2) {
-  if (saved === void 0 || saved === null || typeof saved !== "object") return void 0;
-  const id = typeof call2.viewId === "string" ? call2.viewId.trim() : "";
-  const placed = id !== "" && Number.isInteger(call2.turn) ? ownOf(saved, placedViewKey(call2.turn, id)) : void 0;
-  if (placed === void 0) return savedCall(saved, call2);
-  if (isCall(placed, call2)) return placed.view === void 0 ? void 0 : placed;
-  return placed.apart?.some((mark2) => isCall(mark2, call2)) ? savedCall(saved, call2) : null;
-}
-function placeView(saved, { turn, viewId, title, view, ...call2 }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = ownOf(saved, key);
-  const drawn = isDrawn(placed);
-  const complete = !drawn && call2.baseRevision === void 0;
-  return { ...saved, [key]: { ...placed, ...drawn ? {} : markOf(call2), ...complete ? {} : { title, view, interactive: false } } };
-}
-var isDrawn = (placed) => placed?.callId !== void 0;
-function keepViewApart(saved, { turn, viewId, ...call2 }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = ownOf(saved, key);
-  return { ...saved, [key]: { ...placed, apart: [...placed?.apart ?? [], markOf(call2)] } };
-}
-function trimSavedCalls(saved, max) {
-  const calls = Object.keys(saved).filter((key) => !isPlacedKey(key));
-  if (calls.length <= max) return saved;
-  const kept = { ...saved };
-  for (const key of calls.slice(0, calls.length - max)) delete kept[key];
-  return kept;
-}
 
 // node_modules/@dagrejs/dagre/dist/dagre.esm.js
 var dagre_esm_exports = {};
@@ -70484,13 +70498,13 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
-function WidgetCell({ sessionId, turn, step, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
+function WidgetCell({ sessionId, turn, step, revision, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
   const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId;
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
   const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
-  const savedResolved = savedView(saved, { turn, step, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
+  const savedResolved = savedView(saved, { turn, step, revision, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
   const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
@@ -85400,7 +85414,7 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     case "ask_user":
       return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, closed: closedOutcome(roster, sessionId, call2), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, call2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, step: call2.step, revision: done ? viewRevisionOf(contentText(call2.content)) : void 0, callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, call2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":

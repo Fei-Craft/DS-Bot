@@ -32,7 +32,7 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, trimSavedCalls } from '../shared/view-in-place.js'
+import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, trimSavedCalls, viewRevisionNote } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
@@ -2251,8 +2251,10 @@ export function install(rt) {
           ...(resolved.source !== undefined ? { source: resolved.source } : {}),
         })
       }
-      const turn = rt.live?.get(id)?.turn
-      const call = { turn, step: rt.callStep?.(id, exec.callId), viewId, baseRevision, callId: exec.callId }
+      // A turn taken over after a reload can be without its number; its log has the real one.
+      const liveTurn = rt.live?.get(id)?.turn
+      const turn = Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined
+      const call = { turn, step: rt.callStep?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
       const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
       const inPlace = placeable && !checked.interactive
       const redrawn = inPlace && isDrawn(rt.own(rt.own(state.resolvedViews, id), placedViewKey(turn, viewId)))
@@ -2271,7 +2273,7 @@ export function install(rt) {
           recordedView = true
         }
       }
-      const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
+      const revisionNote = viewId !== undefined ? viewRevisionNote(viewId, revision) : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
