@@ -492,11 +492,16 @@ test('dismiss-blocked clears a blocked Bot from inbox, persists across restarts,
   assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:coder'), false)
 
   // Reloading in a fresh runtime against the same home stays dismissed.
+  // Dispose ctx2 before returning so openHost's earlier t.after (FIFO) never runs
+  // rmSync(home) while rt2 still holds handles/locks in home on Windows.
   const ctx2 = fakeContext()
   const rt2 = createRuntime(ctx2, { home, github: false })
-  t.after(async () => { await ctx2.dispose() })
-  await rt2.load()
-  assert.equal(rt2.inboxView().items.some(item => item.id === 'blocked:coder'), false)
+  try {
+    await rt2.load()
+    assert.equal(rt2.inboxView().items.some(item => item.id === 'blocked:coder'), false)
+  } finally {
+    await ctx2.dispose()
+  }
 })
 
 test('dismiss-blocked supports batch dismissal, validates input, and refuses read-only windows', async (t) => {

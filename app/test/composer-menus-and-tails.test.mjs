@@ -6,7 +6,6 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 const stubs = {
   'cells.js': `
@@ -15,6 +14,7 @@ const stubs = {
     export const AgentActivityRow = ({ items }) => ({ type: 'agent-activity', props: { items, children: items ?? [] } })
     export const EarlierParts = () => null
     export const PartLine = () => null
+    export const ReadAloudButton = () => null
     export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
     export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
     export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })
@@ -66,6 +66,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
@@ -74,7 +75,6 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'chunk2-stub' }

@@ -1,491 +1,1281 @@
-// Native Pull Event Probes + Event Router host module (#1855).
-// Integrates:
-//   - Monthly sharded event ledger (`events-YYYY-MM`, private Bot isolated)
-//   - Native Pull Probes (`github` ETag 304 PR CI/review/issues + `http` health/change)
-//   - Subscription Fast Path router (dedupe, coalescing, quiet hours, circuit breaker)
-//   - `rt.eventsIngest` hook for `POST /v1/events`
-//   - Registered channel routes (`events-*` + `im-proactive-*`) via `rt.registerChannelRoutes`
-import { createEventLedger } from './ledger.js'
-import { createEventProbes } from './probes.js'
-import { createEventRouter } from './router.js'
+// Unified Event-Driven Watch Engine host module (`ds-bot/src/host/events/`).
+//
+// Combines:
+//   - Canonical EventEnvelope with explicit trust boundaries (`internal` | `external_untrusted`)
+//   - Monthly sharded event ledger (`events-YYYY-MM` + `events-priv-<botId>-YYYY-MM`)
+//   - Unified persistent Watch store (`watches.json`) + Fast Path guardrails + DLQ replay
+//   - External polling engines (`github`, `http`/RSS, `folder`, `mail`)
+//   - Internal zero-token watchers (`session`, `work`, `room`, `watchdog`)
+//   - Bot native tools (`watch`, `unwatch`, `list_watches`, `read_event`)
+//   - Silent next-turn `agent/pre-step` context injection (`mode: 'context'`)
+//   - Frozen local channel endpoints + `POST /v1/events` ingestor (`rt.eventsIngest`)
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { mergeCausalChains, normalizeTrust } from './envelope.js'
+import { createInternalWatchRunner, INTERNAL_WATCH_KINDS } from './internal.js'
+import { createEventLedger, MAX_EVENT_PAYLOAD_BYTES, normalizeEventPayload, sliceUtf8 } from './ledger.js'
+import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
+import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
+import { registerWatchTools } from './tools.js'
 
-const LOCK_RECONCILE_MS = 30_000
-
+const LOCK_SYNC_MS = 5_000
+const PAUSE_ALERTS_MAX = 40
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
+
+function createLeaseFence(rt) {
+  let generation = 0
+  let activeKey = null
+  let activeLease = undefined
+  const onTakeoverListeners = []
+  const onLostListeners = []
+
+  function currentLeaseSnapshot() {
+    if (rt.readOnly?.() !== undefined) return null
+    if (typeof rt.teamWriteLease === 'function') {
+      const lease = rt.teamWriteLease()
+      if (!lease) return null
+      return { key: `${lease.access}:${lease.epoch}:${lease.serial}`, lease }
+    }
+    return { key: 'writable', lease: undefined }
+  }
+
+  function sync({ forceReload = false } = {}) {
+    const snap = currentLeaseSnapshot()
+    if (snap === null) {
+      if (activeKey !== null) {
+        generation += 1
+        activeKey = null
+        activeLease = undefined
+        for (const fn of onLostListeners) fn(generation)
+      }
+      return null
+    }
+    if (forceReload || snap.key !== activeKey) {
+      generation += 1
+      activeKey = snap.key
+      activeLease = snap.lease
+      const token = Object.freeze({ generation, key: activeKey, lease: activeLease })
+      for (const fn of onTakeoverListeners) fn(token)
+      return token
+    }
+    return Object.freeze({ generation, key: activeKey, lease: activeLease })
+  }
+
+  function capture() {
+    const token = sync()
+    if (!token) {
+      throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+    }
+    return token
+  }
+
+  function tryCapture() {
+    return sync()
+  }
+
+  function isCurrent(token) {
+    if (!token) return false
+    const snap = currentLeaseSnapshot()
+    return snap !== null && token.generation === generation && snap.key === activeKey && token.key === activeKey
+  }
+
+  function assertCurrent(token, context = 'events') {
+    if (!isCurrent(token)) {
+      throw Object.assign(new Error(`ds-bot lost the state lock (${context})`), { code: 'ELOCKLOST' })
+    }
+  }
+
+  return {
+    sync,
+    capture,
+    tryCapture,
+    isCurrent,
+    assertCurrent,
+    generation: () => generation,
+    isWritable: () => currentLeaseSnapshot() !== null,
+    onTakeover: (fn) => { onTakeoverListeners.push(fn) },
+    onLost: (fn) => { onLostListeners.push(fn) },
+  }
+}
 
 export function install(rt) {
   const { ctx } = rt
-  const ledger = createEventLedger(rt)
+  const eventLedger = createEventLedger(rt)
+  const leaseFence = createLeaseFence(rt)
+  const pauseAlerts = []
+  const activeSessionCausal = new Map() // sessionId -> causalChain
+  const activeBotCausal = new Map() // botId -> { sessionId, chain }
+  let recoveryInFlight = null
+
+  const pushPauseAlert = async (watch, reason) => {
+    const label = watch?.name || watch?.id || 'watch'
+    const botId = watch?.target?.kind === 'bot' ? watch.target.botId : undefined
+    const roomId = watch?.target?.kind === 'room' ? watch.target.roomId : undefined
+    pauseAlerts.unshift({
+      kind: 'event-alert',
+      group: 'fix',
+      ref: watch?.id ?? `alert:${Date.now()}`,
+      at: Date.now(),
+      ...(botId ? { botId, sessionId: rt.chatOf?.(botId) } : {}),
+      ...(roomId ? { roomId, sessionId: rt.roomOf?.(roomId) ? rt.sessionOfRoom?.(rt.roomOf(roomId)) : undefined } : {}),
+      text: `Watch "${label}" paused: ${reason}`,
+    })
+    if (pauseAlerts.length > PAUSE_ALERTS_MAX) pauseAlerts.length = PAUSE_ALERTS_MAX
+    rt.inboxChanged?.()
+    if (rt.readOnly?.() === undefined) {
+      const privateBotId = privateBotIdForTarget(watch?.target, watch?.createdBy, null, watch?.config?.botId)
+      await eventLedger.recordEvent({
+        watchId: watch?.id ?? null,
+        source: { kind: 'host', id: watch?.id ?? 'events', name: label },
+        trust: 'internal',
+        eventType: 'events.probe_paused',
+        threadKey: `watch:${watch?.id ?? 'unknown'}`,
+        entityKey: `watch:${watch?.id ?? 'unknown'}`,
+        title: `Watch "${label}" paused`,
+        summary: `Watch "${label}" paused: ${reason}`,
+        body: String(reason),
+        target: watch?.target ?? null,
+        auditOnly: true,
+      }, { privateBotId }).catch(() => {})
+    }
+  }
 
   let probes = null
+  let internal = null
 
-  const router = createEventRouter(rt, ledger, {
-    onCircuitBreak: async (sub, event, reason) => {
-      const privateBotId = sub.target?.kind === 'bot' && rt.botOf(sub.target.botId)?.private === true
-        ? sub.target.botId
-        : undefined
-      await ledger.recordEvent({
-        source: { kind: 'host', id: 'events', name: 'Events', actor: 'host', actorTrusted: true },
-        trust: 'team',
-        threadKey: `events:rate_limit:${sub.id}`,
-        entityKey: `events:rate_limit:${sub.id}`,
-        eventType: 'events.rate_limit_paused',
-        summary: `Subscription "${sub.name || sub.id}" paused: ${reason}`,
-        body: `Triggered while routing event ${event.id} (${event.summary}).`,
-        meta: { subId: sub.id, eventId: event.id },
-      }, { privateBotId })
-      if (sub.id?.startsWith('auto_') && probes) {
-        const probeId = sub.id.slice('auto_'.length)
-        try { probes.toggleProbe(probeId, false) } catch { /* probe removed */ }
-      }
+  const router = createEventRouter(rt, eventLedger, {
+    leaseFence,
+    verifyWatchEnable: (watch, enableCtx) => {
+      probes?.verifyWatchEnable?.(watch, enableCtx)
+    },
+    onCircuitBreak: async (watch, _event, reason) => {
+      await pushPauseAlert(watch, reason)
+    },
+    onWatchChanged: (watch, action) => {
+      probes?.onWatchChanged(watch, action)
+      internal?.onWatchChanged(watch, action)
+    },
+    onWatchResume: (watch) => {
+      probes?.onWatchResume(watch)
     },
   })
 
-  const accessError = (target) => {
-    if (target?.kind === 'room') {
-      return Object.assign(new Error('Token is not authorized for this group'), { status: 403, code: 'api/target-forbidden' })
-    }
-    const isPriv = target?.kind === 'bot' && rt.botOf(target.botId)?.private === true
-    if (isPriv) {
-      return Object.assign(new Error('Bot not found'), { status: 404, code: 'bot/not-found' })
-    }
-    return Object.assign(new Error('Token is not authorized for this Bot'), { status: 403, code: 'api/target-forbidden' })
+  function schedulePendingRecovery(token) {
+    if (!token || !leaseFence.isCurrent(token)) return null
+    if (rt.hasLoaded?.() === false) return null
+    const run = Promise.resolve().then(async () => {
+      if (!leaseFence.isCurrent(token)) return { recovered: 0, pruned: 0 }
+      return await router.recoverPendingDeliveries({ token })
+    }).catch((err) => {
+      rt.warn?.('ds-bot: pending event recovery failed: %s', err)
+      return { recovered: 0, pruned: 0 }
+    }).finally(() => {
+      if (recoveryInFlight === run) recoveryInFlight = null
+    })
+    recoveryInFlight = run
+    return run
   }
 
-  async function acceptEvent(eventInput, { probe, directTarget, canAccessTarget, privateBotId, dryRun = false, nowMs = Date.now() } = {}) {
-    // Enforce target authorization fail-closed BEFORE any dedupe check, ledger write,
-    // private shard selection, or direct delivery.
-    let effectivePrivateBotId = privateBotId
-    if (directTarget?.kind === 'bot' && rt.botOf(directTarget.botId)?.private === true) {
-      effectivePrivateBotId = directTarget.botId
+  // On lock acquisition or reclaim: reload all durable state from disk BEFORE
+  // any write or timer fires, then recover any pending deliveries.
+  leaseFence.onTakeover((token) => {
+    router.reloadForLease(token)
+    probes?.reloadForLease(token)
+    internal?.reloadForLease(token)
+    schedulePendingRecovery(token)
+  })
+  leaseFence.onLost(() => {
+    probes?.stopForLostLease()
+    internal?.stopForLostLease()
+    router.stopForLostLease()
+  })
+
+  function getActiveCausalChain({ sessionId, botId } = {}) {
+    const chains = []
+    if (sessionId && activeSessionCausal.has(sessionId)) {
+      chains.push(activeSessionCausal.get(sessionId))
     }
-    if (typeof canAccessTarget === 'function') {
-      if (effectivePrivateBotId && canAccessTarget({ kind: 'bot', botId: effectivePrivateBotId }) !== true) {
+    if (botId && activeBotCausal.has(botId)) {
+      chains.push(activeBotCausal.get(botId)?.chain)
+    }
+    return mergeCausalChains(chains)
+  }
+
+  function privateBotIdForTarget(target, createdBy, sourceScope, configBotId) {
+    if (target?.kind === 'bot' && rt.botOf?.(target.botId)?.private === true) {
+      return target.botId
+    }
+    if (createdBy && createdBy !== 'user' && rt.botOf?.(createdBy)?.private === true) {
+      return createdBy
+    }
+    const scopeBotId = sourceScope?.botId
+    if (
+      scopeBotId
+      && (sourceScope?.private === true || rt.botOf?.(scopeBotId)?.private === true)
+      && (target == null || (target.kind === 'bot' && target.botId === scopeBotId))
+    ) {
+      return scopeBotId
+    }
+    if (
+      configBotId
+      && rt.botOf?.(configBotId)?.private === true
+      && (target == null || (target.kind === 'bot' && target.botId === configBotId))
+    ) {
+      return configBotId
+    }
+    return undefined
+  }
+
+  function apiInvalid(message) {
+    return Object.assign(new Error(message), { status: 400, code: 'api/invalid' })
+  }
+
+  function resolveRoomAccess(principal, roomId) {
+    if (typeof principal?.canAccessRoom === 'function') return principal.canAccessRoom(roomId)
+    if (typeof principal?.canAccessGroup === 'function') return principal.canAccessGroup(roomId)
+    return true
+  }
+
+  function canPrincipalAccessTarget(principal, target, canAccessTarget) {
+    if (!target) return true
+    if (typeof canAccessTarget === 'function' && !canAccessTarget(target)) return false
+    if (!principal) return true
+    if (target.kind === 'bot' && typeof principal.canAccessBot === 'function') return principal.canAccessBot(target.botId)
+    if (target.kind === 'room') return resolveRoomAccess(principal, target.roomId)
+    return true
+  }
+
+  function assertPrincipalCanAccessTarget(principal, target, canAccessTarget) {
+    if (!target) return
+    if (canPrincipalAccessTarget(principal, target, canAccessTarget)) return
+    if (target.kind === 'bot') {
+      const bot = rt.botOf?.(target.botId)
+      if (!bot || bot.private === true) {
         throw Object.assign(new Error('Bot not found'), { status: 404, code: 'bot/not-found' })
       }
-      if (directTarget && canAccessTarget(directTarget) !== true) {
-        throw accessError(directTarget)
-      }
+      throw Object.assign(new Error('Token is not authorized to deliver events to this Bot'), { status: 403, code: 'api/target-forbidden' })
     }
+    throw Object.assign(new Error('Token is not authorized to deliver events to this group chat'), { status: 403, code: 'api/target-forbidden' })
+  }
 
-    const dedupeKey = typeof eventInput.dedupeKey === 'string' ? eventInput.dedupeKey : ''
-    return await ledger.withDedupeGuard(dedupeKey, { privateBotId: effectivePrivateBotId, nowMs }, async () => {
-      const stored = await ledger.recordEvent({
-        ...eventInput,
-        ...(dryRun ? { dryRun: true } : {}),
-      }, { privateBotId: effectivePrivateBotId, nowMs })
-
-      if (dryRun) {
-        await ledger.recordDecision({
-          eventId: stored.id,
-          outcome: 'dry_run',
-          reason: 'dryRun=true',
-        }, { privateBotId: effectivePrivateBotId, nowMs })
-        return { deduplicated: false, eventId: stored.id, event: stored, deliveries: [], matchedSubscriptions: [] }
-      }
-
-      const routed = await router.routeEvent(stored, {
-        privateBotId: effectivePrivateBotId,
-        canAccessTarget,
-        nowMs,
-      })
-      const deliveries = [...routed.results]
-      const matchedSubscriptions = routed.results.map(r => r.subId)
-
-      if (directTarget) {
-        // Re-check target access on the direct-delivery branch as defense-in-depth
-        // (e.g., if Bot privacy or token access changed while awaiting subscription routing).
-        if (typeof canAccessTarget === 'function' && canAccessTarget(directTarget) !== true) {
-          throw accessError(directTarget)
-        }
-        const directKey = router.targetKey(directTarget)
-        if (!routed.handledTargets.has(directKey)) {
-          const tempSub = {
-            id: `direct_${directKey}`,
-            name: stored.source?.name ?? 'Direct event',
-            enabled: true,
-            target: directTarget,
-            mode: 'drive',
-            speculative: false,
-            fastPath: { maxPerHour: 30, coalesceMs: 0 },
-            mandate: { scope: '', createdBy: 'api' },
-          }
-          const res = await router.deliverToVirtual(stored, tempSub, { privateBotId: effectivePrivateBotId, nowMs })
-          deliveries.push({ subId: tempSub.id, ...res })
-        }
-      } else if (probe?.target) {
-        // Only suppress the probe's default target when an explicit subscription
-        // actually matched the event for that same target.
-        const probeAllowed = typeof canAccessTarget !== 'function' || canAccessTarget(probe.target) === true
-        const probeTargetKey = router.targetKey(probe.target)
-        if (probeAllowed && !routed.handledTargets.has(probeTargetKey)) {
-          const tempSub = {
-            id: `auto_${probe.id}`,
-            name: probe.name ?? stored.source?.name ?? 'Probe',
-            enabled: true,
-            target: probe.target,
-            mode: 'drive',
-            speculative: false,
-            fastPath: { maxPerHour: 30, coalesceMs: 0 },
-            mandate: { scope: '', createdBy: probe.createdBy ?? 'user' },
-          }
-          const res = await router.deliverToVirtual(stored, tempSub, { privateBotId: effectivePrivateBotId, nowMs })
-          deliveries.push({ subId: tempSub.id, ...res })
-        }
-      }
-
-      if (deliveries.length === 0) {
-        await ledger.recordDecision({
-          eventId: stored.id,
-          outcome: 'filtered',
-          reason: 'no matching subscription',
-        }, { privateBotId: effectivePrivateBotId, nowMs })
-      }
-
-      return {
-        deduplicated: false,
-        eventId: stored.id,
-        event: stored,
-        deliveries,
-        matchedSubscriptions,
-      }
+  async function dispatchRecordedEvent(record, {
+    watch,
+    directTarget,
+    principal,
+    canAccessTarget,
+    privateBotId,
+    nowMs = Date.now(),
+    expectedVersion,
+    mode,
+    deliveryPlan,
+    token,
+  } = {}) {
+    const allowedTarget = t => canPrincipalAccessTarget(principal, t, canAccessTarget)
+    const plan = Array.isArray(deliveryPlan)
+      ? deliveryPlan
+      : router.planEventDeliveries(record, {
+          watch,
+          directTarget,
+          canAccessTarget: allowedTarget,
+          privateBotId,
+          expectedVersion,
+          mode,
+        })
+    return await router.executeDeliveryPlan(record, plan, {
+      nowMs,
+      token,
+      canAccessTarget: allowedTarget,
+      privateBotId,
+      recordNoMatchIfEmpty: true,
     })
   }
 
-  probes = createEventProbes(rt, {
-    onEvent: (ev, opts) => acceptEvent(ev, opts),
-    onResume: (probeId) => {
-      router.resetRateLimit(`auto_${probeId}`)
+  async function acceptEvent(input, {
+    watch,
+    directTarget,
+    principal,
+    canAccessTarget,
+    privateBotId: explicitPrivateBotId,
+    expectedVersion,
+    token: explicitToken,
+    nowMs = Date.now(),
+  } = {}) {
+    const token = explicitToken ? (leaseFence.assertCurrent(explicitToken, 'acceptEvent'), explicitToken) : leaseFence.capture()
+    const target = directTarget ?? watch?.target ?? input.target ?? null
+    if (target) assertPrincipalCanAccessTarget(principal, target, canAccessTarget)
+
+    const sourceKind = String(input.source?.kind ?? watch?.kind ?? 'external')
+    const trust = normalizeTrust(input.trust, sourceKind)
+    const privateBotId = explicitPrivateBotId ?? privateBotIdForTarget(target, watch?.createdBy, input.sourceScope, watch?.config?.botId)
+
+    const effectiveDedupeKey = input.dryRun === true ? '' : input.dedupeKey
+
+    const guardRes = await eventLedger.withDedupeGuard(effectiveDedupeKey, { privateBotId, nowMs }, async () => {
+      const eventId = input.id || eventLedger.newEventId()
+      const title = String(input.title ?? input.summary ?? input.eventType ?? 'event').slice(0, 240)
+      const summary = String(input.summary ?? title).slice(0, 500)
+      const meta = principal
+        ? {
+            ...(input.meta && typeof input.meta === 'object' ? input.meta : {}),
+            principalScoped: true,
+            ...(typeof principal.keyId === 'string' && principal.keyId.trim() !== '' && !(input.meta?.keyId)
+              ? { keyId: principal.keyId.trim() }
+              : {}),
+          }
+        : input.meta
+      const eventPreview = {
+        id: eventId,
+        watchId: input.watchId ?? watch?.id ?? null,
+        source: {
+          kind: sourceKind,
+          id: String(input.source?.id ?? ''),
+          name: String(input.source?.name ?? input.source?.id ?? sourceKind),
+          actor: input.source?.actor ? String(input.source.actor) : '',
+          actorTrusted: Boolean(input.source?.actorTrusted),
+        },
+        trust,
+        eventType: String(input.eventType ?? 'event'),
+        threadKey: String(input.threadKey ?? ''),
+        entityKey: String(input.entityKey ?? input.threadKey ?? eventId),
+        title,
+        summary,
+        body: String(input.body ?? ''),
+        target,
+        ...(input.sourceScope ? { sourceScope: input.sourceScope } : {}),
+        ...(input.causalChain ? { causalChain: input.causalChain } : {}),
+        ...(input.payload !== undefined ? { payload: input.payload } : {}),
+        ...(privateBotId ? { privateBotId } : {}),
+        ...(meta !== undefined ? { meta } : {}),
+      }
+
+      // Compute and persist the complete authorized target delivery plan BEFORE
+      // ledger append so crashes between ledger append and target A/B dispatch
+      // recover strictly per-target and preserve principalScoped authorization (P1-1 & P1-2).
+      const deliveryPlan = input.dryRun === true
+        ? undefined
+        : router.planEventDeliveries(eventPreview, {
+            watch,
+            directTarget,
+            canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget),
+            privateBotId,
+            expectedVersion,
+            mode: input.mode,
+          })
+
+      const record = await eventLedger.recordEvent({
+        ...input,
+        id: eventId,
+        watchId: input.watchId ?? watch?.id ?? null,
+        dedupeKey: effectiveDedupeKey,
+        trust,
+        target,
+        ...(deliveryPlan !== undefined ? { deliveryPlan } : {}),
+        ...(meta !== undefined ? { meta } : {}),
+      }, { privateBotId, nowMs })
+
+      if (input.dryRun === true) {
+        await eventLedger.recordDecision({
+          eventId: record.id,
+          ...(watch?.id ? { watchId: watch.id } : {}),
+          outcome: 'dry_run',
+        }, { privateBotId, nowMs })
+        return { eventId: record.id, record, decisions: [{ outcome: 'dry_run' }] }
+      }
+
+      const decisions = await dispatchRecordedEvent(record, {
+        watch,
+        directTarget,
+        principal,
+        canAccessTarget,
+        privateBotId,
+        nowMs,
+        expectedVersion,
+        mode: input.mode,
+        deliveryPlan,
+        token,
+      })
+      return { eventId: record.id, record, decisions }
+    })
+
+    if (guardRes.deduplicated) {
+      // Per-target recovery on idempotent retry (P1-1 & P1-2): never treat one
+      // target's decision as proof that every target finished. Resume ONLY targets
+      // lacking a terminal decision that are not already in-flight or scheduled.
+      if (!guardRes.inFlightDeduplicated && input.dryRun !== true) {
+        const existingEv = eventLedger.readEvent(guardRes.eventId, { privateBotId, includeShared: !privateBotId })
+        if (existingEv && existingEv.dryRun !== true && existingEv.auditOnly !== true) {
+          const pendingList = router.listPendingDeliveries()
+          const scheduledKeys = new Set()
+          for (const p of pendingList) {
+            if (p.kind === 'coalescing' || p.kind === 'deferred') {
+              if (p.deliveryKey) scheduledKeys.add(p.deliveryKey)
+              if (Array.isArray(p.foldedDeliveryKeys)) {
+                for (const fk of p.foldedDeliveryKeys) scheduledKeys.add(fk)
+              }
+            }
+          }
+
+          if (Array.isArray(existingEv.deliveryPlan)) {
+            if (existingEv.deliveryPlan.length === 0) {
+              if (!eventLedger.hasAnyTerminalDecision?.(existingEv.id, { privateBotId, nowMs })) {
+                const recoveredDecisions = await dispatchRecordedEvent(existingEv, {
+                  watch,
+                  directTarget,
+                  principal,
+                  canAccessTarget,
+                  privateBotId,
+                  nowMs,
+                  expectedVersion,
+                  mode: input.mode,
+                  deliveryPlan: [],
+                  token,
+                })
+                return {
+                  status: 'accepted',
+                  recovered: true,
+                  ledgerEventId: existingEv.id,
+                  event: existingEv,
+                  decisions: recoveredDecisions,
+                  matchedSubscriptions: [],
+                }
+              }
+            } else {
+              const remaining = existingEv.deliveryPlan.filter((entry) => {
+                if (!entry?.deliveryKey) return false
+                if (router.isDeliveryInFlight?.(entry.deliveryKey)) return false
+                if (scheduledKeys.has(entry.deliveryKey)) return false
+                return !eventLedger.hasTerminalDecision?.(entry.deliveryKey, {
+                  eventId: existingEv.id,
+                  watchId: entry.watchId,
+                  targetKey: entry.targetKey,
+                  privateBotId: entry.privateBotId ?? privateBotId,
+                  nowMs,
+                })
+              })
+              if (remaining.length > 0) {
+                const recoveredDecisions = await router.executeDeliveryPlan(existingEv, remaining, {
+                  nowMs,
+                  token,
+                  canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget),
+                  privateBotId,
+                  recordNoMatchIfEmpty: false,
+                })
+                const matchedSubscriptions = recoveredDecisions
+                  .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
+                  .map(d => d.subId)
+                return {
+                  status: 'accepted',
+                  recovered: true,
+                  ledgerEventId: existingEv.id,
+                  event: existingEv,
+                  decisions: recoveredDecisions,
+                  matchedSubscriptions,
+                }
+              }
+            }
+          } else {
+            const hasDecision = eventLedger.eventHasAnyDecision?.(guardRes.eventId, { privateBotId, nowMs })
+            const hasPending = pendingList.some(p => p.eventId === guardRes.eventId)
+            if (!hasDecision && !hasPending) {
+              const recoveredDecisions = await dispatchRecordedEvent(existingEv, {
+                watch,
+                directTarget,
+                principal,
+                canAccessTarget,
+                privateBotId,
+                nowMs,
+                expectedVersion,
+                mode: input.mode,
+                token,
+              })
+              const matchedSubscriptions = recoveredDecisions
+                .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
+                .map(d => d.subId)
+              return {
+                status: 'accepted',
+                recovered: true,
+                ledgerEventId: existingEv.id,
+                event: existingEv,
+                decisions: recoveredDecisions,
+                matchedSubscriptions,
+              }
+            }
+          }
+        }
+      }
+      return { status: 'duplicate', ledgerEventId: guardRes.eventId, decisions: [], matchedSubscriptions: [] }
+    }
+    const matchedSubscriptions = (guardRes.decisions ?? [])
+      .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
+      .map(d => d.subId)
+    return {
+      status: input.dryRun === true ? 'dry_run' : 'accepted',
+      ledgerEventId: guardRes.eventId,
+      event: guardRes.record,
+      decisions: guardRes.decisions,
+      matchedSubscriptions,
+    }
+  }
+
+  probes = createProbeRunner(rt, router, {
+    leaseFence,
+    onEvent: async (ev, watchObj, opts) => {
+      return await acceptEvent(ev, {
+        watch: watchObj,
+        nowMs: opts?.nowMs,
+        expectedVersion: opts?.expectedVersion,
+        token: opts?.token,
+      })
     },
-    onAlert: async (alert) => {
-      const privateBotId = alert.target?.kind === 'bot' && rt.botOf(alert.target.botId)?.private === true
-        ? alert.target.botId
-        : undefined
-      await ledger.recordEvent({
-        source: { kind: 'host', id: 'events', name: 'Events', actor: 'host', actorTrusted: true },
-        trust: 'team',
-        threadKey: `events:probe:${alert.probeId}`,
-        entityKey: `events:probe:${alert.probeId}`,
-        eventType: 'events.probe_paused',
-        summary: `Probe "${alert.probeName}" paused`,
-        body: alert.reason,
-        meta: alert,
-      }, { privateBotId })
+    onPausedTrailingEvent: async (ev, watchObj, opts) => {
+      const token = opts?.token
+        ? (leaseFence.assertCurrent(opts.token, 'onPausedTrailingEvent'), opts.token)
+        : leaseFence.capture()
+      const nowMs = opts?.nowMs ?? Date.now()
+      const pauseReason = opts?.pauseReason || 'rate_limit'
+      const reason = opts?.reason || `Watch paused (${pauseReason})`
+      const target = watchObj?.target ?? ev.target ?? null
+      const sourceKind = String(ev.source?.kind ?? watchObj?.kind ?? 'external')
+      const trust = normalizeTrust(ev.trust, sourceKind)
+      const privateBotId = privateBotIdForTarget(target, watchObj?.createdBy, ev.sourceScope, watchObj?.config?.botId)
+      const outcome = pauseReason === 'causal_loop'
+        ? 'blocked_causal_loop'
+        : (pauseReason === 'context_queue_full' ? 'paused_context_queue_full' : 'paused_rate_limit')
+      return await eventLedger.withDedupeGuard(ev.dedupeKey, { privateBotId, nowMs }, async () => {
+        const record = await eventLedger.recordEvent({
+          ...ev,
+          watchId: ev.watchId ?? watchObj?.id ?? null,
+          trust,
+          target,
+        }, { privateBotId, nowMs })
+        const dlqEntry = router.recordDeadLetter(record, watchObj, {
+          privateBotId,
+          reason,
+          pauseReason,
+          nowMs,
+          token,
+        })
+        const tKey = router.targetKey(target)
+        const dKey = router.deliveryKeyOf(record.id, watchObj.id, tKey)
+        await eventLedger.recordDecision({
+          eventId: record.id,
+          deliveryKey: dKey,
+          watchId: watchObj.id,
+          subId: watchObj.id,
+          outcome,
+          reason,
+          target,
+        }, { privateBotId, nowMs })
+        return { eventId: record.id, record, dlqEntry, outcome }
+      })
+    },
+    onPauseAlert: async (watchObj, reason) => {
+      await pushPauseAlert(watchObj, reason)
     },
   })
 
-  // External Unified API `POST /v1/events` integration hook (`src/host/api/routes.js`).
-  async function eventsIngest(input, meta = {}) {
-    if (!input || typeof input !== 'object') {
-      throw Object.assign(new Error('Event input must be an object'), { status: 400, code: 'api/invalid' })
-    }
-    const keyId = String(meta.keyId ?? 'api')
-    const principal = meta.principal
-    const sourceId = String(input.sourceId ?? input.source ?? `api:${keyId}`).trim().slice(0, 80)
-    const sourceName = String(meta.tokenName ?? input.sourceName ?? sourceId).trim().slice(0, 100)
-    const eventType = String(input.eventType ?? input.type ?? 'external.event').trim().slice(0, 120)
-    const title = String(input.title ?? '').trim().slice(0, 200)
-    const summary = String(input.summary ?? title).trim().slice(0, 500)
-    const eventId = String(input.eventId ?? '').trim().slice(0, 200)
-    const threadKey = String(input.threadKey ?? '').trim().slice(0, 160)
-    const dryRun = input.dryRun === true
+  internal = createInternalWatchRunner(rt, router, {
+    leaseFence,
+    getActiveCausalChain,
+    onEvent: async (ev, watchObj, opts) => {
+      return await acceptEvent(ev, {
+        watch: watchObj,
+        nowMs: opts?.nowMs,
+        expectedVersion: opts?.expectedVersion,
+        token: opts?.token,
+      })
+    },
+  })
 
-    // Strictly parse explicit target fields and reject multiple/conflicting target specifiers.
-    const requestedTargets = []
-    if (input.target !== undefined && input.target !== null) {
-      const rawTarget = input.target
-      if (typeof rawTarget !== 'object' || Array.isArray(rawTarget)) {
-        throw Object.assign(new Error('Event target must be an object with kind and id'), { status: 400, code: 'api/invalid' })
-      }
-      const rawKind = typeof rawTarget.kind === 'string' ? rawTarget.kind.trim() : ''
-      const rawId = typeof rawTarget.id === 'string' ? rawTarget.id.trim() : ''
-      if ((rawKind !== 'bot' && rawKind !== 'group' && rawKind !== 'room') || rawId === '') {
-        throw Object.assign(new Error('Event target requires kind and a non-empty id'), { status: 400, code: 'api/invalid' })
-      }
-      requestedTargets.push({ kind: rawKind === 'bot' ? 'bot' : 'room', id: rawId })
+  async function saveWatch(input, { isUser = true, callerBotId } = {}) {
+    const token = leaseFence.capture()
+    if (!input || typeof input !== 'object') throw invalid('Watch payload must be an object')
+    const existing = input.id ? router.getWatch(input.id) : null
+    if (existing && !isUser && existing.createdBy !== callerBotId) {
+      throw forbidden('You can only modify watches that you created')
     }
-    if (input.botId !== undefined && input.botId !== null) {
-      if (typeof input.botId !== 'string') {
-        throw Object.assign(new Error('botId must be a string'), { status: 400, code: 'api/invalid' })
-      }
-      const id = input.botId.trim()
-      if (id !== '') requestedTargets.push({ kind: 'bot', id })
-    }
-    if (input.roomId !== undefined && input.roomId !== null) {
-      if (typeof input.roomId !== 'string') {
-        throw Object.assign(new Error('roomId must be a string'), { status: 400, code: 'api/invalid' })
-      }
-      const id = input.roomId.trim()
-      if (id !== '') requestedTargets.push({ kind: 'room', id })
-    }
-    if (input.groupId !== undefined && input.groupId !== null) {
-      if (typeof input.groupId !== 'string') {
-        throw Object.assign(new Error('groupId must be a string'), { status: 400, code: 'api/invalid' })
-      }
-      const id = input.groupId.trim()
-      if (id !== '') requestedTargets.push({ kind: 'room', id })
-    }
-    if (requestedTargets.length > 1) {
-      throw Object.assign(new Error('Event cannot specify multiple target fields'), { status: 400, code: 'api/invalid' })
+    const kind = String(input.kind ?? existing?.kind ?? '').trim()
+    if (!WATCH_KIND_SET.has(kind)) throw invalid(`Unsupported watch kind "${kind}"`)
+    if (existing && existing.kind !== kind) {
+      throw invalid('Cannot change the kind of an existing watch')
     }
 
-    const principalCanAccess = principal
-      ? (target) => {
-          if (target?.kind === 'room') {
-            if (typeof principal.canAccessRoom === 'function') return principal.canAccessRoom(target.roomId) === true
-            if (typeof principal.canAccessGroup === 'function') return principal.canAccessGroup(target.roomId) === true
-            return false
-          }
-          if (target?.kind === 'bot') {
-            return typeof principal.canAccessBot === 'function' && principal.canAccessBot(target.botId) === true
-          }
-          return false
-        }
-      : undefined
-    const canAccessTarget = typeof meta.canAccessTarget === 'function' && principalCanAccess
-      ? target => meta.canAccessTarget(target) === true && principalCanAccess(target)
-      : (typeof meta.canAccessTarget === 'function' ? meta.canAccessTarget : principalCanAccess)
+    const mode = normalizeMode(input.mode, existing?.mode ?? 'wake')
+    const rawConfig = input.config !== undefined ? input.config : (existing?.config ?? {})
+    const rawTarget = input.target !== undefined ? input.target : existing?.target
+    const normalizedTarget = router.validateTarget(rawTarget, { required: mode !== 'notify', isUser, callerBotId })
+    const rawInterval = input.intervalSec ?? input.interval_sec ?? existing?.intervalSec
+
+    let validatedConfig = rawConfig
+    let validatedInterval = rawInterval
+    if (EXTERNAL_WATCH_KINDS.has(kind)) {
+      const v = await probes.validateConfig(kind, rawConfig, {
+        isUser,
+        callerBotId,
+        target: normalizedTarget,
+        intervalSec: rawInterval,
+        existing,
+      })
+      validatedConfig = v.config
+      validatedInterval = v.intervalSec
+    } else if (INTERNAL_WATCH_KINDS.has(kind)) {
+      const v = internal.validateConfig(kind, rawConfig, {
+        isUser,
+        callerBotId,
+        target: normalizedTarget,
+        intervalSec: rawInterval,
+        existing,
+      })
+      validatedConfig = v.config
+      validatedInterval = v.intervalSec
+    }
+
+    const saved = router.saveWatch({
+      ...input,
+      kind,
+      mode,
+      target: normalizedTarget,
+      config: validatedConfig,
+      intervalSec: validatedInterval,
+    }, { isUser, callerBotId, token })
+
+    // Reset runtime cursor when the external watch source identity, signals, mode, or filters changed
+    // so newly enabled signals/modes/filters re-baseline instead of flooding historical items.
+    if (existing && EXTERNAL_WATCH_KINDS.has(kind)) {
+      const sortedKey = list => JSON.stringify(Array.isArray(list) ? [...list].map(String).sort() : [])
+      const sourceChanged = (kind === 'github' && (
+        existing.config?.repo !== saved.config?.repo
+        || existing.config?.apiBase !== saved.config?.apiBase
+        || sortedKey(existing.config?.watch) !== sortedKey(saved.config?.watch)
+        || sortedKey(existing.config?.prNumbers) !== sortedKey(saved.config?.prNumbers)
+      ))
+        || (kind === 'http' && (
+          existing.config?.url !== saved.config?.url
+          || existing.config?.mode !== saved.config?.mode
+          || existing.config?.method !== saved.config?.method
+        ))
+        || (kind === 'folder' && (
+          existing.config?.path !== saved.config?.path
+          || sortedKey(existing.config?.extensions) !== sortedKey(saved.config?.extensions)
+          || sortedKey(existing.config?.ignore) !== sortedKey(saved.config?.ignore)
+          || existing.config?.maxDepth !== saved.config?.maxDepth
+          || existing.config?.maxFiles !== saved.config?.maxFiles
+        ))
+        || (kind === 'mail' && (
+          existing.config?.folder !== saved.config?.folder
+          || existing.config?.account !== saved.config?.account
+          || (existing.config?.from ?? '') !== (saved.config?.from ?? '')
+          || (existing.config?.subject ?? '') !== (saved.config?.subject ?? '')
+          || (existing.config?.unreadOnly !== false) !== (saved.config?.unreadOnly !== false)
+        ))
+      if (sourceChanged) probes.clearRuntime(saved.id)
+      else if (!existing.enabled && saved.enabled) probes.onWatchResume(saved)
+    }
+
+    return saved
+  }
+
+  function deleteWatch(id, opts) {
+    return router.deleteWatch(id, opts)
+  }
+
+  async function pollWatch(id, opts = {}) {
+    const token = leaseFence.capture()
+    const watch = router.getWatch(id)
+    if (!watch) throw invalid(`Unknown watch "${id}"`)
+    if (EXTERNAL_WATCH_KINDS.has(watch.kind)) return await probes.pollWatch(id, { ...opts, token })
+    if (INTERNAL_WATCH_KINDS.has(watch.kind)) return await internal.pollWatch(id, { ...opts, token })
+    router.recordWatchCheck(id, { nowMs: opts.nowMs ?? Date.now(), expectedVersion: watch.version, token })
+    return { ok: true, emitted: 0, watch: router.getWatch(id) }
+  }
+
+  // --- External HTTP API ingestor (`POST /v1/events`) ---
+  async function eventsIngest(payload, { keyId, tokenName, principal } = {}) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw apiInvalid('Event body must be a JSON object')
+    }
+    const sourceId = String(payload.sourceId ?? payload.source ?? '').trim().slice(0, 120)
+    if (sourceId === '') throw apiInvalid('sourceId is required')
+    const eventType = String(payload.eventType ?? payload.type ?? 'event').trim().slice(0, 120)
+    if (eventType === '') throw apiInvalid('eventType is required')
+
+    const hasRawBody = payload.body !== undefined && payload.body !== null && (typeof payload.body !== 'string' || payload.body.trim() !== '')
+    const hasStructuredPayload = payload.payload !== undefined
+    let normalizedPayload = { hasPayload: false, payload: undefined, serialized: '', truncated: false, originalBytes: 0 }
+    if (hasStructuredPayload) {
+      try {
+        normalizedPayload = normalizeEventPayload(payload.payload, { maxBytes: MAX_EVENT_PAYLOAD_BYTES })
+      } catch {
+        throw apiInvalid('payload must be JSON-serializable')
+      }
+    }
+    let body = ''
+    if (typeof payload.body === 'string') {
+      body = sliceUtf8(payload.body, MAX_EVENT_PAYLOAD_BYTES)
+    } else if (payload.body !== undefined && payload.body !== null) {
+      try {
+        body = sliceUtf8(JSON.stringify(payload.body), MAX_EVENT_PAYLOAD_BYTES)
+      } catch {
+        throw apiInvalid('body must be JSON-serializable')
+      }
+    } else {
+      body = normalizedPayload.serialized
+    }
+
+    let summary = String(payload.summary ?? payload.title ?? '').trim().slice(0, 500)
+    if (summary === '') {
+      if (!hasRawBody && !hasStructuredPayload) {
+        throw apiInvalid('Event requires title, summary, body, or payload')
+      }
+      const firstLine = body.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? ''
+      summary = (firstLine || eventType).slice(0, 200)
+    }
+    const threadKey = String(payload.threadKey ?? '').trim().slice(0, 200)
+    const entityKey = String(payload.entityKey ?? threadKey).trim().slice(0, 200)
+    const eventId = typeof payload.eventId === 'string' && payload.eventId.trim() !== ''
+      ? payload.eventId.trim().slice(0, 200)
+      : ''
+    const dryRun = payload.dryRun === true
+    // Strictly isolate external API idempotency keys by principal.keyId (P2-9).
+    // Dry-run probes must never occupy production idempotency dedupeKeys.
+    const principalKeyId = String(principal?.keyId ?? keyId ?? '').trim() || 'anon'
+    const dedupeKey = !dryRun && eventId !== '' ? `api:${JSON.stringify([principalKeyId, sourceId, eventId])}` : ''
+
+    const hasTargetObj = payload.target !== undefined && payload.target !== null
+    const hasBotField = payload.botId !== undefined && payload.botId !== null && String(payload.botId).trim() !== ''
+    const hasGroupField = payload.groupId !== undefined && payload.groupId !== null && String(payload.groupId).trim() !== ''
+    const hasRoomField = payload.roomId !== undefined && payload.roomId !== null && String(payload.roomId).trim() !== ''
+    const specifiedCount = (hasTargetObj ? 1 : 0) + (hasBotField ? 1 : 0) + (hasGroupField ? 1 : 0) + (hasRoomField ? 1 : 0)
+    if (specifiedCount > 1) {
+      throw apiInvalid('Specify at most one direct target: target, botId, groupId, or roomId')
+    }
 
     let directTarget = null
-    let privateBotId
-    if (requestedTargets.length === 1) {
-      const requested = requestedTargets[0]
-      if (requested.kind === 'bot') {
-        if (typeof principal?.assertBotAccess === 'function') {
-          const access = principal.assertBotAccess(requested.id)
-          if (!access?.ok) {
-            throw Object.assign(new Error(access?.message ?? 'Bot not found'), {
-              status: access?.status ?? 403,
-              code: access?.code ?? 'api/target-forbidden',
-            })
-          }
-        }
-        const bot = rt.botOf(requested.id)
-        if (!bot) {
-          if (canAccessTarget !== undefined) {
-            throw Object.assign(new Error('Bot not found'), { status: 404, code: 'bot/not-found' })
-          }
-        } else {
-          const candidate = { kind: 'bot', botId: bot.id }
-          if (typeof canAccessTarget === 'function' && canAccessTarget(candidate) !== true) {
-            throw accessError(candidate)
-          }
-          if (bot.private === true) privateBotId = bot.id
-          directTarget = candidate
-        }
+    if (hasTargetObj) {
+      if (typeof payload.target !== 'object' || Array.isArray(payload.target)) {
+        throw apiInvalid('target must be an object with { kind, id }')
+      }
+      const kind = String(payload.target.kind ?? '').trim()
+      if (kind === 'bot') {
+        const rawBot = String(payload.target.botId ?? payload.target.id ?? '').trim()
+        if (!rawBot) throw apiInvalid('target.botId is required')
+        const bot = rt.botOf(rawBot) ?? rt.findBot?.(rawBot)
+        if (!bot) throw Object.assign(new Error('Bot not found'), { status: 404, code: 'bot/not-found' })
+        directTarget = { kind: 'bot', botId: bot.id }
+      } else if (kind === 'room' || kind === 'group') {
+        const rawRoom = String(payload.target.roomId ?? payload.target.groupId ?? payload.target.id ?? '').trim()
+        if (!rawRoom) throw apiInvalid('target.roomId is required')
+        const room = rt.roomOf(rawRoom) ?? rt.findRooms?.(rawRoom)?.[0]
+        if (!room) throw Object.assign(new Error('Group chat not found'), { status: 404, code: 'bot/not-found' })
+        directTarget = { kind: 'room', roomId: room.id }
       } else {
-        if (typeof principal?.assertRoomAccess === 'function') {
-          const access = principal.assertRoomAccess(requested.id)
-          if (!access?.ok) {
-            throw Object.assign(new Error(access?.message ?? 'Group not found'), {
-              status: access?.status ?? 403,
-              code: access?.code ?? 'api/target-forbidden',
-            })
+        throw apiInvalid('target.kind must be "bot" or "group"')
+      }
+    } else if (hasBotField) {
+      const rawBot = String(payload.botId).trim()
+      const bot = rt.botOf(rawBot) ?? rt.findBot?.(rawBot)
+      if (!bot) throw Object.assign(new Error('Bot not found'), { status: 404, code: 'bot/not-found' })
+      directTarget = { kind: 'bot', botId: bot.id }
+    } else if (hasGroupField || hasRoomField) {
+      const rawGroupId = String(hasGroupField ? payload.groupId : payload.roomId).trim()
+      const room = rt.roomOf(rawGroupId) ?? rt.findRooms?.(rawGroupId)?.[0]
+      if (!room) throw Object.assign(new Error('Group chat not found'), { status: 404, code: 'bot/not-found' })
+      directTarget = { kind: 'room', roomId: room.id }
+    }
+
+    let normalizedUrl = ''
+    if (payload.url !== undefined && payload.url !== null) {
+      if (typeof payload.url !== 'string') throw apiInvalid('url must be a string')
+      const trimmedUrl = payload.url.trim()
+      if (trimmedUrl !== '') {
+        for (let i = 0; i < trimmedUrl.length; i += 1) {
+          const code = trimmedUrl.charCodeAt(i)
+          if (code <= 0x1f || code === 0x7f) {
+            throw apiInvalid('url must not contain control characters')
           }
         }
-        const room = rt.roomOf(requested.id)
-        if (!room) {
-          if (canAccessTarget !== undefined) {
-            throw Object.assign(new Error('Group not found'), { status: 404, code: 'room/not-found' })
-          }
-        } else {
-          const candidate = { kind: 'room', roomId: room.id }
-          if (typeof canAccessTarget === 'function' && canAccessTarget(candidate) !== true) {
-            throw accessError(candidate)
-          }
-          directTarget = candidate
+        let parsedUrl
+        try {
+          parsedUrl = new URL(trimmedUrl)
+        } catch {
+          throw apiInvalid('url must be a valid http(s) URL')
         }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          throw apiInvalid('url must use http: or https: scheme')
+        }
+        normalizedUrl = trimmedUrl.slice(0, 500)
       }
     }
 
-    const scopeKey = privateBotId ? `priv:${privateBotId}` : 'shared'
-    const dedupeKey = eventId !== '' ? JSON.stringify([keyId, scopeKey, sourceId, eventId]) : ''
-
-    const bodyText = typeof input.body === 'string'
-      ? input.body
-      : (input.payload !== undefined ? JSON.stringify(input.payload) : '')
-
-    const res = await acceptEvent({
+    return await acceptEvent({
       source: {
         kind: 'api',
         id: sourceId,
-        name: sourceName,
-        tokenId: keyId,
-        ...(typeof input.actor === 'string' ? { actor: input.actor } : {}),
+        name: String(payload.sourceName ?? tokenName ?? sourceId).slice(0, 100),
+        actor: String(payload.actor ?? tokenName ?? keyId ?? '').slice(0, 100),
+        actorTrusted: false,
       },
       trust: 'external_untrusted',
-      threadKey,
-      entityKey: String(input.entityKey ?? (threadKey || eventId || '')),
       eventType,
+      threadKey,
+      entityKey: entityKey || threadKey || sourceId,
       dedupeKey,
-      title,
+      title: String(payload.title || summary).slice(0, 240),
       summary,
-      body: bodyText,
-      ...(input.payload !== undefined ? { payload: input.payload } : {}),
-      ...(directTarget ? { target: directTarget.kind === 'room' ? { kind: 'group', id: directTarget.roomId } : { kind: 'bot', id: directTarget.botId } } : {}),
-    }, {
-      directTarget: dryRun ? null : directTarget,
-      canAccessTarget,
-      privateBotId,
+      body,
+      ...(normalizedPayload.hasPayload ? { payload: normalizedPayload.payload } : {}),
+      meta: {
+        ...(normalizedUrl !== '' ? { url: normalizedUrl } : {}),
+        ...(principal?.keyId || keyId ? { keyId: String(principal?.keyId ?? keyId).trim() } : {}),
+      },
       dryRun,
-    })
+    }, { directTarget, principal })
+  }
 
-    if (res.deduplicated) {
-      return {
-        event: { id: res.eventId },
-        ledgerEventId: res.eventId,
-        status: 'duplicate',
-        matchedSubscriptions: [],
+  // --- Silent next-turn context injection (`mode: 'context'`) ---
+  // Two-phase durable claim + confirm (P1-3 & P2-1):
+  //   Phase 1 (before `next()`): persist a per-session `staged` claim in
+  //     `context-queue.json` WITHOUT deleting the item or mutating `consumedBy`.
+  //     A crash during `await next()` leaves the item intact on disk for restart
+  //     recovery, and a reject/abort rolls back ONLY this session's claim.
+  //   Phase 2a (after `next()` succeeds): transition this session's claim to
+  //     `handed_off` and attach a deterministic `idempotencyKey` + `contextClaimId`.
+  //   Phase 2b (on `session/event` `user/message` commit, or cold-restart session-log
+  //     reconciliation): confirm removal / `consumedBy` if committed, else release.
+  // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
+  // pre-step listener in real Cordis (same pattern as browser-plugins.js & im/index.js).
+  const scheduleSessionContextReconcile = (sessionId) => {
+    if (!sessionId || !router.hasReconcilableContextClaims?.(sessionId)) return
+    void router.reconcileContextClaims({ sessionId }).catch((err) => {
+      if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
+      rt.warn?.('ds-bot: runtime context claim reconciliation failed for %s: %s', sessionId, err)
+    })
+  }
+
+  rt.eventsPreStep = async ({ agent, signal }, next) => {
+    const sid = agent?.id
+    if (!signal?.aborted) {
+      try {
+        await rt.load?.()
+      } catch (err) {
+        if (signal?.aborted) throw err
+        rt.warn?.('ds-bot: pre-step load failed for %s: %s', sid, err)
       }
     }
+    if (!signal?.aborted && sid && router.hasReconcilableContextClaims?.(sid)) {
+      try {
+        await router.reconcileContextClaims({ sessionId: sid })
+      } catch (err) {
+        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+          rt.warn?.('ds-bot: pre-step context claim reconciliation failed for %s: %s', sid, err)
+        }
+      }
+    }
+    let claim = { claimId: null, sessionId: sid ?? null, items: [] }
+    if (!signal?.aborted) {
+      try {
+        claim = router.claimContextForSession(sid)
+      } catch {
+        claim = { claimId: null, sessionId: sid ?? null, items: [] }
+      }
+    }
+    const stagedIds = claim.items.map(item => item.id)
+    const releaseStaged = () => {
+      if (!claim.claimId || stagedIds.length === 0) return
+      try { router.releaseContextClaim(claim.sessionId, claim.claimId, stagedIds) } catch { /* best effort */ }
+      claim = { claimId: null, sessionId: sid ?? null, items: [] }
+    }
+    let decision
+    try {
+      decision = await next()
+    } catch (error) {
+      releaseStaged()
+      throw error
+    }
+    if (decision?.kind === 'reject' || signal?.aborted || !Array.isArray(decision?.messages)) {
+      releaseStaged()
+      return decision
+    }
+    const botId = sid ? (rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)) : undefined
+    const isSyntheticPreStepMessage = (msg) => {
+      const src = msg?.source
+      if (!src || typeof src !== 'object') return false
+      if (src.form === 'snapshot') return true
+      if (src.internal === true || src.silent === true) return true
+      if (src.kind === 'ds-bot-time-context' || src.kind === 'time-context') return true
+      return false
+    }
+    const hasSubstantiveIncoming = decision.messages.some(m => !isSyntheticPreStepMessage(m))
+    const msgChains = decision.messages.map(m => m?.source?.causalChain).filter(Boolean)
+    const priorChain = !hasSubstantiveIncoming && sid ? activeSessionCausal.get(sid) : null
+    const baseChain = mergeCausalChains([priorChain, ...msgChains])
+    const applyActiveCausal = (chain) => {
+      if (!sid) return
+      if (chain) {
+        activeSessionCausal.set(sid, chain)
+        if (botId) activeBotCausal.set(botId, { sessionId: sid, chain })
+      } else if (hasSubstantiveIncoming) {
+        activeSessionCausal.delete(sid)
+        if (botId && activeBotCausal.get(botId)?.sessionId === sid) activeBotCausal.delete(botId)
+      }
+    }
+    if (claim.items.length === 0) {
+      applyActiveCausal(baseChain)
+      return decision
+    }
+    const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds)
+    if (!handedOff) {
+      releaseStaged()
+      applyActiveCausal(baseChain)
+      return decision
+    }
+    const stagedChains = claim.items.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
+    applyActiveCausal(mergeCausalChains([baseChain, ...stagedChains]))
+    const injected = claim.items.map(item => createUserMessage({
+      content: [
+        { type: 'text', text: item.text },
+        ...(Array.isArray(item.files) ? item.files.map(attachment => ({ type: 'file', attachment })) : []),
+      ],
+      source: {
+        ...item.sourceMeta,
+        ...(item.idempotencyKey ? { idempotencyKey: item.idempotencyKey } : {}),
+        contextId: item.id,
+        contextClaimId: item.claimId ?? claim.claimId,
+      },
+    }))
     return {
-      event: res.event,
-      ledgerEventId: res.eventId,
-      status: dryRun ? 'dry_run' : 'accepted',
-      matchedSubscriptions: res.matchedSubscriptions ?? [],
+      ...decision,
+      messages: [...decision.messages, ...injected],
     }
   }
 
-  function eventsRoutes() {
-    const requireLocal = (remote) => {
-      if (remote) throw Object.assign(new Error('Event probes and subscriptions are managed on the computer'), { code: 'bot/refused' })
-    }
-    return {
-      'events-probes-list': {
-        readOnly: true,
-        handler: ({ remote }) => {
-          requireLocal(remote)
-          return probes.listProbes({ isUser: true })
-        },
-      },
-      'events-probe-save': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return await probes.saveProbe(body ?? {}, { isUser: true })
-        },
-      },
-      'events-probe-toggle': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return probes.toggleProbe(String(body?.id ?? ''), body?.enabled === true)
-        },
-      },
-      'events-probe-delete': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return probes.deleteProbe(String(body?.id ?? ''))
-        },
-      },
-      'events-probe-poll': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return await probes.pollNow(String(body?.id ?? ''))
-        },
-      },
-      'events-subs-list': {
-        readOnly: true,
-        handler: ({ remote }) => {
-          requireLocal(remote)
-          return router.listSubscriptions({ isUser: true })
-        },
-      },
-      'events-sub-save': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return router.saveSubscription(body ?? {}, { isUser: true })
-        },
-      },
-      'events-sub-delete': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return router.deleteSubscription(String(body?.id ?? ''))
-        },
-      },
-      'events-list': {
-        readOnly: true,
-        handler: ({ body, remote }) => {
-          requireLocal(remote)
-          return ledger.listEvents({
-            privateBotId: typeof body?.privateBotId === 'string' && body.privateBotId !== '' ? body.privateBotId : undefined,
-            includeShared: body?.includeShared !== false,
-            sourceId: typeof body?.sourceId === 'string' && body.sourceId !== '' ? body.sourceId : undefined,
-            eventType: typeof body?.eventType === 'string' && body.eventType !== '' ? body.eventType : undefined,
-            threadKey: typeof body?.threadKey === 'string' && body.threadKey !== '' ? body.threadKey : undefined,
-            limit: body?.limit,
-          })
-        },
-      },
-      'events-read': {
-        readOnly: true,
-        handler: ({ body, remote }) => {
-          requireLocal(remote)
-          const id = String(body?.id ?? '').trim()
-          if (!id) throw invalid('Event id is required')
-          const found = ledger.readEvent(id, {
-            privateBotId: typeof body?.privateBotId === 'string' && body.privateBotId !== '' ? body.privateBotId : undefined,
-          })
-          if (!found) throw Object.assign(new Error('Event not found'), { code: 'bot/not-found' })
-          return found
-        },
-      },
-      'events-dlq-list': {
-        readOnly: true,
-        handler: ({ body, remote }) => {
-          requireLocal(remote)
-          return router.listDeadLetters({ limit: body?.limit })
-        },
-      },
-      'events-dlq-replay': {
-        readOnly: false,
-        handler: async ({ body, remote }) => {
-          requireLocal(remote)
-          await rt.load()
-          return await router.replayDeadLetter(String(body?.id ?? ''))
-        },
-      },
+  // Invoked by time-context.js if an abort or error occurs AFTER rt.eventsPreStep
+  // already marked context items as `handed_off`, so claims roll back immediately
+  // instead of waiting for a host restart reconciliation pass.
+  rt.rollbackEventsPreStep = (sessionId, decision) => {
+    if (!sessionId || !Array.isArray(decision?.messages)) return
+    for (const msg of decision.messages) {
+      const src = msg?.source
+      if (src && typeof src === 'object' && src.contextClaimId && src.contextId) {
+        try { router.releaseContextClaim(sessionId, src.contextClaimId, [src.contextId]) } catch { /* best effort */ }
+      }
     }
   }
+
+  // --- Internal session / stream / status hooks ---
+  ctx.on('session/event', (session, event) => {
+    if (event?.type === 'user/message' && session?.id) {
+      const src = event.data?.source
+      if (src && typeof src === 'object' && (src.contextId || src.contextClaimId || (src.role === 'event' && src.silent === true))) {
+        try {
+          router.confirmContextDelivery(session.id, {
+            contextId: src.contextId,
+            claimId: src.contextClaimId,
+            deliveryKey: src.deliveryKey,
+            idempotencyKey: src.idempotencyKey,
+          })
+        } catch { /* best effort; cold restart reconciliation will settle */ }
+      }
+    } else if ((event?.type === 'turn/end' || event?.type === 'turn_end') && session?.id) {
+      scheduleSessionContextReconcile(session.id)
+    }
+    internal.onSessionEvent({ session, event })
+  })
+  ctx.on('agent/status', ({ agent, status } = {}) => {
+    if (agent?.id && (status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped')) {
+      scheduleSessionContextReconcile(agent.id)
+    }
+    internal.onAgentStatus({ agent, status })
+  })
+  ctx.on('agent/assistant-stream', ({ agent } = {}) => {
+    internal.onAssistantStream({ agent })
+  })
+
+  rt.onSaved?.(() => {
+    void internal.onStateSaved().catch((err) => {
+      if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
+      rt.warn?.('ds-bot: state watch diff failed: %s', err)
+    })
+  })
+  rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id))
+  rt.onRoomDelete?.(id => router.handleTargetRemoved('room', id))
+  rt.addInboxSource?.(() => [...pauseAlerts, ...router.inboxItems()])
+
+  // --- Register Bot native tools (`watch`, `unwatch`, `list_watches`, `read_event`) ---
+  registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLedger })
+
+  // --- Frozen Local Channel Endpoints (via `rt.registerChannelRoutes`) ---
+  const requireLocal = (remote) => {
+    if (remote) {
+      throw Object.assign(new Error('Events management is available on the host desktop only'), { code: 'bot/refused' })
+    }
+  }
+
+  const loadSecretsForWatch = async (id) => {
+    const existing = router.getWatch?.(id)
+    if (existing && (existing.kind === 'github' || existing.kind === 'http')) {
+      await rt.loadSecrets?.()
+    }
+  }
+
+  const eventsRoutes = () => ({
+    // 1. Canonical Unified Watch API (frozen frontend contract)
+    'events-watches-list': {
+      readOnly: true,
+      handler: ({ body, remote }) => {
+        requireLocal(remote)
+        const data = body ?? {}
+        let targetKeyFilter = typeof data.targetKey === 'string' && data.targetKey !== '' ? data.targetKey : undefined
+        if (!targetKeyFilter && data.target) {
+          if (typeof data.target === 'string') targetKeyFilter = data.target
+          else if (typeof data.target === 'object') {
+            if (data.target.kind === 'bot' && data.target.botId) targetKeyFilter = `bot:${data.target.botId}`
+            else if (data.target.kind === 'room' && data.target.roomId) targetKeyFilter = `room:${data.target.roomId}`
+            else if (data.target.kind === 'user') targetKeyFilter = 'user'
+          }
+        }
+        const watches = router.listWatches({
+          isUser: true,
+          kind: data.kind,
+          status: data.status,
+          targetKey: targetKeyFilter,
+        })
+        return { watches, summary: router.summarizeWatches(watches) }
+      },
+    },
+    'events-watch-save': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const payload = body?.watch && typeof body.watch === 'object' && !Array.isArray(body.watch)
+          ? body.watch
+          : (body ?? {})
+        const watch = await saveWatch(payload, { isUser: true })
+        return { watch }
+      },
+    },
+    'events-watch-toggle': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const id = String(body?.id ?? '')
+        const enabled = Boolean(body?.enabled)
+        if (enabled) await loadSecretsForWatch(id)
+        const watch = router.toggleWatch(id, enabled, { isUser: true })
+        return { watch }
+      },
+    },
+    'events-watch-resume': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const id = String(body?.id ?? '')
+        await loadSecretsForWatch(id)
+        const watch = router.resumeWatch(id, { isUser: true })
+        return { watch }
+      },
+    },
+    'events-watch-delete': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        return deleteWatch(String(body?.id ?? ''), { isUser: true })
+      },
+    },
+    'events-watch-poll': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        return await pollWatch(String(body?.id ?? ''), { manual: true })
+      },
+    },
+    'events-list': {
+      readOnly: true,
+      handler: ({ body, remote }) => {
+        requireLocal(remote)
+        const data = body ?? {}
+        const events = eventLedger.listEvents({
+          limit: data.limit,
+          kind: data.kind,
+          watchId: data.watchId,
+          sourceId: typeof data.sourceId === 'string' && data.sourceId !== '' ? data.sourceId : undefined,
+          threadKey: typeof data.threadKey === 'string' && data.threadKey !== '' ? data.threadKey : undefined,
+          eventType: typeof data.eventType === 'string' && data.eventType !== '' ? data.eventType : undefined,
+          privateBotId: typeof data.privateBotId === 'string' && data.privateBotId !== '' ? data.privateBotId : undefined,
+          includeShared: data.includeShared !== false,
+        })
+        return { events }
+      },
+    },
+    'events-read': {
+      readOnly: true,
+      handler: ({ body, remote }) => {
+        requireLocal(remote)
+        const id = String(body?.id ?? '').trim()
+        if (!id) throw invalid('Event id is required')
+        const event = eventLedger.readEvent(id, {
+          privateBotId: typeof body?.privateBotId === 'string' && body.privateBotId !== '' ? body.privateBotId : undefined,
+          includeShared: body?.includeShared !== false,
+        })
+        if (!event) throw Object.assign(new Error('Event not found'), { code: 'bot/not-found' })
+        return { event }
+      },
+    },
+    'events-dlq-list': {
+      readOnly: true,
+      handler: ({ body, remote }) => {
+        requireLocal(remote)
+        const items = router.listDeadLetters({ limit: body?.limit, offset: body?.offset })
+        return { items }
+      },
+    },
+    'events-dlq-replay': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const res = await router.replayDeadLetter(String(body?.id ?? ''))
+        const replayed = res.outcome === 'delivered' || res.outcome === 'context_queued' || res.outcome === 'notified'
+        return { ok: true, replayed, outcome: res.outcome }
+      },
+    },
+
+    // 2. Legacy compatibility aliases (`events-probes-*`, `events-subs-*`)
+    'events-probes-list': {
+      readOnly: true,
+      handler: ({ remote }) => {
+        requireLocal(remote)
+        return router.listWatches({ isUser: true })
+          .filter(w => EXTERNAL_WATCH_KINDS.has(w.kind))
+          .map(w => ({ ...w, runtime: probes.readRuntime(w.id) }))
+      },
+    },
+    'events-probe-save': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const watch = await saveWatch(body ?? {}, { isUser: true })
+        return { ...watch, runtime: probes.readRuntime(watch.id) }
+      },
+    },
+    'events-probe-toggle': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const id = String(body?.id ?? '')
+        const enabled = Boolean(body?.enabled)
+        if (enabled) await loadSecretsForWatch(id)
+        const watch = router.toggleWatch(id, enabled, { isUser: true })
+        return { ...watch, runtime: probes.readRuntime(watch.id) }
+      },
+    },
+    'events-probe-delete': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        deleteWatch(String(body?.id ?? ''), { isUser: true })
+        return { ok: true, id: String(body?.id ?? '') }
+      },
+    },
+    'events-probe-poll': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        const res = await pollWatch(String(body?.id ?? ''), { manual: true })
+        return { ...res, eventsEmitted: res.emitted ?? 0 }
+      },
+    },
+    'events-subs-list': {
+      readOnly: true,
+      handler: ({ remote }) => {
+        requireLocal(remote)
+        return router.listSubscriptions({ isUser: true })
+      },
+    },
+    'events-sub-save': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        return router.saveSubscription(body ?? {}, { isUser: true })
+      },
+    },
+    'events-sub-delete': {
+      readOnly: false,
+      handler: async ({ body, remote }) => {
+        requireLocal(remote)
+        await rt.load?.()
+        return router.deleteSubscription(String(body?.id ?? ''), { isUser: true })
+      },
+    },
+  })
 
   rt.registerChannelRoutes?.('events', eventsRoutes())
   if (typeof rt.imProactiveRoutes === 'function') {
     rt.registerChannelRoutes?.('im-proactive', rt.imProactiveRoutes())
   }
 
-  let reconcileTimer = null
+  // --- Host lock lifecycle effect ---
   ctx.effect(() => {
-    void rt.load().then(() => probes.reconcile()).catch(() => {})
-    reconcileTimer = setInterval(() => probes.reconcile(), LOCK_RECONCILE_MS)
-    reconcileTimer.unref?.()
-    return async () => {
-      if (reconcileTimer !== null) {
-        clearInterval(reconcileTimer)
-        reconcileTimer = null
+    const sync = () => {
+      if (rt.hasLoaded?.() === false) return
+      const token = leaseFence.sync()
+      if (token) {
+        probes.reconcile(token)
+        internal.reconcile(token)
       }
+    }
+    const offAdopted = rt.onAdopted?.(() => {
+      leaseFence.sync({ forceReload: true })
+    })
+    const timer = setInterval(sync, LOCK_SYNC_MS)
+    timer.unref?.()
+    if (rt.hasLoaded?.() !== false) {
+      leaseFence.sync()
+    }
+    return () => {
+      clearInterval(timer)
+      offAdopted?.()
+      activeSessionCausal.clear()
+      activeBotCausal.clear()
+      probes.dispose()
+      internal.dispose()
       router.dispose()
-      await probes.dispose()
     }
   }, 'ds-bot: events')
 
-  rt.onSaved?.(() => probes.reconcile())
-
-  rt.eventsIngest = eventsIngest
-  rt.events = {
-    ledger,
-    probes,
-    router,
-    acceptEvent,
-    ingest: eventsIngest,
-  }
+  Object.assign(rt, {
+    eventsIngest,
+    eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
+    eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
+    events: {
+      ledger: eventLedger,
+      router,
+      probes,
+      internal,
+      leaseFence,
+      acceptEvent,
+      saveWatch,
+      deleteWatch,
+      pollWatch,
+      pauseAlerts,
+      syncLease: (opts) => leaseFence.sync(opts),
+      leaseGeneration: () => leaseFence.generation(),
+      recoverPending: async (opts) => {
+        if (recoveryInFlight) await recoveryInFlight
+        return await router.recoverPendingDeliveries(opts)
+      },
+      getActiveCausalChain,
+      isReadOnly: () => rt.readOnly?.() !== undefined,
+    },
+  })
 }

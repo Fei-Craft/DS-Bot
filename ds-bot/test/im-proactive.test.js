@@ -538,3 +538,163 @@ test('proactive IM safety: anti-mix Web taint, dedupe, secret redaction, locked 
   assert.equal(remoteSet.ok, false)
   assert.equal(remoteSet.error.code, 'bot/refused')
 })
+
+test('mode: notify Watch pushes alert to opted-in IM chat with zero LLM wake and honors redaction', async (t) => {
+  const s = await start(t)
+  const botAgent = (await s.ctx.sessionController.resolveAgent('a')).agent
+  let followups = 0
+  botAgent.followup = () => { followups += 1 }
+
+  await s.rt.secretEndpoint('secret-set', { name: 'ALERT_TOKEN', value: 'tok-notify-secret-9999', purpose: 'alert', scope: 'all' })
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'dm-u1', schedules: false, events: true })
+
+  const saved = (await s.call('events-watch-save', {
+    watch: {
+      name: 'Release alert (notify only)',
+      kind: 'push',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'a' },
+      config: { match: { sourceId: 'deploy-hook' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  assert.equal(saved.mode, 'notify')
+
+  const res = await s.rt.events.acceptEvent({
+    source: { kind: 'push', id: 'deploy-hook', name: 'Deploy' },
+    eventType: 'deploy.done',
+    title: 'Deploy finished',
+    summary: 'Prod deploy ok (leak tok-notify-secret-9999)',
+  })
+  assert.equal(res.status, 'accepted')
+
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'dm-u1' && m.text.includes('Deploy finished')), {
+    label: 'zero-token notify push reaches opted-in IM',
+  })
+  assert.equal(followups, 0, 'mode: notify must not wake the Bot LLM')
+  assert.equal(s.fake.sent.some(m => m.text.includes('tok-notify-secret-9999')), false, 'notify IM push must redact secrets')
+})
+
+test('R7-P1-3: room mode:notify proactive IM push uses redactGroupVaultScope even with sessionId undefined', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: false, events: true })
+
+  const scopeCalls = []
+  const origScope = s.rt.redactGroupVaultScope
+  s.rt.redactGroupVaultScope = (scope, value) => {
+    scopeCalls.push(scope)
+    return typeof value === 'string' ? value.replace(/GROUP_VAULT_TOMBSTONE_42/g, '[redacted]') : value
+  }
+  t.after(() => { s.rt.redactGroupVaultScope = origScope })
+
+  const delivered = s.rt.imDeliverProactiveNotify('room:r1', 'Room alert: GROUP_VAULT_TOMBSTONE_42 leaked', { deliveryKey: 'r7-im-room-1' })
+  assert.equal(delivered, 1)
+  assert.ok(scopeCalls.some(sc => sc?.roomId === 'r1'), 'room notify must pass roomId to redactGroupVaultScope')
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Room alert:')), {
+    label: 'redacted room notify reaches opted-in IM group',
+  })
+  assert.equal(s.fake.sent.some(m => m.text.includes('GROUP_VAULT_TOMBSTONE_42')), false, 'group vault tombstone must be redacted before sending to IM')
+})
+
+test('R16-P2: proactive IM room push fails closed when host secretStoreStatus().locked is true even if groupVaultUnavailable is false', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: false, events: true })
+
+  let locked = true
+  const origStatus = s.rt.secretStoreStatus
+  const origGroupUnavail = s.rt.groupVaultUnavailable
+  s.rt.groupVaultUnavailable = () => false
+  s.rt.secretStoreStatus = () => ({ locked })
+  t.after(() => {
+    s.rt.secretStoreStatus = origStatus
+    s.rt.groupVaultUnavailable = origGroupUnavail
+  })
+
+  const blocked = s.rt.imDeliverProactiveNotify('room:r1', 'Locked room watch alert', { deliveryKey: 'r16-im-room-locked' })
+  assert.equal(blocked, 0, 'room proactive IM push must fail closed when host secret store is locked')
+
+  locked = false
+  const delivered = s.rt.imDeliverProactiveNotify('room:r1', 'Unlocked room watch alert', { deliveryKey: 'r16-im-room-unlocked' })
+  assert.equal(delivered, 1, 'room proactive IM push should succeed once host secret store is unlocked')
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Unlocked room watch alert')), {
+    label: 'unlocked room alert reaches IM group',
+  })
+})
+
+test('R21-P1-1: room-originated mode:notify targeting bot:a enforces groupVaultUnavailable and redactGroupVaultScope', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'dm-u1', schedules: false, events: true })
+
+  // Save a room Watch on r1 whose notify target is member Bot a (binding: 'bot:a')
+  const saved = (await s.call('events-watch-save', {
+    watch: {
+      name: 'Room r1 notify to Chief',
+      kind: 'room',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'a' },
+      config: { roomId: 'r1', events: ['message'], fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  assert.equal(saved.kind, 'room')
+  assert.equal(saved.mode, 'notify')
+
+  let groupLocked = true
+  const scopeCalls = []
+  const origGroupUnavail = s.rt.groupVaultUnavailable
+  const origScope = s.rt.redactGroupVaultScope
+  s.rt.groupVaultUnavailable = () => groupLocked
+  s.rt.redactGroupVaultScope = (scope, value) => {
+    scopeCalls.push(scope)
+    return typeof value === 'string' ? value.replace(/GROUP_SECRET_BOT_NOTIFY_777/g, '[redacted]') : value
+  }
+  t.after(() => {
+    s.rt.groupVaultUnavailable = origGroupUnavail
+    s.rt.redactGroupVaultScope = origScope
+  })
+
+  // 1) While group vault is locked, room-originated notify targeting bot:a MUST fail closed
+  const room = s.rt.roomOf('r1')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Locked leak GROUP_SECRET_BOT_NOTIFY_777' })
+  await delay(50)
+  assert.equal(s.fake.sent.length, 0, 'locked group vault must block room-originated notify pushed to bot:a IM')
+
+  // 2) Once group vault unlocks, notify MUST call redactGroupVaultScope with roomId: 'r1' and redact the secret
+  groupLocked = false
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Unlocked alert with GROUP_SECRET_BOT_NOTIFY_777 inside' })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'dm-u1' && m.text.includes('Unlocked alert with')), {
+    label: 'redacted room-originated notify reaches bot:a IM',
+  })
+  assert.ok(
+    scopeCalls.some(sc => sc?.roomId === 'r1' && sc?.botId === 'a'),
+    'room-originated bot:a notify must pass roomId and botId to redactGroupVaultScope',
+  )
+  assert.equal(
+    s.fake.sent.some(m => m.text.includes('GROUP_SECRET_BOT_NOTIFY_777')),
+    false,
+    'group vault secret must be redacted before pushing room-originated notify to bot:a IM',
+  )
+
+  // 3) Also verify meta.roomId fallback when sourceScope.roomId is absent
+  scopeCalls.length = 0
+  s.fake.sent.length = 0
+  await s.call('events-watch-save', {
+    watch: {
+      name: 'Push meta roomId notify to Chief',
+      kind: 'push',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'a' },
+      config: { match: { sourceId: 'r21-meta-room' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  await s.rt.events.acceptEvent({
+    source: { kind: 'push', id: 'r21-meta-room', name: 'MetaRoom' },
+    eventType: 'room.custom',
+    title: 'Meta room alert',
+    summary: 'Meta leak GROUP_SECRET_BOT_NOTIFY_777',
+    meta: { roomId: 'r1' },
+  })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'dm-u1' && m.text.includes('Meta room alert')), {
+    label: 'meta.roomId notify reaches bot:a IM redacted',
+  })
+  assert.ok(scopeCalls.some(sc => sc?.roomId === 'r1'), 'meta.roomId fallback must pass roomId to redactGroupVaultScope')
+  assert.equal(s.fake.sent.some(m => m.text.includes('GROUP_SECRET_BOT_NOTIFY_777')), false)
+})

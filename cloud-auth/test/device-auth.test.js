@@ -205,6 +205,12 @@ test('full remote device flow requires user-entered code, avoids CSP form-action
   assert.equal(cbRes.status, 200)
   const cbHtml = await cbRes.text()
   assert.match(cbHtml, /Signed in to DS Bot/)
+  assert.match(cbHtml, /id="dsb-whale"/)
+  assert.match(cbHtml, /mark-badge-ok/)
+  const cspMatch = (cbRes.headers.get('content-security-policy') ?? '').match(/script-src 'nonce-([A-Za-z0-9_-]{16,64})'/)
+  assert.ok(cspMatch, 'device status page should attach a per-request CSP script nonce')
+  assert.ok(cbHtml.includes(`<script nonce="${cspMatch[1]}">`))
+  assert.equal(cbRes.headers.get('referrer-policy'), 'no-referrer')
   assert.match(cbRes.headers.get('set-cookie') ?? '', /Max-Age=0/)
 
   // Reloading the consumed callback URL in a browser renders HTML instead of raw JSON.

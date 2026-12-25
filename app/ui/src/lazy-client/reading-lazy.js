@@ -6,7 +6,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
   () => import('../../../../ds-bot/src/client/reading.js'),
-  /\/reading(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'reading',
 )
 const LazyReplyGuide = createRetryableLazy(loadMod, m => m.ReplyGuide)
 

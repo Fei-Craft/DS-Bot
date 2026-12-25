@@ -1,9 +1,9 @@
-import { createContext, memo, useContext, useEffect, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
-import { t, clockLabel, messageClock } from '../../ui/i18n.ts'
+import { t, clockLabel } from '../../ui/i18n.ts'
 import { CheckIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
 import type { Bot, ShownView } from '../../connection.ts'
@@ -12,13 +12,13 @@ import { inkColor, radius, type as typeScale, useTheme, type Palette } from '../
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
-import { fetchChatImageEntry, originalImageCache, previewImageCache, retainImageEntry } from '../../team/image-cache.ts'
+import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
-import { ViewCard } from './view.tsx'
+import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
-import { viewAnswerText } from 'deep-view/core'
+import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
+import { PhotoActions } from './photo-actions.tsx'
 
 export interface ImageRef { attachmentId: string; mime?: string; name?: string }
 
@@ -35,12 +35,14 @@ export interface ChatItem {
   // A group round's event (mobile.js replyItem): failed, missed, approval, done…
   event?: string
   code?: string
+  status?: number
   name?: string
   botId?: string
   sessionId?: string
   images?: number
   // The IM platform a user message came in over (parts.js viaOf).
   via?: string
+  requestId?: string
   imageRefs?: ImageRef[]
   fileRefs?: FileRef[]
   files?: FileRef[]
@@ -73,7 +75,7 @@ export interface ChatItem {
 // One displayItems row (parts.js). Bubbles: radius 18, padding 7×12, Bot on the
 // theme's bubble color, the user on user/userInk. `prefs.width` caps the Bot
 // bubble at min(width%, 100% - 40); flat layout draws Bot text full width.
-export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, stamp, author, admin, pendingView, onViewSettled }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; stamp?: string; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void }) {
+export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, author, admin, pendingView, onViewSettled }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void }) {
   const { dark } = useTheme()
   const rowSessionId = item.sessionId ?? sessionId
   const authorBotId = item.botId ?? author?.id
@@ -143,7 +145,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     if (item.role === 'paused') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('Paused after {count} Bot relays. Waiting: {names}', { count: item.ms ?? 0, names: item.text ?? '' })}</Text>
     if (item.role === 'schedule') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{item.text ? t('Scheduled task: {text}', { text: item.text }) : t('Routine started')}</Text>
     const name = item.name ?? t('a Bot')
-    const round = roundEventText(name, item.event, item.text, item.code)
+    const round = roundEventText(name, item.event, item.text, item.code, item.status)
     if (round !== undefined) return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{round}</Text>
     const label = { request: t('asked for work'), reply: t('replied'), report: t('reported back'), stopped: t('stopped') }[item.role ?? ''] ?? item.role ?? ''
     return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('{name} {event}', { name: item.name ?? t('a Bot'), event: label })}</Text>
@@ -157,6 +159,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <Text style={[type.small, { color: p.ink2, fontWeight: '500', flex: 1, minWidth: 0 }]}>{prompt}</Text>
           <DeepViewBadge label={badge} p={p} />
         </View>
+        {item.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={item.view} p={p} readOnly /> : null}
       </DeepViewCard>
     )
   }
@@ -211,17 +214,14 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         </DeepViewCard>
       )
     }
-    const viewReplies = (item.views ?? []).map((entry, i) => {
-      const answer = (item.answers ?? []).find(a => a.id === entry.id) ?? item.answers?.[i]
-      const detail = answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : ''
-      return { title: entry.title, detail }
-    })
+    const viewReplies = settledViewReplies(item)
     if (viewReplies.length > 0) return (
       <DeepViewCard variant="settled" indent={inRoom && !flat} onLongPress={longPress} p={p}>
         {viewReplies.map((reply, i) => (
           <View key={i} style={{ gap: 4 }}>
             {reply.title ? <Text style={[type.small, { color: p.ink2, fontWeight: '500' }]}>{reply.title}</Text> : null}
             <Text style={[type.small, { color: p.ink }]}>{reply.detail !== '' ? reply.detail : source}</Text>
+            {reply.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} settledAnswer={reply.answer} p={p} readOnly /> : null}
           </View>
         ))}
       </DeepViewCard>
@@ -282,21 +282,19 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         </View>
       </View>
     )
-    // user-message.js: the time under the bubble, after an IM message's platform tag.
-    return stamp || item.via ? (
+    // user-message.js: only an IM message's platform tag stays under the bubble.
+    return item.via ? (
       <View style={{ alignSelf: 'flex-end', alignItems: 'flex-end', maxWidth }}>
         {bubble}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, marginRight: 2 }}>
-          {item.via ? <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('via {platform}', { platform: imPlatform(item.via)?.name ?? item.via })}</Text> : null}
-          {stamp ? <Text style={[type.caption, { color: p.ink3 }]}>{stamp}</Text> : null}
+          <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('via {platform}', { platform: imPlatform(item.via)?.name ?? item.via })}</Text>
         </View>
       </View>
     ) : bubble
   }
   const hasImages = item.imageRefs !== undefined && item.imageRefs.length > 0 && rowSessionId !== undefined
   if (bodyTexts.length === 0 && !hasImages && chips.length === 0 && fullMessageLink === null) return null
-  // In a group each reply carries its member: avatar, name in the member's color, the
-  // admin tag and the time, as the desktop's group rows do.
+  // In a group each reply carries its member: avatar, name in the member's color, and the admin tag.
   if (inRoom && !flat) {
     const wide = bodyTexts.some(hasBlockContent) || hasImages
     return (
@@ -306,7 +304,6 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3, marginLeft: 2 }}>
             <Text style={[type.caption, { color: author !== undefined ? inkColor(author.color, dark) : p.ink2, fontWeight: '500', flexShrink: 1 }]} numberOfLines={1}>{item.name ?? author?.name ?? ''}</Text>
             {admin ? <Text style={[styles.via, { backgroundColor: p.hover, color: p.ink3 }]}>{t('Admin')}</Text> : null}
-            {typeof item.time === 'number' ? <Text style={[type.caption, { color: p.ink3 }]}>{messageClock(item.time)}</Text> : null}
           </View>
           {bodyTexts.map((partText, bi) => {
             const last = bi === bodyTexts.length - 1
@@ -340,7 +337,6 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         {hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
         {chips}
         {fullMessageLink}
-        {stamp ? <Text style={[type.caption, { color: p.ink3, marginTop: 4 }]}>{stamp}</Text> : null}
       </Pressable>
     )
   }
@@ -353,7 +349,6 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         {chips}
         {fullMessageLink}
       </View>
-      {stamp ? <Text style={[type.caption, { color: p.ink3, marginTop: 2, marginLeft: 4 }]}>{stamp}</Text> : null}
     </Pressable>
   )
 })
@@ -414,20 +409,26 @@ function ImageGrid({ refs, sessionId, p }: { refs: ImageRef[]; sessionId: string
 export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs: ImageRef[]; index: number } | null; onClose: () => void }) {
   const insets = useSafeAreaInsets()
   const width = Dimensions.get('window').width
-  const [at, setAt] = useState(0)
-  useEffect(() => { if (open !== null) setAt(open.index) }, [open])
+  // The page comes from `open.index` in the very render that opens the viewer, and a swipe
+  // moves it from there. Waiting for an effect would let the first frame act on the page the
+  // previous opening left behind, so the photo shown, its name and its bytes could differ.
+  const [swiped, setSwiped] = useState<{ open: typeof open; at: number } | undefined>(undefined)
+  const at = open === null ? 0 : swiped?.open === open ? swiped.at : open.index
   const refs = open?.refs ?? []
   const states = useImages(open?.sessionId ?? '', refs)
   const whole = useOriginal(open?.sessionId ?? '', open !== null ? refs[at] : undefined)
+  // The computer's name for the photo, which the image itself does not carry.
+  const activeName = refs[at]?.name
+  const photo = useMemo(() => photoFromCachedImage(whole, activeName), [whole, activeName])
   return (
     <Modal visible={open !== null} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.viewer}>
         {open !== null ? (
           <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
             contentOffset={{ x: open.index * width, y: 0 }}
-            onMomentumScrollEnd={event => setAt(Math.round(event.nativeEvent.contentOffset.x / width))}>
+            onMomentumScrollEnd={event => setSwiped({ open, at: Math.round(event.nativeEvent.contentOffset.x / width) })}>
             {refs.map((ref, index) => {
-              const uri = (index === at ? whole : undefined) ?? states[index]?.uri
+              const uri = (index === at ? whole?.uri : undefined) ?? states[index]?.uri
               return (
                 <Pressable key={ref.attachmentId} onPress={onClose} style={{ width, flex: 1, justifyContent: 'center' }}>
                   {uri !== undefined ? <Image source={{ uri }} style={{ width, height: '100%' }} resizeMode="contain" accessibilityLabel={ref.name ?? t('Image')} /> : <ActivityIndicator color="#fff" />}
@@ -442,6 +443,13 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
             <Text style={[typeScale.settingsRow, { color: '#fff' }]}>{t('Done')}</Text>
           </Pressable>
         </View>
+        {open === null ? null : (
+          <PhotoActions
+            key={`${open.sessionId}:${at}:${refs[at]?.attachmentId ?? ''}`}
+            photo={photo}
+            bottom={insets.bottom + 18}
+          />
+        )}
       </View>
     </Modal>
   )
@@ -491,26 +499,29 @@ function useImages(sessionId: string, refs: ImageRef[]): ImageState[] {
 }
 
 // The original of the photo open in the viewer; the preview shows until it arrives.
-function useOriginal(sessionId: string, ref: ImageRef | undefined): string | undefined {
+// The entry is kept with the key it was fetched for: after a swipe the state still holds
+// the previous photo until the effect runs, and pairing it with the new ref's name would
+// show, share or save the wrong image.
+function useOriginal(sessionId: string, ref: ImageRef | undefined): CachedImage | undefined {
   const { call, callBinary } = useTeam()
   const key = ref === undefined ? undefined : `${sessionId}:${ref.attachmentId}`
-  const [uri, setUri] = useState<string | undefined>(undefined)
+  const [held, setHeld] = useState<{ key: string; entry: CachedImage } | undefined>(undefined)
   useEffect(() => {
-    if (key === undefined || ref === undefined) { setUri(undefined); return }
+    if (key === undefined || ref === undefined) { setHeld(undefined); return }
     let live = true
     let release: (() => void) | undefined
     const kept = originalImageCache.get(key)
     if (kept?.uri !== undefined) {
       release = retainImageEntry(kept)
-      setUri(kept.uri)
+      setHeld({ key, entry: kept })
       return () => { live = false; release?.() }
     }
-    setUri(undefined)
+    setHeld(undefined)
     fetchChatImageEntry(call, callBinary, sessionId, ref.attachmentId, false)
       .then(entry => {
         if (!live || entry.uri === undefined) return
         release = retainImageEntry(entry)
-        setUri(entry.uri)
+        setHeld({ key, entry })
       })
       .catch(() => {})
     return () => {
@@ -518,7 +529,10 @@ function useOriginal(sessionId: string, ref: ImageRef | undefined): string | und
       release?.()
     }
   }, [key, call, callBinary])
-  return uri
+  if (key === undefined) return undefined
+  const cached = originalImageCache.get(key)
+  if (cached?.uri !== undefined) return cached
+  return held?.key === key ? held.entry : undefined
 }
 
 // The bottom sheet a long-press opens: copy the source text or read it in a

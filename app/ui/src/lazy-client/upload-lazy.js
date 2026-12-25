@@ -4,7 +4,7 @@ import { createChunkLoader } from '../retryable-lazy.js'
 
 const baseLoadUpload = createChunkLoader(
   () => import('../upload.js'),
-  /\/upload(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'upload',
 )
 
 let loadedMod = null

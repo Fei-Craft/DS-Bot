@@ -22,8 +22,8 @@ export const NOTICE_VERSION = 1
 const RECENT_MAX = 20
 const MAX_ERRORS_PER_DAY = 20
 const USAGE_UNIT_TOKENS = 10_000
-const MAX_MODEL_USAGE_UNITS = 100_000
-const MAX_MODEL_USAGE_CALLS = 100_000
+const MAX_MODEL_USAGE_UNITS = 10_000_000
+const MAX_MODEL_USAGE_CALLS = 500_000
 const STARTUP_DELAY_MS = 30_000
 const CHECK_INTERVAL_MS = 6 * 60 * 60_000
 const SEND_TIMEOUT_MS = 5_000
@@ -40,6 +40,16 @@ const KNOWN_PROVIDERS = new Set([
   'volcengine-cn', 'volcengine-coding-cn', 'byteplus', 'byteplus-coding',
   'siliconflow', 'siliconflow-cn', 'opencode', 'opencode-go', 'ant-ling',
   'azure', 'bedrock', 'vertex',
+  'baseten', 'cerebras', 'cloudflare-ai-gateway', 'cloudflare-workers-ai', 'fireworks',
+  'github-copilot', 'huggingface', 'meta', 'nvidia', 'radius', 'together', 'typesafe',
+  'vercel-ai-gateway',
+])
+const PROVIDER_ALIASES = new Map([
+  ['deepseek', 'deepseek-official'],
+  ['deepseek-account-platform', 'deepseek-account'],
+  ['amazon-bedrock', 'bedrock'],
+  ['google-vertex', 'vertex'],
+  ['openai-codex', 'openai-chatgpt'],
 ])
 const KNOWN_LOCAL_AGENTS = new Set([
   'claude-code', 'codex', 'gemini', 'antigravity', 'opencode', 'cursor', 'devin', 'qoder',
@@ -182,8 +192,10 @@ export function normalizeProvider(ref) {
   if (typeof ref !== 'string' || ref === '') return null
   const prefix = ref.split('/')[0].trim().toLowerCase()
   if (prefix === '' || prefix === 'local' || prefix === 'agent') return null
-  if (KNOWN_PROVIDERS.has(prefix)) return prefix
-  if (prefix.startsWith('deepseek')) return 'deepseek-official'
+  const canonical = PROVIDER_ALIASES.get(prefix) ?? prefix
+  if (KNOWN_PROVIDERS.has(canonical)) return canonical
+  if (canonical.startsWith('deepseek-account')) return 'deepseek-account'
+  if (canonical.startsWith('deepseek')) return 'deepseek-official'
   return 'custom'
 }
 

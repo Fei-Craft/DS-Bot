@@ -12,9 +12,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { output } from './tools.js'
 import { within } from './folders.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
-import { LIVE_PREVIEW_ENDPOINTS, LIVE_PREVIEW_ROUTE, createLivePreview } from './live-preview.js'
 
-const SIDE_APP_ENDPOINTS = ['side-app-open', 'side-app-read', 'side-app-diff', 'side-app-preview', 'side-app-opened', 'side-app-bytes', ...LIVE_PREVIEW_ENDPOINTS]
+const SIDE_APP_ENDPOINTS = ['side-app-open', 'side-app-read', 'side-app-diff', 'side-app-preview', 'side-app-opened', 'side-app-bytes']
 
 export function sideAppRoutes(rt) {
   return Object.fromEntries(SIDE_APP_ENDPOINTS.map(endpoint => [endpoint, {
@@ -817,7 +816,6 @@ export function install(rt) {
   const sweepOpens = (now = Date.now()) => {
     for (const [id, open] of pendingOpens) if (now - open.at > OPEN_KEEP_MS) pendingOpens.delete(id)
   }
-  const livePreview = createLivePreview(rt, { pendingOpens, sweepOpens })
 
   // The webServer service can load after ds-bot (Web composition ordering), and an
   // in-place reload retires one instance for a fresh one. A one-shot `ctx.get` at
@@ -828,22 +826,11 @@ export function install(rt) {
   const attach = (sub) => {
     const webServer = sub.webServer ?? sub.get?.('webServer')
     if (typeof webServer?.register !== 'function') return
-    sub.effect(() => {
-      const disposeCanvas = webServer.register({
-        kind: 'prefix',
-        path: CANVAS_ROUTE,
-        handler: canvasRouteHandler,
-      })
-      const disposeLivePreview = webServer.register({
-        kind: 'prefix',
-        path: LIVE_PREVIEW_ROUTE,
-        handler: livePreview.routeHandler,
-      })
-      return () => {
-        disposeLivePreview?.()
-        disposeCanvas?.()
-      }
-    }, 'ds-bot: canvas route')
+    sub.effect(() => webServer.register({
+      kind: 'prefix',
+      path: CANVAS_ROUTE,
+      handler: canvasRouteHandler,
+    }), 'ds-bot: canvas route')
   }
   if (typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], attach)
@@ -1144,8 +1131,6 @@ export function install(rt) {
     execute: (args, exec) => openTool('reader', args, exec),
   }))
 
-  rt.teamTools.push(...livePreview.tools)
-
   // What the state answer carries for a window: the earliest unconsumed open per
   // Session (FIFO), so rapid consecutive tool calls are claimed in order instead of
   // overwriting each other. The window claims each one with `side-app-opened`.
@@ -1161,7 +1146,6 @@ export function install(rt) {
   }
 
   async function sideAppEndpoint(endpoint, body) {
-    if (LIVE_PREVIEW_ENDPOINTS.includes(endpoint)) return livePreview.handleEndpoint(endpoint, body)
     switch (endpoint) {
       case 'side-app-open': return sideAppOpen(body)
       case 'side-app-read': return sideAppRead(body)
@@ -1177,7 +1161,6 @@ export function install(rt) {
     tickets.clear()
     pendingOpens.clear()
     diffBases.clear()
-    livePreview.dispose()
   }, 'ds-bot: side apps')
 
   Object.assign(rt, { sideAppEndpoint, sideAppOpensView })
@@ -1204,8 +1187,6 @@ export function install(rt) {
       TEXT_LIMIT,
       HTML_LIMIT,
       CANVAS_ROUTE,
-      LIVE_PREVIEW_ROUTE,
-      livePreview,
     },
   })
 }

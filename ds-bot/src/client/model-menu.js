@@ -4,9 +4,9 @@ import { currentPart } from './text.js'
 import { CheckIcon, SlidersIcon, TerminalIcon } from './icons.js'
 import { BotMark } from './mark.js'
 import { KeyIcon } from './secret-card.js'
-import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, Segmented, spring, stepMenuFocus, useLinger } from './motion.js'
+import { SPRING_POP, SPRING_SHAPE, SPRING_TAP, Segmented, spring, stepMenuFocus, useLinger } from './motion.js'
 import { t } from './i18n.js'
-import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
+import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
 import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
@@ -767,12 +767,12 @@ function setupChoices(actions) {
 
 // The shell's own DeepSeek sign-in dialog, borrowed from its account plugin: the
 // plugin's model sign-in entry renders here with the plugin's own operations.
-export function DeepSeekSignIn({ useUi, actions }) {
+export function DeepSeekSignIn({ useUi, actions, ...standardProps }) {
   const open = useUi(state => state.signIn)
   const [shown, leaving] = useLinger(open, 160)
   const entry = shown ? actions.signInEntry?.() : null
   if (!entry) return null
-  return h(SignInHost, { key: shown, entry, actions, leaving })
+  return h(SignInHost, { key: shown, entry, actions, leaving, standardProps })
 }
 
 function makeSourceHook(source) {
@@ -781,11 +781,21 @@ function makeSourceHook(source) {
   }
 }
 
-function SignInHost({ entry, actions, leaving = false }) {
+const useFallbackSignInTheme = (sel) => {
+  const id = typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light'
+  const snap = { active: { id, colorScheme: id }, preference: id }
+  return typeof sel === 'function' ? sel(snap) : snap
+}
+
+function SignInHost({ entry, actions, leaving = false, standardProps = {} }) {
   const [ops] = useState(() => entry.inject?.() ?? {})
   const close = () => actions.closeSignIn()
-  const [hooks] = useState(() => ({ useAccount: makeSourceHook(ops.hooks.account), useTheme: makeSourceHook(ops.hooks.theme) }))
+  const [hooks] = useState(() => ({
+    ...(ops.hooks?.account ? { useAccount: makeSourceHook(ops.hooks.account) } : {}),
+    useTheme: ops.hooks?.theme ? makeSourceHook(ops.hooks.theme) : (standardProps.useTheme ?? useFallbackSignInTheme),
+  }))
   return h(entry.component, {
+    ...standardProps,
     ...ops,
     ...hooks,
     leaving,
@@ -804,9 +814,9 @@ export const MODEL_CSS = `
 .bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-model-trigger[data-missing] .bt-model-provider{color:var(--bt-danger)}
-.bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);font-size:13px;font-weight:450;outline:none}
+.bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);font-size:13px;font-weight:450;outline:none}
 :is(.bt-drawer-model,.bt-field) .bt-model-trigger[data-wide]{width:100%;max-width:100%}
-.bt-model-trigger[data-wide]:hover,.bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-active)}
+.bt-model-trigger[data-wide]:hover,.bt-model-trigger[data-wide][aria-expanded=true]{background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-model-trigger[data-wide]:focus-visible{outline:none;border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-model-trigger[data-wide] .bt-model-copy{flex-direction:row;align-items:center;gap:6px;flex:1}
 .bt-model-trigger[data-wide] .bt-model-name{font-weight:450}
@@ -845,10 +855,6 @@ export const MODEL_CSS = `
 .bt-menu.bt-model-inline-menu{position:static;z-index:auto;min-width:0;margin-top:4px;background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:inset 0 0 0 1px var(--bt-line);animation:none}
 .bt-model-inline-menu .bt-model-scroll{max-height:min(280px,45vh)}
 .bt-model-confirm{padding-top:8px}
-.bt-collapse{display:grid;grid-template-rows:0fr;transition:${spring(SPRING_SLIDE, 'grid-template-rows')}}
-.bt-collapse[data-open]{grid-template-rows:1fr}
-.bt-collapse:not([data-open]){pointer-events:none}
-.bt-collapse-in{min-height:0;overflow:hidden}
 /* The collapse clips at its box: the extra 3px keeps the slider's focus ring inside it. */
 .bt-model-effort{padding:2px 0 3px}
 .bt-model-effort .bt-effort-bar{padding:4px 12px 5px}
@@ -898,5 +904,5 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-model-key-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px;border-radius:4px}
 .bt-model-spin{flex:none;width:14px;height:14px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-2);animation:bt-model-spin .7s linear infinite}
 @keyframes bt-model-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
 `

@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 # Base-retarget events use a dedicated concurrency lane so comments, body edits, or
 # synchronize pushes can never evict a pending base-retarget invalidation run.
@@ -26,6 +24,10 @@ jobs:
   sync-labels:
     name: Sync agent and review labels
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     if: >-
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open') ||

@@ -16,6 +16,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { isSameLiveTarget } from './live/target.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -123,6 +124,7 @@ function formatDictationTime(seconds) {
 
 export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
+  const allowDeepseekAsr = useRoster(state => state.prefs?.deepseekServices?.asr !== false)
   const composerRoot = useRef(null)
   useEffect(() => {
     syncHostAncestors(composerRoot.current)
@@ -249,7 +251,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     void cap.finish(maxSec)
       .then(async (wave) => {
         if (!wave || ctl.signal.aborted || !mounted.current) return
-        const text = await transcribeWave(speech, cat, wave, ctl.signal)
+        const text = await transcribeWave(speech, cat, wave, ctl.signal, { allowDeepseekAsr })
         if (text && inputActions && !ctl.signal.aborted && mounted.current) {
           const at = inputActions.captureInsertion()
           const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
@@ -304,7 +306,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     }
     const gen = ++hostGen.current
     setHostBusy(true)
-    void speechCatalog(speech)
+    void speechCatalog(speech, { allowDeepseekAsr })
       .then(async ({ catalog, usable }) => {
         if (!mounted.current || hostGen.current !== gen) return
         if (!usable) {
@@ -340,7 +342,12 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   const cancelDictation = () => {
     cancelDictationRef.current?.()
   }
+  const voiceTarget = useUi(state => state.voice)
+  const rosterById = useRoster(state => state?.byId)
+  const rosterBots = useRoster(state => state?.bots)
+  const liveActive = isSameLiveTarget({ byId: rosterById, bots: rosterBots }, sessionId, voiceTarget)
   const openVoiceChat = () => {
+    if (liveActive) { actions.closeVoice?.(); return }
     if (dictation.listening) dictation.stop()
     if (hostListening || hostBusy || hostCapture.current || hostAbort.current) cancelHostDictation()
     actions.openVoice(sessionId)
@@ -429,7 +436,11 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         }, h(MicIcon))
     ),
     voiceChat ? h('button', {
-      ref: composerRoot, type: 'button', className: 'bt-voice', 'aria-label': t('Start voice chat'), title: t('Voice chat'),
+      ref: composerRoot, type: 'button', className: 'bt-voice',
+      'data-live': liveActive ? '' : undefined,
+      'aria-pressed': liveActive,
+      'aria-label': liveActive ? t('End live voice') : t('Start voice chat'),
+      title: liveActive ? t('End live voice') : t('Voice chat'),
       disabled: disabled || listening,
       onMouseDown: keepComposerFocus, onClick: openVoiceChat,
     }, h(WaveIcon, { size: 18 })) : null)
@@ -462,9 +473,11 @@ export function menuIcons(roster) {
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
+  const isRoom = Boolean(roster.roomsById?.[sessionId])
+  const running = (useSession?.(s => s.running) ?? true) === true
   const [open, setOpen] = useState(null)
   const [shown, leaving] = useLinger(open, 120)
   const button = useRef(null)
@@ -489,13 +502,13 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, act
   useEffect(() => {
     syncHostAncestors(button.current)
     const card = button.current?.closest('[data-bt-composer]')
-    if (!ready || card === null || card === undefined) return undefined
-    const next = JSON.stringify(t('Press Enter to steer queued messages'))
+    if (!ready || (!running && isRoom) || card === null || card === undefined) return undefined
+    const next = JSON.stringify(running ? t('Press Enter to steer queued messages') : t('Press Enter to send queued messages'))
     if (card.style.getPropertyValue('--bt-placeholder') !== next) card.style.setProperty('--bt-placeholder', next)
     return () => {
       if (card.style.getPropertyValue('--bt-placeholder') === next) card.style.removeProperty('--bt-placeholder')
     }
-  }, [ready, sessionId, target])
+  }, [ready, running, isRoom, sessionId, target])
   useEffect(() => {
     let steering = false
     const onKey = (event) => {

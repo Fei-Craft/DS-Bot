@@ -1,7 +1,7 @@
 // Local agent discovery, CLI logos, CLI pickers and the engine-switch confirmation shared
 // by Create Bot, Bot details and Bot settings.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
+import { agentAvatar, isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { call } from './api.js'
 import { runModeNotes } from './bot-draft.js'
 import { CheckIcon } from './icons.js'
@@ -274,7 +274,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
 }
 
 export const RunModeSwitch = ({ mode, setMode }) => h(Segmented, { label: t('Engine'), value: mode },
-  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Built-in engine')),
+  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Model API')),
   h('button', { type: 'button', 'aria-pressed': mode === 'local', onClick: () => setMode('local') }, t('Local agent')))
 
 export const ReadingModels = () => h('span', { className: 'bt-loading' },
@@ -291,7 +291,7 @@ function describeTarget(target, roster, agent) {
 
 // Inline confirmation shown whenever a model pick moves the Bot across engines
 // (built-in model <-> local CLI, or CLI A <-> CLI B).
-export function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, onConfirm, onCancel }) {
+export function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact = false, onConfirm, onCancel }) {
   if (!target) return null
   const local = isLocalRoute(target)
   const info = describeTarget(target, roster, agent)
@@ -300,11 +300,17 @@ export function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, 
     className: 'bt-runmode-confirm', role: 'group',
     'aria-label': t('Change what {name} runs on?', { name: bot.name }),
   },
-  h('div', { className: 'bt-runmode-head' },
-    local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 22, className: 'bt-runmode-logo' }) : null,
-    h('div', { className: 'bt-runmode-heading' },
-      h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
-      summary ? h('div', { className: 'bt-runmode-target' }, summary) : null)),
+  compact
+    ? h('div', { className: 'bt-runmode-head' },
+        h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
+        summary ? h('div', { className: 'bt-runmode-target' },
+          local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 16, className: 'bt-runmode-logo' }) : null,
+          h('span', { className: 'bt-runmode-target-text' }, summary)) : null)
+    : h('div', { className: 'bt-runmode-head' },
+        local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 22, className: 'bt-runmode-logo' }) : null,
+        h('div', { className: 'bt-runmode-heading' },
+          h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
+          summary ? h('div', { className: 'bt-runmode-target' }, summary) : null)),
   h('ul', { className: 'bt-runmode-notes' }, runModeNotes({ bot, roster, target, agent }).map(note => h('li', { key: note }, note))),
   h('div', { className: 'bt-runmode-actions' },
     h('button', { type: 'button', className: 'bt-send bt-runmode-go', disabled: busy, onClick: onConfirm }, busy ? t('Switching…') : t('Change and start a new part')),
@@ -334,12 +340,14 @@ export const AGENT_CARDS_CSS = `
 .bt-field-label .bt-loading{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-weight:400;color:var(--bt-ink-3)}
 .bt-loading-spin{flex:none;width:10px;height:10px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-3);animation:bt-model-spin .7s linear infinite}
 .bt-cli-group-row{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-cli-group-toggle,.bt-cli-group-head{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+.bt-menu button.bt-cli-group-toggle,.bt-cli-group-toggle,.bt-cli-group-head{flex:1;width:auto;min-width:0;display:flex;align-items:center;gap:6px}
 .bt-cli-menu-logo{flex:none;width:16px;height:16px;border-radius:4px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover;font-size:8px}
 .bt-cli-menu-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);margin-right:2px}
 .bt-cli-menu-dot[data-state=true]{background:var(--bt-green)}
 .bt-cli-menu-dot[data-state=false]{background:var(--bt-warn)}
-.bt-cli-menu-login{flex:none;min-height:22px;padding:0 6px}
+.bt-cli-menu-login,.bt-menu button.bt-cli-menu-login{flex:none;width:auto;min-height:22px;padding:0 6px;font-size:12px;line-height:18px;color:var(--bt-ink-2);justify-content:center;white-space:nowrap}
+.bt-menu button.bt-cli-menu-login:hover{background:var(--bt-active);color:var(--bt-ink)}
+@media (hover:none){.bt-menu button.bt-cli-menu-login{min-height:44px;padding:0 8px}}
 .bt-menu button.bt-cli-model-item{padding-left:28px}
 .bt-cli-reading{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-runmode{display:flex;flex-direction:column;gap:12px;padding:0 12px 12px}
@@ -352,5 +360,14 @@ export const AGENT_CARDS_CSS = `
 .bt-runmode-notes{display:flex;flex-direction:column;gap:4px;margin:0;padding:0 0 0 16px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
 .bt-runmode-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:2px}
 .bt-runmode-go{height:28px;min-width:0;padding:0 12px;font-size:12px;font-weight:500}
+.bt-runmode.bt-runmode-drawer{gap:0;padding:0}
+.bt-runmode-drawer>.bt-runmode-confirm{gap:10px;padding:14px 16px 16px;border:0;border-radius:0;background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-runmode-drawer .bt-runmode-head{flex-direction:column;align-items:stretch;gap:5px}
+.bt-runmode-drawer .bt-runmode-logo{width:16px;height:16px;border-radius:4px;font-size:8px}
+.bt-runmode-drawer .bt-runmode-title{line-height:19px;text-wrap:pretty}
+.bt-runmode-drawer .bt-runmode-target{display:flex;align-items:center;gap:6px;font-weight:500;overflow:visible;white-space:normal}
+.bt-runmode-drawer .bt-runmode-target-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-runmode-drawer .bt-runmode-notes{gap:5px;padding-left:14px;line-height:18px;text-wrap:pretty}
+.bt-runmode-drawer .bt-runmode-notes li::marker{color:var(--bt-ink-3)}
 @media (prefers-reduced-motion:reduce){.bt-loading-spin{animation-duration:2s}}
 `

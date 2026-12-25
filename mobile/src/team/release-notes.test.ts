@@ -348,3 +348,38 @@ test('ReleaseNotesModal renders only current version, never earlier versions, an
 
   mod.closeMobileReleaseNotes()
 })
+
+test('mobile release notes fall back to base version for Alpha prereleases and avoid re-popping consecutive alphas', async () => {
+  const storage = memoryStorage({ [mod.RELEASE_NOTES_SEEN_KEY]: '0.3.9' })
+  const firstAlpha = await mod.checkMobileReleaseNotes({
+    currentVersion: '0.3.10-alpha.2',
+    hadExistingIdentity: true,
+    storage,
+    releases: SAMPLE_RELEASES,
+  })
+  assert.equal(firstAlpha.show, true)
+  assert.equal(firstAlpha.current, '0.3.10-alpha.2')
+  assert.deepEqual(firstAlpha.versions, ['0.3.10-alpha.2'])
+  assert.equal(storage.map.get(mod.RELEASE_NOTES_SEEN_KEY), '0.3.10-alpha.2')
+
+  const nextAlpha = await mod.checkMobileReleaseNotes({
+    currentVersion: '0.3.10-alpha.3',
+    hadExistingIdentity: true,
+    storage,
+    releases: SAMPLE_RELEASES,
+  })
+  assert.equal(nextAlpha.show, false)
+  assert.deepEqual(nextAlpha.versions, [])
+  assert.equal(storage.map.get(mod.RELEASE_NOTES_SEEN_KEY), '0.3.10-alpha.3')
+
+  const stablePromotion = await mod.checkMobileReleaseNotes({
+    currentVersion: '0.3.10',
+    hadExistingIdentity: true,
+    storage,
+    releases: SAMPLE_RELEASES,
+  })
+  assert.equal(stablePromotion.show, true)
+  assert.deepEqual(stablePromotion.versions, ['0.3.10'])
+
+  mod.closeMobileReleaseNotes()
+})

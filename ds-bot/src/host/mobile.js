@@ -9,12 +9,13 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isSilentTurnText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
+import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
@@ -241,6 +242,31 @@ export function isUnreadableHistoryPartError(error, signal, sessionId) {
   return typeof error.name === 'string' && UNREADABLE_HISTORY_NAMES.has(error.name)
 }
 
+// A Session folder is only worth trusting as an image root when it is a nonblank
+// absolute path: an empty string would skip every folder fallback, and a blank or
+// relative one would resolve against the host process's own working directory.
+const validFolder = dir => (typeof dir === 'string' && dir.trim() !== '' && isAbsolute(dir) ? dir : undefined)
+
+// A Session's working folder without waking or resuming the Agent: live memory
+// first, then cold on-disk state, so archived segments keep resolving to the
+// folder they actually ran in. `resolveAgent` resumes dormant Agents and
+// refuses archived segments outright, so it is only the compatibility fallback
+// for minimal test stubs that omit `readSessionFolder`; when `readSessionFolder`
+// exists its answer (including `undefined`, invalid values, or errors) is final
+// and never falls back.
+const readFolderForSession = async (rt, sessionId) => {
+  if (typeof rt.readSessionFolder === 'function') {
+    try { return validFolder(await rt.readSessionFolder(sessionId)) } catch { return undefined }
+  }
+  if (typeof rt.resolveAgent !== 'function') return undefined
+  try {
+    const agent = await rt.resolveAgent(sessionId)
+    return validFolder(rt.sessionFolder?.(agent?.session))
+  } catch {
+    return undefined
+  }
+}
+
 const liveThroughSeqOf = (agent) => {
   const raw = agent?.session?.seq
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw - 1 : undefined
@@ -439,9 +465,16 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
         sessionUserItems.add(userItem)
         items.push(userItem)
       } else if (source?.kind === 'schedule') {
+        // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
+        // the task": the phone transcript never renders it as a phantom routine row.
+        // Genuine [SCHEDULE REMINDER] deliveries frame their prompts as JSON fields,
+        // so this first-line test can never swallow one (same matcher the host keeps
+        // in schedules.js; this module cannot import it without a cycle).
         const text = textOf(content)
-        items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
-          text: text === '[hidden until vault unlocks]' ? text : reminderText(text), time: event.time ?? null })
+        if (!/^\[SCHEDULE CHANGE\](?:\r?\n|$)/.test(text.trimStart())) {
+          items.push({ id: `${seq}`, kind: 'event', event: 'schedule',
+            text: text === '[hidden until vault unlocks]' ? text : reminderText(text), time: event.time ?? null })
+        }
       } else if (source?.kind === SOURCE_KIND && source.role === 'post') {
         // A post a running round logged shows inside that round; a member's late failure,
         // picked-up work, stopped work or finished work is an event of the round it opens.
@@ -465,10 +498,60 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
           ...(files.length > 0 ? { files } : {}),
           ...anchor,
         })
+      } else if (
+        (source?.kind === SOURCE_KIND && source.role === 'event' && source.handoff !== true && source.deferred !== true && source.silent !== true)
+        || (source?.kind === 'event' && source.deferred !== true && source.silent !== true)
+      ) {
+        const text = textOf(content)
+        const vaultLocked = text === '[hidden until vault unlocks]'
+        const env = !vaultLocked && source.event && typeof source.event === 'object' && !Array.isArray(source.event)
+          ? source.event
+          : (!vaultLocked && source.envelope && typeof source.envelope === 'object' && !Array.isArray(source.envelope) ? source.envelope : null)
+        const nestedSrc = !vaultLocked && source.source && typeof source.source === 'object' && !Array.isArray(source.source)
+          ? source.source
+          : (!vaultLocked && env?.source && typeof env.source === 'object' && !Array.isArray(env.source) ? env.source : null)
+        const strField = v => (typeof v === 'string' && v !== '' ? v : undefined)
+        const eventId = strField(source.eventId) ?? strField(env?.id)
+        const watchId = strField(source.watchId) ?? strField(env?.watchId)
+        const watchKind = strField(source.watchKind)
+        const watchName = vaultLocked ? undefined : strField(source.watchName)
+        const sourceKind = strField(source.sourceKind) ?? strField(nestedSrc?.kind)
+        const sourceName = vaultLocked ? undefined : (strField(source.sourceName) ?? strField(nestedSrc?.name))
+        const actor = vaultLocked ? undefined : (strField(source.actor) ?? strField(nestedSrc?.actor))
+        const actorTrusted = typeof source.actorTrusted === 'boolean'
+          ? source.actorTrusted
+          : (typeof nestedSrc?.actorTrusted === 'boolean' ? nestedSrc.actorTrusted : undefined)
+        const eventType = vaultLocked ? undefined : (strField(source.eventType) ?? strField(env?.eventType))
+        const trust = strField(source.trust) ?? strField(env?.trust)
+        const title = vaultLocked ? undefined : (strField(source.title) ?? strField(env?.title))
+        const summary = vaultLocked ? undefined : (strField(source.summary) ?? strField(env?.summary))
+        const rawBody = vaultLocked ? undefined : (source.body ?? env?.body)
+        const body = rawBody !== undefined && rawBody !== null ? rawBody : undefined
+        items.push({
+          id: `${seq}`,
+          kind: 'event',
+          role: 'event',
+          text,
+          ...(eventId !== undefined ? { eventId } : {}),
+          ...(watchId !== undefined ? { watchId } : {}),
+          ...(watchKind !== undefined ? { watchKind } : {}),
+          ...(watchName !== undefined ? { watchName } : {}),
+          ...(sourceKind !== undefined ? { sourceKind } : {}),
+          ...(sourceName !== undefined ? { sourceName } : {}),
+          ...(actor !== undefined ? { actor } : {}),
+          ...(actorTrusted !== undefined ? { actorTrusted } : {}),
+          ...(eventType !== undefined ? { eventType } : {}),
+          ...(trust !== undefined ? { trust } : {}),
+          ...(title !== undefined ? { title } : {}),
+          ...(summary !== undefined ? { summary } : {}),
+          ...(body !== undefined ? { body } : {}),
+          time: event.time ?? null,
+          ...anchor,
+        })
       }
       continue
     }
-    if (event.type === 'tool/call' && event.data?.name === 'group_relay') {
+    if (isRelayToolCall(event)) {
       relays.set(event.data.callId, items.length)
       continue
     }
@@ -565,16 +648,32 @@ export function install(rt) {
     if (id === undefined) return
     const room = rt.roomOf(id)
     if (room !== undefined) {
-      // A round starts or ends.
-      if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'user/message') roomChanged(room.id)
+      // A round starts or ends, or a user message enters/leaves the room's pending inbox.
+      if (
+        event.type === 'tool/call'
+        || event.type === 'tool/result'
+        || event.type === 'user/message'
+        || (event.type === 'agent/inbox/spliced' && (
+          (Array.isArray(event.data?.inserted) && event.data.inserted.some(m => m?.source?.kind === 'user'))
+          || (Number.isInteger(event.data?.removedCount) && event.data.removedCount > 0)
+        ))
+      ) roomChanged(room.id)
       return
     }
     if (event.type !== 'assistant/message') return
     const botId = rt.chatOwners.get(id)
     if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
-    const text = textOf(event.data?.message?.content)
-    const info = rt.live?.get(id)?.info
-    if (info?.kind === SOURCE_KIND && info.audience !== 'user' && isSilentTurnText(text)) return
+    const liveEntry = rt.live?.get(id)
+    const info = liveEntry?.info
+    const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
+      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff'].includes(info.role)
+    const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const text = content
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .filter(part => part.trim() !== '' && !shouldHideSilentText(part, botTriggered))
+      .join('\n')
+      .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
     if (text !== '' && text !== HANDOFF_ACK) botNotice(botId, { kind: 'message', sessionId: id, text })
   })
@@ -720,6 +819,46 @@ export function install(rt) {
       }
       return items
     }
+    const collectPendingInboxItems = () => {
+      if (cursor !== undefined || index !== parts.length - 1 || !headAgent?.inbox) return []
+      const lanes = [
+        ...(Array.isArray(headAgent.inbox.nextStep) ? headAgent.inbox.nextStep : []),
+        ...(Array.isArray(headAgent.inbox.nextTurn) ? headAgent.inbox.nextTurn : []),
+      ]
+      if (lanes.length === 0) return []
+      const out = []
+      const seenKeys = new Set()
+      for (let i = 0; i < lanes.length; i += 1) {
+        const raw = lanes[i]
+        if (raw?.source?.kind !== 'user') continue
+        const inboxId = typeof raw.id === 'string' && raw.id !== '' ? raw.id : undefined
+        const requestId = typeof raw.source?.rpcId === 'string' && raw.source.rpcId.trim() !== '' ? raw.source.rpcId.trim() : ''
+        if (rt.isRoomIdentityCancelled?.(room.id, { inboxId, rpcId: requestId || undefined }) === true) continue
+        const dedupeKey = requestId !== '' ? `rpc:${requestId}` : (inboxId ? `id:${inboxId}` : `idx:${i}`)
+        if (seenKeys.has(dedupeKey)) continue
+        seenKeys.add(dedupeKey)
+        const projected = rt.projectPendingMessage?.(headPart.sessionId, raw) ?? raw
+        const content = Array.isArray(projected?.content) ? projected.content : []
+        const imageBlocks = content.filter(block => block?.type === 'image' && block.attachment !== undefined)
+        const imageRefs = imageBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, mime: mediaOf(block.attachment), name: block.attachment.name }))
+        const fileBlocks = content.filter(block => block?.type === 'file' && block.attachment !== undefined)
+        const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
+        const rawTime = raw.time ?? raw.createdAt ?? raw.enqueuedAt
+        out.push({
+          id: `inbox:${inboxId ?? (requestId || i)}`,
+          kind: 'user',
+          text: textOf(content),
+          ...(requestId !== '' ? { requestId } : {}),
+          ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
+          ...(fileBlocks.length > 0 ? { fileRefs } : {}),
+          time: Number.isFinite(rawTime) ? rawTime : null,
+          live: true,
+        })
+      }
+      return stampPartSession(out, headPart.sessionId)
+    }
+    const pendingInboxItems = collectPendingInboxItems()
+    const pendingInboxSig = pendingInboxItems.map(item => `${item.id}:${item.requestId ?? ''}`).join('\0')
     const makeTip = (openCounts) => ({
       boot,
       sessionId: headPart.sessionId,
@@ -728,6 +867,7 @@ export function install(rt) {
       roomSeq: currentRoomSeq,
       ledgerGen: currentLedgerGen,
       openCounts,
+      ...(pendingInboxSig !== '' ? { pendingInboxSig } : {}),
     })
 
     // Incremental fast path: strictly an optimization (fail-closed to a full page on any doubt).
@@ -744,6 +884,8 @@ export function install(rt) {
       after !== null
       && body.steps !== true
       && index === parts.length - 1
+      && pendingInboxSig === ''
+      && (after.pendingInboxSig ?? '') === ''
       && after.boot === boot
       && after.sessionId === headPart.sessionId
       && after.part === index
@@ -774,6 +916,7 @@ export function install(rt) {
           return {
             roomId: room.id,
             items: [],
+            pendingInbox: [],
             incremental: true,
             tip: makeTip(nextOpenCounts),
             running: running.length > 0,
@@ -815,6 +958,7 @@ export function install(rt) {
               return {
                 roomId: room.id,
                 items: dedupeRoomUserItems(deltaItems),
+                pendingInbox: [],
                 incremental: true,
                 tip: makeTip(nextOpenCounts),
                 running: running.length > 0,
@@ -838,6 +982,7 @@ export function install(rt) {
     let curLiveThrough = headThroughSeq
     let items = []
     let nextCursor = null
+    let stoppedOnContentOrEnd = false
 
     for (let scanned = 0; curIndex >= 0 && scanned < ROOM_EMPTY_SCAN_PAGES; scanned += 1) {
       const curPart = parts[curIndex]
@@ -922,6 +1067,7 @@ export function install(rt) {
       nextCursor = more ? { part: curIndex, beforeSeq: firstSeq } : curIndex > 0 ? { part: curIndex - 1 } : null
 
       if (partItems.length > 0 || nextCursor === null) {
+        stoppedOnContentOrEnd = true
         items = partItems
         break
       }
@@ -929,10 +1075,28 @@ export function install(rt) {
       curBeforeSeq = nextCursor.beforeSeq
     }
 
+    const dedupedItems = dedupeRoomUserItems(items)
+    let remainingPendingInbox = []
+    if (cursor === undefined && pendingInboxItems.length > 0) {
+      const committedRequestIds = new Set()
+      for (const item of dedupedItems) {
+        if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
+          committedRequestIds.add(item.requestId.trim())
+        }
+      }
+      remainingPendingInbox = pendingInboxItems.filter(item => !(
+        typeof item.requestId === 'string'
+        && item.requestId.trim() !== ''
+        && committedRequestIds.has(item.requestId.trim())
+      ))
+    }
+
+    const emptyScanCheckpoint = cursor === undefined && dedupedItems.length === 0 && nextCursor !== null && !stoppedOnContentOrEnd
     return {
       roomId: room.id,
-      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)) } : {}),
-      items: dedupeRoomUserItems(items),
+      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)), pendingInbox: remainingPendingInbox } : {}),
+      ...(emptyScanCheckpoint ? { emptyScanCheckpoint: true } : {}),
+      items: dedupedItems,
       cursor: nextCursor,
       running: running.length > 0,
       speaking,
@@ -991,7 +1155,9 @@ export function install(rt) {
   }
 
   const throughSeqOf = async (targetId) => {
-    const live = ctx.sessions?.get?.(targetId)
+    // A session held only in the live agents map may not be in ctx.sessions yet;
+    // fall back to its agent session so the scan bound is not read off stale disk.
+    const live = ctx.sessions?.get?.(targetId) ?? serviceOf(ctx, 'agents')?.get?.(targetId)?.session
     const rawLive = live?.seq
     if (typeof rawLive === 'number' && Number.isSafeInteger(rawLive) && rawLive >= 0) return rawLive - 1
     if (rt.readSessionSeq !== undefined) {
@@ -1008,6 +1174,14 @@ export function install(rt) {
     const out = []
     if (Array.isArray(event?.data?.content)) out.push(...event.data.content)
     if (Array.isArray(event?.data?.message?.content)) out.push(...event.data.message.content)
+    // The claim-to-commit window: the message is already claimed out of the inbox
+    // (so the inbox scan above misses it) but its `user/message` event is not on
+    // disk yet. Its image block still rides the `agent/inbox/spliced` record.
+    if (event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted)) {
+      for (const item of event.data.inserted) {
+        if (Array.isArray(item?.content)) out.push(...item.content)
+      }
+    }
     return out
   }
 
@@ -1165,7 +1339,7 @@ export function install(rt) {
   }
 
   async function image(body, options = {}) {
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const parent = typeof body.parent === 'string' && body.parent.trim() !== '' ? body.parent.trim() : undefined
     const mode = typeof body.mode === 'string' && body.mode.trim() !== '' ? body.mode.trim() : undefined
     const wantBinary = options?.supportsBinary === true && body.binary === true
@@ -1304,7 +1478,7 @@ export function install(rt) {
     const presentedSeq = Number.isInteger(body.seq) ? body.seq : undefined
     const presentedIndex = Number.isInteger(body.index) ? body.index : 0
     if (attachmentId === undefined && presentedSeq === undefined) throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
     const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
@@ -1382,6 +1556,9 @@ export function install(rt) {
             if (info?.isFile() !== true) throw unavailable()
             if (chunked) {
               const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
+              if (offset === 0 && typeof body.knownVersion === 'string' && body.knownVersion !== '' && body.knownVersion === version) {
+                return projectDownload({ unchanged: true, name: file.name || nameOf(file.path), mime: mimeOf(file.path), size: info.size, version })
+              }
               if (body.version !== undefined && body.version !== version) throw unavailable()
               if (offset > info.size) throw unavailable()
               const handle = await open(realPath ?? file.path, 'r')
@@ -1443,16 +1620,7 @@ export function install(rt) {
     ['.svg', 'image/svg+xml'],
   ])
 
-  function isRelayCall(event) {
-    if (event.type !== 'tool/call') return false
-    if (event.data?.name === 'group_relay') return true
-    if (event.data?.name !== 'run_code') return false
-    let args
-    try { args = JSON.parse(event.data.arguments) } catch { return false }
-    // Only the code that returns the relay itself can vouch for its result.
-    return typeof args?.code === 'string'
-      && /^return await tools\.group_relay\(\{(?: roundId: "[\da-f-]+" )?\}\)$/.test(args.code)
-  }
+  const isRelayCall = event => isRelayToolCall(event)
 
   async function roomHasImageReply(roomId, sessionId, botId, path, memberSession) {
     if (!memberSession && !rt.partsOf(undefined, roomId).some(part => part.sessionId === sessionId)) return false
@@ -1504,7 +1672,7 @@ export function install(rt) {
   }
 
   async function markdownImage(body, { allowAgentArtifacts = false, trustedAuthorId, supportsBinary = false, remote = false } = {}) {
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw Object.assign(new Error('No image named'), { code: 'bot/invalid' })
     let cleanPath
@@ -1535,9 +1703,7 @@ export function install(rt) {
       : (sessionId === botId && pastOwner === undefined && !rt.chatOwners.has(sessionId)
         ? rt.chatOf(botId) ?? sessionId
         : sessionId)
-    const baseDir = await (rt.readSessionFolder !== undefined
-      ? rt.readSessionFolder(targetSessionId).catch(() => undefined)
-      : rt.resolveAgent(targetSessionId).then(agent => rt.sessionFolder?.(agent?.session), () => undefined))
+    const baseDir = await readFolderForSession(rt, targetSessionId)
       ?? rt.workDirOf?.({ botId, roomId: room?.id }) ?? rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
     if (!baseDir) throw Object.assign(new Error('Workspace unavailable'), { code: 'bot/not-found' })
     const realBase = await (rt.realBeyond?.(baseDir) ?? rt.real(baseDir))
@@ -1641,9 +1807,7 @@ export function install(rt) {
           ] : []),
         ])
         for (const partSessionId of partIds) {
-          const partDir = await (rt.readSessionFolder !== undefined
-            ? rt.readSessionFolder(partSessionId).catch(() => undefined)
-            : rt.resolveAgent(partSessionId).then(agent => rt.sessionFolder?.(agent?.session), () => undefined))
+          const partDir = await readFolderForSession(rt, partSessionId)
           if (partDir) {
             const realPartDir = await rt.real(partDir)
             const rooted = await rootedAccessPath(cleanPath, partDir, realPartDir)
@@ -1660,8 +1824,14 @@ export function install(rt) {
     // Same private-Bot and sensitive-directory fences as outbound-files.js: a
     // shared workspace can still hold a nested folder of a private Bot, and its
     // images must not reach other readers. In a group chat the image is read on
-    // behalf of every reader, not of its author, so no Bot is `self` there.
-    const self = room !== undefined ? undefined : authorId ?? botId
+    // behalf of every reader, not of its author, so no Bot is `self` there — and
+    // that holds for archived parts of a deleted group and for group task Sessions
+    // too, whose room is already gone or never directly resolvable.
+    const isGroup = room !== undefined
+      || groupOwner?.roomId !== undefined
+      || pastOwner?.roomId !== undefined
+      || rt.taskOwners?.get(sessionId)?.roomId !== undefined
+    const self = isGroup ? undefined : authorId ?? botId
     const privateOwnerOf = typeof rt.privateOwnerOf === 'function'
       ? async (target, base) => rt.privateOwnerOf(target, { self, base })
       : async () => undefined
@@ -1742,6 +1912,229 @@ export function install(rt) {
     })
   }
 
+  const FILE_TEXT_FALLBACK_MAX_PAGES = 24
+  const FILE_TEXT_FALLBACK_DEADLINE_MS = 3_000
+  const FILE_TEXT_MISS_CACHE_TTL_MS = 10_000
+  const FILE_TEXT_MISS_CACHE_MAX = 256
+  const fileTextMissCache = new Map()
+
+  async function scanSessionsForFileAttachment(sessions, attachmentId, budget) {
+    const seen = new Set()
+    const liveAgents = serviceOf(ctx, 'agents')
+    const projections = serviceOf(ctx, 'sessionProjections')
+    const liveSessions = serviceOf(ctx, 'sessions')
+    let pagesScanned = 0
+    const deadlineAt = budget?.deadlineMs !== undefined ? Date.now() + budget.deadlineMs : undefined
+    const maxPages = budget?.maxPages
+    for (const targetId of sessions) {
+      if (typeof targetId !== 'string' || targetId === '' || seen.has(targetId)) continue
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) break
+      if (maxPages !== undefined && pagesScanned >= maxPages) break
+      seen.add(targetId)
+      // Check live/retained inbox first so newly queued text files resolve before commit.
+      const liveAgent = liveAgents?.get?.(targetId)
+      const queuedMsgs = liveAgent
+        ? [...(liveAgent.inbox?.nextTurn ?? []), ...(liveAgent.inbox?.nextStep ?? [])]
+        : (() => {
+            const retained = liveSessions?.list?.()?.find?.(item => item?.id === targetId)
+            if (!retained || typeof projections?.snapshot !== 'function') return []
+            try {
+              const inbox = projections.snapshot(retained, ['inbox']).values?.inbox
+              return [...(inbox?.['next-turn'] ?? []), ...(inbox?.['next-step'] ?? [])]
+            } catch {
+              return []
+            }
+          })()
+      for (const msg of queuedMsgs) {
+        const content = Array.isArray(msg?.content) ? msg.content : []
+        for (const block of content) {
+          if (block?.type === 'file' && String(block.attachment?.attachmentId) === attachmentId) {
+            return block.attachment
+          }
+        }
+      }
+      if (typeof ctx.sessionController?.page !== 'function') continue
+      const throughSeq = await throughSeqOf(targetId)
+      if (throughSeq !== undefined && throughSeq < 0) continue
+      let beforeSeq
+      for (;;) {
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt) break
+        if (maxPages !== undefined && pagesScanned >= maxPages) break
+        pagesScanned += 1
+        const remainingMs = deadlineAt !== undefined ? Math.max(50, deadlineAt - Date.now()) : HISTORY_TIMEOUT_MS
+        const signal = AbortSignal.timeout(Math.min(HISTORY_TIMEOUT_MS, remainingMs))
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: targetId },
+            ...(throughSeq !== undefined ? { throughSeq } : {}),
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+            maxMessages: 500,
+          }, signal)
+        } catch (error) {
+          if (deadlineAt !== undefined && signal.aborted) return undefined
+          if (isUnreadableHistoryPartError(error, signal, targetId)) {
+            rt.warn?.('ds-bot: skipping unreadable history part %s while resolving file-text: %s', targetId, error?.message ?? error)
+            break
+          }
+          throw error
+        }
+        for (const record of page?.records ?? []) {
+          for (const block of eventContentBlocks(record?.event)) {
+            if (block?.type === 'file' && String(block.attachment?.attachmentId) === attachmentId) {
+              return block.attachment
+            }
+          }
+        }
+        if (page?.hasMore !== true) break
+        beforeSeq = page.records?.[0]?.event?.seq
+        if (beforeSeq === undefined) break
+      }
+    }
+    return undefined
+  }
+
+  function findTeamExchangeAttachment(attachmentId, scopedBotId) {
+    const matchesScope = (entry) => scopedBotId === undefined || entry?.from === scopedBotId || entry?.to === scopedBotId
+    for (const entry of state.exchanges ?? []) {
+      if (!matchesScope(entry)) continue
+      for (const file of entry?.files ?? []) {
+        if (String(file?.attachmentId) === attachmentId) return file
+      }
+    }
+    if (typeof rt.exchangesOf === 'function') {
+      const botIds = Object.keys(state.bots ?? {})
+      for (let i = 0; i < botIds.length; i += 1) {
+        for (let j = i + 1; j < botIds.length; j += 1) {
+          if (scopedBotId !== undefined && botIds[i] !== scopedBotId && botIds[j] !== scopedBotId) continue
+          for (const entry of rt.exchangesOf(botIds[i], botIds[j]) ?? []) {
+            for (const file of entry?.files ?? []) {
+              if (String(file?.attachmentId) === attachmentId) return file
+            }
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
+  function collectOwnedSessionsForHint(sessionId, allowAgents) {
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    const pastOwner = rt.pastOwners?.get(sessionId)
+    const taskOwner = rt.taskOwners?.get(sessionId)
+    const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
+    const room = rt.roomOf?.(sessionId) ?? rt.roomOf?.(groupOwner?.roomId ?? pastOwner?.roomId ?? taskOwner?.roomId)
+    const botId = memberBotId ?? taskOwner?.botId ?? (room === undefined
+      ? rt.chatOwners?.get(sessionId) ?? pastOwner?.botId ?? rt.botOf?.(sessionId)?.id
+      : undefined)
+    const dshAgent = allowAgents && botId === undefined && room === undefined ? rt.agentOf?.(sessionId) : undefined
+    if (botId === undefined && room === undefined && dshAgent === undefined) return undefined
+    const currentSessions = [
+      ...(dshAgent !== undefined ? [sessionId] : []),
+      ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom?.(room)] : []),
+      ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
+      ...(room === undefined && botId !== undefined ? [rt.chatOf?.(botId)] : []),
+      ...(taskOwner !== undefined ? [sessionId] : []),
+    ]
+    const archivedSessions = (rt.partsOf?.(botId, room?.id) ?? []).map(part => part.sessionId).reverse()
+    const sessions = [...currentSessions, ...archivedSessions].filter(id => typeof id === 'string' && id !== '')
+    return { room, botId, dshAgent, sessions: [...new Set(sessions)] }
+  }
+
+  async function resolveFileTextAttachment(body, { allowAgents = true } = {}) {
+    const attachmentId = typeof body?.file?.attachmentId === 'string' ? body.file.attachmentId.trim() : ''
+    if (attachmentId === '') return undefined
+
+    const rawHints = [body?.sessionId, body?.file?.sessionId, body?.file?.ownerSessionId]
+      .filter(value => typeof value === 'string' && value.trim() !== '')
+      .map(value => value.trim())
+    const uniqueHints = [...new Set(rawHints)]
+
+    if (uniqueHints.length > 0) {
+      // Validate every client-supplied session hint against authorized owners first,
+      // then search ONLY the first claimed session's owned transcript/overflow so a
+      // spoofed team sessionId can never read another session's attachment.
+      const resolvedHints = []
+      for (const hint of uniqueHints) {
+        const owned = collectOwnedSessionsForHint(hint, allowAgents)
+        if (owned === undefined) return undefined
+        resolvedHints.push(owned)
+      }
+      const primary = resolvedHints[0]
+      if (primary.room !== undefined) {
+        const overflow = rt.roomOverflow?.(primary.room, attachmentId)
+        if (overflow !== undefined) return overflow
+      }
+      const found = await scanSessionsForFileAttachment(primary.sessions, attachmentId)
+      if (found !== undefined) return found
+      if (primary.room === undefined && primary.botId !== undefined) {
+        return findTeamExchangeAttachment(attachmentId, primary.botId)
+      }
+      return undefined
+    }
+
+    // Backwards-compatible path when an older remote client omits sessionId (e.g. "Show all"
+    // on a group post or opening a text file in Chat): check only team rooms, team exchanges,
+    // and sessions within the caller's authorized scope (never unadopted sessions, and never
+    // Classic DSH Agents when allowAgents is false).
+    for (const room of Object.values(state.rooms ?? {})) {
+      const overflow = rt.roomOverflow?.(room, attachmentId)
+      if (overflow !== undefined) return overflow
+    }
+    const exchangeFile = findTeamExchangeAttachment(attachmentId)
+    if (exchangeFile !== undefined) return exchangeFile
+
+    const allowedSessions = []
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (!room || typeof room !== 'object') continue
+      const head = rt.sessionOfRoom?.(room)
+      if (head) allowedSessions.push(head)
+      for (const part of rt.partsOf?.(undefined, room.id) ?? []) {
+        if (part?.sessionId) allowedSessions.push(part.sessionId)
+      }
+      for (const sid of Object.values(room.sessions ?? {})) {
+        if (typeof sid === 'string' && sid !== '') allowedSessions.push(sid)
+      }
+    }
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (!bot || typeof bot !== 'object') continue
+      const chat = rt.chatOf?.(bot.id)
+      if (chat) allowedSessions.push(chat)
+      for (const part of rt.partsOf?.(bot.id, undefined) ?? []) {
+        if (part?.sessionId) allowedSessions.push(part.sessionId)
+      }
+      for (const task of bot.tasks ?? []) {
+        if (typeof task?.sessionId === 'string' && task.sessionId !== '') allowedSessions.push(task.sessionId)
+      }
+    }
+    if (allowAgents) {
+      for (const agent of Object.values(state.agents ?? {})) {
+        if (!agent || typeof agent !== 'object') continue
+        for (const sid of agent.sessions ?? []) {
+          if (typeof sid === 'string' && sid !== '') allowedSessions.push(sid)
+        }
+      }
+    }
+    const missKey = `${allowAgents ? '1' : '0'}\0${state.revision ?? 0}\0${attachmentId}`
+    const cachedMissUntil = fileTextMissCache.get(missKey)
+    if (cachedMissUntil !== undefined) {
+      if (cachedMissUntil > Date.now()) return undefined
+      fileTextMissCache.delete(missKey)
+    }
+
+    const found = await scanSessionsForFileAttachment(allowedSessions.reverse(), attachmentId, {
+      maxPages: FILE_TEXT_FALLBACK_MAX_PAGES,
+      deadlineMs: FILE_TEXT_FALLBACK_DEADLINE_MS,
+    })
+    if (found === undefined) {
+      fileTextMissCache.set(missKey, Date.now() + FILE_TEXT_MISS_CACHE_TTL_MS)
+      if (fileTextMissCache.size > FILE_TEXT_MISS_CACHE_MAX) {
+        fileTextMissCache.delete(fileTextMissCache.keys().next().value)
+      }
+    }
+    return found
+  }
+
   async function mobileEndpoint(endpoint, body, options) {
     switch (endpoint) {
       case 'hello': return hello(body)
@@ -1750,6 +2143,7 @@ export function install(rt) {
       case 'room-chat': return roomChat(body)
       case 'image': return image(body, options)
       case 'file-download': return fileDownload(body, options)
+      case 'file-text-resolve': return resolveFileTextAttachment(body, options)
       case 'markdown-image': return markdownImage(body, options)
       case 'usage-summary': return usageSummary(body)
       case 'memory-edit': return rt.memoryEdit({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text, next: body.next })

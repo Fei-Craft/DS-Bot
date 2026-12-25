@@ -175,14 +175,22 @@ function normalizeSponsorValue(raw) {
 
 /**
  * Look up one release entry by normalized SemVer.
+ * Exact matches always win; prerelease builds (e.g. `0.4.10-alpha.4`) fall back to their
+ * base release entry (`0.4.10`) when no prerelease-specific entry is authored.
  * @param {string | null | undefined} version
  * @param {ReadonlyArray<ReleaseNotesEntry>} [releases]
  * @returns {ReleaseNotesEntry | null}
  */
 export function getReleaseEntry(version, releases = RELEASE_NOTES) {
-  const clean = cleanSemver(version)
-  if (clean === null || !Array.isArray(releases)) return null
-  return releases.find(entry => cleanSemver(entry?.version) === clean) ?? null
+  const parsed = parseSemver(version)
+  if (parsed === null || !Array.isArray(releases)) return null
+  const exact = releases.find(entry => cleanSemver(entry?.version) === parsed.clean)
+  if (exact) return exact
+  if (parsed.pre !== null) {
+    const base = `${parsed.major}.${parsed.minor}.${parsed.patch}`
+    return releases.find(entry => cleanSemver(entry?.version) === base) ?? null
+  }
+  return null
 }
 
 /**
@@ -191,13 +199,17 @@ export function getReleaseEntry(version, releases = RELEASE_NOTES) {
  * - Existing install upgrading from before lastSeenVersion existed (`lastSeenVersion == null`),
  *   or upgrading from any older version (`lastSeenVersion < current`):
  *   return `[current]` when the current release has bundled notes (never pile older versions).
+ * - Consecutive prereleases of the same release cycle that both fall back to the same base
+ *   entry (e.g. `0.4.10-alpha.4` -> `0.4.10-alpha.5` both reading `0.4.10`) do not re-pop the
+ *   identical dialog automatically; an exact prerelease entry or final stable promotion still shows.
  * - Same version, build-metadata-only change, or downgrade (`lastSeenVersion >= current`): [].
  * @param {{ current?: string | null, lastSeenVersion?: string | null, releases?: ReadonlyArray<ReleaseNotesEntry> }} [options]
  * @returns {string[]}
  */
 export function pendingReleaseVersions({ current, lastSeenVersion = null, releases = RELEASE_NOTES } = {}) {
-  const cur = cleanSemver(current)
-  if (cur === null || !Array.isArray(releases) || releases.length === 0) return []
+  const curParsed = parseSemver(current)
+  if (curParsed === null || !Array.isArray(releases) || releases.length === 0) return []
+  const cur = curParsed.clean
   const seen = lastSeenVersion === null || lastSeenVersion === undefined || lastSeenVersion === ''
     ? null
     : cleanSemver(lastSeenVersion)
@@ -205,7 +217,16 @@ export function pendingReleaseVersions({ current, lastSeenVersion = null, releas
   if (seen !== null && compareSemver(cur, seen) <= 0) return []
 
   const match = getReleaseEntry(cur, releases)
-  return match ? [match.version] : []
+  if (!match) return []
+
+  if (seen !== null && curParsed.pre !== null && cleanSemver(match.version) !== cur) {
+    const seenMatch = getReleaseEntry(seen, releases)
+    if (seenMatch !== null && cleanSemver(seenMatch.version) === cleanSemver(match.version)) {
+      return []
+    }
+  }
+
+  return [cur]
 }
 
 function normalizeNoteValue(value) {

@@ -1,10 +1,12 @@
 import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { currentPart, isHiddenTurn } from './text.js'
-import { CheckIcon, CopyIcon } from './icons.js'
+import { CheckIcon, ChevronRightIcon, CopyIcon } from './icons.js'
+import { SPRING_SLIDE, spring } from './motion.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
-import { extractProviderReason, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
+import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
 import { useRosterPick } from './memo.js'
+import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 
 export { isConsecutiveRecoverableCode }
@@ -68,6 +70,7 @@ export function failureText(code, { name, provider, status }) {
       : t('{provider} refused this request ({status}).', { provider, status })
     case 'INTERRUPTED': return t('DeepSeek Harness stopped before this turn finished.')
     case 'CONTEXT_WINDOW_EXCEEDED': return t('This conversation no longer fits in the context window. Start a new part to continue.')
+    case 'IMAGE_REQUEST_TOO_LARGE': return t('Image too large for {provider}. Send a smaller image or switch models.', { provider })
     case REQUEST_TOO_LARGE: return status === undefined
       ? t('This request is too large for {provider}. Start a new part or send less content.', { provider })
       : t('{provider} rejected this request because it is too large ({status}). Start a new part or send less content.', { provider, status })
@@ -125,6 +128,7 @@ export function fixesFor(code, { canSignIn, official, topUp, onAccount = false }
     case TOOL_HISTORY_INVALID:
     case 'INVALID_REPLAY_STATE': return ['new-part']
     case 'CONTEXT_WINDOW_EXCEEDED':
+    case 'IMAGE_REQUEST_TOO_LARGE':
     case REQUEST_TOO_LARGE: return ['new-part', 'model']
     case 'INVALID_CONFIG':
     case 'UNSUPPORTED_OPTION':
@@ -207,7 +211,9 @@ export function TechnicalDetails({ facts }) {
     void navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
   return h('details', { className: 'bt-fail-tech' },
-    h('summary', null, t('Technical details')),
+    h('summary', null,
+      h('span', { className: 'bt-fail-tech-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
+      t('Technical details')),
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
     h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
 }
@@ -223,6 +229,14 @@ export function blockedForFailure(bot, code, sessionId) {
 export function retryShownForFailure(bot, code, sessionId) {
   const blocked = CREDENTIAL_CODES.has(code) && bot?.blocked?.code === code ? bot.blocked : blockedForFailure(bot, code, sessionId)
   return retryShown(code, blocked)
+}
+
+function renderRepeatBadge(count, key) {
+  if (!Number.isInteger(count) || count <= 1) return null
+  const label = t('Repeated {count} times', { count })
+  return h('span', { ...(key !== undefined ? { key } : {}), className: 'bt-fail-count', title: label },
+    h('span', { 'aria-hidden': true }, `×${count}`),
+    h('span', { className: 'bt-sr' }, label))
 }
 
 function groupFailureOwner(roster, sessionId) {
@@ -259,7 +273,8 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster)
   const status = data.status ?? blocked?.status
   const text = failureText(data.code, { name: bot?.name ?? t('This Bot'), provider: providerName(roster, provider), status })
-  const reason = shouldShowProviderReason(data.code, status) ? extractProviderReason(data.message, data.code, status) : ''
+  const extractedReason = shouldShowProviderReason(data.code, status, data.message) ? extractProviderReason(data.message, data.code, status) : ''
+  const reason = extractedReason !== '' && extractedReason !== text ? extractedReason : ''
   const facts = failureFacts(data, blocked)
   const current = bot !== undefined && (currentPart(bot) === sessionId || groupOwner !== undefined) && !later
   // The key route never takes the account's credential, so a sign-in alone leaves the Bot
@@ -284,8 +299,10 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     const timer = setTimeout(() => { setJoining(null); actions.showDetails?.(sessionId) }, ACCOUNT_MODELS_WAIT_MS)
     return () => clearTimeout(timer)
   }, [joining, signedIn, listed])
+  const mergedRepeat = Number.isInteger(data.repeatCount) && data.repeatCount > 1 ? data.repeatCount : 1
+  const repeatBadge = renderRepeatBadge(mergedRepeat)
   const settled = () => h('div', { className: 'bt-fail', 'data-settled': '', role: 'status' },
-    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
+    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
     h(TechnicalDetails, { facts }))
   if (!current) return settled()
@@ -316,7 +333,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     'model-settings': manageModels(actions),
   }
   const fixes = fixesFor(data.code, { canSignIn, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT }).filter(fix => fix === 'top-up' || runs[fix] !== undefined)
-  const repeatedCount = Number.isInteger(data.consecutive) ? data.consecutive : 1
+  const repeatedCount = Math.max(Number.isInteger(data.consecutive) ? data.consecutive : 1, mergedRepeat)
   const repeatedCleanPart = !fixes.includes('new-part')
     && repeatedCount >= 2
     && isConsecutiveRecoverableCode(data.code, status)
@@ -361,7 +378,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   // With nothing to do here the card reads as one a later turn moved past.
   if (!row.some(Boolean)) return settled()
   return h('div', { className: 'bt-fail', role: 'status' },
-    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)),
+    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
     repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatedCount })) : null,
     h('div', { className: 'bt-fail-actions' }, row),
@@ -370,13 +387,107 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     h(TechnicalDetails, { facts }))
 }
 
+function groupFailureHint(code) {
+  switch (code) {
+    case 'MISSING_CREDENTIAL':
+    case 'INVALID_CREDENTIAL':
+    case 'AUTH': return t('Check its model API key in Settings.')
+    case 'ACCOUNT_SIGN_IN_REQUIRED':
+    case 'ACCOUNT_SIGNED_OUT':
+    case 'ACCOUNT_TOKEN_INVALID': return t('Sign in to the DeepSeek account again.')
+    case 'QUOTA':
+    case 'ACCOUNT_QUOTA':
+    case 'LOCAL_AGENT_QUOTA': return t('Top up the account or switch its model.')
+    case 'CONTEXT_WINDOW_EXCEEDED': return t('Switch to a larger-context model or start a new part.')
+    case 'IMAGE_REQUEST_TOO_LARGE':
+    case 'REQUEST_TOO_LARGE': return t('Send less content or switch its model.')
+    case 'TOOL_HISTORY_INVALID':
+    case 'INVALID_REPLAY_STATE': return t('Start a new part for this Bot to continue.')
+    case 'INPUT_CONTENT_BLOCKED':
+    case 'CONTENT_POLICY':
+    case 'CONTENT_REFUSED': return t('Edit the input or start a clean part.')
+    case 'UNKNOWN_MODEL':
+    case 'MODEL_UNSUPPORTED':
+    case 'NO_ADAPTER':
+    case 'UNSUPPORTED_CONTENT':
+    case 'UNSUPPORTED_OPTION':
+    case 'UNSUPPORTED_REASONING_EFFORT':
+    case 'INVALID_CONFIG':
+    case 'LOCAL_AGENT_MODEL': return t('Switch its model in Bot settings.')
+    case 'RATE_LIMIT':
+    case 'LOCAL_AGENT_BUSY': return t('Wait a moment, then ask it to go on.')
+    case 'TIMEOUT':
+    case 'TRANSPORT':
+    case 'SERVER':
+    case 'STREAM_CLOSED':
+    case 'EMPTY_RESPONSE':
+    case 'INVALID_TOOL_ARGUMENTS':
+    case 'MALFORMED_RESPONSE':
+    case 'INTERRUPTED':
+    case 'LOCAL_AGENT_EXIT':
+    case 'LOCAL_AGENT_ERROR': return t('Ask it to go on, or switch its model.')
+    case 'LOCAL_AGENT_MISSING':
+    case 'LOCAL_AGENT_SIGNIN':
+    case 'LOCAL_AGENT_MODE': return t('Check its local agent settings or switch its model.')
+    case 'CLIENT_UPGRADE_REQUIRED': return t('Update DS Bot to use this model service.')
+    default: return t('Switch its model or ask it to go on.')
+  }
+}
+
+export function GroupFailureEvent({ reply, bot }) {
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
+  const hint = groupFailureHint(reply.code)
+  const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
+  const detail = extracted !== '' && extracted !== reason ? extracted : ''
+  const facts = failureFacts({
+    code: reply.code,
+    status: reply.status,
+    requestId: reply.requestId,
+    message: reply.text,
+  })
+  const title = [reply.code, reply.status, isAuthLikeFailure(reply.code, reply.status) ? '' : reply.text].filter(Boolean).join(' · ') || undefined
+  const copy = () => {
+    const text = facts.map(([name, , value]) => `${name}: ${value}`).join('\n')
+    const writer = navigator.clipboard?.writeText
+    if (typeof writer !== 'function') return
+    void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
+  }
+  const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
+  const failBadges = [
+    renderRepeatBadge(repeatCount, 'repeat'),
+    facts.length > 0
+      ? h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))
+      : null,
+  ].filter(Boolean)
+  return h(DeepViewRow, {
+    className: 'bt-event bt-event-error bt-fail-row',
+    headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
+    isError: true,
+    label: t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint }),
+    summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
+    summaryTitle: detail || undefined,
+    badges: failBadges.length > 0 ? failBadges : null,
+    hasBody: facts.length > 0,
+    expanded: open,
+    onToggle: facts.length > 0 ? () => setOpen(value => !value) : null,
+    dataAttrs: { role: 'status', title },
+  },
+  h('div', { className: 'bt-fail-row-details' },
+    h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
+    h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
+}
+
 export const TURN_ERROR_CSS = `
 .bt-fail{display:flex;flex-direction:column;gap:10px;margin:4px 0 6px;width:max-content;max-width:min(550px,86%);padding:12px 14px;border-radius:16px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);box-sizing:border-box;color:var(--bt-ink);font-size:14px;line-height:20px}
-.bt-fail[data-settled]{gap:4px;padding:2px 0;background:none;box-shadow:none;color:var(--bt-ink-2);font-size:13px;line-height:18px}
+.bt-fail[data-settled]{gap:4px;margin:2px 0 4px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 5%,transparent);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-danger) 20%,var(--bt-line));color:var(--bt-ink-2);font-size:13px;line-height:18px}
 .bt-fail-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-fail-dot{flex:none;width:7px;height:7px;margin-top:6.5px;border-radius:50%;background:var(--bt-danger)}
 .bt-fail[data-settled] .bt-fail-dot{margin-top:5.5px}
 .bt-fail-text{min-width:0;overflow-wrap:anywhere}
+.bt-fail-count{flex:none;display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;margin-top:1px;border-radius:999px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-fail[data-settled] .bt-fail-count{margin-top:0}
 .bt-fail-reason{margin-left:15px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:17px;overflow-wrap:anywhere;user-select:text}
 .bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:11.5px;line-height:16px;color:var(--bt-ink-3)}
 .bt-fail-hint{margin-left:15px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
@@ -387,8 +498,16 @@ export const TURN_ERROR_CSS = `
 .bt-fail .bt-q.bt-model-key{margin:0 0 0 15px;width:auto;padding:0;background:none;box-shadow:none;border-radius:0;animation:none}
 .bt-fail-error{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-fail-tech{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-fail-tech summary{width:max-content;cursor:pointer;color:var(--bt-ink-3)}
-.bt-fail-tech summary:hover{color:var(--bt-ink-2)}
+.bt-fail-tech summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 7px 2px 4px;margin-left:-4px;border-radius:6px;list-style:none;width:max-content;cursor:pointer;color:var(--bt-ink-3);transition:background-color .12s ease,color .12s ease}
+.bt-fail-tech summary::-webkit-details-marker{display:none}
+.bt-fail-tech summary:hover{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-fail-tech summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-fail-tech-chev{flex:none;display:inline-flex;align-items:center;color:inherit;transition:${spring(SPRING_SLIDE, 'transform')}}
+.bt-fail-tech-chev svg{width:12px;height:12px}
+.bt-fail-tech[open] .bt-fail-tech-chev{transform:rotate(90deg)}
+@supports selector(::details-content){.bt-fail-tech{interpolate-size:allow-keywords}.bt-fail-tech::details-content{overflow:hidden;block-size:0;opacity:0;transition:block-size ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},opacity .15s ease,content-visibility ${SPRING_SLIDE.duration}ms allow-discrete}.bt-fail-tech[open]::details-content{block-size:auto;opacity:1}body[data-bt-effects=off] .bt-fail-tech::details-content{transition:none}@media (prefers-reduced-motion:reduce){.bt-fail-tech::details-content{transition:none}}}
+@media (prefers-reduced-motion:reduce){.bt-fail-tech-chev{transition:none}}
+body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}

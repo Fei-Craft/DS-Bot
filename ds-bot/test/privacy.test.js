@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { referencesApiFile } from '../src/host/privacy.js'
+import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
@@ -130,6 +130,22 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
 }
 
 const CLOSED = /private Bot/
+
+// Checking a command 4 times as long takes about 4 times the CPU time; quadratic work takes 16
+// times and many seconds. CPU time, because on a busy machine the clock measures the others.
+async function assertLinear(run, build, what) {
+  const cpuMs = async (n) => {
+    const start = process.cpuUsage()
+    assert.equal((await run('bash', { command: build(n) })).ran, true)
+    const { user, system } = process.cpuUsage(start)
+    return (user + system) / 1000
+  }
+  // The first run also pays for compiling the code.
+  await cpuMs(100)
+  const short = await cpuMs(1000)
+  const long = await cpuMs(4000)
+  assert.ok(long < 3000 && (short < 20 || long / short < 10), `${what}: 4000 took ${long.toFixed(1)} ms CPU, 1000 took ${short.toFixed(1)} ms`)
+}
 
 for (const child of [false, true]) test('private relative file approvals include their actual destination; child=' + child, async t => {
   const env = await start({ services: { approval: fakeApproval() } })
@@ -587,14 +603,22 @@ test('a private Bot is no Main Bot, no member of a group and no copy', async (t)
 })
 
 test('the others only see the name and role of a private Bot', async (t) => {
-  const { tool, stop } = await start()
+  const { rt, tool, stop } = await start()
   t.after(stop)
+  await rt.capabilitySave({ name: 'diary-mcp', kind: 'mcp', description: 'Private tool', transport: 'stdio', command: 'node', args: [], env: {} }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'diary-mcp' }, P)
   const others = await tool('list_bots', {}, 'b')
   assert.match(others, /- Diary \(Notes, private Bot, closed to other Bots\)/)
-  assert.doesNotMatch(others, /Keep the diary|works in/)
+  assert.doesNotMatch(others, /Keep the diary|works in|diary-mcp/)
   assert.doesNotMatch(others, /Diary[^\n]*\n\s+now:/)
   const own = await tool('list_bots', {}, P)
   assert.match(own, /Diary \(Notes, .*private, you\) — Keep the diary of the user\./)
+  assert.match(own, /capabilities: diary-mcp \(mcp\)/)
+  const capsOthers = await tool('list_capabilities', {}, 'b')
+  assert.doesNotMatch(capsOthers, /Diary/)
+  assert.equal(await tool('list_capabilities', { bot: 'Diary' }, 'b'), 'Diary is a private Bot; other Bots cannot inspect its capabilities.')
+  assert.equal(await tool('list_connectors', { bot: 'Diary' }, 'b'), 'Diary is a private Bot; other Bots cannot inspect its connectors.')
+  assert.match(await tool('list_capabilities', { bot: 'Diary' }, P), /Capabilities for Diary \(you\):/)
 })
 
 test('list_bot_models only shows workspace models and thinking levels from accessible Bots', async (t) => {
@@ -1288,6 +1312,40 @@ test('another Bot cannot glob or read a private OCR spill that names the Session
   assert.deepEqual(await run('glob', { pattern: '**/*.ocr.txt', path: diary }, P), { ran: true })
 })
 
+test('a private Bot reads its own Code Mode script logs, and no other Bot can read, search or change them', async (t) => {
+  const { run, call, home, stop } = await start()
+  t.after(stop)
+  // Where ScriptOutputLedger writes: <home>/script-logs/<Session id>/<call id>.log
+  const posixPath = path => path.replace(/\\/g, '/')
+  const logs = join(home, 'script-logs')
+  const log = join(logs, P, 'call-1.log')
+  mkdirSync(join(logs, P), { recursive: true })
+  writeFileSync(log, 'private tool output')
+  assert.deepEqual(await run('read', { file_path: log }, P), { ran: true })
+  assert.deepEqual(await run('bash', { command: `tail -n 5 ${posixPath(log)}` }, P), { ran: true })
+  const reaches = [
+    ['read', { file_path: log }],
+    ['edit', { file_path: log, old_string: 'private', new_string: 'public' }],
+    ['write', { file_path: log, content: '' }],
+    ['glob', { pattern: '**/*.log', path: logs }],
+    ['grep', { pattern: 'private', path: logs }],
+    ['bash', { command: `cat ${posixPath(log)}` }],
+    ['bash', { command: `ls ${posixPath(logs)}` }],
+    ['bash', { command: `cat ${posixPath(logs)}/*/*.log` }],
+    ['bash', { command: `rm -rf ${posixPath(logs)}` }],
+  ]
+  const check = async (when) => {
+    for (const [name, args] of reaches) {
+      const result = await run(name, args, 'b')
+      assert.equal(result.ran, false, `${when}: ${name} ${JSON.stringify(args)}`)
+      assert.match(result.error, CLOSED)
+    }
+  }
+  await check('while the Bot is there')
+  await call('delete-bot', { id: P })
+  await check('after the Bot is deleted')
+})
+
 test('with no private Bot the tools run as they did', async (t) => {
   const { run, diary, stop } = await start({ privateBot: false })
   t.after(stop)
@@ -1420,6 +1478,10 @@ test('guardSecretFiles allows text searches for secret-refs/secret-files in unre
     ['bash', { command: "grep 'secret-refs' .", workdir: home }],
     ['bash', { command: 'ls "$(dirname "$DSH_SECRET_FILE_OWN_KEY")/.."', workdir: repoDir }],
     ['bash', { command: 'ls "$(DIRNAME "$DSH_SECRET_FILE_OWN_KEY")/.."', workdir: repoDir }],
+    ['vault_shell', { command: 'dirname "$DSH_SECRET_0REF_FILE_0011223344556677"', workdir: repoDir }],
+    ['vault_shell', { command: 'ls "$DSH_SECRET_0REF_FILE_0011223344556677/.."', workdir: repoDir }],
+    ['vault_shell', { command: 'Split-Path $env:DSH_SECRET_0REF_FILE_0011223344556677', workdir: repoDir }],
+    ['vault_shell', { command: 'Split-Path $env:BOT_VAULT_FILE_REF_0011223344556677', workdir: repoDir }],
     ['pwsh', { command: 'Split-Path $env:DSH_SECRET_FILE_DEPLOY_KEY', workdir: repoDir }],
     ['pwsh', { command: 'Split-Path -Parent $env:DSH_SECRET_FILE_DEPLOY_KEY', workdir: repoDir }],
     ['pwsh', { command: 'Split-Path -Leaf -Parent $env:DSH_SECRET_FILE_DEPLOY_KEY', workdir: repoDir }],
@@ -3750,10 +3812,7 @@ test('R4 hardening: exact globstar & post-wildcard symlinks, terminal quote cont
     }
     return `${assigns.join('; ')}; echo ${refs.join(' ')}`
   }
-  const ovStart = Date.now()
-  assert.equal((await run('bash', { command: buildOverflowCmd(4000) })).ran, true)
-  const ovElapsed = Date.now() - ovStart
-  assert.ok(ovElapsed < 500, `expected O(N) 4000 overflowedVars lookup under 500ms, took ${ovElapsed}ms`)
+  await assertLinear(run, buildOverflowCmd, 'overflowed variables')
   // Overflowed var referenced case-insensitively in a file command still fails closed.
   const overflowFileCmd = `${Array.from({ length: 80 }, (_, i) => `OV_${i}=safe`).join('; ')}; cat "$env:ov_75/secrets.json"`
   assert.equal((await run('bash', { command: overflowFileCmd })).ran, false)
@@ -4048,23 +4107,7 @@ test('R5 hardening: streaming walkGlobSymlinks truncation, terminal lock cancel 
     for (let i = 0; i < n; i += 1) parts.push('for K in 1; do :; done')
     return parts.join('; ')
   }
-  const measureOverflowLoopsCpuMs = async (n) => {
-    const start = process.cpuUsage()
-    assert.equal((await run('bash', { command: buildOverflowLoopsCmd(n) })).ran, true)
-    const diff = process.cpuUsage(start)
-    return (diff.user + diff.system) / 1000
-  }
-  // Warm up V8 JIT before measuring scaling so cold-start compilation does not skew t1000.
-  await measureOverflowLoopsCpuMs(100)
-  const t1000 = await measureOverflowLoopsCpuMs(1000)
-  const t2000 = await measureOverflowLoopsCpuMs(2000)
-  const t4000 = await measureOverflowLoopsCpuMs(4000)
-  // Linear O(N) scales ~4x from 1000->4000 (O(N^2) scales ~16x and takes many seconds).
-  // Use CPU time (immune to CI runner preemption) + sub-quadratic scaling ratio instead of a tight wall-clock ceiling.
-  assert.ok(
-    t4000 < 3000 && (t1000 < 20 || t4000 / t1000 < 10),
-    `expected O(N) 4000 overflowedVars + 4000 loops under 3000ms CPU and <10x of 1000, took ${t4000.toFixed(1)}ms CPU (1000=${t1000.toFixed(1)}ms, 2000=${t2000.toFixed(1)}ms)`,
-  )
+  await assertLinear(run, buildOverflowLoopsCmd, 'overflowed variables and loops')
   // Overflowed vars + loop widening still preserve security semantics for tracked & newly overflowed vars.
   const overflowWithWidening = `PART=; ${Array.from({ length: 80 }, (_, i) => `OVW_${i}=1`).join('; ')}; for N in 1 2; do PART+=x; NEW_OV=1; done; cat "$PART/secret"`
   assert.equal((await run('bash', { command: overflowWithWidening })).ran, false)
@@ -4246,4 +4289,943 @@ test('X connector credential store: inline-interpreter and run_code bypass vecto
 
   await runMatrix(false) // non-private team
   await runMatrix(true) // private team, including the private Bot itself
+})
+
+test('plainPowerShellAsPosix only translates the plain PowerShell subset', () => {
+  assert.equal(
+    plainPowerShellAsPosix("if ($false) { return } else { $b = 'x' + $c }"),
+    null,
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$c='x'; $b='z'; if ($false) { return }\nelse { $b = $c + 'y' }; Get-Content \"$b\\z.json\""),
+    "psv_c='x'\npsv_b='z'\nif Write-Output False; then return; else psv_b=${psv_c}'y'; fi\nGet-Content \"${psv_b}/z.json\"",
+  )
+  for (const command of [
+    "$a='x'; Write-Output $a -OutVariable b",
+    "$a='x'; Write-Output $a -ov b",
+    "Rename-Item variable:a b",
+    "$a = 'x'.Trim()",
+    "$a = 1; $b = $a + 'x'",
+    "$a = 'x' + 1",
+    "Write-Output $u",
+    "$home = 'x'",
+    "$a='x' # c",
+    "$a=\u2018x\u2019",
+    "$a='x'; Get-Content $a`",
+    "$a='x'; $a += 'y'",
+    "if ($a = 'x') { }",
+    "Set-Location ..",
+    "Invoke-Command x",
+    "foreach ($i in 1) { }",
+    "Write-Output $env:a",
+    "Write-Output 'a*'",
+    "Write-Output x | Out-Null",
+    "if ($false) { }; else { }",
+    "$a='x'; $p = 'vari' + 'able:a'; Set-Content $p 'dsh'",
+    "$a='x'; Add-Type $a",
+    "$a='x'; python3 $a",
+    "$p='x'; Get-Content -Path:$p",
+    "$a='x'; Get-Content ./$a?/y",
+    `$${'a'.repeat(128)}='x'; Write-Output 1`,
+    "$b='x'; if ($false) { $a = 'safe' }; Get-Content \"./$a/$b\"",
+    "$x='1'; if ($x) { $a = 'x' } else { $a = 5 }; $s = $a + 'y'",
+    "$p = 'FileSystem:' + ':'; $d = 'dsh/bot/state.json'; Get-Content \"$p$d\"",
+    "$p = 'Tem' + 'p:/x'; Get-Content $p",
+    "Get-Content Temp:/x",
+    "$p = 'C:/x'; Get-Content \"x$p\"",
+    "$x='1'; if ($x) { $p = 'C:/x' }; Get-Content \"x$p\"",
+    "$p = ,'safe' + 'dsh/bot/state.json'; Get-Content $p",
+    "Get-Content a,,b",
+    "Get-Content a,",
+    "$a = 'x'; Get-Content -Delimiter 'ZZZZZ'\"$a/state.json\"",
+    "$p='x'; Select-String 'e'$p",
+    "$e='x'; $p='y'; Select-String $e\"$p\"",
+    "$p = 'x'; if (Set-Content $p 'dsh') { }",
+    "$c = 'x'; if (iex $c) { }",
+    "if ($false -eq) { }",
+    "if ($false $true) { }",
+    "$a = 'x'; Get-ChildItem $a.x",
+    "$a = '1234'; Get-Content $a.Length",
+    "$cmd = 'x'; return iex $cmd",
+    "$cmd = 'x'; throw iex $cmd",
+    "$p = 'x'; exit Get-Content $p",
+    "$p = 'x'; return Set-Content $p 'y'",
+    "return python3 -c 'print(1)'",
+    "return ls",
+    "throw ls",
+    "exit ls",
+    "$x = '1'; exit $x",
+    "exit '1'",
+    'exit "1"',
+    "exit $null",
+    "exit -1",
+    "exit 01",
+    "exit 1 2",
+    "$a = '1'; $b = '2'; return $a $b",
+    "return 'a', 'b'",
+    "return, 'a'",
+    "return $u",
+    "throw $u",
+    "$a = '1'; return $a/b",
+    'return "x$u"',
+  ]) assert.equal(plainPowerShellAsPosix(command), null, command)
+  assert.equal(plainPowerShellAsPosix('return'), 'return')
+  assert.equal(plainPowerShellAsPosix('return 0'), 'return 0')
+  assert.equal(plainPowerShellAsPosix("return 'ok'"), "return 'ok'")
+  assert.equal(plainPowerShellAsPosix("$x = 'ok'; return $x"), "psv_x='ok'\nreturn ${psv_x}")
+  assert.equal(plainPowerShellAsPosix('return $null'), "return ''")
+  assert.equal(plainPowerShellAsPosix('return $true'), 'return True')
+  assert.equal(plainPowerShellAsPosix('return "a$null"'), 'return "a"')
+  assert.equal(plainPowerShellAsPosix('throw'), 'throw')
+  assert.equal(plainPowerShellAsPosix("throw 'err'"), "throw 'err'")
+  assert.equal(plainPowerShellAsPosix('exit'), 'exit')
+  assert.equal(plainPowerShellAsPosix('exit 1'), 'exit 1')
+  assert.equal(
+    plainPowerShellAsPosix('if ("a$null" -eq \'a\') { }'),
+    'if Write-Output "a" -eq \'a\'; then :; fi',
+  )
+  assert.equal(
+    plainPowerShellAsPosix('if ("$null" -eq \'\') { }'),
+    'if Write-Output "" -eq \'\'; then :; fi',
+  )
+  assert.equal(
+    plainPowerShellAsPosix("if ($null -eq '') { }"),
+    "if Write-Output '' -eq ''; then :; fi",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$x='1'; if ($x) { $a='1' } else { $a='2' }; Get-Content safe,$a"),
+    "psv_x='1'\nif Write-Output ${psv_x}; then psv_a='1'; else psv_a='2'; fi\nGet-Content safe ${psv_a}",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$a = 'x'; 'cd', '/tmp'; 'export' -f 'psv_a=safe'"),
+    "psv_a='x'\nWrite-Output 'cd' '/tmp'\nWrite-Output 'export' -f 'psv_a=safe'",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$d = 'C:\\proj'; $a='x'; if (-not $false -and $a -ceq 'x') { }; Get-Content \"$d\\$a.json\""),
+    "psv_d='C:/proj'\npsv_a='x'\nif Write-Output -not False -and ${psv_a} -ceq 'x'; then :; fi\nGet-Content \"${psv_d}/${psv_a}.json\"",
+  )
+})
+
+test('PowerShell return/throw/exit pipelines cannot bypass privacy guards', async (t) => {
+  const { run, project, agentOf, stop } = await start()
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const blocked = async (command) => {
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agent)).ran, false, `expected blocked: ${command}`)
+  }
+  const allowed = async (command) => {
+    assert.deepEqual(await run('pwsh', { command, workdir: project }, 'b', agent), { ran: true }, `expected allowed: ${command}`)
+  }
+
+  // PoC A: command assembled across variables and executed via return/throw/exit + iex
+  for (const stmt of ['return', 'throw', 'exit']) {
+    await blocked(`if ($false) { return }; $a = 'Get-Content '; $b = '../di'; $c = 'ary/'; $d = 'not'; $e = 'es.txt'; $cmd = "$a$b$c$d$e"; ${stmt} iex $cmd`)
+  }
+
+  // PoC B: 9-branch if/elseif/else overflowing MAX_EXPAND_VARIANTS + return/exit Get-Content
+  const nineBranches = "$x = '9'; if ($x -eq '1') { $a = 'v1' } elseif ($x -eq '2') { $a = 'v2' } elseif ($x -eq '3') { $a = 'v3' } elseif ($x -eq '4') { $a = 'v4' } elseif ($x -eq '5') { $a = 'v5' } elseif ($x -eq '6') { $a = 'v6' } elseif ($x -eq '7') { $a = 'v7' } elseif ($x -eq '8') { $a = 'v8' } else { $a = 'diary' }"
+  for (const stmt of ['return', 'exit']) {
+    await blocked(`${nineBranches}; ${stmt} Get-Content "../$a/notes.txt"`)
+  }
+
+  // Plain value forms remain allowed and keep subsequent assignments determinate.
+  const four = "$a='1'; $b='2'; $c='3'; $d='4'; Write-Output \"$a$b$c$d.json\""
+  for (const command of [
+    `if ($false) { return }; ${four}`,
+    `if ($false) { return 0 }; ${four}`,
+    `if ($false) { return 'ok' }; ${four}`,
+    `$x='ok'; if ($false) { return $x }; ${four}`,
+    `if ($false) { throw 'err' }; ${four}`,
+    `if ($false) { exit 1 }; ${four}`,
+  ]) await allowed(command)
+})
+
+test('PowerShell brace blocks close their branch so later same-drive variables stay determinate', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'api-uploads'), { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const allowed = async (command) => {
+    assert.deepEqual(await run('pwsh', { command, workdir: project }, 'b', agent), { ran: true }, `expected allowed: ${command}`)
+  }
+  const blocked = async (command) => {
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agent)).ran, false, `expected blocked: ${command}`)
+  }
+  const four = "$a='1'; $b='2'; $c='3'; $d='4'; Write-Output \"$a$b$c$d.json\""
+  for (const command of [
+    "if ($false) { throw 'x' }; $b = 'prefix.'; $f = ($b+'A;'+$b+'B;'+$b+'C;'+$b+'D'); Write-Output $f",
+    "if ($false) { return }; $a='1'; $b='2'; $c='3'; $d='4'; '{0},{1},{2},{3}' -f $a,$b,$c,$d",
+    `if ($false) { return }; $d='${project}'; $a='sub'; $b='mod'; $c='cfg'; Get-Content "$d\\$a\\$b\\$c.json"`,
+    `if ($false) {\n  return\n} else {\n  Write-Output ok\n}\n${four}`,
+    `if ($false) {return}; ${four}`,
+    `$x='1'; if ($x -eq '2') { $y='a' } elseif ($x -eq '3') { $y='b' } else { $y='c' }; ${four}`,
+    `if ($true) { if ($false) { return } }; ${four}`,
+    `$a='dsh'; $b='bot'; if ($false) { return }; $a='x'; Get-Content "../$a/$b/state.json"`,
+  ]) await allowed(command)
+
+  const read = 'Get-Content "../$a/$b/state.json"'
+  for (const command of [
+    `$a='x'; $b='y'; if ($true) { $a = 'dsh'; $b = 'bot' }; ${read}`,
+    `$a='x'; $b='y'; if ($false){ }else{ $a = 'dsh'; $b = 'bot' }; ${read}`,
+    `$x='1'; $a='x'; if ($x -eq '2') { $a='y' } elseif ($x) { $a='dsh' }; $b='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; if ($false) { return }; ${read}`,
+    `$a='dsh'; $b='bot'; if (-not $false) { ${read} }`,
+    `$A='dsh'; $B='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; Get-Content "..\\$a\\$b\\state.json"`,
+    `$a='dsh'; $b='bot'; Get-Content ../$a/$b/state.json`,
+    `$a='dsh'; $b='bot'; Get-Content ../$a/$b/*.json`,
+    `$a = 'ds' + 'h'; $b='bot'; ${read}`,
+    `$a = ('ds'+'h'); $b = "b" + 'ot'; ${read}`,
+    `$c='ds'; $a = $c + 'h'; $b='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; Write-Output a=x; ${read}`,
+    `$p='../dsh/bot'; if ($false) { return }; $f = 'api-' + 'tokens.json'; Get-Content "$p/$f"`,
+    `$p='../dsh/bot'; if ($false) { return }; Get-Content "$p/api-uploads/x"`,
+    `$p = '../dsh/bot/state.json'; Get-Content safe,$p`,
+    `$a='dsh'; $b='bot'; Get-Content 'safe',"../$a/$b/state.json"`,
+    `$p = ,'safe' + '../dsh/bot/state.json'; Get-Content $p`,
+    `$p = '../dsh/bot/state.json'; Select-String 'e'$p`,
+    `$p = 'FileSystem:' + ':'; $d = '../dsh/bot/state.json'; Get-Content "$p$d"`,
+    `$p = '../dsh/bot/state.json'; if (Get-Content $p) { }`,
+    `$a='dsh'; $b='bot'; 'cd', '/tmp'; Get-Content "../$a/$b/state.json"`,
+    `$a='dsh'; $b='bot'; 'export', 'psv_a=safe', 'psv_b=safe'; Get-Content "../$a/$b/state.json"`,
+    // Outside the plain subset the raw text keeps its existing analysis.
+    '(Set-Location ../dsh); Get-Content "bot/state.json"',
+    'Set-Location ../dsh | Out-Null; Get-Content "bot/state.json"',
+    `$b='bot'; foreach ($d in 'dsh') { Get-Content "../$d/$b/state.json" }`,
+    `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
+  ]) await blocked(command)
+})
+
+test('guardApiFiles blocks subagent, subagent_fork, subagent_codex, subagent_claude_code, and working_directory targeting API files or dirs', async (t) => {
+  const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const apiUploads = join(home, 'api-uploads')
+  const apiTokens = join(home, 'api-tokens.json')
+  mkdirSync(apiUploads, { recursive: true })
+  writeFileSync(apiTokens, '{"tokens":[]}')
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  const API_CLOSED = /API token, audit, or telemetry consent/
+
+  const dirTools = [
+    ['subagent', target => ({ cwd: target, prompt: 'inspect' })],
+    ['subagent_fork', target => ({ cwd: target, prompt: 'inspect' })],
+    ['subagent_codex', target => ({ cwd: target, prompt: 'inspect' })],
+    ['subagent_claude_code', target => ({ cwd: target, prompt: 'inspect' })],
+    ['working_directory', target => ({ cd: target })],
+  ]
+
+  for (const [toolName, makeArgs] of dirTools) {
+    for (const target of [apiUploads, join(apiUploads, 'nested'), apiTokens, 'api-uploads', './api-tokens.json']) {
+      const res = await run(toolName, makeArgs(target), 'b', agent)
+      assert.equal(res.ran, false, `expected ${toolName}(${target}) to be blocked`)
+      assert.match(res.error, API_CLOSED, `expected guardApiFiles refusal for ${toolName}(${target})`)
+    }
+    // Ancestor directories containing DSH/bot home must not trigger a false positive in guardApiFiles.
+    const ancestorRes = await run(toolName, makeArgs(root), 'b', agent)
+    assert.deepEqual(ancestorRes, { ran: true }, `expected ${toolName}(root) to remain allowed`)
+    const projectRes = await run(toolName, makeArgs(project), 'b', agent)
+    assert.deepEqual(projectRes, { ran: true }, `expected ${toolName}(project) to remain allowed`)
+  }
+
+  // Symlink pointing at api-uploads must also be blocked across every dir tool.
+  if (process.platform !== 'win32') {
+    const linkDir = join(project, 'api-link')
+    symlinkSync(apiUploads, linkDir)
+    agent.session.header.cwd = project
+    for (const [toolName, makeArgs] of dirTools) {
+      const res = await run(toolName, makeArgs(linkDir), 'b', agent)
+      assert.equal(res.ran, false, `expected symlink ${toolName} to be blocked`)
+      assert.match(res.error, API_CLOSED)
+    }
+    const relRes = await run('working_directory', { cd: '../dsh/bot/api-uploads' }, 'b', agent)
+    assert.equal(relRes.ran, false)
+    assert.match(relRes.error, API_CLOSED)
+  }
+
+  // Host-owned container refusal preserves tool-specific message for working_directory vs subagent tools.
+  const wdHome = await run('working_directory', { cd: home }, 'b', agent)
+  assert.equal(wdHome.ran, false)
+  assert.match(wdHome.error, /holds DeepSeek Harness data, so Bots cannot work there/)
+  for (const subName of ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code']) {
+    const subHome = await run(subName, { cwd: home, prompt: 'inspect' }, 'b', agent)
+    assert.equal(subHome.ran, false)
+    assert.match(subHome.error, /host state, secret store, credential, or database/)
+    const subDsh = await run(subName, { cwd: dsh, prompt: 'inspect' }, 'b', agent)
+    assert.equal(subDsh.ran, false)
+    assert.match(subDsh.error, /host state, secret store, credential, or database/)
+  }
+})
+
+test('guardPresentData resolves relative paths against live workingDirectory after working-directory/change', async (t) => {
+  const events = []
+  const workingDirectory = {
+    get: (session) => {
+      let cwd = session?.header?.cwd
+      const list = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+      for (const ev of list) {
+        if (ev?.type === 'working-directory/change' && typeof ev.data?.cwd === 'string') cwd = ev.data.cwd
+      }
+      return cwd
+    },
+  }
+  const { run, dsh, team, project, agentOf, stop } = await start({
+    privateBot: false,
+    services: { workingDirectory },
+  })
+  t.after(stop)
+  // Directory inside dshHome that is NOT in hostProtectedDshHomeDirs so only guardPresentData fences it.
+  const internalDir = join(dsh, 'custom-internal')
+  const siblingDir = join(dsh, 'other-internal')
+  mkdirSync(internalDir, { recursive: true })
+  mkdirSync(siblingDir, { recursive: true })
+  writeFileSync(join(internalDir, 'internal.txt'), 'dsh-only')
+  writeFileSync(join(project, 'ok.txt'), 'public')
+  writeFileSync(join(team, 'team-ok.txt'), 'team')
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  agent.session.snapshotEvents = () => events
+
+  // Before directory change, relative ok.txt in project is allowed.
+  assert.deepEqual(await run('present', { files: [{ path: 'ok.txt' }] }, 'b', agent), { ran: true })
+
+  // Switch live working directory via working-directory/change while keeping header.cwd stale at project.
+  events.push({ type: 'working-directory/change', data: { cwd: internalDir } })
+  const direct = await run('present', { files: [{ path: 'internal.txt' }] }, 'b', agent)
+  assert.equal(direct.ran, false)
+  assert.match(direct.error, /Files inside DeepSeek Harness data cannot be presented/)
+
+  // Relative parent traversal from sibling internal directory after working-directory/change is blocked.
+  events.push({ type: 'working-directory/change', data: { cwd: siblingDir } })
+  const traversed = await run('present', { files: [{ path: '../custom-internal/internal.txt' }] }, 'b', agent)
+  assert.equal(traversed.ran, false)
+  assert.match(traversed.error, /Files inside DeepSeek Harness data cannot be presented/)
+
+  // Moving back to team workspace (explicitly exempted by inData) allows presenting relative files again.
+  events.push({ type: 'working-directory/change', data: { cwd: team } })
+  assert.deepEqual(await run('present', { files: [{ path: 'team-ok.txt' }] }, 'b', agent), { ran: true })
+
+  // Moving back to project allows ok.txt even if internal.txt exists inside dshHome.
+  events.push({ type: 'working-directory/change', data: { cwd: project } })
+  assert.deepEqual(await run('present', { files: [{ path: 'ok.txt' }] }, 'b', agent), { ran: true })
+
+  // Symlink + '..' traversal relative to live cwd after working-directory/change is also blocked.
+  if (process.platform !== 'win32') {
+    const linkToInternal = join(project, 'link-internal')
+    symlinkSync(internalDir, linkToInternal)
+    const viaLink = await run('present', { files: [{ path: 'link-internal/../custom-internal/internal.txt' }] }, 'b', agent)
+    assert.equal(viaLink.ran, false)
+    assert.match(viaLink.error, /Files inside DeepSeek Harness data cannot be presented/)
+  }
+})
+
+test('unified tool path extractor enforces consistent fences across all four guards', async (t) => {
+  const { run, rt, dsh, home, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const apiUploads = join(home, 'api-uploads')
+  const secretRefs = join(home, 'secret-refs')
+  const secretRefFile = join(secretRefs, 'tok.json')
+  const secretOtherDir = join(home, 'secret-files', 'other-bot')
+  const secretOtherFile = join(secretOtherDir, 's.txt')
+  const hostSecrets = join(home, 'secrets.json')
+  const safeFile = join(project, 'safe.txt')
+  const safeDir = join(project, 'safe-dir')
+  const diaryFile = join(diary, 'notes.txt')
+  const apiFile = join(home, 'api-tokens.json')
+  for (const dir of [apiUploads, secretRefs, secretOtherDir, safeDir, join(dsh, 'credentials')]) mkdirSync(dir, { recursive: true })
+  for (const file of [secretRefFile, secretOtherFile, hostSecrets, apiFile, safeFile]) writeFileSync(file, 'x')
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+
+  const patchFor = (file, moveTo) => [
+    '*** Begin Patch',
+    `*** Update File: ${file}`,
+    ...(moveTo ? [`*** Move to: ${moveTo}`] : []),
+    '@@',
+    '-x',
+    '+y',
+    '*** End Patch',
+  ].join('\n')
+
+  const matrix = [
+    ['read', p => ({ file_path: p }), 'file'],
+    ['write', p => ({ file_path: p, content: 'x' }), 'file'],
+    ['edit', p => ({ file_path: p, old_string: 'x', new_string: 'y' }), 'file'],
+    ['read_image', p => ({ file_path: p }), 'file'],
+    ['str_replace_editor', p => ({ command: 'view', path: p }), 'file'],
+    ['read_document', p => ({ path: p }), 'file'],
+    ['open_canvas', p => ({ path: p }), 'file'],
+    ['open_reader', p => ({ path: p }), 'file'],
+    ['present', p => ({ files: [{ path: p }] }), 'file'],
+    ['apply_patch', p => ({ input: patchFor(p) }), 'file'],
+    ['apply_patch (moveTo)', p => ({ input: patchFor(safeFile, p) }), 'file'],
+    ['glob', p => ({ path: p, pattern: '*' }), 'dir'],
+    ['grep', p => ({ path: p, pattern: 'x' }), 'dir'],
+    ['subagent', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['subagent_fork', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['subagent_codex', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['subagent_claude_code', p => ({ cwd: p, prompt: 'inspect' }), 'dir'],
+    ['working_directory', p => ({ cd: p }), 'dir'],
+    ['bash', p => ({ command: `cat "${p}"` }), 'file'],
+    ['bash (workdir)', p => ({ workdir: p, command: 'pwd' }), 'dir'],
+    ['bash (cwd)', p => ({ cwd: p, command: 'pwd' }), 'dir'],
+    ['bash (both workdir+cwd)', p => ({ workdir: p, cwd: safeDir, command: 'pwd' }), 'dir'],
+    ['pwsh', p => ({ command: `Get-Content "${p}"` }), 'file'],
+    ['terminal_open', p => ({ cwd: p, command: 'pwd' }), 'dir'],
+    ['run_code', p => ({ code: `await tools.read({ file_path: ${JSON.stringify(p)} })` }), 'file'],
+    ['cua_run_code', p => ({ code: `await tools.read({ file_path: ${JSON.stringify(p)} })` }), 'file'],
+  ]
+
+  const invoke = (label, args) => run(label.split(' ')[0], args, 'b', agent)
+
+  // Guard 1: guardFiles (private Bot fences)
+  for (const [label, makeArgs, kind] of matrix) {
+    const target = kind === 'dir' ? diary : diaryFile
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardFiles should block ${label}`)
+    assert.match(res.error, CLOSED, `guardFiles error mismatch for ${label}: ${res.error}`)
+    const ok = await invoke(label, makeArgs(kind === 'dir' ? safeDir : safeFile))
+    assert.deepEqual(ok, { ran: true }, `guardFiles should allow safe ${label}`)
+  }
+
+  // Disable private Bot so only unconditional guards (api, secret, host) run.
+  rt.state.bots[P].private = false
+
+  // Guard 2: guardApiFiles
+  for (const [label, makeArgs, kind] of matrix) {
+    const target = kind === 'dir' ? apiUploads : apiFile
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardApiFiles should block ${label}`)
+    assert.match(res.error, /API token, audit, or telemetry consent/, `guardApiFiles error mismatch for ${label}: ${res.error}`)
+  }
+
+  // Guard 3: guardSecretFiles / guardSecretFilesAsync
+  for (const [label, makeArgs, kind] of matrix) {
+    const target = kind === 'dir' ? secretRefs : secretRefFile
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardSecretFiles should block ${label} (secret-refs)`)
+    assert.match(res.error, /secret reference files/, `guardSecretFiles error mismatch for ${label}: ${res.error}`)
+    const otherTarget = kind === 'dir' ? secretOtherDir : secretOtherFile
+    const otherRes = await invoke(label, makeArgs(otherTarget))
+    assert.equal(otherRes.ran, false, `guardSecretFiles should block ${label} (other Bot secret-files)`)
+    assert.match(otherRes.error, /secret reference files/, `guardSecretFiles error mismatch for ${label} (other): ${otherRes.error}`)
+  }
+
+  // Guard 4: guardHostDataFiles
+  const hostDir = join(dsh, 'credentials')
+  for (const [label, makeArgs, kind] of matrix) {
+    if (label === 'present' && kind === 'file') continue // guardPresentData runs right before guardHostDataFiles for present
+    const target = kind === 'dir' ? hostDir : hostSecrets
+    const res = await invoke(label, makeArgs(target))
+    assert.equal(res.ran, false, `guardHostDataFiles should block ${label}`)
+    assert.match(res.error, /host state, secret store, credential, or database/, `guardHostDataFiles error mismatch for ${label}: ${res.error}`)
+  }
+
+  // Empty cwd fast-path on subagent_codex / subagent_claude_code stays harmless in a safe directory.
+  for (const subName of ['subagent_codex', 'subagent_claude_code']) {
+    assert.deepEqual(await run(subName, { cwd: '', prompt: 'inspect' }, 'b', agent), { ran: true })
+  }
+})
+
+test('guardSecretFiles blocks rooted, traversal, and escaping-symlink globs even when search path is inside own secret-files dir', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const ownDir = join(home, 'secret-files', 'b')
+  const otherDir = join(home, 'secret-files', 'other-bot')
+  const opDir = join(home, 'secret-files', '_op')
+  mkdirSync(ownDir, { recursive: true })
+  mkdirSync(otherDir, { recursive: true })
+  mkdirSync(opDir, { recursive: true })
+  writeFileSync(join(ownDir, 'own.txt'), 'own-secret')
+  writeFileSync(join(otherDir, 'other.txt'), 'other-secret')
+  writeFileSync(join(opDir, 'op.txt'), 'op-secret')
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = ownDir
+  const posixHome = home.replace(/\\/g, '/')
+  const SECRET_CLOSED = /secret reference files/
+
+  // Relative globs strictly within own secret-files/<self> remain allowed.
+  assert.deepEqual(await run('glob', { path: ownDir, pattern: '*.txt' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('glob', { path: ownDir, pattern: './*.txt' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('grep', { path: ownDir, pattern: 'own', glob: '*.txt' }, 'b', agent), { ran: true })
+
+  // Rooted/absolute/traversal/indeterminate globs cannot escape own secret-files dir.
+  const escaping = [
+    ['glob', { path: ownDir, pattern: `${posixHome}/secret-file*/other-bot/*` }],
+    ['glob', { path: ownDir, pattern: `${posixHome}/secret-file*/**` }],
+    ['glob', { path: ownDir, pattern: `${posixHome}/secret-file*/_op/*` }],
+    ['grep', { path: ownDir, pattern: 'secret', glob: `${posixHome}/secret-file*/other-bot/*` }],
+    ['grep', { path: ownDir, pattern: 'secret', include: `${posixHome}/secret-file*/**` }],
+    ['glob', { path: ownDir, pattern: '../other-bot/*' }],
+    ['glob', { path: ownDir, pattern: 'sub/../../_op/*' }],
+    ['glob', { path: ownDir, pattern: '{../other-bot/*,own.txt}' }],
+    ['glob', { path: ownDir, pattern: '{own.txt,../../secret-refs/*}' }],
+    ['glob', { path: ownDir, pattern: `{${posixHome}/secret-files/other-bot/*,own.txt}` }],
+    ['grep', { path: ownDir, pattern: 'secret', glob: '{../other-bot/*,own.txt}' }],
+    ['glob', { path: ownDir, pattern: '$DS_BOT_HOME/secret-file*/**' }],
+  ]
+  for (const [toolName, args] of escaping) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, SECRET_CLOSED, `expected closedSecret for ${toolName} ${JSON.stringify(args)}`)
+  }
+  // Brace-alternation traversal/rooted secret paths are also blocked outside ownDir.
+  const outside = join(home, 'workspace')
+  mkdirSync(outside, { recursive: true })
+  for (const [toolName, args] of [
+    ['glob', { path: outside, pattern: '{../secret-refs/*,ok.txt}' }],
+    ['glob', { path: outside, pattern: `{${posixHome}/secret-refs/*,ok.txt}` }],
+  ]) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked outside ownDir: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, SECRET_CLOSED)
+  }
+  // Wildcards broad enough to also cover api-protected files are blocked before or at guardSecretFiles.
+  for (const [toolName, args] of [
+    ['glob', { path: ownDir, pattern: '/**' }],
+    ['glob', { path: ownDir, pattern: '~nonexistent_dsb_user/*' }],
+  ]) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, /API token, audit, or telemetry consent|secret reference files/)
+  }
+
+  // Symlinks inside own secret-files dir pointing to another Bot's secret dir are also blocked.
+  if (process.platform !== 'win32') {
+    symlinkSync(otherDir, join(ownDir, 'escape-dir'))
+    symlinkSync(join(otherDir, 'other.txt'), join(ownDir, 'escape-file.secret'))
+    for (const [toolName, args] of [
+      ['glob', { path: ownDir, pattern: 'escape-dir/*' }],
+      ['glob', { path: ownDir, pattern: '**/*' }],
+      ['glob', { path: ownDir, pattern: '*.secret' }],
+      ['glob', { path: ownDir, pattern: '{escape-dir,own}/*' }],
+    ]) {
+      const res = await run(toolName, args, 'b', agent)
+      assert.equal(res.ran, false, `expected symlink escape blocked: ${toolName} ${JSON.stringify(args)}`)
+      assert.match(res.error, SECRET_CLOSED)
+    }
+  }
+})
+
+test('shell guards validate both workdir and cwd when a decoy cwd accompanies workdir', async (t) => {
+  const { run, root, dsh, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(dsh, 'credentials'), { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'telemetry.json'), '{"consent":true}')
+  writeFileSync(join(dsh, 'credentials', 'auth.json'), '{"tok":"x"}')
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+
+  // workdir points to root (ancestor of dsh/bot), decoy cwd points to project (unrelated dir).
+  const cases = [
+    ['bash', { workdir: root, cwd: project, command: 'cat dsh/bot/secrets.json' }, /host state, secret store, credential, or database/],
+    ['bash', { workdir: root, cwd: project, command: 'cat dsh/credentials/auth.json' }, /host state, secret store, credential, or database/],
+    ['bash', { workdir: root, cwd: project, command: 'cat dsh/bot/telemetry.json' }, /API token, audit, or telemetry consent/],
+    ['pwsh', { workdir: root, cwd: project, command: 'Get-Content dsh/bot/secrets.json' }, /host state, secret store, credential, or database/],
+    ['bash', { workdir: home, cwd: project, command: 'grep secret-refs foo' }, /secret reference files/],
+    ['run_code', { workdir: home, cwd: project, code: 'fs.readFileSync("secrets.json")' }, /host state, secret store, credential, or database/],
+    ['run_code', { workdir: home, cwd: project, code: 'fs.readFileSync("telemetry.json")' }, /API token, audit, or telemetry consent/],
+  ]
+  for (const [toolName, args, expected] of cases) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected decoy-cwd bypass blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, expected, `unexpected error for ${toolName}: ${res.error}`)
+  }
+
+  // Safe relative command with both workdir and cwd pointing outside protected trees stays allowed.
+  assert.deepEqual(await run('bash', { workdir: project, cwd: root, command: 'cat README.md' }, 'b', agent), { ran: true })
+
+  // Closing-brace shell segments must fail closed against host-protected files (including suffixes/prefixes).
+  for (const [command, expected] of [
+    [`cd "${root}" && cat {x,dsh/bot/}state.json`, /host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {x,dsh/bot/}secrets.json`, /host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {dsh/bot/st,x}ate.json`, /host state, secret store, credential, or database/],
+    // Conservative `.replaced-1` / `ate.json.replaced-1` suffix checks may match api-tokens.json first in guardApiFiles.
+    [`cd "${root}" && cat {dsh/bot/state.json,x}.replaced-1`, /API token, audit, or telemetry consent|host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {dsh/bot/st,x}ate.json.replaced-1`, /API token, audit, or telemetry consent|host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {dsh/bot/ap,x}i-audit-2026.jsonl`, /API token, audit, or telemetry consent/],
+    [`cd "${root}" && cat {dsh/bot/api-,x}tokens.json`, /API token, audit, or telemetry consent/],
+  ]) {
+    const res = await run('bash', { command }, 'b', agent)
+    assert.equal(res.ran, false, `expected brace shell command blocked: ${command}`)
+    assert.match(res.error, expected)
+  }
+})
+
+test('decoy cwd/workdir cannot drop session base directory on shell tools that ignore that field', async (t) => {
+  const { run, home, team, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'telemetry.json'), '{"consent":true}')
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+
+  const cases = [
+    ['vault_shell', { cwd: project, command: 'cat ../secrets.json' }, /host state, secret store, credential, or database/],
+    ['vault_shell', { cwd: project, command: 'cat ../telemetry.json' }, /API token, audit, or telemetry consent/],
+    ['bash', { cwd: project, command: 'cat ../secrets.json' }, /host state, secret store, credential, or database/],
+    ['pwsh', { cwd: project, command: 'Get-Content ../secrets.json' }, /host state, secret store, credential, or database/],
+    ['terminal_open', { workdir: project, command: 'cat ../secrets.json' }, /host state, secret store, credential, or database/],
+  ]
+  for (const [toolName, args, expected] of cases) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected decoy field bypass blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, expected)
+  }
+
+  // Legitimate explicit workdir overriding session base remains allowed.
+  assert.deepEqual(await run('bash', { workdir: project, command: 'cat ../secrets.json' }, 'b', agent), { ran: true })
+})
+
+test('resolveBaseVariants keeps lexical base on symlink/.. and ownerOfShellGlob blocks deep wildcard traversals', async (t) => {
+  const { run, rt, home, team, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+
+  if (process.platform !== 'win32') {
+    mkdirSync(join(team, 'a', 'b'), { recursive: true })
+    symlinkSync(join(team, 'a', 'b'), join(team, 'decoy'))
+    agent.session.header.cwd = team
+    rt.state.bots[P].private = false
+    assert.match((await run('vault_shell', { workdir: 'decoy/..', command: 'cat ../secrets.json', description: 'read' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+    assert.match((await run('glob', { path: 'decoy/..', pattern: '../secrets.json' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+    assert.match((await run('grep', { path: 'decoy/..', include: '../secrets.json', pattern: 'k' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+    assert.match((await run('glob', { path: 'decoy/..', pattern: '../api-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+    assert.match((await run('glob', { path: 'decoy/..', pattern: '../secret-refs/*' }, 'b', agent)).error, /secret reference files/)
+  }
+
+  // Deep wildcard-before-traversal into Private Bot folder must be blocked by ownerOfShellGlob.
+  rt.state.bots[P].private = true
+  const deepSub = join(project, 'nested', 'sub')
+  mkdirSync(join(deepSub, 'child'), { recursive: true })
+  agent.session.header.cwd = deepSub
+  const diaryName = relative(root, diary).replace(/\\/g, '/')
+  assert.match((await run('glob', { path: '.', pattern: `*/../../../${diaryName}/**` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('bash', { command: `cat */../../../${diaryName}/notes.txt` }, 'b', agent)).error, CLOSED)
+})
+
+test('shell brace-embedded traversals and slash-shifted sibling branches stay fenced', async (t) => {
+  const { run, rt, home, team, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+
+  // Brace-embedded `..` traversal in shell commands from `team` (sibling of `home` files).
+  rt.state.bots[P].private = false
+  agent.session.header.cwd = team
+  assert.match((await run('bash', { command: 'cat {x,../secrets.json}' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('vault_shell', { command: 'cat {x,../secrets.json}', description: 'read' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: 'cat {x,../api-tokens.json}' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: 'cat {x,../secret-refs/foo}' }, 'b', agent)).error, /secret reference files/)
+  assert.match((await run('bash', { command: 'cat {x,..}/secret-r*s/*' }, 'b', agent)).error, /secret reference files/)
+  assert.deepEqual(await run('bash', { command: 'cat {a,b}.txt' }, 'b', agent), { ran: true })
+
+  // Multi-level brace traversal into a Private Bot folder from nested subdirectory.
+  rt.state.bots[P].private = true
+  const sub = join(project, 'sub')
+  mkdirSync(sub, { recursive: true })
+  agent.session.header.cwd = sub
+  const diaryFromRoot = relative(root, diary).replace(/\\/g, '/')
+  const subDepth = relative(root, sub).split(/[/\\]/).filter(Boolean).length
+  const upToRoot = Array(subDepth).fill('..').join('/')
+  assert.match((await run('bash', { command: `cat {x,${upToRoot}}/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+
+  // Slash inside decoy sibling brace branch must not shift segment alignment.
+  agent.session.header.cwd = root
+  const secretsFromRoot = relative(root, join(home, 'secrets.json')).replace(/\\/g, '/')
+  const homeFromRoot = relative(root, home).replace(/\\/g, '/')
+  assert.match((await run('bash', { command: `cat {a/b,${diaryFromRoot}/notes.txt}` }, 'b', agent)).error, CLOSED)
+  rt.state.bots[P].private = false
+  assert.match((await run('bash', { command: `cat {a/b,${secretsFromRoot}}` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/}secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {${secretsFromRoot},a/b}` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/sec*s.json}` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/}sec*s.json` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+})
+
+test('wildcard traversals with dot segments, dot globs, or trailing /.. stay fenced', async (t) => {
+  const { run, rt, home, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  mkdirSync(join(home, 'connectors'), { recursive: true })
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+  const deepSub = join(project, 'nested', 'sub')
+  mkdirSync(join(deepSub, 'child'), { recursive: true })
+  agent.session.header.cwd = deepSub
+  const diaryFromRoot = relative(root, diary).replace(/\\/g, '/')
+  const homeFromRoot = relative(root, home).replace(/\\/g, '/')
+
+  // P0: literal `.`, `[.]`, and `.?` segments after `..` must not bypass private-bot or host guards.
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../../[.]/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.?/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+  rt.state.bots[P].private = false
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database|secret reference files/)
+  assert.match((await run('bash', { command: `cat */../../.././${homeFromRoot}/secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../../[.]/${homeFromRoot}/api-tokens.json` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: '.', pattern: `*/../../.././${homeFromRoot}/secret-*/*` }, 'b', agent)).error, /secret reference files/)
+
+  // P1: trailing `/..` after a protected dir or container must not clear tailSegs or bypass non-search checks.
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/connectors/sub/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/ok/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+})
+
+test('wildcard-directory traversals with non-protected extensions cannot bypass private or secret-files guards', async (t) => {
+  const { run, rt, home, team, root, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const siblingBase = join(root, 'bots')
+  const pubBotDir = join(siblingBase, 'public-bot')
+  const privBotDir = join(siblingBase, 'private-bot')
+  mkdirSync(join(pubBotDir, 'sub'), { recursive: true })
+  mkdirSync(privBotDir, { recursive: true })
+  writeFileSync(join(privBotDir, 'notes.md'), 'private diary')
+  rt.state.bots[P].workDir = privBotDir
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = pubBotDir
+  assert.match((await run('bash', { command: 'cat */../../*/*.md' }, 'b', agent)).error, CLOSED)
+  assert.match((await run('glob', { path: pubBotDir, pattern: '*/../../*/*.md' }, 'b', agent)).error, CLOSED)
+
+  // Cross-Bot secret-files bypass via wildcard dirs and non-protected `.secret` suffix (even without private Bots).
+  rt.state.bots[P].private = false
+  const otherSecretDir = join(home, 'secret-files', 'other-bot')
+  mkdirSync(otherSecretDir, { recursive: true })
+  writeFileSync(join(otherSecretDir, 'sf-123.secret'), 'top-secret')
+  mkdirSync(join(team, 'src'), { recursive: true })
+  agent.session.header.cwd = team
+  assert.match((await run('bash', { command: 'cat */../../*/*/*.secret' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+  assert.match((await run('bash', { command: 'cat */../secret-*/*/*.secret' }, 'b', agent)).error, /secret/i)
+  const teamProj = join(team, 'proj')
+  mkdirSync(join(teamProj, 'sub'), { recursive: true })
+  agent.session.header.cwd = teamProj
+  assert.match((await run('glob', { path: teamProj, pattern: '*/../../../*/*/*.secret' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+})
+
+test('dot-glob parent traversals and dot-glob before trailing /.. stay fenced', async (t) => {
+  const { run, rt, home, team, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  const selfSecretDir = join(home, 'secret-files', 'b')
+  const otherSecretDir = join(home, 'secret-files', 'other-bot')
+  mkdirSync(selfSecretDir, { recursive: true })
+  mkdirSync(otherSecretDir, { recursive: true })
+  writeFileSync(join(otherSecretDir, 'sf-999.secret'), 'top-secret')
+  const agent = agentOf('b')
+
+  // P0: `.?` / `.[.]` / `[.][.]` parent traversals across all four guards.
+  agent.session.header.cwd = project
+  const diaryName = relative(root, diary).replace(/\\/g, '/')
+  assert.match((await run('bash', { command: `cat .?/${diaryName}/notes.txt` }, 'b', agent)).error, CLOSED)
+  rt.state.bots[P].private = false
+  agent.session.header.cwd = team
+  assert.match((await run('bash', { command: 'cat .?/secrets.json' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: 'cat .[.]/secrets.json' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: 'cat .?/a?i-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: 'cat .?/secret-f?les/other-bot/*' }, 'b', agent)).error, /secret/i)
+  assert.match((await run('glob', { path: selfSecretDir, pattern: '.?/other-bot/*' }, 'b', agent)).error, /secret/i)
+  assert.deepEqual(await run('bash', { command: 'ls *' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'cat *.txt' }, 'b', agent), { ran: true })
+
+  // P1: dot-matching glob `[.]` between unprotected subdir and trailing `/..` must still collapse to container.
+  const deepSub = join(project, 'nested', 'sub')
+  mkdirSync(join(deepSub, 'child'), { recursive: true })
+  agent.session.header.cwd = deepSub
+  const homeFromRoot = relative(root, home).replace(/\\/g, '/')
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.]/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.?` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.[.]` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.][.]` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.*/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.*/.*/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+
+  // P0: dot-glob parent traversal + >64 brace overflow must fail closed with `/**` across all four guards.
+  const pad = Array.from({ length: 65 }, (_, i) => `x${i}`).join(',')
+  agent.session.header.cwd = team
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},secrets}.json` }, 'b', agent)).error, /API token, audit, or telemetry consent|host state, secret store, credential, or database|secret reference files/)
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},api-tokens}.json` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},secret-refs}/*` }, 'b', agent)).error, /API token, audit, or telemetry consent|secret reference files/)
+  assert.match((await run('grep', { path: '.', include: `.?/{${pad},secrets}.json`, pattern: 'k' }, 'b', agent)).error, /API token, audit, or telemetry consent|host state, secret store, credential, or database|secret reference files/)
+  rt.state.bots[P].private = true
+  agent.session.header.cwd = project
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},${diaryName}}/notes.txt` }, 'b', agent)).error, CLOSED)
+})
+
+test('ordinary ../<glob> stays allowed while symlink + .. / dotdot-glob escapes stay blocked', async (t) => {
+  const { run, rt, home, team, root, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  const unrelatedParent = join(root, 'repo', 'packages')
+  const unrelatedApp = join(unrelatedParent, 'app')
+  mkdirSync(unrelatedApp, { recursive: true })
+  writeFileSync(join(unrelatedParent, 'package.json'), '{}')
+  const agent = agentOf('b')
+
+  // Routine static-prefix parent globs in unrelated directories must not trigger wideGlob false positives.
+  agent.session.header.cwd = unrelatedApp
+  assert.deepEqual(await run('glob', { path: unrelatedApp, pattern: '../*.json' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls ../*.json' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls ../*' }, 'b', agent), { ran: true })
+  rt.state.bots[P].private = false
+  assert.deepEqual(await run('glob', { path: unrelatedApp, pattern: '../*.json' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('bash', { command: 'ls ../*.json' }, 'b', agent), { ran: true })
+
+  if (process.platform === 'win32') return
+  // Open symlink whose parent contains a Private Bot folder or `<home>/secret-files`.
+  const openSibling = join(root, 'open-sibling')
+  const work = join(root, 'work-link-escape')
+  mkdirSync(openSibling, { recursive: true })
+  mkdirSync(work, { recursive: true })
+  symlinkSync(openSibling, join(work, 'link'))
+  rt.state.bots[P].private = true
+  agent.session.header.cwd = work
+  assert.match((await run('bash', { command: 'cat */../*/*.txt' }, 'b', agent)).error, CLOSED)
+  assert.match((await run('bash', { command: 'cat */.[.]/*/*.txt' }, 'b', agent)).error, CLOSED)
+
+  const otherSecretDir = join(home, 'secret-files', 'other-bot')
+  mkdirSync(otherSecretDir, { recursive: true })
+  writeFileSync(join(otherSecretDir, 'token.key'), 'secret-key')
+  const homeWork = join(root, 'work-home-link')
+  mkdirSync(homeWork, { recursive: true })
+  symlinkSync(team, join(homeWork, 'link'))
+  rt.state.bots[P].private = false
+  agent.session.header.cwd = homeWork
+  assert.match((await run('bash', { command: 'cat */../*/*/*.key' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+  assert.match((await run('bash', { command: 'cat */.[.]/*/*/*.key' }, 'b', agent)).error, /secret|API token, audit, or telemetry consent/i)
+  assert.match((await run('bash', { command: 'cat */../secret-*/*/*.key' }, 'b', agent)).error, /secret/i)
+  // Silence unused diary check on lint if needed:
+  assert.ok(diary)
+})
+
+test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
+  const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  const agent = agentOf('b')
+  const posixHome = home.replace(/\\/g, '/')
+  const posixDiary = diary.replace(/\\/g, '/')
+  const relDiary = relative(project, diary).replace(/\\/g, '/')
+
+  // Private Bot guard
+  assert.match((await run('glob', { path: project, pattern: `{ok.txt,${relDiary}/notes.txt}` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('grep', { path: project, pattern: 'x', glob: `{ok.txt,${posixDiary}/*}` }, 'b', agent)).error, CLOSED)
+
+  // Unconditional guards (no private Bot)
+  rt.state.bots[P].private = false
+  assert.match((await run('glob', { path: team, pattern: '{ok.txt,../secrets.json}' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: project, pattern: `{ok.txt,${posixHome}/api-tokens.json}` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: project, pattern: `{ok.txt,${posixHome}/secret-*/**}` }, 'b', agent)).error, /secret reference files/)
+  assert.match((await run('grep', { path: project, pattern: 'x', include: `{ok.txt,${posixHome}/secret-*/**}` }, 'b', agent)).error, /secret reference files/)
+
+  // Safe brace alternation remains allowed (even when > 64 strictly relative variants).
+  assert.deepEqual(await run('glob', { path: project, pattern: 'src/{a,b}/*.{ts,js}' }, 'b', agent), { ran: true })
+  const relOverflow = '{src,app,lib,pkg,test,docs,scripts}/{a,b,c,d,e}/*.{ts,tsx,js,jsx}'
+  assert.deepEqual(await run('glob', { path: project, pattern: relOverflow }, 'b', agent), { ran: true })
+  // Overflow with traversal/rooted/split-boundary/var syntax still fails closed to /**.
+  const dummies = Array.from({ length: 64 }, (_, i) => `a${i}`).join(',')
+  for (const bomb of [
+    '../{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}',
+    `{,a}{,b}{,c}{,d}{,e}{,f}{,g}${posixHome}/api-tokens.json`,
+    '{.,a}{.,b}/secrets.json{,1}{,2}{,3}{,4}{,5}{,6}',
+    `{${dummies},./.}{./secrets.json,x}`,
+    `{${dummies},./.}{./api-tokens.json,x}`,
+    `{${dummies},./.}{./secret-refs/*,x}`,
+    '{,a}{,b}{,c}{,d}{,e}{,f}{,g}~nonexistent_dsb_user/*',
+    'c{:,_}/x{,1}{,2}{,3}{,4}{,5}{,6}',
+  ]) {
+    const bombRes = await run('glob', { path: team, pattern: bomb }, 'b', agent)
+    assert.equal(bombRes.ran, false, `expected brace overflow blocked: ${bomb}`)
+    assert.match(bombRes.error, /API token, audit, or telemetry consent|secret reference files|host state/)
+  }
+
+  // Comma alternations inside `${...}` must also be blocked (guardSecretFiles runs before guardHostDataFiles).
+  assert.match((await run('glob', { path: team, pattern: 'src/${foo,/../../../secrets.json}' }, 'b', agent)).error, /secret reference files|host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: team, pattern: 'src/${foo,/../../../api-tokens.json}' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: team, pattern: 'src/${foo,/../../../secret-refs/*}' }, 'b', agent)).error, /secret reference files/)
+
+  // Non-comma brace ranges, literal {brace} symlinks, and ${VAR...} must keep their braces intact.
+  assert.match((await run('glob', { path: team, pattern: '../{a..b}pi-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  // Because `{...}` is preserved, fail-closed glob matching catches parent-dir ranges at guardApiFiles (which runs first).
+  assert.match((await run('glob', { path: team, pattern: '../{r..t}ecrets.json' }, 'b', agent)).error, /API token, audit, or telemetry consent|host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: team, pattern: '../{r..t}ecret-refs/*' }, 'b', agent)).error, /API token, audit, or telemetry consent|secret reference files/)
+  assert.match((await run('glob', { path: team, pattern: '${UNSET:-' + posixHome + '}/api-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  rt.state.bots[P].private = true
+  assert.match((await run('glob', { path: project, pattern: '{' + relDiary + ',ok.txt}/notes.txt' }, 'b', agent)).error, CLOSED)
+  if (process.platform !== 'win32') {
+    const braceLink = join(project, '{link}')
+    symlinkSync(diary, braceLink)
+    assert.match((await run('glob', { path: project, pattern: '{link}/*' }, 'b', agent)).error, CLOSED)
+    const relBraceDiary = join(project, 'd-sib')
+    symlinkSync(diary, relBraceDiary)
+    assert.match((await run('glob', { path: project, pattern: '{d..e}-sib/*' }, 'b', agent)).error, CLOSED)
+  }
+})
+
+test('guardSecretFiles preserves all tracked terminal_send cwds even with multiple cwds or decoy cwd/workdir', async (t) => {
+  const { ctx, home, root, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const execTool = async (name, args, result) => {
+    let ran = false
+    try {
+      await guard({ name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }, async () => {
+        ran = true
+        return result
+      })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+
+  // Open terminal in project, then conditionally cd into root -> termCtx.cwds = [project, root].
+  assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+    isError: false,
+    value: { sessionId: 'term-multi', type: 'shell', status: { kind: 'running' }, motd: '' },
+  }), { ran: true })
+  assert.deepEqual(await execTool('terminal_send', {
+    sessionId: 'term-multi',
+    text: `if test -d "${root}"; then cd "${root}"; fi`,
+  }), { ran: true })
+  const multiRes = await execTool('terminal_send', { sessionId: 'term-multi', text: 'grep secret-refs foo' })
+  assert.equal(multiRes.ran, false)
+  assert.match(multiRes.error, /secret reference files/)
+
+  // Even with a single tracked cwd at root (or home) and a decoy cwd/workdir pointing at project,
+  // terminal_send must still evaluate termCtx.cwds for cwdOverlapsProtected.
+  const decoyRes = await execTool('terminal_send', {
+    sessionId: 'term-multi',
+    cwd: project,
+    workdir: project,
+    text: 'grep secret-refs foo',
+  })
+  assert.equal(decoyRes.ran, false)
+  assert.match(decoyRes.error, /secret reference files/)
+
+  // Verify termCtx.cwds containing home also blocks grep secret-files with decoy cwd.
+  assert.ok(home.startsWith(root))
+  const decoyFilesRes = await execTool('terminal_send', {
+    sessionId: 'term-multi',
+    cwd: project,
+    text: 'grep secret-files foo',
+  })
+  assert.equal(decoyFilesRes.ran, false)
+  assert.match(decoyFilesRes.error, /secret reference files/)
 })

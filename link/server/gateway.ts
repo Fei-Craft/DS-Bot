@@ -22,8 +22,10 @@ import {
   type RelayPayload,
   type SecureHandshakePayload,
 } from '../src/frames.ts'
+import { isRelayBackoffCode, relayErrorMessage } from '../src/errors.ts'
 import { deviceIdFor } from '../src/keys.ts'
 import { closeSocketWithHardDeadline } from '../src/socket-close.ts'
+import { createUpgradeRejector, type UpgradeRejector } from '../src/upgrade-reject.ts'
 import type { AccountAuthenticator } from './auth.ts'
 import { DeviceStore, LinkError } from './store.ts'
 
@@ -90,6 +92,8 @@ export interface GatewayOptions {
   trustProxy?: boolean
   /** Forget devices not seen for this long. */
   deviceTtlMs?: number
+  /** Grace period before a rejected upgrade socket is destroyed when the peer never finishes the close handshake (default 1000 ms). */
+  upgradeRejectTimeoutMs?: number
 }
 
 const HEARTBEAT_MS = 25_000
@@ -127,6 +131,8 @@ export class Gateway {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_RELAY_FRAME_BYTES, perMessageDeflate: false })
   private readonly heartbeat: ReturnType<typeof setInterval>
   private readonly options: GatewayOptions
+  private readonly upgradeRejector: UpgradeRejector
+  private closed = false
   private readonly sockets = new Map<string, number>()
   private readonly registrations = new Map<string, { start: number; count: number }>()
   private readonly traffic = new Map<string, { start: number; bytes: number }>()
@@ -136,22 +142,41 @@ export class Gateway {
 
   constructor(options: GatewayOptions) {
     this.options = options
+    this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs)
     this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_TICK_MS)
     this.heartbeat.unref()
     this.prune()
   }
 
+  capacityCodeFor(req: IncomingMessage): 'SERVER_FULL' | 'RATE_LIMITED' | undefined {
+    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024)) return 'SERVER_FULL'
+    const address = this.addressOf(req)
+    if ((this.sockets.get(address) ?? 0) >= (this.options.maxSocketsPerAddress ?? 256)) return 'RATE_LIMITED'
+    return undefined
+  }
+
   handleUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): void {
+    if (socket.destroyed || socket.closed) return
+    if (this.closed) {
+      socket.on('error', () => {})
+      try { socket.destroy() } catch {}
+      return
+    }
     const address = this.addressOf(req)
     const open = this.sockets.get(address) ?? 0
-    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024) || !sameOrigin(req)) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    if (!sameOrigin(req)) {
+      this.upgradeRejector.reject(socket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return
+    }
+    if (this.wss.clients.size >= (this.options.maxSockets ?? 1024)) {
+      this.upgradeRejector.reject(socket, 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
     if (open >= (this.options.maxSocketsPerAddress ?? 256)) {
-      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
+      this.upgradeRejector.reject(socket, 'HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
       return
     }
+    if (socket.destroyed || socket.closed) return
     this.sockets.set(address, open + 1)
     // Count the TCP socket, not the WebSocket: a failed upgrade closes the socket without one.
     socket.once('close', () => this.release(address))
@@ -159,10 +184,12 @@ export class Gateway {
   }
 
   close(): void {
+    this.closed = true
     clearInterval(this.heartbeat)
     for (const peer of this.peers.values()) {
       if (peer.idleTimer !== undefined) clearTimeout(peer.idleTimer)
     }
+    this.upgradeRejector.destroyAll()
     for (const ws of this.wss.clients) ws.terminate()
     this.wss.close()
   }
@@ -387,7 +414,7 @@ export class Gateway {
     if (link.idHex !== undefined) this.linksByHex.delete(link.idHex)
     for (const key of [link.hostKey, link.clientKey]) {
       const peer = this.peers.get(key)
-      if (peer !== undefined) this.send(peer, createControlFrame('error', { code, message: code, connectionId: link.id, retryable: true }))
+      if (peer !== undefined) this.send(peer, createControlFrame('error', { code, message: relayErrorMessage(code), connectionId: link.id, retryable: true }))
     }
     const client = this.peers.get(link.clientKey)
     if (client !== undefined) this.updateClientIdle(client)
@@ -485,7 +512,7 @@ export class Gateway {
               } catch (err) {
                 clearDeadline()
                 const code = err instanceof LinkError ? err.code : 'INVALID_MESSAGE'
-                failSocket(code, code, false, 4001)
+                failSocket(code, relayErrorMessage(code), isRelayBackoffCode(code), 4001)
               }
             })
             .catch(() => {
@@ -506,10 +533,10 @@ export class Gateway {
         if (peer !== undefined && typeof connectionId === 'string' && code !== 'RATE_LIMITED') {
           const link = this.links.get(connectionId)
           if (link !== undefined && (link.hostKey === peer.key || link.clientKey === peer.key)) this.drop(link, code)
-          else this.send(peer, createControlFrame('error', { code, message: code, connectionId, retryable: false }))
+          else this.send(peer, createControlFrame('error', { code, message: relayErrorMessage(code), connectionId, retryable: false }))
           return
         }
-        failSocket(code, code, false, 4001)
+        failSocket(code, relayErrorMessage(code), isRelayBackoffCode(code), 4001)
       }
     })
   }
@@ -660,7 +687,7 @@ export class Gateway {
     this.send(peer, createControlFrame('connect.rejected', {
       connectionId: randomUUID(),
       code,
-      message: code,
+      message: relayErrorMessage(code),
       retryable: code !== 'HOST_BUSY',
     }))
   }

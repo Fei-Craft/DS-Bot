@@ -8,4 +8,3 @@ const lineIcon = paths => function SideAppIcon() {
 
 export const CanvasIcon = lineIcon(['M4 6.5V5a1 1 0 0 1 1-1h1.5', 'M13.5 4H15a1 1 0 0 1 1 1v1.5', 'M16 13.5V15a1 1 0 0 1-1 1h-1.5', 'M6.5 16H5a1 1 0 0 1-1-1v-1.5', 'M7.5 12.5l2-2.5 1.5 1.5 1.5-2.5'])
 export const ReaderIcon = lineIcon(['M10 6.2C8.6 5 6.6 4.6 4 4.8v9.4c2.6-.2 4.6.2 6 1.4', 'M10 6.2c1.4-1.2 3.4-1.6 6-1.4v9.4c-2.6-.2-4.6.2-6 1.4z', 'M10 6.2v9.4'])
-export const LivePreviewIcon = lineIcon(['M3.5 5.5a1.5 1.5 0 0 1 1.5-1.5h10a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z', 'M3.5 7.5h13', 'M7.5 16.5h5', 'M10 14v2.5'])
