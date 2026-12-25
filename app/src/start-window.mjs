@@ -335,6 +335,9 @@ export class StartWindow {
 
   get kind() { return this.#state?.start }
 
+  /** Current view while the start window is open, or undefined once closed. */
+  get view() { return this.#open() ? this.#state?.view : undefined }
+
   /** Settles once the current window has painted its first frame (or has had time to). */
   get painted() { return this.#painted }
 
@@ -627,28 +630,30 @@ export class StartWindow {
 
   /** The engine's page started loading in the hidden team window: it has 20 s to call ready(). */
   teamLoading() {
-    if (!this.#open()) return
+    if (!this.#open() || this.#revealed) return
     this.#holdsOff()
     this.#later('teamView', TEAM_VIEW_MS, () => { this.#teamViewLate() })
   }
 
-  /** Cancels a pre-reveal hand-off (or held ready) so a renderer reload keeps the start window up. */
+  /** Cancels a pre-reveal hand-off, held ready, or pending team-view timeout while the renderer reloads. */
   holdTeamReload() {
     if (!this.#open() || this.#revealed) return false
     const hadHeldReady = this.#readyHeld
+    const hadViewLate = this.#viewLate !== false
+    const hadTeamViewTimer = this.#timers.teamView !== undefined
     if (hadHeldReady) note(`the held hand-off is dropped after ${String(Date.now() - this.#heldAt)} ms: team renderer reloading`)
-    // Drop any held ready before returning early so closing a dialog/card mid-backoff cannot reveal the dead renderer.
+    // Drop any held ready, deferred failure, and active 20 s team-view timer before returning
+    // early so a stale timeout or dialog/card close mid-reload/backoff cannot pre-empt recovery.
     this.#readyHeld = false
     this.#readyReport = undefined
-    if (this.#state.view !== 'handoff') {
-      if (hadHeldReady) this.#clear('teamView')
-      return hadHeldReady
-    }
     this.#viewLate = false
     this.#viewLateCause = undefined
+    this.#clear('teamView')
+    if (this.#state.view !== 'handoff') {
+      return hadHeldReady || hadViewLate || hadTeamViewTimer
+    }
     this.#cancelHandoff()
     this.#clear('fallback')
-    this.#clear('teamView')
     this.#showStart('team renderer reloading', { now: true })
     this.#update({ view: 'boot', failure: undefined })
     this.#window.webContents.reload()

@@ -736,6 +736,88 @@ test('engineDown and teamLoading drop any stale held ready from an earlier engin
   assert.equal(s.start.revealed, false)
 })
 
+test('holdTeamReload clears active teamView timer and deferred viewLate in boot/card without clobbering open modals', async (t) => {
+  await t.test('pre-reveal boot reload cancels stale teamView timer so no premature timeout fires', (st) => {
+    const s = startWindow(st)
+    s.start.open('later')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.teamLoading()
+    assert.equal(s.start.view, 'boot')
+    // 15 s into the initial 20 s boot window, a tray reload holds and restarts the readiness window.
+    s.tick(TEAM_VIEW_MS - 5_000)
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.start.holdTeamReload(), false)
+    assert.equal(s.win().webContents.reloads, 0, 'holding from boot does not reload the start page')
+    s.start.teamLoading()
+    // 5 s into the tray reload (past the original 20 s mark), boot must stay up.
+    s.tick(5_000)
+    assert.equal(s.state().view, 'boot')
+    assert.equal(s.start.view, 'boot')
+    // Only after a full fresh TEAM_VIEW_MS from the reload does the timeout trigger.
+    s.tick(TEAM_VIEW_MS - 5_000 - 1)
+    assert.equal(s.state().view, 'boot')
+    s.tick(1)
+    assert.equal(s.state().view, 'viewFailed')
+    assert.equal(s.start.view, 'viewFailed')
+    assert.equal('cause' in s.state().failure, false)
+  })
+
+  await t.test('card view drops deferred timeout and failed viewLate on holdTeamReload while keeping card open', (st) => {
+    const s = startWindow(st)
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.teamLoading()
+    s.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+    assert.equal(s.start.view, 'card')
+    s.tick(TEAM_VIEW_MS)
+    assert.equal(s.state().view, 'card', 'timeout waits while card is open')
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.start.holdTeamReload(), false)
+    assert.equal(s.state().view, 'card', 'holdTeamReload keeps the open card intact')
+    s.start.card(undefined)
+    assert.equal(s.state().view, 'boot', 'closing card after holdTeamReload does not show stale timeout viewFailed')
+
+    s.start.card({ kind: 'picked', path: 'D:\\DS Bot' })
+    assert.equal(s.start.teamViewFailed(new Error('load failed'), { cause: 'load' }), true)
+    assert.equal(s.state().view, 'card')
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.state().view, 'card')
+    s.start.card(undefined)
+    assert.equal(s.state().view, 'boot', 'closing card after holdTeamReload does not show stale failed viewLate')
+  })
+
+  await t.test('backoff holdTeamReload cancels old teamView and teamLoading arms fresh 20 s without clobbering asking()', async (st) => {
+    const s = startWindow(st)
+    s.start.open('first')
+    s.start.done('data')
+    s.start.done('engine')
+    s.start.teamLoading()
+    let answer
+    const asked = s.start.asking(new Promise((resolve) => { answer = resolve }))
+    s.tick(TEAM_VIEW_MS - 2_000)
+    // Backoff starts: cancel old teamView timer without disturbing the open dialog.
+    assert.equal(s.start.holdTeamReload(), true)
+    assert.equal(s.state().clock.running, false, 'asking() keeps the start clock paused')
+    s.tick(8_000)
+    // Backoff expires and startReload() begins: re-arm fresh 20 s window while asking() stays open.
+    s.start.teamLoading()
+    assert.equal(s.state().view, 'boot')
+    assert.equal(s.state().clock.running, false, 'teamLoading() does not clobber active asking() dialog')
+    s.tick(TEAM_VIEW_MS - 1)
+    // Dialog closes 1 ms before the fresh 20 s window expires: no premature timeout.
+    answer()
+    await asked
+    assert.equal(s.state().view, 'boot')
+    // 1 ms later, the fresh 20 s window expires cleanly into viewFailed.
+    s.tick(1)
+    assert.equal(s.state().view, 'viewFailed')
+    s.win().destroy()
+    assert.equal(s.start.view, undefined, 'closed startWindow reports undefined view')
+  })
+})
+
 for (const [kind, wait] of [['first', 2500], ['later', 800]]) {
   test(`without handoffShow the team window shows by itself after ${String(wait)} ms on a ${kind} start`, async (t) => {
     const s = startWindow(t)
