@@ -5193,11 +5193,140 @@ test('R6 P1-3: Gemini Live mute/suspend/interrupt during toolCall bridge or pre-
     await tick()
     assert.equal(startedSources, 3)
     assert.equal(captions.at(-1)?.text, 'After unmute new turn')
+
+    // (f) R7 P1: Stale toolCall promise from disconnected session #1 resolving AFTER session #2
+    //     starts its own toolCall (even with the same call id) MUST NOT corrupt session #2's
+    //     geminiToolCallsInFlight counter or delete session #2's pendingGeminiToolCalls entry!
+    const resolvers = []
+    const sReconnect = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b-gem-reconnect',
+      actions: {
+        createRealtimeSession: async () => ({ token: 'tok', wsUrl: 'wss://example.test/ws', instructions: 'hi' }),
+        send: () => new Promise(r => { resolvers.push(r) }),
+      },
+      onState: p => phases.push(p),
+      onCaption: c => captions.push(c),
+    })
+    const start1 = sReconnect.start()
+    await tick()
+    const ws1 = sockets.at(-1)
+    ws1.onopen?.()
+    await start1
+    ws1.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) })
+    await tick()
+    // Session #1 starts toolCall with id 'shared-call-id' (remains pending).
+    ws1.onmessage?.({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'shared-call-id', name: 'dispatch_work', args: { instruction: 'old work' } }] } }) })
+    await tick()
+    assert.equal(resolvers.length, 1)
+    // Session #1 disconnects -> reconnect as session #2 via unmute().
+    ws1.onclose?.()
+    await tick()
+    sReconnect.unmute()
+    await tick()
+    const ws2 = sockets.at(-1)
+    assert.notEqual(ws2, ws1)
+    ws2.onopen?.()
+    await tick()
+    ws2.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) })
+    await tick()
+    // Session #2 starts its own toolCall with the SAME id 'shared-call-id'.
+    ws2.onmessage?.({ data: JSON.stringify({ toolCall: { functionCalls: [{ id: 'shared-call-id', name: 'dispatch_work', args: { instruction: 'new work' } }] } }) })
+    await tick()
+    assert.equal(resolvers.length, 2)
+    const sentBeforeStale = ws2.sent.length
+    // Stale promise #1 resolves while session #2's toolCall is still in flight!
+    resolvers[0]({ ok: true })
+    await tick()
+    await tick()
+    assert.equal(ws2.sent.length, sentBeforeStale, 'stale session #1 toolCall must not send on session #2')
+    // Interrupt session #2 while toolCall #2 is in flight -> MUST still latch silence (proving geminiToolCallsInFlight > 0)!
+    sReconnect.interrupt()
+    // Now session #2's own toolCall resolves -> MUST still send toolResponse for 'shared-call-id'!
+    resolvers[1]({ ok: true })
+    await tick()
+    await tick()
+    assert.equal(ws2.sent.length, sentBeforeStale + 1, 'session #2 toolResponse must NOT be dropped by stale session #1 cleanup')
+    assert.equal(ws2.sent.at(-1)?.toolResponse?.functionResponses?.[0]?.id, 'shared-call-id')
+    // Post-tool audio from interrupted session #2 MUST stay silenced!
+    const audioBeforePostTool = startedSources
+    ws2.onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ text: 'Interrupted s2 audio', inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, audioBeforePostTool, 'session #2 interrupt during toolCall must stay latched after stale session #1 promise settled')
+    sReconnect.stop()
     session.stop()
   } finally {
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
     globalThis.WebSocket = prevWs
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('R7 P2: Cascade start() idempotent restart resets sawSteerUserMessage and pendingZeroTextMeta', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognitionRestart {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognitionRestart }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    const session = createCascadeLiveSession({
+      sessionId: 'b-r7-restart',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => true,
+    })
+    const emit = (ev, data) => { for (const fn of streamListeners) fn(ev, data) }
+
+    await session.start()
+    // Leave sawSteerUserMessage = true and pendingZeroTextMeta = { turn: 50, step: 1 } before restart.
+    emit('stream', { sessionId: 'b-r7-restart', attemptId: 'r7-old', phase: 'start', turn: 50, step: 1 })
+    recognizers.at(-1).onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Old steer' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r7-restart', attemptId: 'r7-old', phase: 'end', turn: 50, step: 1 })
+    emit('message', { sessionId: 'b-r7-restart', item: { kind: 'user', seq: 500, text: 'Old steer' } })
+
+    // Idempotent restart via start() without stop() MUST reset sawSteerUserMessage and pendingZeroTextMeta.
+    await session.start()
+    emit('stream', { sessionId: 'b-r7-restart', attemptId: 'r7-new', phase: 'start', turn: 60, step: 1 })
+    recognizers.at(-1).onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Fresh steer' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b-r7-restart', attemptId: 'r7-new', phase: 'end', turn: 60, step: 1 })
+    // If sawSteerUserMessage had leaked from before restart, this steer user/message would prematurely clear silence!
+    emit('message', { sessionId: 'b-r7-restart', item: { kind: 'user', seq: 600, text: 'Fresh steer' } })
+    emit('message', { sessionId: 'b-r7-restart', item: { kind: 'bot', seq: 601, turn: 60, text: 'Stale turn 60 reply.' } })
+    await tick()
+    assert.equal(spoken.length, 0, 'steer user/message after idempotent start() must not prematurely clear zero-text silence')
+    emit('message', { sessionId: 'b-r7-restart', item: { kind: 'bot', seq: 602, turn: 61, step: 1, text: 'Turn 61 reply.' } })
+    await tick()
+    assert.deepEqual(spoken, ['Turn 61 reply.'])
+    FakeAudio.all.at(-1)?.end()
+    await tick()
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

@@ -530,9 +530,9 @@ export function createRealtimeLiveSession({
             name: call.name,
             response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
           }))).then((responses) => {
+            if (!active || ownStart !== startGen || ws !== socket) return
             geminiToolCallsInFlight = Math.max(0, geminiToolCallsInFlight - 1)
             const liveResponses = responses.filter(res => !res.id || pendingGeminiToolCalls.delete(res.id))
-            if (!active || ownStart !== startGen || ws !== socket) return
             if (liveResponses.length === 0) {
               if (!isGeminiGenerationActive()) silencedGeminiTurn = false
               if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')

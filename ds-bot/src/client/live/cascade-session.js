@@ -1026,10 +1026,11 @@ export function createCascadeLiveSession({
     lastUserMessageSeq = null
     lastUserMessageTurn = null
     steerUserMessageSeq = null
+    sawSteerUserMessage = false
     activeMessageSeq = null
     silencedMessageSeq = null
     silencedCoverText = ''
-    pendingZeroTextSilence = false
+    clearZeroTextSilence()
     spokenWindow = ''
     lastSpokeAt = 0
     utteranceStart = 0

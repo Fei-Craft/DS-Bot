@@ -119696,10 +119696,11 @@ function createCascadeLiveSession({
     lastUserMessageSeq = null;
     lastUserMessageTurn = null;
     steerUserMessageSeq = null;
+    sawSteerUserMessage = false;
     activeMessageSeq = null;
     silencedMessageSeq = null;
     silencedCoverText = "";
-    pendingZeroTextSilence = false;
+    clearZeroTextSilence();
     spokenWindow = "";
     lastSpokeAt = 0;
     utteranceStart = 0;
@@ -120397,9 +120398,9 @@ function createRealtimeLiveSession({
             name: call2.name,
             response: await executeBridgeTool(call2.name, call2.args).catch((err) => ({ ok: false, error: err?.message ?? String(err) }))
           }))).then((responses) => {
+            if (!active || ownStart !== startGen || ws !== socket) return;
             geminiToolCallsInFlight = Math.max(0, geminiToolCallsInFlight - 1);
             const liveResponses = responses.filter((res) => !res.id || pendingGeminiToolCalls.delete(res.id));
-            if (!active || ownStart !== startGen || ws !== socket) return;
             if (liveResponses.length === 0) {
               if (!isGeminiGenerationActive()) silencedGeminiTurn = false;
               if (phase === "thinking") emitPhase(muted ? "muted" : "listening");
