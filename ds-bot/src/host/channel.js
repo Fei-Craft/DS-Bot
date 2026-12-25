@@ -1217,10 +1217,22 @@ export function install(rt) {
         }
         // A long Bot post's file (attachLong), for the group chat's "Show all".
         case 'file-text': {
-          if (typeof body.file?.attachmentId !== 'string') return fail('No file named', 'bot/invalid')
+          if (typeof body.file?.attachmentId !== 'string' || body.file.attachmentId.trim() === '') return fail('No file named', 'bot/invalid')
           await rt.load()
           await rt.loadSecrets()
-          const read = await rt.fileText(body.file, undefined, rt.roomFileTextMask())
+          // Remote callers must never pass an unverified attachmentId (or spoof a team
+          // sessionId) to read attachments belonging to isolated Classic Agents or
+          // unadopted standalone DSH sessions. Resolve the server-owned attachment record
+          // strictly within the caller's authorized sessions before reading bytes.
+          const resolvedFile = remote
+            ? (typeof rt.mobileEndpoint === 'function'
+                ? await rt.mobileEndpoint('file-text-resolve', body, {
+                    allowAgents: meta?.browser === true ? meta?.allowBrowserAgents === true : true,
+                  })
+                : undefined)
+            : body.file
+          if (resolvedFile === undefined) return fail('This file cannot be read here', 'bot/unavailable')
+          const read = await rt.fileText(resolvedFile, undefined, rt.roomFileTextMask())
           return read === undefined ? fail('This file cannot be read here', 'bot/unavailable') : ok(read)
         }
         case 'earlier':
@@ -1584,6 +1596,7 @@ export function install(rt) {
             typeof body.parentSessionId === 'string' && body.parentSessionId !== '' ? body.parentSessionId : undefined,
           ))
         case 'dismiss-question':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.questions, body.sessionId) !== undefined) {
             const card = state.questions[body.sessionId]
@@ -1600,6 +1613,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'dismiss-view':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]
