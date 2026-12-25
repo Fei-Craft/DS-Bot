@@ -444,12 +444,15 @@ test('stop_bot belongs to a Main Bot', async (t) => {
 test('delete_bot removes a Bot and takes it out of every group, Main Bot only', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)
-  rt.requestActionApproval = async () => 'allowed-once'
+  let approvals = 0
+  rt.requestActionApproval = async () => { approvals += 1; return 'allowed-once' }
 
   assert.match(await tool('delete_bot', { bot: 'Writer' }, 'b'), /^Only a Main Bot can delete Bots\./)
   assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Chief, Writer$/)
   assert.match(await tool('delete_bot', { bot: 'Chief' }, 'a'), /^Could not delete the Bot: A Main Bot cannot be deleted/)
+  assert.equal(approvals, 0, 'a Main Bot target is refused before any approval card')
   const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(approvals, 1)
   assert.match(out, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
   assert.equal(rt.findBot('Writer'), undefined)
   assert.equal(rt.state.rooms.r1.members.includes('b'), false)
