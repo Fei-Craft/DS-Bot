@@ -669,7 +669,7 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   if (pattern === '' || pattern === '*' || pattern === '**') return true
   if (allowFilePrefix && (pattern.startsWith(value) || matchGlobSegment(pattern, `${value}x`))) return true
   if (allowFileSuffix && (pattern.startsWith(`${value}.`) || pattern.startsWith(`${value}-`))) return true
-  if (/[{$`]/.test(pattern)) {
+  if (/[{$`}]/.test(pattern)) {
     const idx = pattern.search(SHELL_GLOB_RE)
     const staticPrefix = idx === -1 ? pattern : pattern.slice(0, idx)
     return staticPrefix === '' || value.startsWith(staticPrefix) || staticPrefix.startsWith(value)
@@ -1528,7 +1528,7 @@ function extractToolTarget(exec) {
 
 const MAX_SEARCH_BRACE_VARIANTS = 64
 
-function findExpandableBraceSpan(cur) {
+function findExpandableBraceSpan(cur, { includeDollarBraces = false } = {}) {
   let i = 0
   while (i < cur.length) {
     if (cur[i] !== '{') {
@@ -1557,26 +1557,24 @@ function findExpandableBraceSpan(cur) {
       i += 1
       continue
     }
-    // Preserve `${...}` for shell-variable expansion and single-element `{...}`
-    // (brace ranges like `{a..b}` or literal `{dir}` names) for fail-closed glob matching.
-    if (cur[i - 1] !== '$' && parts.length > 1) {
+    const isDollar = cur[i - 1] === '$'
+    // Preserve `${...}` for shell-variable expansion unless explicitly checking comma
+    // branches as an extra glob variant; preserve single-element `{...}` (brace ranges
+    // like `{a..b}` or literal `{dir}` names) for fail-closed glob matching.
+    if ((!isDollar || includeDollarBraces) && parts.length > 1) {
       return { open: i, close: j, parts }
     }
-    // Skip `${...}` intact; step inside non-comma `{...}` in case it wraps `{x,y}`.
-    i = cur[i - 1] === '$' ? j + 1 : i + 1
+    i = isDollar && !includeDollarBraces ? j + 1 : i + 1
   }
   return null
 }
 
-function expandSearchBracePatterns(input) {
-  if (!input.includes('{') || !input.includes('}') || !input.includes(',')) {
-    return { values: [input], indeterminate: false }
-  }
+function expandBracePass(input, options) {
   const work = [input]
   const out = new Set()
   while (work.length > 0) {
     const cur = work.pop()
-    const span = findExpandableBraceSpan(cur)
+    const span = findExpandableBraceSpan(cur, options)
     if (span === null) {
       out.add(cur)
       if (out.size > MAX_SEARCH_BRACE_VARIANTS) return { values: [...out], indeterminate: true }
@@ -1594,17 +1592,40 @@ function expandSearchBracePatterns(input) {
   return { values: [...out], indeterminate: false }
 }
 
-const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(raw)
-const hasSplitDotDotInSegment = seg => seg.includes('..')
-  || /[{,]\s*\.\s*[,}]/.test(seg)
-  || (/(?:\.[{}]|[{}]\.)/.test(seg) && hasEmptyBraceAlternative(seg))
+function expandSearchBracePatterns(input) {
+  if (!input.includes('{') || !input.includes('}') || !input.includes(',')) {
+    return { values: [input], indeterminate: false }
+  }
+  const primary = expandBracePass(input, { includeDollarBraces: false })
+  if (!input.includes('${')) return primary
+  // Also expand comma alternations inside `${...}` without dropping the unexpanded form.
+  const secondary = expandBracePass(input, { includeDollarBraces: true })
+  return {
+    values: [...new Set([...primary.values, ...secondary.values])],
+    indeterminate: primary.indeterminate || secondary.indeterminate,
+  }
+}
 
+const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(raw)
+
+// Only return false (allowing relative `**` on brace overflow) when it is provably
+// impossible for any brace expansion to introduce a variable, drive, tilde, root `/`,
+// or `..` segment.
 const searchPatternCanEscapeBase = (raw) => {
-  if (/[$%:]/.test(raw)) return true
-  if (raw.startsWith('/') || raw.startsWith('~') || /[{,]\s*(?:\/|~)/.test(raw)) return true
-  if (hasEmptyBraceAlternative(raw) && /(?:^|\}|,)\s*(?:\/|~)/.test(raw)) return true
-  if (raw.includes('~') && hasEmptyBraceAlternative(raw)) return true
-  return raw.split('/').some(hasSplitDotDotInSegment)
+  if (/[$%:~]/.test(raw) || raw.startsWith('/') || raw.includes('..')) return true
+  if (hasEmptyBraceAlternative(raw)) return true
+  let depth = 0
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
+      if (depth === 0) return true
+      depth -= 1
+    } else if (depth > 0 && (ch === '/' || ch === '.')) {
+      return true
+    }
+  }
+  return depth !== 0
 }
 
 function buildSearchContext(target, base, cache) {

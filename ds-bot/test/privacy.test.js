@@ -4890,17 +4890,26 @@ test('brace-alternation glob and grep patterns are enforced across all four guar
   const relOverflow = '{src,app,lib,pkg,test,docs,scripts}/{a,b,c,d,e}/*.{ts,tsx,js,jsx}'
   assert.deepEqual(await run('glob', { path: project, pattern: relOverflow }, 'b', agent), { ran: true })
   // Overflow with traversal/rooted/split-boundary/var syntax still fails closed to /**.
+  const dummies = Array.from({ length: 64 }, (_, i) => `a${i}`).join(',')
   for (const bomb of [
     '../{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}',
     `{,a}{,b}{,c}{,d}{,e}{,f}{,g}${posixHome}/api-tokens.json`,
     '{.,a}{.,b}/secrets.json{,1}{,2}{,3}{,4}{,5}{,6}',
+    `{${dummies},./.}{./secrets.json,x}`,
+    `{${dummies},./.}{./api-tokens.json,x}`,
+    `{${dummies},./.}{./secret-refs/*,x}`,
     '{,a}{,b}{,c}{,d}{,e}{,f}{,g}~nonexistent_dsb_user/*',
     'c{:,_}/x{,1}{,2}{,3}{,4}{,5}{,6}',
   ]) {
-    const bombRes = await run('glob', { path: project, pattern: bomb }, 'b', agent)
+    const bombRes = await run('glob', { path: team, pattern: bomb }, 'b', agent)
     assert.equal(bombRes.ran, false, `expected brace overflow blocked: ${bomb}`)
     assert.match(bombRes.error, /API token, audit, or telemetry consent|secret reference files|host state/)
   }
+
+  // Comma alternations inside `${...}` must also be blocked (guardSecretFiles runs before guardHostDataFiles).
+  assert.match((await run('glob', { path: team, pattern: 'src/${foo,/../../../secrets.json}' }, 'b', agent)).error, /secret reference files|host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: team, pattern: 'src/${foo,/../../../api-tokens.json}' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: team, pattern: 'src/${foo,/../../../secret-refs/*}' }, 'b', agent)).error, /secret reference files/)
 
   // Non-comma brace ranges, literal {brace} symlinks, and ${VAR...} must keep their braces intact.
   assert.match((await run('glob', { path: team, pattern: '../{a..b}pi-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
