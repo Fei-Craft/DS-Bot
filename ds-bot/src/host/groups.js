@@ -10107,7 +10107,7 @@ export function install(rt) {
           return false
         })
         const left = laterPosts.get(room.id) ?? []
-        if (filteredQueued.length === 0 && left.length === 0) {
+        if (queued.length > 0 && filteredQueued.length === 0 && left.length === 0) {
           // Every dequeued post was already cancelled and nothing is waiting in laterPosts.
         } else if (filteredQueued.length > 0 && filteredQueued.every(post => isPreStopPost(room, post))) {
           // Pre-stop user/draft posts reached group_relay after stop-room-work; park them
