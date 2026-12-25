@@ -158,6 +158,31 @@ const until = async (check, { turns = 500, stepMs = 20 } = {}) => {
   throw new Error(`until: the condition did not hold within ${turns} event-loop turns (${(turns * stepMs / 1000).toFixed(0)} s at full speed; ${wall} s wall elapsed)`)
 }
 
+test('revoking and restoring Main and group admin roles cancels reviews in the affected scope', async t => {
+  const { stop } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  await rt.load()
+  await rt.bootstrap()
+  const [chief] = rt.state.mainBotIds
+  const { id } = await rt.createBot({ name: 'Worker', createdBy: null })
+  const room = await rt.createRoom({ members: [chief, id], admin: id })
+  const cancelled = []
+  rt.cancelApprovalReviews = scope => cancelled.push(scope)
+
+  await rt.updateRoom(room.id, { admin: id })
+  await rt.setMain(chief, true, { primary: true })
+  assert.deepEqual(cancelled, [])
+
+  await rt.updateRoom(room.id, { admin: null })
+  await rt.updateRoom(room.id, { admin: id })
+  assert.deepEqual(cancelled.splice(0), [{ grantorId: id, roomId: room.id }, { grantorId: id, roomId: room.id }])
+
+  await rt.setMain(id, true)
+  await rt.setMain(id, false)
+  await rt.setMain(id, true)
+  assert.deepEqual(cancelled, [{ grantorId: id }, { grantorId: id }, { grantorId: id }])
+})
+
 test('API-created Bots retain a non-user creator across persistence and receive no Main rights', async t => {
   const { stop, home, sent } = start(undefined, { models: ['deepseek-v4-flash'] })
   t.after(stop)

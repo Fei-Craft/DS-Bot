@@ -862,6 +862,12 @@ export function install(rt) {
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+    const grantChanged = (before.botEscalationGrant === true) !== (state.prefs.botEscalationGrant === true)
+    if (grantChanged || secretChanges.approvalModelUpdated) rt.cancelApprovalReviews?.({})
+    if (grantChanged) {
+      rt.syncScopedTools?.()
+      rt.notifyLocalAgentToolsChanged?.()
+    }
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
@@ -1059,13 +1065,18 @@ export function install(rt) {
       }
       secretProvidersChanged = JSON.stringify(state.prefs.secretProviders ?? {}) !== prevJson
     }
-    if (body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)) {
-      rt.cancelApprovalReviews?.({})
+    const approvalModelUpdated = body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)
+    if (approvalModelUpdated) {
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
     }
+    if (body.botEscalationGrant !== undefined) {
+      if (body.botEscalationGrant === true) state.prefs.botEscalationGrant = true
+      else if (body.botEscalationGrant === false || body.botEscalationGrant === null) delete state.prefs.botEscalationGrant
+      else throw invalid('Bot-to-Bot workspace-write grants must be on or off')
+    }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged }
+    return { secretShellModeChanged, secretProvidersChanged, approvalModelUpdated }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
