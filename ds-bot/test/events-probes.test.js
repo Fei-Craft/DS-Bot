@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as connectTcp } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,9 +11,18 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
 import { createRuntime } from '../index.js'
-import { checkProbeUrlSyntax, fetchSafeProbe, isPrivateIp, readBoundedText } from '../src/host/events/ssrf.js'
+import {
+  assertSafeProbeUrl,
+  checkProbeUrlSyntax,
+  fetchSafeProbe,
+  isPrivateIp,
+  readBoundedText,
+  resolveAndAssertSafeProbeUrl,
+  resolveProbeProxyUrl,
+} from '../src/host/events/ssrf.js'
 import { isQuietNow } from '../src/host/events/router.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
+import { selfSigned } from './fixtures/self-signed.mjs'
 
 function startHttpServer(t, handler) {
   return new Promise((resolve, reject) => {
@@ -1151,4 +1162,316 @@ test('HTTP probe in change and rss modes trips authFailed on 401/403 with authSe
   const customPoll = await h.call('events-probe-poll', { id: custom404.id })
   assert.equal(customPoll.value.ok, true)
   assert.equal(h.rt.events.probes.getProbe(custom404.id).lastError, null)
+})
+
+test('resolveProbeProxyUrl follows undici/dsh proxy precedence and never routes loopback or http:// targets', () => {
+  assert.equal(resolveProbeProxyUrl('https://api.github.com/repos/a/b', {}), null)
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/repos/a/b', { HTTPS_PROXY: 'http://127.0.0.1:7890' })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  // Lowercase shadows uppercase (including blank lowercase shadowing uppercase HTTPS_PROXY)
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      http_proxy: 'http://127.0.0.1:7891',
+    })?.href,
+    'http://127.0.0.1:7891/',
+  )
+  // Non-HTTP(S) scheme in https_proxy (e.g. socks5) must NOT fall back to http_proxy
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      https_proxy: 'socks5://127.0.0.1:1080',
+      http_proxy: 'http://127.0.0.1:7891',
+    }),
+    null,
+  )
+  // NO_PROXY exact, suffix, port, wildcard, and lowercase shadowing
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '.github.com,localhost',
+    }),
+    null,
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://notgithub.com/', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: 'github.com',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com:8443/', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: 'api.github.com:443',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  assert.equal(
+    resolveProbeProxyUrl('https://api.github.com/', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      no_proxy: '',
+      NO_PROXY: '*',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  // Plain http:// and loopback targets never route through an external proxy
+  assert.equal(resolveProbeProxyUrl('http://127.0.0.1:8080/health', { HTTPS_PROXY: 'http://127.0.0.1:7890', HTTP_PROXY: 'http://127.0.0.1:7890' }), null)
+  assert.equal(resolveProbeProxyUrl('https://127.0.0.1:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
+  assert.equal(resolveProbeProxyUrl('https://localhost:8443/health', { HTTPS_PROXY: 'http://127.0.0.1:7890' }), null)
+})
+
+test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnostics while tolerating TUN fake-IP over explicit HTTPS_PROXY', async (t) => {
+  const fakeIpLookup = async () => [{ address: '198.18.7.6', family: 4 }]
+  const mappedFakeIpLookup = async () => [{ address: '::ffff:198.18.7.6', family: 6 }]
+  const mixedFakeAndLoopback = async () => [
+    { address: '198.18.7.6', family: 4 },
+    { address: '127.0.0.1', family: 4 },
+  ]
+  const metadataLookup = async () => [{ address: '169.254.169.254', family: 4 }]
+  const enotfoundLookup = async (host) => { throw Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' }) }
+
+  // 1) Direct path (no proxy): 198.18.0.0/15 and IPv4-mapped ::ffff:198.18.x.x are strictly blocked with clear TUN fake-IP hint
+  for (const lookup of [fakeIpLookup, mappedFakeIpLookup]) {
+    await assert.rejects(
+      () => resolveAndAssertSafeProbeUrl('https://api.github.com/', { lookup, env: {} }),
+      err => err?.code === 'bot/invalid'
+        && /cannot target loopback or private network addresses/i.test(err.message)
+        && /RFC 2544 198\.18\.0\.0\/15/i.test(err.message),
+    )
+  }
+
+  // 2) Literal 198.18.x.x IP URL is ALWAYS blocked even when HTTPS_PROXY is configured
+  await assert.rejects(
+    () => resolveAndAssertSafeProbeUrl('https://198.18.0.1/status', {
+      lookup: fakeIpLookup,
+      env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+    }),
+    err => err?.code === 'bot/invalid',
+  )
+
+  // 3) Mixed [198.18.7.6, 127.0.0.1] and real private/metadata IPs are STILL fail-closed even over HTTPS_PROXY
+  for (const lookup of [mixedFakeAndLoopback, metadataLookup]) {
+    await assert.rejects(
+      () => resolveAndAssertSafeProbeUrl('https://rebind.example.com/', {
+        lookup,
+        env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+      }),
+      err => err?.code === 'bot/invalid',
+    )
+  }
+
+  // 4) Explicit HTTPS_PROXY accepts TUN fake-IP DNS and proxy-only ENOTFOUND for public hostnames
+  const proxiedFake = await resolveAndAssertSafeProbeUrl('https://api.github.com/', {
+    lookup: fakeIpLookup,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+  })
+  assert.equal(proxiedFake.proxyUrl?.href, 'http://127.0.0.1:7890/')
+  const proxiedCorp = await resolveAndAssertSafeProbeUrl('https://api.github.com/', {
+    lookup: enotfoundLookup,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+  })
+  assert.equal(proxiedCorp.proxyUrl?.href, 'http://127.0.0.1:7890/')
+
+  // 5) End-to-end saveWatch: works under mixed-mode (fake-IP DNS + HTTPS_PROXY), rejects without proxy
+  const hProxy = createHost(t, {
+    eventsConfig: { lookup: fakeIpLookup, env: { HTTPS_PROXY: 'http://127.0.0.1:7890' } },
+  })
+  await hProxy.rt.load()
+  const savedHttp = await hProxy.rt.events.saveWatch({
+    name: 'Mixed-mode HTTP Watch',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: 'https://example.com/feed', mode: 'health' },
+  }, { isUser: true })
+  assert.equal(savedHttp.config.url, 'https://example.com/feed')
+
+  const hDirect = createHost(t, {
+    eventsConfig: { lookup: fakeIpLookup, env: {} },
+  })
+  await hDirect.rt.load()
+  await assert.rejects(
+    () => hDirect.rt.events.saveWatch({
+      name: 'Direct fake-IP Watch',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: 'https://example.com/feed', mode: 'health' },
+    }, { isUser: true }),
+    err => err?.code === 'bot/invalid' && /198\.18\.0\.0\/15/.test(err.message),
+  )
+
+  // assertSafeProbeUrl forwards env cleanly
+  const safeUrl = await assertSafeProbeUrl('https://example.com/ok', {
+    lookup: fakeIpLookup,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+  })
+  assert.equal(safeUrl.href, 'https://example.com/ok')
+})
+
+test('fetchSafeProbe tunnels HTTPS over explicit CONNECT proxy with TLS verification, redirect re-validation, header stripping, and fail-closed SSRF', async (t) => {
+  const originACert = selfSigned('origin-a.example')
+  const originBCert = selfSigned('origin-b.example')
+  const seenRequests = []
+
+  const serverA = createHttpsServer({ key: originACert.key, cert: originACert.cert }, (req, res) => {
+    seenRequests.push({ origin: 'a', url: req.url, headers: { ...req.headers } })
+    if (req.url === '/ok') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.end('proxied-ok')
+      return
+    }
+    if (req.url === '/to-b') {
+      res.writeHead(302, { Location: `https://origin-b.example:${portB}/final` })
+      res.end()
+      return
+    }
+    if (req.url === '/to-loopback') {
+      res.writeHead(302, { Location: 'https://127.0.0.1:443/admin' })
+      res.end()
+      return
+    }
+    if (req.url === '/to-rebind') {
+      res.writeHead(302, { Location: 'https://rebind-meta.example/latest/meta-data/' })
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const portA = await new Promise((resolve, reject) => {
+    serverA.once('error', reject)
+    serverA.listen(0, '127.0.0.1', () => resolve(serverA.address().port))
+  })
+  t.after(() => { serverA.closeAllConnections?.(); return new Promise(done => serverA.close(() => done())) })
+
+  const serverB = createHttpsServer({ key: originBCert.key, cert: originBCert.cert }, (req, res) => {
+    seenRequests.push({ origin: 'b', url: req.url, headers: { ...req.headers } })
+    res.writeHead(200, { 'Content-Type': 'text/plain' })
+    res.end('origin-b-final')
+  })
+  const portB = await new Promise((resolve, reject) => {
+    serverB.once('error', reject)
+    serverB.listen(0, '127.0.0.1', () => resolve(serverB.address().port))
+  })
+  t.after(() => { serverB.closeAllConnections?.(); return new Promise(done => serverB.close(() => done())) })
+
+  const routes = new Map([
+    [`origin-a.example:${portA}`, portA],
+    [`origin-b.example:${portB}`, portB],
+  ])
+  const seenConnects = []
+  let rejectStatus = 0
+  const proxySockets = new Set()
+  const proxy = createServer((_req, res) => { res.writeHead(405); res.end() })
+  proxy.on('connect', (req, clientSocket, head) => {
+    seenConnects.push({
+      url: req.url,
+      auth: req.headers['proxy-authorization'] ?? null,
+      hasTargetAuth: req.headers.authorization !== undefined || req.headers['x-api-key'] !== undefined,
+    })
+    proxySockets.add(clientSocket)
+    clientSocket.once('close', () => proxySockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    if (rejectStatus) {
+      clientSocket.end(`HTTP/1.1 ${rejectStatus} Proxy Auth Required\r\n\r\n`)
+      return
+    }
+    const targetPort = routes.get(req.url)
+    if (!targetPort) {
+      clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+      return
+    }
+    const upstream = connectTcp({ host: '127.0.0.1', port: targetPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) upstream.write(head)
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    proxySockets.add(upstream)
+    upstream.once('close', () => proxySockets.delete(upstream))
+    upstream.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => upstream.destroy())
+  })
+  const proxyPort = await new Promise((resolve, reject) => {
+    proxy.once('error', reject)
+    proxy.listen(0, '127.0.0.1', () => resolve(proxy.address().port))
+  })
+  t.after(() => {
+    for (const sock of proxySockets) sock.destroy()
+    proxy.closeAllConnections?.()
+    return new Promise(done => proxy.close(() => done()))
+  })
+
+  const proxyEnv = { HTTPS_PROXY: `http://proxy%40user:super%23secret@127.0.0.1:${proxyPort}` }
+  const ca = [originACert.cert, originBCert.cert]
+  const fakeIpLookup = async (host) => (host === 'rebind-meta.example'
+    ? [{ address: '169.254.169.254', family: 4 }]
+    : [{ address: '198.18.7.6', family: 4 }])
+
+  // 1) Direct HTTPS GET over CONNECT tunnel with fake-IP DNS + decoded Proxy-Authorization; target headers stay out of CONNECT
+  const okRes = await fetchSafeProbe(`https://origin-a.example:${portA}/ok`, {
+    headers: { Authorization: 'Bearer target-secret', 'X-API-Key': 'k1', Accept: 'text/plain' },
+    lookup: fakeIpLookup,
+    env: proxyEnv,
+    tlsOptions: { ca },
+  })
+  assert.equal(okRes.response.status, 200)
+  assert.equal(await readBoundedText(okRes.response), 'proxied-ok')
+  assert.equal(seenConnects.length, 1)
+  assert.equal(seenConnects[0].url, `origin-a.example:${portA}`)
+  assert.equal(seenConnects[0].auth, `Basic ${Buffer.from('proxy@user:super#secret').toString('base64')}`)
+  assert.equal(seenConnects[0].hasTargetAuth, false, 'target Authorization/X-API-Key must never leak into CONNECT request')
+  assert.equal(seenRequests[0].headers.authorization, 'Bearer target-secret')
+
+  // 2) Cross-origin redirect over proxy strips sensitive headers on hop 2
+  seenRequests.length = 0
+  const redirRes = await fetchSafeProbe(`https://origin-a.example:${portA}/to-b`, {
+    headers: { Authorization: 'Bearer hop-secret', 'X-API-Key': 'k2', Accept: 'text/plain' },
+    lookup: fakeIpLookup,
+    env: proxyEnv,
+    tlsOptions: { ca },
+  })
+  assert.equal(redirRes.finalUrl, `https://origin-b.example:${portB}/final`)
+  assert.equal(await readBoundedText(redirRes.response), 'origin-b-final')
+  assert.equal(seenRequests.length, 2)
+  assert.equal(seenRequests[0].headers.authorization, 'Bearer hop-secret')
+  assert.equal(seenRequests[1].headers.authorization, undefined, 'Authorization must be stripped on cross-origin redirect over proxy')
+  assert.equal(seenRequests[1].headers['x-api-key'], undefined, 'X-API-Key must be stripped on cross-origin redirect over proxy')
+  assert.equal(seenRequests[1].headers.accept, 'text/plain')
+
+  // 3) Redirect to loopback IP or metadata-resolving host fails closed BEFORE sending any CONNECT for hop 2
+  const connectsBeforeLoopback = seenConnects.length
+  await assert.rejects(
+    () => fetchSafeProbe(`https://origin-a.example:${portA}/to-loopback`, {
+      lookup: fakeIpLookup,
+      env: proxyEnv,
+      tlsOptions: { ca },
+    }),
+    err => err?.code === 'bot/invalid',
+  )
+  assert.equal(seenConnects.length, connectsBeforeLoopback + 1, 'only hop 0 may CONNECT; loopback hop 1 must never reach proxy')
+
+  const connectsBeforeRebind = seenConnects.length
+  await assert.rejects(
+    () => fetchSafeProbe(`https://origin-a.example:${portA}/to-rebind`, {
+      lookup: fakeIpLookup,
+      env: proxyEnv,
+      tlsOptions: { ca },
+    }),
+    err => err?.code === 'bot/invalid',
+  )
+  assert.equal(seenConnects.length, connectsBeforeRebind + 1, 'metadata DNS rebind on hop 1 must fail closed before proxy CONNECT')
+
+  // 4) Proxy 407 refusal errors cleanly without leaking proxy password
+  rejectStatus = 407
+  await assert.rejects(
+    () => fetchSafeProbe(`https://origin-a.example:${portA}/ok`, {
+      lookup: fakeIpLookup,
+      env: proxyEnv,
+      tlsOptions: { ca },
+    }),
+    err => /refused CONNECT tunnel \(HTTP 407\)/.test(err.message) && !err.message.includes('super#secret') && !err.message.includes('super%23secret'),
+  )
 })

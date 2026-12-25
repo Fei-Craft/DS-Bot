@@ -265,6 +265,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   const fetchImpl = () => eventsCfg().fetch
   const requestImpl = () => eventsCfg().request
   const lookupImpl = () => eventsCfg().lookup
+  const proxyEnv = () => eventsCfg().env
   const allowLoopbackHttp = () => eventsCfg().allowLoopbackHttp === true
   const fetchTimeoutMs = () => {
     const raw = Number(eventsCfg().fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
@@ -713,6 +714,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         await assertSafeProbeUrl(rawBase, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
@@ -762,6 +764,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         await assertSafeProbeUrl(url, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
@@ -894,6 +897,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       lookup: lookupImpl(),
       allowLoopbackHttp: allowLoopbackHttp(),
       timeoutMs: fetchTimeoutMs(),
+      env: proxyEnv(),
     })
     if (res.status === 304) {
       await res.body?.cancel?.().catch(() => {})
@@ -1423,6 +1427,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         lookup: lookupImpl(),
         allowLoopbackHttp: allowLoopbackHttp(),
         timeoutMs: fetchTimeoutMs(),
+        env: proxyEnv(),
       })
       res = fetched.response
     } catch (error) {

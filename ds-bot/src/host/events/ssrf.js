@@ -5,6 +5,7 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { Readable, Transform } from 'node:stream'
+import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
@@ -24,6 +25,10 @@ function normalizeHost(hostname) {
   return host
 }
 
+function isBenchmarkIpv4Parts(a, b) {
+  return a === 198 && (b === 18 || b === 19)
+}
+
 function isPrivateIpv4Parts(a, b, c, d) {
   if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
   if (a === 0 || a === 10 || a === 127) return true
@@ -32,10 +37,38 @@ function isPrivateIpv4Parts(a, b, c, d) {
   if (a === 172 && b >= 16 && b <= 31) return true // RFC1918
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return true // IETF protocol / TEST-NET-1
   if (a === 192 && b === 168) return true // RFC1918
-  if (a === 198 && (b === 18 || b === 19)) return true // benchmarking
+  if (isBenchmarkIpv4Parts(a, b)) return true // benchmarking RFC 2544 198.18.0.0/15
   if (a === 198 && b === 51 && c === 100) return true // TEST-NET-2
   if (a === 203 && b === 0 && c === 113) return true // TEST-NET-3
   if (a >= 224) return true // multicast / reserved
+  return false
+}
+
+function isBenchmarkIp(rawIp) {
+  const raw = stripIpBrackets(rawIp)
+  if (raw === '' || raw.includes('%')) return false
+  const kind = isIP(raw)
+  if (kind === 4) {
+    const parts = raw.split('.').map(Number)
+    return parts.length === 4 && isBenchmarkIpv4Parts(parts[0], parts[1])
+  }
+  if (kind === 6) {
+    const h = expandIpv6Hextets(raw)
+    if (!h) return false
+    const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
+    if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
+      return isBenchmarkIpv4Parts((h[6] >> 8) & 0xff, h[6] & 0xff)
+    }
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+      return isBenchmarkIpv4Parts((h[6] >> 8) & 0xff, h[6] & 0xff)
+    }
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      return isBenchmarkIpv4Parts((h[6] >> 8) & 0xff, h[6] & 0xff)
+    }
+    if (h[0] === 0x2002) {
+      return isBenchmarkIpv4Parts((h[1] >> 8) & 0xff, h[1] & 0xff)
+    }
+  }
   return false
 }
 
@@ -161,11 +194,107 @@ export function isLoopbackHost(hostname) {
   return host === 'localhost' || isLoopbackIp(host)
 }
 
-function isAllowedResolvedIp(rawIp, { loopbackAllowed = false } = {}) {
+function isAllowedResolvedIp(rawIp, { loopbackAllowed = false, allowBenchmarkIp = false } = {}) {
   const raw = stripIpBrackets(rawIp)
   if (raw === '' || raw.includes('%') || isIP(raw) === 0) return false
   if (loopbackAllowed) return isLoopbackIp(raw)
-  return !isPrivateIp(raw)
+  if (!isPrivateIp(raw)) return true
+  return allowBenchmarkIp === true && isBenchmarkIp(raw)
+}
+
+function envSlot(env, lower) {
+  const raw = env[lower] ?? env[lower.toUpperCase()]
+  if (typeof raw !== 'string' || raw.trim() === '') return { present: false, raw: '' }
+  return { present: true, raw: raw.trim() }
+}
+
+function parseValidPort(text) {
+  if (!/^\d+$/u.test(text)) return undefined
+  const port = Number(text)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined
+}
+
+function splitNoProxyRule(entry) {
+  if (entry.startsWith('[')) {
+    const end = entry.indexOf(']')
+    if (end === -1) return null
+    const host = entry.slice(1, end).toLowerCase()
+    if (host === '' || isIP(host) !== 6) return null
+    const rest = entry.slice(end + 1)
+    if (rest === '') return { host, port: undefined }
+    if (!rest.startsWith(':')) return null
+    const port = parseValidPort(rest.slice(1))
+    return port === undefined ? null : { host, port }
+  }
+  const colon = entry.indexOf(':')
+  if (colon !== -1 && entry.indexOf(':', colon + 1) === -1) {
+    const port = parseValidPort(entry.slice(colon + 1))
+    return port === undefined ? null : { host: entry.slice(0, colon).toLowerCase(), port }
+  }
+  return { host: entry.toLowerCase(), port: undefined }
+}
+
+function isProxyBypassed(noProxyRaw, host, port) {
+  if (typeof noProxyRaw !== 'string' || noProxyRaw.trim() === '') return false
+  const target = canonicalizeIp(host) || normalizeHost(host)
+  if (!target) return false
+  for (const part of noProxyRaw.split(/[,\s]+/u)) {
+    const entry = part.trim()
+    if (!entry) continue
+    const parsed = splitNoProxyRule(entry)
+    if (!parsed) continue
+    if (parsed.port !== undefined && Number(port) !== parsed.port) continue
+    const ruleRaw = parsed.host.replace(/^\*?\./u, '')
+    const rule = canonicalizeIp(ruleRaw) || normalizeHost(ruleRaw)
+    if (!rule) continue
+    if (rule === '*') return true
+    if (target === rule || target.endsWith(`.${rule}`)) return true
+  }
+  return false
+}
+
+function safeDecodeUriComponent(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/**
+ * Resolve an explicit HTTP(S) CONNECT proxy URL for an `https://` probe target.
+ * Follows Node 24 / undici / dsh-http-proxy precedence: lowercase shadows uppercase
+ * (even when blank), `https_proxy` falls back to `http_proxy` only when absent/blank,
+ * non-HTTP(S) schemes (e.g. SOCKS) do not fall back, and loopback/non-HTTPS targets
+ * never route through an external proxy.
+ */
+export function resolveProbeProxyUrl(rawOrUrl, env = process.env) {
+  if (!env || typeof env !== 'object') return null
+  let parsed
+  try {
+    parsed = rawOrUrl instanceof URL ? rawOrUrl : new URL(String(rawOrUrl ?? ''))
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:') return null
+  const host = normalizeHost(parsed.hostname)
+  if (!host || isLoopbackHost(host)) return null
+  const targetPort = parsed.port !== '' ? Number(parsed.port) : 443
+  const noProxy = env.no_proxy ?? env.NO_PROXY
+  if (isProxyBypassed(noProxy, host, targetPort)) return null
+
+  const own = envSlot(env, 'https_proxy')
+  const selected = own.present ? own : envSlot(env, 'http_proxy')
+  if (!selected.present) return null
+  let proxyUrl
+  try {
+    proxyUrl = new URL(selected.raw.includes('://') ? selected.raw : `http://${selected.raw}`)
+  } catch {
+    return null
+  }
+  if (proxyUrl.protocol !== 'http:' && proxyUrl.protocol !== 'https:') return null
+  if (!proxyUrl.hostname) return null
+  return proxyUrl
 }
 
 function raceWithSignal(promise, signal) {
@@ -212,13 +341,15 @@ export function checkProbeUrlSyntax(raw, { allowLoopbackHttp = false } = {}) {
   return null
 }
 
-function normalizeResolvedRecords(rawRecords, { loopbackAllowed = false } = {}) {
+function normalizeResolvedRecords(rawRecords, { loopbackAllowed = false, allowBenchmarkIp = false, isHostname = false } = {}) {
   const list = Array.isArray(rawRecords)
     ? rawRecords
     : (rawRecords && typeof rawRecords === 'object' && typeof rawRecords.address === 'string' ? [rawRecords] : [])
   if (list.length === 0) return []
   const seen = new Set()
   const out = []
+  let rejectedCount = 0
+  let benchmarkRejectedCount = 0
   for (const rec of list) {
     const rawAddr = stripIpBrackets(rec?.address)
     if (rawAddr === '' || rawAddr.includes('%')) {
@@ -228,8 +359,10 @@ function normalizeResolvedRecords(rawRecords, { loopbackAllowed = false } = {}) 
     if (family !== 4 && family !== 6) {
       throw invalid('Event probes cannot target loopback or private network addresses')
     }
-    if (!isAllowedResolvedIp(rawAddr, { loopbackAllowed })) {
-      throw invalid('Event probes cannot target loopback or private network addresses')
+    if (!isAllowedResolvedIp(rawAddr, { loopbackAllowed, allowBenchmarkIp })) {
+      rejectedCount += 1
+      if (isBenchmarkIp(rawAddr)) benchmarkRejectedCount += 1
+      continue
     }
     const key = canonicalizeIp(rawAddr)
     if (!seen.has(key)) {
@@ -237,15 +370,24 @@ function normalizeResolvedRecords(rawRecords, { loopbackAllowed = false } = {}) 
       out.push({ address: rawAddr, family })
     }
   }
+  if (rejectedCount > 0) {
+    if (isHostname && !loopbackAllowed && !allowBenchmarkIp && rejectedCount === benchmarkRejectedCount && out.length === 0) {
+      throw invalid(
+        'Event probes cannot target loopback or private network addresses (DNS resolved to RFC 2544 198.18.0.0/15, often from a TUN fake-IP proxy; configure HTTPS_PROXY/HTTP_PROXY or exclude this host in fake-ip-filter)',
+      )
+    }
+    throw invalid('Event probes cannot target loopback or private network addresses')
+  }
   return out
 }
 
-export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, allowLoopbackHttp = false, signal } = {}) {
+export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, allowLoopbackHttp = false, signal, env = process.env } = {}) {
   const syntaxErr = checkProbeUrlSyntax(raw, { allowLoopbackHttp })
   if (syntaxErr) throw invalid(syntaxErr)
   const parsed = new URL(raw)
   const host = normalizeHost(parsed.hostname)
   const loopbackAllowed = allowLoopbackHttp === true && isLoopbackHost(host)
+  const proxyUrl = loopbackAllowed ? null : resolveProbeProxyUrl(parsed, env)
 
   const ipKind = isIP(host)
   if (ipKind !== 0) {
@@ -257,7 +399,25 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
       host,
       records: [{ address: host, family: ipKind }],
       loopbackAllowed,
+      proxyUrl,
     }
+  }
+
+  if (proxyUrl !== null) {
+    // Explicit HTTPS proxy path: pre-check local DNS when available so real internal/loopback/
+    // metadata rebinds still fail closed before dialing the proxy, while tolerating RFC 2544
+    // TUN fake-IP placeholders (198.18.0.0/15) and proxy-only corporate DNS (ENOTFOUND).
+    let rawRecords = null
+    try {
+      rawRecords = await raceWithSignal(lookup(host, { all: true, verbatim: true }), signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      rawRecords = null
+    }
+    const records = rawRecords
+      ? normalizeResolvedRecords(rawRecords, { loopbackAllowed: false, allowBenchmarkIp: true, isHostname: true })
+      : []
+    return { url: parsed, host, records, loopbackAllowed: false, proxyUrl }
   }
 
   let rawRecords
@@ -267,13 +427,13 @@ export async function resolveAndAssertSafeProbeUrl(raw, { lookup = dnsLookup, al
     if (signal?.aborted) throw error
     throw new Error(`Could not resolve host ${host}`)
   }
-  const records = normalizeResolvedRecords(rawRecords, { loopbackAllowed })
+  const records = normalizeResolvedRecords(rawRecords, { loopbackAllowed, allowBenchmarkIp: false, isHostname: true })
   if (records.length === 0) throw new Error(`Could not resolve host ${host}`)
-  return { url: parsed, host, records, loopbackAllowed }
+  return { url: parsed, host, records, loopbackAllowed, proxyUrl: null }
 }
 
-export async function assertSafeProbeUrl(raw, { lookup = dnsLookup, allowLoopbackHttp = false, signal } = {}) {
-  const resolved = await resolveAndAssertSafeProbeUrl(raw, { lookup, allowLoopbackHttp, signal })
+export async function assertSafeProbeUrl(raw, { lookup = dnsLookup, allowLoopbackHttp = false, signal, env = process.env } = {}) {
+  const resolved = await resolveAndAssertSafeProbeUrl(raw, { lookup, allowLoopbackHttp, signal, env })
   return resolved.url
 }
 
@@ -363,6 +523,258 @@ function decodeResponseStream(incoming, contentEncoding, maxRawBytes = MAX_ALLOW
   return decoder
 }
 
+function handleProbeIncoming(incoming, { method, signal, maxRawBodyBytes, resolve, finishError, onImmediateDone, onStreamDone }) {
+  const status = Number(incoming.statusCode ?? 0)
+  const statusText = String(incoming.statusMessage ?? '')
+  const resHeaders = buildResponseHeaders(incoming.headers)
+
+  if (REDIRECT_STATUSES.has(status)) {
+    incoming.on?.('error', () => {})
+    incoming.destroy?.()
+    resolve({
+      redirect: true,
+      status,
+      location: resHeaders.get('location'),
+    })
+    onImmediateDone?.()
+    return
+  }
+
+  if (status < 200 || status > 599) {
+    incoming.on?.('error', () => {})
+    incoming.destroy?.()
+    finishError(new Error(`Invalid HTTP response status (${status})`))
+    return
+  }
+
+  if (method === 'HEAD' || NULL_BODY_STATUSES.has(status)) {
+    incoming.on?.('error', () => {})
+    incoming.destroy?.()
+    resolve({
+      redirect: false,
+      response: new Response(null, { status, statusText, headers: resHeaders }),
+    })
+    onImmediateDone?.()
+    return
+  }
+
+  const bodyStream = decodeResponseStream(incoming, resHeaders.get('content-encoding'), maxRawBodyBytes)
+  const onAbort = () => {
+    const reason = signal?.reason ?? new Error('Event probe timed out')
+    bodyStream.destroy?.(reason)
+    if (bodyStream !== incoming) incoming.destroy?.(reason)
+    onStreamDone?.()
+  }
+  if (signal) {
+    if (signal.aborted) {
+      onAbort()
+      finishError(signal.reason ?? new Error('Event probe timed out'))
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    bodyStream.once?.('close', () => {
+      signal.removeEventListener('abort', onAbort)
+      onStreamDone?.()
+    })
+  } else if (onStreamDone) {
+    bodyStream.once?.('close', () => onStreamDone())
+  }
+
+  const webStream = Readable.toWeb(bodyStream)
+  resolve({
+    redirect: false,
+    response: new Response(webStream, { status, statusText, headers: resHeaders }),
+  })
+}
+
+function requestViaProxy(resolved, {
+  method = 'GET',
+  headers = {},
+  signal,
+  maxRawBodyBytes = MAX_ALLOWED_BODY_BYTES,
+  tlsOptions,
+} = {}) {
+  const { url: parsed, host, proxyUrl } = resolved
+  if (parsed.protocol !== 'https:' || !proxyUrl) {
+    throw invalid('Event probe proxy tunnel requires an https:// target and explicit proxy URL')
+  }
+
+  const targetPort = parsed.port ? Number(parsed.port) : 443
+  const bareHost = stripIpBrackets(parsed.hostname)
+  const authorityHost = bareHost.includes(':') ? `[${bareHost}]` : bareHost
+  const targetAuthority = `${authorityHost}:${targetPort}`
+  const isLiteralIp = isIP(bareHost) !== 0
+
+  const proxyHost = stripIpBrackets(proxyUrl.hostname)
+  const proxyPort = proxyUrl.port !== '' ? Number(proxyUrl.port) : (proxyUrl.protocol === 'https:' ? 443 : 80)
+  const proxyAuth = (proxyUrl.username || proxyUrl.password)
+    ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
+    : null
+  const connectImpl = proxyUrl.protocol === 'https:' ? httpsRequest : httpRequest
+  const caOption = tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}
+
+  const cleanHeaders = {}
+  for (const [k, v] of Object.entries(headers)) {
+    const lower = k.toLowerCase()
+    if (lower === 'host' || lower === 'connection' || lower === 'proxy-authorization') continue
+    if (v !== undefined) cleanHeaders[k] = v
+  }
+  cleanHeaders.Host = parsed.host
+  cleanHeaders.Connection = 'close'
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Event probe timed out'))
+      return
+    }
+    let settled = false
+    let connectReq = null
+    let activeTunnel = null
+    let activeTls = null
+    let activeReq = null
+
+    const destroyTransports = () => {
+      try { activeReq?.destroy?.() } catch { /* ignore */ }
+      try { activeTls?.destroy?.() } catch { /* ignore */ }
+      try { activeTunnel?.destroy?.() } catch { /* ignore */ }
+      try { connectReq?.destroy?.() } catch { /* ignore */ }
+    }
+
+    const onPreResponseAbort = () => {
+      finishError(signal?.reason ?? new Error('Event probe timed out'))
+    }
+    const detachAbort = () => {
+      signal?.removeEventListener?.('abort', onPreResponseAbort)
+    }
+
+    const finishError = (err) => {
+      if (settled) return
+      settled = true
+      detachAbort()
+      destroyTransports()
+      reject(err)
+    }
+
+    const finishResolve = (val) => {
+      if (settled) return
+      settled = true
+      detachAbort()
+      resolve(val)
+    }
+
+    signal?.addEventListener?.('abort', onPreResponseAbort, { once: true })
+
+    try {
+      connectReq = connectImpl({
+        hostname: proxyHost,
+        port: proxyPort,
+        method: 'CONNECT',
+        path: targetAuthority,
+        agent: false,
+        headers: {
+          Host: targetAuthority,
+          ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
+        },
+        signal,
+        ...(proxyUrl.protocol === 'https:' && isIP(proxyHost) === 0 ? { servername: proxyHost } : {}),
+        ...(proxyUrl.protocol === 'https:' ? caOption : {}),
+      })
+    } catch (error) {
+      finishError(error)
+      return
+    }
+
+    connectReq.once('response', (proxyRes) => {
+      proxyRes.on?.('error', () => {})
+      proxyRes.resume?.()
+      finishError(new Error(`Event probe proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0})`))
+    })
+
+    connectReq.once('connect', (proxyRes, tunnelSocket, head) => {
+      if (settled || signal?.aborted) {
+        try { tunnelSocket?.destroy?.() } catch { /* ignore */ }
+        finishError(signal?.reason ?? new Error('Event probe timed out'))
+        return
+      }
+      activeTunnel = tunnelSocket
+      tunnelSocket.on('error', err => finishError(err))
+      tunnelSocket.once('close', () => {
+        if (!settled) finishError(new Error('Event probe proxy tunnel closed before response'))
+      })
+      if (proxyRes.statusCode !== 200) {
+        finishError(new Error(`Event probe proxy refused CONNECT tunnel (HTTP ${proxyRes.statusCode ?? 0})`))
+        return
+      }
+      if (head && head.length > 0) tunnelSocket.unshift(head)
+
+      let tlsSocket
+      try {
+        tlsSocket = tlsConnect({
+          socket: tunnelSocket,
+          rejectUnauthorized: true,
+          ...caOption,
+          ...(!isLiteralIp
+            ? { servername: host }
+            : { host: bareHost, checkServerIdentity: (_h, cert) => checkServerIdentity(bareHost, cert) }),
+        })
+      } catch (error) {
+        finishError(error)
+        return
+      }
+      activeTls = tlsSocket
+      tlsSocket.on('error', err => finishError(err))
+      tlsSocket.once('close', () => {
+        if (!settled) finishError(new Error('Event probe TLS connection over proxy closed before response'))
+      })
+
+      // Omit `agent` (do NOT pass `agent: false`, which Node.js replaces with a new `https.Agent()`
+      // that ignores `createConnection` and would bypass the CONNECT tunnel).
+      try {
+        activeReq = httpsRequest({
+          protocol: 'https:',
+          hostname: bareHost,
+          port: targetPort,
+          path: `${parsed.pathname}${parsed.search}`,
+          method,
+          createConnection: () => tlsSocket,
+          headers: cleanHeaders,
+          signal,
+        })
+      } catch (error) {
+        finishError(error)
+        return
+      }
+
+      activeReq.on('error', err => finishError(err))
+      activeReq.on('response', (incoming) => {
+        if (settled) {
+          incoming.destroy?.()
+          destroyTransports()
+          return
+        }
+        if ((incoming.socket ?? activeReq.socket) !== tlsSocket) {
+          incoming.destroy?.()
+          finishError(invalid('Event probe refused connection because proxy tunnel was bypassed'))
+          return
+        }
+        handleProbeIncoming(incoming, {
+          method,
+          signal,
+          maxRawBodyBytes,
+          resolve: finishResolve,
+          finishError,
+          onImmediateDone: destroyTransports,
+          onStreamDone: destroyTransports,
+        })
+      })
+      activeReq.end()
+    })
+
+    connectReq.on('error', err => finishError(err))
+    connectReq.end()
+  })
+}
+
 function requestWithPinnedIp(resolved, {
   method = 'GET',
   headers = {},
@@ -417,6 +829,11 @@ function requestWithPinnedIp(resolved, {
       if (settled) return
       settled = true
       reject(err)
+    }
+    const finishResolve = (val) => {
+      if (settled) return
+      settled = true
+      resolve(val)
     }
 
     let req
@@ -478,61 +895,12 @@ function requestWithPinnedIp(resolved, {
         return
       }
 
-      const status = Number(incoming.statusCode ?? 0)
-      const statusText = String(incoming.statusMessage ?? '')
-      const resHeaders = buildResponseHeaders(incoming.headers)
-
-      if (REDIRECT_STATUSES.has(status)) {
-        settled = true
-        incoming.on?.('error', () => {})
-        incoming.destroy?.()
-        resolve({
-          redirect: true,
-          status,
-          location: resHeaders.get('location'),
-        })
-        return
-      }
-
-      if (status < 200 || status > 599) {
-        incoming.on?.('error', () => {})
-        incoming.destroy?.()
-        finishError(new Error(`Invalid HTTP response status (${status})`))
-        return
-      }
-
-      if (method === 'HEAD' || NULL_BODY_STATUSES.has(status)) {
-        settled = true
-        incoming.on?.('error', () => {})
-        incoming.destroy?.()
-        resolve({
-          redirect: false,
-          response: new Response(null, { status, statusText, headers: resHeaders }),
-        })
-        return
-      }
-
-      const bodyStream = decodeResponseStream(incoming, resHeaders.get('content-encoding'), maxRawBodyBytes)
-      const onAbort = () => {
-        const reason = signal?.reason ?? new Error('Event probe timed out')
-        bodyStream.destroy?.(reason)
-        if (bodyStream !== incoming) incoming.destroy?.(reason)
-      }
-      if (signal) {
-        if (signal.aborted) {
-          onAbort()
-          finishError(signal.reason ?? new Error('Event probe timed out'))
-          return
-        }
-        signal.addEventListener('abort', onAbort, { once: true })
-        bodyStream.once?.('close', () => signal.removeEventListener('abort', onAbort))
-      }
-
-      const webStream = Readable.toWeb(bodyStream)
-      settled = true
-      resolve({
-        redirect: false,
-        response: new Response(webStream, { status, statusText, headers: resHeaders }),
+      handleProbeIncoming(incoming, {
+        method,
+        signal,
+        maxRawBodyBytes,
+        resolve: finishResolve,
+        finishError,
       })
     })
 
@@ -557,6 +925,8 @@ export async function fetchSafeProbe(initialUrl, {
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
   maxRedirects = DEFAULT_MAX_REDIRECTS,
   maxRawBodyBytes = MAX_ALLOWED_BODY_BYTES,
+  env,
+  tlsOptions,
 } = {}) {
   // Fail closed if a caller attempts to inject a custom Fetch function that cannot
   // guarantee connection-level DNS IP pinning. Default `globalThis.fetch` or omitted
@@ -567,6 +937,9 @@ export async function fetchSafeProbe(initialUrl, {
 
   const initialSyntaxErr = checkProbeUrlSyntax(initialUrl, { allowLoopbackHttp })
   if (initialSyntaxErr) throw invalid(initialSyntaxErr)
+
+  // Keep custom `requestImpl` unit tests isolated from host proxy env vars unless `env` is explicitly passed.
+  const effectiveEnv = env !== undefined ? env : (requestImpl !== undefined ? null : process.env)
 
   let current = initialUrl
   let currentMethod = String(method || 'GET').toUpperCase()
@@ -580,6 +953,7 @@ export async function fetchSafeProbe(initialUrl, {
       lookup,
       allowLoopbackHttp,
       signal: deadline,
+      env: effectiveEnv,
     })
     if (resolved.url.origin !== prevOrigin || resolved.url.origin !== initialOrigin) {
       crossedOrigin = true
@@ -598,13 +972,21 @@ export async function fetchSafeProbe(initialUrl, {
       hopHeaders[key] = value
     }
 
-    const result = await requestWithPinnedIp(resolved, {
-      method: currentMethod,
-      headers: hopHeaders,
-      signal: deadline,
-      requestImpl,
-      maxRawBodyBytes,
-    })
+    const result = resolved.proxyUrl && requestImpl === undefined
+      ? await requestViaProxy(resolved, {
+        method: currentMethod,
+        headers: hopHeaders,
+        signal: deadline,
+        maxRawBodyBytes,
+        tlsOptions,
+      })
+      : await requestWithPinnedIp(resolved, {
+        method: currentMethod,
+        headers: hopHeaders,
+        signal: deadline,
+        requestImpl,
+        maxRawBodyBytes,
+      })
 
     if (result.redirect) {
       if (!result.location) throw new Error(`HTTP redirect (${result.status}) missing Location header`)

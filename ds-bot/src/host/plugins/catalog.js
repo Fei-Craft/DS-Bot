@@ -69,7 +69,7 @@ const FORMAT1_CATEGORY_MAP = Object.freeze(Object.assign(Object.create(null), {
   im: 'tools',
 }))
 
-function isPrivateIpv4(host) {
+function isPrivateIpv4(host, { allowBenchmark = false } = {}) {
   const parts = host.split('.').map(Number)
   if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
   const [a, b] = parts
@@ -78,29 +78,30 @@ function isPrivateIpv4(host) {
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && b === 168) return true
   if (a === 100 && b >= 64 && b <= 127) return true
+  if (!allowBenchmark && a === 198 && (b === 18 || b === 19)) return true // RFC 2544 benchmarking / TUN fake-IP
   if (a >= 224) return true
   return false
 }
 
-function isPrivateIpv6(raw) {
+function isPrivateIpv6(raw, { allowBenchmark = false } = {}) {
   const host = raw.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]
   if (host === '::' || host === '::1') return true
   if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb') || host.startsWith('ff')) return true
   const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-  if (mapped) return isPrivateIpv4(mapped[1])
+  if (mapped) return isPrivateIpv4(mapped[1], { allowBenchmark })
   const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
   if (mappedHex) {
     const hi = parseInt(mappedHex[1], 16)
     const lo = parseInt(mappedHex[2], 16)
-    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`)
+    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`, { allowBenchmark })
   }
   return false
 }
 
-function isPrivateIpAddress(address) {
+function isPrivateIpAddress(address, { allowBenchmark = false } = {}) {
   const version = isIP(address)
-  if (version === 4) return isPrivateIpv4(address)
-  if (version === 6) return isPrivateIpv6(address)
+  if (version === 4) return isPrivateIpv4(address, { allowBenchmark })
+  if (version === 6) return isPrivateIpv6(address, { allowBenchmark })
   return true
 }
 
@@ -1032,7 +1033,9 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
       const records = await dnsLookup(bareHost, { all: true })
       if (Array.isArray(records)) {
         for (const rec of records) {
-          if (isPrivateIpAddress(rec.address)) {
+          // Allow RFC 2544 (198.18.0.0/15) on explicit proxy routes so mixed-mode TUN fake-IP
+          // resolvers do not break proxied registry fetches, while still rejecting real private IPs.
+          if (isPrivateIpAddress(rec.address, { allowBenchmark: true })) {
             throw new Error(`Registry host "${bareHost}" resolved to a private IP address.`)
           }
         }
