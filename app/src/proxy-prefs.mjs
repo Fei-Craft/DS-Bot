@@ -129,12 +129,25 @@ export function isMetadataHost(hostname) {
   ) {
     return true
   }
-  // RFC 6052 well-known NAT64 (64:ff9b::/96) and RFC 8215 local-use NAT64 (64:ff9b:1::/96)
+  // RFC 6052 well-known NAT64 (64:ff9b::/96)
   if (
     v6[0] === 0x00 && v6[1] === 0x64 && v6[2] === 0xff && v6[3] === 0x9b
-    && v6[4] === 0x00 && (v6[5] === 0x00 || v6[5] === 0x01)
+    && v6[4] === 0x00 && v6[5] === 0x00
     && v6[6] === 0 && v6[7] === 0 && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0
   ) {
+    return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15])
+  }
+  // RFC 8215 local-use NAT64 (64:ff9b:1::/48): check all RFC 6052 §2.2 layouts
+  // valid within a /48 allocation (/48, /56, /64 with zero u-octet at byte 8, and /96).
+  if (
+    v6[0] === 0x00 && v6[1] === 0x64 && v6[2] === 0xff && v6[3] === 0x9b
+    && v6[4] === 0x00 && v6[5] === 0x01
+  ) {
+    if (v6[8] === 0) {
+      if (isMetadataIpv4(v6[6], v6[7], v6[9], v6[10])) return true
+      if (isMetadataIpv4(v6[7], v6[9], v6[10], v6[11])) return true
+      if (isMetadataIpv4(v6[9], v6[10], v6[11], v6[12])) return true
+    }
     return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15])
   }
   // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), and SIIT IPv4-translated (::ffff:0:0:0/96)

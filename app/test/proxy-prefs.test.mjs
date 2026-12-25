@@ -125,6 +125,12 @@ test('isLoopbackHost and matchesBypass cover loopback, wildcards, suffixes, port
     '64:ff9b:1::169.254.169.254',
     '64:ff9b:1::6464:64c8',
     '64:ff9b:1::a83f:8110',
+    '64:ff9b:1:1:2:3:a9fe:a9fe',
+    '64:ff9b:1:1:a9:fea9:fe00::',
+    '64:ff9b:1:1:64:6464:c800::',
+    '64:ff9b:1:a9fe:a9:fe00::',
+    '64:ff9b:1:01a9:00fe:a9fe::',
+    '64:ff9b:1:01a8:003f:8110::',
   ]) {
     assert.equal(isMetadataHost(metaHost), true, `expected metadata block for ${metaHost}`)
   }
@@ -137,6 +143,10 @@ test('isLoopbackHost and matchesBypass cover loopback, wildcards, suffixes, port
     '64:ff9b::8.8.8.8',
     '64:ff9b:1::0808:0808',
     '64:ff9b:1::10.0.0.1',
+    '64:ff9b:1:1:08:0808:0800::',
+    '64:ff9b:1:0808:08:0800::',
+    '64:ff9b:1:0108:0008:0808::',
+    '64:ff9b:1:1:1a9:fea9:fe00::',
     '64:ff9b:2::a9fe:a9fe',
     '64:ff9b::1:a9fe:a9fe',
     'example.com',
