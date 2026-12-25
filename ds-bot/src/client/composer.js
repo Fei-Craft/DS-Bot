@@ -255,10 +255,17 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
       },
       onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
-    }).finally(() => {
-      if (hostAbort.current === ctl) hostAbort.current = undefined
-      if (mounted.current) setHostBusy(false)
     })
+      .catch((error) => {
+        cap.cancel?.()
+        if (ctl.signal.aborted || !mounted.current) return
+        const kind = error?.kind
+        actions.notice?.(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"), { tone: 'warn' })
+      })
+      .finally(() => {
+        if (hostAbort.current === ctl) hostAbort.current = undefined
+        if (mounted.current) setHostBusy(false)
+      })
   }
   const openVoiceSettings = () => {
     actions.openSettings?.('deepseek-services')

@@ -120919,6 +120919,11 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at3);
       },
       onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
+    }).catch((error) => {
+      cap.cancel?.();
+      if (ctl.signal.aborted || !mounted2.current) return;
+      const kind = error?.kind;
+      actions.notice?.(kind === "too-long" ? t("That was too long to recognize") : t("Couldn't reach the speech service"), { tone: "warn" });
     }).finally(() => {
       if (hostAbort.current === ctl) hostAbort.current = void 0;
       if (mounted2.current) setHostBusy(false);

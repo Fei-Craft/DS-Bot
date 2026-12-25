@@ -397,6 +397,131 @@ test('ComposerVoice toggleMic catches lazy speech chunk rejection and surfaces d
   assert.equal(notices[0][1]?.tone, 'warn')
 })
 
+test('ComposerVoice finishHostDictation catches lazy speech chunk rejection, cancels capture, and surfaces notice', async () => {
+  const { outputFiles: voiceOut } = await build({
+    stdin: {
+      contents: `export { ComposerVoice } from '../ds-bot/src/client/composer.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'voice-finish-chunk-reject-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /\/speech\.js$/ }, () => ({ path: 'speech-finish-reject.js', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^speech-finish-reject\.js$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const startHostDictation = async ({ onStarted }) => {
+              onStarted({}, {
+                level: () => 0,
+                cancel: () => { globalThis.__capCanceled = (globalThis.__capCanceled || 0) + 1 },
+                finish: async () => null,
+              }, 60000)
+            }
+            export const completeHostDictation = () => Promise.reject(new Error('ChunkLoadError: speech.js failed'))
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /(dsh-primitives|primitives)\.js$/ }, () => ({ path: 'primitives.js', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^primitives\.js$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const fileExtension = name => String(name ?? '').split('.').pop() ?? ''
+            export const fileSizeText = bytes => String(bytes) + ' B'
+            export const writeClipboard = async () => true
+            export const FishLogo = () => null
+            export const MarkdownText = () => null
+            export const JsonBlock = () => null
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+
+  const notices = []
+  let fiber = { index: 0, slots: [] }
+  const react = {
+    Component: class { constructor(props) { this.props = props; this.state = {} } },
+    Fragment: 'fragment',
+    memo: fn => fn,
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
+    useState: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { value: typeof initial === 'function' ? initial() : initial }
+      const cell = fiber.slots[idx]
+      return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    },
+    useRef: (initial) => {
+      const idx = fiber.index++
+      if (!(idx in fiber.slots)) fiber.slots[idx] = { current: initial }
+      return fiber.slots[idx]
+    },
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'id-v2',
+    useSyncExternalStore: (_sub, snap) => snap(),
+    createContext: value => ({ _default: value, Provider: ({ children }) => children }),
+    useContext: ctx => ctx?._default,
+  }
+  const sandbox = {
+    module: { exports: {} },
+    require: id => (id === 'react' ? react : {}),
+    window: { dsBotApp: {}, addEventListener() {}, removeEventListener() {} },
+    document: { body: {}, documentElement: {}, querySelector: () => null },
+    console,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+  }
+  sandbox.exports = sandbox.module.exports
+  sandbox.globalThis = sandbox
+  runInNewContext(voiceOut[0].text, sandbox)
+
+  const props = {
+    sessionId: 'bot-1',
+    inputActions: {},
+    useUi: sel => sel({ voice: null, quote: null, draft: null }),
+    useRoster: sel => sel({ byId: {}, bots: [] }),
+    actions: {
+      speech: () => ({}),
+      hasPluginMic: () => false,
+      notice: (msg, opts) => { notices.push([msg, opts]) },
+      clearQuote: () => {},
+      clearDraftInsert: () => {},
+      openVoice: () => {},
+    },
+  }
+  const render = () => {
+    fiber.index = 0
+    return sandbox.module.exports.ComposerVoice(props)
+  }
+
+  let tree = render()
+  const micBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-mic')[0]
+  assert.ok(micBtn, 'Mic button renders')
+  micBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+
+  tree = render()
+  const stopBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-rec-done')[0]
+  assert.ok(stopBtn, 'Stop dictation button renders')
+  stopBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(sandbox.__capCanceled, 1, 'Capture is canceled when completeHostDictation rejects')
+  assert.equal(notices.length, 1, 'Chunk load rejection on finish must surface a notice')
+  assert.equal(notices[0][0], "Couldn't reach the speech service")
+  assert.equal(notices[0][1]?.tone, 'warn')
+})
+
 test('runScreenCapture forwards chunk load failure to onError and onFinally without unhandled rejection', async () => {
   const { outputFiles: capOut } = await build({
     stdin: {
