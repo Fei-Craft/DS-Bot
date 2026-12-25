@@ -594,14 +594,30 @@ export function install(rt) {
   // (`tool/ptc-dispatch-start` + `tool/ptc-dispatch`, keyed by `subCallId`) tool events.
   const redactForSession = sessionId => rt.groupVaultMask?.(sessionId) ?? redactText
 
+  function unpackMcpCall(name, rawArgs) {
+    if (name !== 'mcp_call') return { name, rawArgs }
+    let parsed = rawArgs
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed) } catch { return { name, rawArgs } }
+    }
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const targetName = typeof parsed.name === 'string' ? parsed.name.trim() : ''
+      if (targetName.startsWith('mcp__') && targetName.length > 'mcp__'.length) {
+        return { name: targetName, rawArgs: parsed.arguments }
+      }
+    }
+    return { name, rawArgs }
+  }
+
   function decodeToolStart(event, sessionId) {
     if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') {
       const callId = event.type === 'tool/ptc-dispatch-start'
         ? (event.data?.subCallId ?? event.data?.callId)
         : event.data?.callId
-      const name = event.data?.name
-      if (typeof callId !== 'string' || callId === '' || typeof name !== 'string' || name === '') return undefined
-      const meta = vaultTool(name) ? { args: '', files: '' } : extractToolCallMeta(event.data.arguments, redactForSession(sessionId))
+      const rawName = event.data?.name
+      if (typeof callId !== 'string' || callId === '' || typeof rawName !== 'string' || rawName === '') return undefined
+      const { name, rawArgs } = unpackMcpCall(rawName, event.data.arguments)
+      const meta = vaultTool(name) ? { args: '', files: '' } : extractToolCallMeta(rawArgs, redactForSession(sessionId))
       return {
         callId,
         name,
@@ -630,7 +646,9 @@ export function install(rt) {
       const data = event.data
       const callId = data?.subCallId ?? data?.callId
       if (typeof callId !== 'string' || callId === '') return undefined
-      const fallbackName = data?.name ?? data?.toolName
+      const rawFallbackName = data?.name ?? data?.toolName
+      const unpackedFallback = unpackMcpCall(rawFallbackName, data?.arguments)
+      const fallbackName = unpackedFallback.name
       const ok = data?.isError === true || data?.ok === false || data?.error != null ? 0 : 1
       let rawBody = ''
       if (data?.content != null) rawBody = typeof data.content === 'string' ? data.content : textOf(data.content)
@@ -639,7 +657,7 @@ export function install(rt) {
       if (rawBody === '' && data?.error != null) {
         rawBody = typeof data.error === 'string' ? data.error : String(data.error?.message ?? stringifyPayload(data.error))
       }
-      const fallbackMeta = !vaultTool(fallbackName) && data?.arguments != null ? extractToolCallMeta(data.arguments, redact) : undefined
+      const fallbackMeta = !vaultTool(fallbackName) && unpackedFallback.rawArgs != null ? extractToolCallMeta(unpackedFallback.rawArgs, redact) : undefined
       return {
         callId,
         fallbackName,

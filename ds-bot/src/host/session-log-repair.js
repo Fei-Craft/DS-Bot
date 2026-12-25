@@ -1969,14 +1969,17 @@ function applyRehomeLateToolResults(events) {
 }
 
 /**
- * Class B repair (#2666): drop orphan out-of-turn / out-of-step / unadvertised `tool/result`
- * records (and any exclusively dependent `compaction/prune`, replacement `tool/result`, or
- * empty `image/offload`), strip dropped orphan seqs from later `image/offload` targets and
- * `compaction/summary` / `compact-checkpoint` spans, and fail closed if any other surviving
- * event structurally references a dropped seq.
+ * Class B repair (#2666 + bg PTC): drop orphan out-of-turn / out-of-step / unadvertised
+ * `tool/result` records and out-of-turn `tool/ptc-dispatch-start` / `tool/ptc-dispatch`
+ * records (plus any exclusively dependent `compaction/prune`, replacement `tool/result`,
+ * empty `image/offload`, or orphaned child PTC dispatches whose start was dropped), strip
+ * dropped orphan seqs from later `image/offload` targets and `compaction/summary` /
+ * `compact-checkpoint` spans, and fail closed if any other surviving event structurally
+ * references a dropped seq.
  */
 function applyDropOrphanToolResults(events) {
   const dropIndices = new Set()
+  const droppedPtcSubCallIds = new Set()
   let turn = null
   let step = null
   const tools = new Map()
@@ -2019,16 +2022,25 @@ function applyDropOrphanToolResults(events) {
           tools.delete(callId)
         }
       }
+    } else if (ev.type === 'tool/ptc-dispatch-start' || ev.type === 'tool/ptc-dispatch') {
+      if (turn === null) {
+        dropIndices.add(i)
+        if (ev.type === 'tool/ptc-dispatch-start' && typeof data.subCallId === 'string' && data.subCallId !== '') {
+          droppedPtcSubCallIds.add(data.subCallId)
+        }
+      }
     }
   }
 
-  if (dropIndices.size === 0) return { surviving: events, droppedCount: 0, droppedOrphanToolResults: 0 }
+  if (dropIndices.size === 0) {
+    return { surviving: events, droppedCount: 0, droppedOrphanToolResults: 0, droppedOrphanPtcDispatches: 0 }
+  }
 
-  const droppedOrphanToolResults = [...dropIndices].filter(idx => events[idx].type === 'tool/result').length
   const droppedSeqs = new Set([...dropIndices].map(idx => events[idx].seq))
 
   // Transitively drop replacements (and their paired compaction/prune) that only rewrite a
-  // dropped orphan tool/result.
+  // dropped orphan tool/result, plus any in-turn `tool/ptc-dispatch` / nested child whose
+  // `tool/ptc-dispatch-start` or `parentCallId` was dropped as out-of-turn.
   let expanded = true
   while (expanded) {
     expanded = false
@@ -2049,9 +2061,28 @@ function applyDropOrphanToolResults(events) {
         dropIndices.add(i)
         droppedSeqs.add(ev.seq)
         expanded = true
+      } else if (ev.type === 'tool/ptc-dispatch' && isPlainObject(ev.data)
+        && ((typeof ev.data.subCallId === 'string' && droppedPtcSubCallIds.has(ev.data.subCallId))
+          || (typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId)))) {
+        dropIndices.add(i)
+        droppedSeqs.add(ev.seq)
+        expanded = true
+      } else if (ev.type === 'tool/ptc-dispatch-start' && isPlainObject(ev.data)
+        && typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId)) {
+        dropIndices.add(i)
+        droppedSeqs.add(ev.seq)
+        if (typeof ev.data.subCallId === 'string' && ev.data.subCallId !== '') {
+          droppedPtcSubCallIds.add(ev.data.subCallId)
+        }
+        expanded = true
       }
     }
   }
+
+  const droppedOrphanToolResults = [...dropIndices].filter(idx => events[idx].type === 'tool/result').length
+  const droppedOrphanPtcDispatches = [...dropIndices].filter(
+    idx => events[idx].type === 'tool/ptc-dispatch-start' || events[idx].type === 'tool/ptc-dispatch',
+  ).length
 
   // Track the original surface so compaction spans (`compaction/summary` and
   // `compact-checkpoint` replacements) that spanned across dropped orphans can be
@@ -2159,6 +2190,7 @@ function applyDropOrphanToolResults(events) {
     surviving: rewritten,
     droppedCount: dropIndices.size,
     droppedOrphanToolResults,
+    droppedOrphanPtcDispatches,
   }
 }
 
@@ -2425,6 +2457,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
       rehomedToolResults: 0,
       droppedCount: 0,
       droppedOrphanToolResults: 0,
+      droppedOrphanPtcDispatches: 0,
       repairedUnresolvedToolCalls: 0,
       seqGapFixed: false,
     }
@@ -2485,6 +2518,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
       rehomedToolResults: 0,
       droppedCount: 0,
       droppedOrphanToolResults: 0,
+      droppedOrphanPtcDispatches: 0,
       repairedUnresolvedToolCalls: 0,
       seqGapFixed,
       eventCountBefore: events.length,
@@ -2627,7 +2661,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
     }
   }
 
-  // Class B: drop remaining orphan out-of-turn / out-of-step tool/result rows (#2666).
+  // Class B: drop remaining orphan out-of-turn / out-of-step tool/result and PTC dispatch rows (#2666).
   const dropped = applyDropOrphanToolResults(candidate)
   let postDropEvents = candidate
   let postDropViolations = currentViolations
@@ -2649,7 +2683,9 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
         ? 'rehome-and-drop-orphans'
         : movedCount > 0
           ? 'move-replacements-and-drop-orphans'
-          : 'drop-orphan-tool-results'
+          : dropped.droppedOrphanToolResults === 0 && (dropped.droppedOrphanPtcDispatches ?? 0) > 0
+            ? 'drop-orphan-ptc-dispatches'
+            : 'drop-orphan-tool-results'
       return {
         status: 'repairable',
         repaired: true,
@@ -2661,6 +2697,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
         rehomedToolResults,
         droppedCount: dropped.droppedCount,
         droppedOrphanToolResults: dropped.droppedOrphanToolResults,
+        droppedOrphanPtcDispatches: dropped.droppedOrphanPtcDispatches ?? 0,
         repairedUnresolvedToolCalls: 0,
         seqGapFixed,
         eventCountBefore: events.length,
@@ -2726,6 +2763,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
           rehomedToolResults,
           droppedCount: dropped.droppedCount,
           droppedOrphanToolResults: dropped.droppedOrphanToolResults,
+          droppedOrphanPtcDispatches: dropped.droppedOrphanPtcDispatches ?? 0,
           repairedUnresolvedToolCalls: closed.repairedUnresolvedToolCalls,
           seqGapFixed,
           eventCountBefore: events.length,

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
@@ -127,6 +127,19 @@ function formatFailureMessage(err, statementAt) {
     message += `\n  after ${err.settled.label} (call #${err.settled.ordinal}) settled`
   }
   return message
+}
+
+function cloneToolArgs(args) {
+  if (args === null || typeof args !== 'object') return args
+  try {
+    return structuredClone(args)
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(args))
+    } catch {
+      return Array.isArray(args) ? [...args] : { ...args }
+    }
+  }
 }
 
 function shapeDispatchLog(ctx, payload) {
@@ -454,6 +467,12 @@ export class CodeModeExecutor {
           try { prune() } catch {}
         }
       })
+      this._disposeAgentDisposed = ctx.on('agent/disposed', ({ agent } = {}) => {
+        const id = agent?.session?.id ?? agent?.id
+        if (typeof id === 'string' && id !== '' && id !== 'section') {
+          this.forgetSession(id)
+        }
+      })
     }
 
     const sectionOrder = typeof ctx.systemPrompt?.getSectionOrder === 'function'
@@ -537,6 +556,33 @@ export class CodeModeExecutor {
     if (sessionId && sessionId !== 'section') {
       this.catalogLock.invalidateOnBoundary(sessionId, reason)
     }
+  }
+
+  forgetSession(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    this.catalogLock.forgetSession(sessionId)
+    this.activeApprovalHooks.delete(sessionId)
+    if (this.ownsSessionStore) {
+      const store = this._sessionStores.get(sessionId)
+      if (store !== undefined) {
+        store.clear()
+        this._sessionStores.delete(sessionId)
+      }
+    }
+  }
+
+  #openTurnOf(agent) {
+    const session = agent?.session
+    if (session === undefined) return undefined
+    if (typeof session.eventAt !== 'function' || !Number.isInteger(session.seq)) return undefined
+    for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+      const ev = session.eventAt(seq)
+      if (ev?.type === 'turn/end') return undefined
+      if (ev?.type === 'step/start' || ev?.type === 'turn/start') {
+        return typeof ev.data?.turn === 'number' ? ev.data.turn : undefined
+      }
+    }
+    return undefined
   }
 
   #bindSignalHooks(signal, entries) {
@@ -635,12 +681,16 @@ export class CodeModeExecutor {
   #buildStoreSnapshot(sessionId) {
     const store = this.#storeFor(sessionId)
     const snapshot = Object.create(null)
-    // Include ALL tracked revisions (including deleted-key tombstones) so sequential
-    // delete -> re-create succeeds while concurrent overlapping scripts still detect conflicts.
+    // Include ALL tracked revisions (including bounded deleted-key tombstones) plus
+    // the monotonic delete-epoch floor so sequential delete -> re-create succeeds even
+    // after tombstone eviction while concurrent overlapping scripts still detect conflicts.
     const baseRevisions = typeof store?.revisionsSnapshot === 'function'
       ? store.revisionsSnapshot()
       : new Map()
-    if (!store) return { snapshot, baseRevisions }
+    const baseDefaultRevision = typeof store?.defaultRevision === 'function'
+      ? store.defaultRevision()
+      : 0
+    if (!store) return { snapshot, baseRevisions, baseDefaultRevision }
     // Transfer raw JSON strings so binary-slot IPC handles large entries zero-copy and
     // QuickJS allocates only compact strings, parsing lazily on load(key) without OOM risk.
     const entries = typeof store.rawEntries === 'function' ? store.rawEntries() : []
@@ -648,17 +698,17 @@ export class CodeModeExecutor {
       snapshot[entry.key] = { json: entry.json, bytes: entry.bytes, desc: entry.desc }
       baseRevisions.set(entry.key, entry.rev ?? 0)
     }
-    return { snapshot, baseRevisions }
+    return { snapshot, baseRevisions, baseDefaultRevision }
   }
 
   /** Returns `rolledBack` when nothing changed, `unsaved` when the change is only in memory. */
-  #commitStoreOps(sessionId, ops, baseRevisions) {
+  #commitStoreOps(sessionId, ops, baseRevisions, baseDefaultRevision = 0) {
     const store = this.#storeFor(sessionId)
     if (!store || !Array.isArray(ops) || ops.length === 0) return {}
     const expectedRevisions = new Map()
     for (const op of ops) {
       if (!op || typeof op.key !== 'string') continue
-      expectedRevisions.set(op.key, baseRevisions?.get(op.key) ?? 0)
+      expectedRevisions.set(op.key, baseRevisions?.get(op.key) ?? baseDefaultRevision)
     }
     // Defer aggregate maxTotalBytes/maxKeys checks until commit() and apply deletes
     // before sets so delete-then-grow and shrink-then-grow batches commit atomically.
@@ -867,6 +917,8 @@ export class CodeModeExecutor {
         let subCallCounter = 0
         const logWork = new Set()
         const rootCallId = exec.rootCallId ?? exec.callId
+        const originTurn = self.#openTurnOf(exec.agent)
+        const originLog = originTurn === undefined ? undefined : { turn: originTurn }
         const parentScopeEntries = (activeRunApprovalScope.getStore() ?? [])
           .filter(entry => entry?.executor?.liveApprovalHooks?.has?.(entry.hook))
         let activeScopeEntries = null
@@ -874,21 +926,31 @@ export class CodeModeExecutor {
         const runNestedTool = async ({ toolName, args: toolArgs, signal }) => {
           const subCallId = `${exec.callId}:ptc:${++subCallCounter}`
           const agent = exec.agent
-          if (agent?.session?.append) {
-            agent.session.append('tool/ptc-dispatch-start', {
-              rootCallId,
-              parentCallId: exec.callId,
-              subCallId,
-              name: toolName,
-              arguments: toolArgs,
-            })
+          // Clone toolArgs so middleware mutations on nestedExec.arguments never diverge
+          // `tool/ptc-dispatch` from its matching `tool/ptc-dispatch-start` payload.
+          const dispatchArgs = cloneToolArgs(toolArgs)
+          const nestedArgs = cloneToolArgs(toolArgs)
+          let startAppended = false
+          if (agent?.session?.append && self.canAppendToolEvent(agent, originLog)) {
+            try {
+              agent.session.append('tool/ptc-dispatch-start', {
+                rootCallId,
+                parentCallId: exec.callId,
+                subCallId,
+                name: toolName,
+                arguments: cloneToolArgs(dispatchArgs),
+              })
+              startAppended = true
+            } catch (err) {
+              self.ctx.logger?.warn?.('ds-bot: ptc-dispatch-start log failed: %s', err)
+            }
           }
           const nestedExec = {
             callId: subCallId,
             parent: exec.callId,
             rootCallId,
             name: toolName,
-            arguments: toolArgs,
+            arguments: nestedArgs,
             ...(agent === undefined ? {} : { agent }),
             toolSet: programToolSet,
             signal,
@@ -921,27 +983,32 @@ export class CodeModeExecutor {
           for (const extra of result.additionalContexts ?? []) exec.deferContext?.(extra)
           if (result.concludesTurn) exec.concludeTurn?.()
 
-          if (agent?.session?.append) {
+          if (startAppended && agent?.session?.append) {
             const task = (async () => {
-              const logged = await shapeDispatchLog(self.ctx, {
-                exec,
-                agent,
-                subCallId,
-                name: toolName,
-                isError: result.isError,
-                content: result.content,
-              })
-              agent.session.append('tool/ptc-dispatch', {
-                rootCallId,
-                parentCallId: exec.callId,
-                subCallId,
-                name: toolName,
-                arguments: toolArgs,
-                isError: result.isError,
-                ...(result.error?.info === undefined ? {} : { error: result.error.info }),
-                content: logged,
-                ...(result.meta === undefined ? {} : { meta: result.meta }),
-              })
+              try {
+                const logged = await shapeDispatchLog(self.ctx, {
+                  exec,
+                  agent,
+                  subCallId,
+                  name: toolName,
+                  isError: result.isError,
+                  content: result.content,
+                })
+                if (!self.canAppendToolEvent(agent, originLog)) return
+                agent.session.append('tool/ptc-dispatch', {
+                  rootCallId,
+                  parentCallId: exec.callId,
+                  subCallId,
+                  name: toolName,
+                  arguments: cloneToolArgs(dispatchArgs),
+                  isError: result.isError,
+                  ...(result.error?.info === undefined ? {} : { error: result.error.info }),
+                  content: logged,
+                  ...(result.meta === undefined ? {} : { meta: result.meta }),
+                })
+              } catch (err) {
+                self.ctx.logger?.warn?.('ds-bot: ptc-dispatch log failed: %s', err)
+              }
             })().finally(() => { logWork.delete(task) })
             logWork.add(task)
           }
@@ -1051,7 +1118,7 @@ export class CodeModeExecutor {
             }
             const unbindRunSignal = self.#bindSignalHooks(effectiveRunSignal, scopeEntries)
             try {
-              const { snapshot: storeSnapshot, baseRevisions } = self.#buildStoreSnapshot(sessionId)
+              const { snapshot: storeSnapshot, baseRevisions, baseDefaultRevision } = self.#buildStoreSnapshot(sessionId)
               const activeStore = self.#storeFor(sessionId)
               const storeLimits = activeStore ? {
                 maxEntryBytes: activeStore.maxEntryBytes,
@@ -1131,7 +1198,7 @@ export class CodeModeExecutor {
                 } else {
                   // Record on ledger's unbudgeted closingLine channel so the warning is never
                   // dropped even if outcome.returnValue already filled sharedTextBudget.
-                  const { rolledBack, unsaved } = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
+                  const { rolledBack, unsaved } = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions, baseDefaultRevision)
                   if (rolledBack) ledger.recordStoreWarning(rolledBack)
                   if (unsaved) ledger.recordStoreUnsaved(unsaved)
                 }
@@ -1306,7 +1373,7 @@ export class CodeModeExecutor {
         ...blocks.map(b => (b.type === 'text' ? b.text : '[Image not shown: the script failed]')),
         snapshot.error ? `Error: ${snapshot.error}` : 'Error: Script execution failed',
       ].filter(Boolean)
-      throw new Error(parts.join('\n\n'))
+      throw new HarnessError(parts.join('\n\n'), 'CODE_RUN_FAILED')
     }
     if (blocks.length === 0) {
       blocks.push({ type: 'text', text: '(script completed with no output)' })
@@ -1481,6 +1548,8 @@ export class CodeModeExecutor {
     this._disposed = true
     this._disposeToolOrder?.()
     this._disposeToolOrder = undefined
+    this._disposeAgentDisposed?.()
+    this._disposeAgentDisposed = undefined
     // If active runs survive a hot mode switch (because the session's ScriptRunManager is
     // preserved), keep approval and tools/change listeners attached until the last live or
     // dry-running script settles so surviving runs never lose revocations or approval pauses.

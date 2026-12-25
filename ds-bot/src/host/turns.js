@@ -15,6 +15,7 @@ import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { dotPathForToolName } from './code-mode/sdk-gen.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
@@ -518,7 +519,7 @@ export function install(rt) {
     if (cur?.turn === undefined) return false
     if (cur.turn !== captured.turn) return false
     if (captured.since !== undefined && cur.since !== undefined && cur.since !== captured.since) return false
-    if ((sessionTurnGen.get(id) ?? 0) > captured.turnGen) return false
+    if ((sessionTurnGen.get(id) ?? 0) !== captured.turnGen) return false
     return true
   }
   const recordTurn = (id, turn) => {
@@ -3677,17 +3678,31 @@ export function install(rt) {
     const childMessage = typeof childEntry === 'string' ? childEntry : (childEntry?.message ?? '')
     const childTool = typeof childEntry === 'string' ? '' : (childEntry?.tool ?? '')
     const raw = rawContentText(content).trim().replace(/^error:\s*/i, '')
-    // `@deepseek-ai/dsh-tool-executor-ptc` formats program failures as:
-    // `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
+    // Support both legacy `@deepseek-ai/dsh-tool-executor-ptc`:
+    //   `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
+    // and v0.5.0 `CodeModeExecutor`:
+    //   `[<printed blocks>\n\n][Script failed · ...]\n\nError: <failureText>`
+    let failure
+    let isCodeModeV3 = false
     const match = /^code run failed \(([^)]+)\):\s*([\s\S]*)$/i.exec(raw)
-    if (!match) return false
-    const kind = match[1].toLowerCase()
-    if (kind !== 'exception' && kind !== 'error') return false
+    if (match) {
+      const kind = match[1].toLowerCase()
+      if (kind !== 'exception' && kind !== 'error') return false
+      failure = match[2]
+    } else {
+      // Match the LAST `[Script failed · ...]\n\nError: ` footer so printed output
+      // before the real closing line cannot disguise an independent script error.
+      const v3Re = /(?:^|\n)\[Script failed · [^\n]*\]\n+Error:\s*/g
+      let lastMatch = null
+      for (let m; (m = v3Re.exec(raw)) !== null;) lastMatch = m
+      if (!lastMatch) return false
+      isCodeModeV3 = true
+      failure = raw.slice(lastMatch.index + lastMatch[0].length)
+    }
     // Strip captured logs, sandbox footers, and code-mode middle truncation markers
     // (`\n[code-mode: <N> characters omitted...]`) so a caught refusal printed to stdout
     // cannot disguise an independent error, while genuine `maxResultChars` head prefixes
     // remain recognizable.
-    let failure = match[2]
     const codeModeCapIdx = failure.indexOf('\n[code-mode: ')
     const cappedByCodeMode = codeModeCapIdx !== -1 && /characters omitted/.test(failure.slice(codeModeCapIdx))
     if (cappedByCodeMode) failure = failure.slice(0, codeModeCapIdx)
@@ -3698,33 +3713,34 @@ export function install(rt) {
     failure = failure.trim()
     if (failure === '') return false
     // Extract the error headline: terminal line for Python tracebacks, or everything
-    // before the first JS stack frame (`\n    at ...`).
+    // before the first JS stack frame (`\n    at ...`) or Code Mode statement context (`\n  at: ...`).
     let headline
     if (/^Traceback \(most recent call last\):/i.test(failure)) {
       const lines = failure.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
       headline = lines.at(-1) ?? ''
     } else {
-      const stackIdx = failure.search(/\r?\n\s+at\s+/)
+      const stackIdx = failure.search(/\r?\n\s+(?:at(?::|\s+)|after\s+)/)
       headline = (stackIdx === -1 ? failure : failure.slice(0, stackIdx)).replace(/\s+/g, ' ').trim()
     }
     if (headline === '') return false
     const probe = childMessage.slice(0, 80)
     const matchesToolCallBody = (body) => {
-      if (body === '') return false
-      if (probe === '' || body.startsWith(probe) || body.includes(probe)) return true
+      const cleaned = body.replace(/^error:\s*/i, '').trim()
+      if (cleaned === '') return false
+      if (probe === '' || cleaned.startsWith(probe) || cleaned.includes(probe)) return true
       if (!cappedByCodeMode) return false
-      if (childMessage.startsWith(body)) return true
-      const colonIdx = body.indexOf(':')
+      if (childMessage.startsWith(cleaned)) return true
+      const colonIdx = cleaned.indexOf(':')
       if (colonIdx !== -1) {
-        const prefix = body.slice(0, colonIdx).trim()
-        const afterColon = body.slice(colonIdx + 1).trim()
+        const prefix = cleaned.slice(0, colonIdx).trim()
+        const afterColon = cleaned.slice(colonIdx + 1).trim().replace(/^error:\s*/i, '').trim()
         if (afterColon !== '') return childMessage.startsWith(afterColon)
         return childTool !== '' && (prefix === childTool || prefix.endsWith(`"${childTool}" failed`) || prefix.endsWith(childTool))
       }
       // Cut off before the colon inside a very long tool name.
       if (childTool !== '') {
-        if (`${childTool}: ${childMessage}`.startsWith(body)) return true
-        if (`tool "${childTool}" failed: ${childMessage}`.startsWith(body)) return true
+        if (`${childTool}: ${childMessage}`.startsWith(cleaned)) return true
+        if (`tool "${childTool}" failed: ${childMessage}`.startsWith(cleaned)) return true
       }
       return false
     }
@@ -3732,10 +3748,27 @@ export function install(rt) {
     if (toolCallErr) {
       return matchesToolCallBody(toolCallErr[1].trim())
     }
-    // Without a `ToolCallError:` wrapper, only accept a bare echo whose headline starts
-    // with the child refusal message itself (rejecting ReferenceError/TypeError/etc.).
-    if (probe !== '' && headline.startsWith(probe)) return true
-    if (cappedByCodeMode && probe !== '' && childMessage.startsWith(headline)) return true
+    if (isCodeModeV3) {
+      // v0.5.0 QuickJS sandbox wraps nested tool errors as `tools.<dotPath>: <errText>`.
+      const v3ToolErr = /^tools\.[-A-Za-z0-9_.$]+:\s*([\s\S]*)$/.exec(headline)
+      if (v3ToolErr) {
+        const body = v3ToolErr[1].trim().replace(/^error:\s*/i, '').trim()
+        if (body !== '' && (probe === '' || body.startsWith(probe) || (cappedByCodeMode && childMessage.startsWith(body)))) {
+          return true
+        }
+        return false
+      }
+      // Cut off before the colon inside a very long `tools.<dotPath>` name.
+      if (cappedByCodeMode && /^tools\.[-A-Za-z0-9_.$]+$/.test(headline) && childTool !== '') {
+        const expectedPrefix = `tools.${dotPathForToolName(childTool)}`
+        if (expectedPrefix.startsWith(headline)) return true
+      }
+    }
+    // Without a `ToolCallError:` / `tools.<path>:` wrapper, only accept a bare echo whose headline
+    // starts with the child refusal message itself (rejecting ReferenceError/TypeError/etc.).
+    const bareHeadline = headline.replace(/^error:\s*/i, '').trim()
+    if (probe !== '' && bareHeadline.startsWith(probe)) return true
+    if (cappedByCodeMode && probe !== '' && childMessage.startsWith(bareHeadline)) return true
     return false
   }
   // One concise line describing why a tool call errored: the durable error info's
@@ -5990,6 +6023,7 @@ export function install(rt) {
     if (entry !== undefined) entry.pendingSuppressedDispatchedReceipt = false
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
     latestTurns.delete(sessionId)
+    sessionTurnGen.delete(sessionId)
     dropLostUserPrompt(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)

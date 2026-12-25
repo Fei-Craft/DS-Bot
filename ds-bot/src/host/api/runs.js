@@ -1713,6 +1713,8 @@ export function createRunCoordinator(rt, auth) {
       }
     }
 
+    const isReplacementResult = event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
+
     // Track member group sessions for usage and tool events during a group run.
     const groupOwner = rt.groupOwners.get(sid)
     if (groupOwner !== undefined) {
@@ -1725,9 +1727,26 @@ export function createRunCoordinator(rt, auth) {
         } else if (event.type === 'tool/call') {
           tracker.roomHeardActivity = true
           emitRunEvent(tracker, 'tool.call', { botId: groupOwner.botId, callId: event.data?.callId, name: event.data?.name })
+        } else if (event.type === 'tool/ptc-dispatch-start') {
+          tracker.roomHeardActivity = true
+          emitRunEvent(tracker, 'tool.call', {
+            botId: groupOwner.botId,
+            callId: event.data?.subCallId ?? event.data?.callId ?? null,
+            name: event.data?.name ?? '',
+            ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
+          })
         } else if (event.type === 'tool/result') {
+          if (isReplacementResult) continue
           tracker.roomHeardActivity = true
           emitRunEvent(tracker, 'tool.result', { botId: groupOwner.botId, callId: event.data?.message?.toolCallId })
+          scheduleGroupSettleCheck(tracker)
+        } else if (event.type === 'tool/ptc-dispatch') {
+          tracker.roomHeardActivity = true
+          emitRunEvent(tracker, 'tool.result', {
+            botId: groupOwner.botId,
+            callId: event.data?.subCallId ?? event.data?.callId ?? null,
+            ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
+          })
           scheduleGroupSettleCheck(tracker)
         } else if (event.type === 'turn/end') {
           tracker.roomHeardActivity = true
@@ -1762,10 +1781,24 @@ export function createRunCoordinator(rt, auth) {
           callId: event.data?.callId ?? null,
           name: event.data?.name ?? '',
         })
+      } else if (event.type === 'tool/ptc-dispatch-start') {
+        emitRunEvent(tracker, 'tool.call', {
+          sessionId: sid,
+          callId: event.data?.subCallId ?? event.data?.callId ?? null,
+          name: event.data?.name ?? '',
+          ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
+        })
       } else if (event.type === 'tool/result') {
+        if (isReplacementResult) continue
         emitRunEvent(tracker, 'tool.result', {
           sessionId: sid,
           callId: event.data?.message?.toolCallId ?? null,
+        })
+      } else if (event.type === 'tool/ptc-dispatch') {
+        emitRunEvent(tracker, 'tool.result', {
+          sessionId: sid,
+          callId: event.data?.subCallId ?? event.data?.callId ?? null,
+          ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
         })
       } else if (event.type === 'deliverables/presented') {
         const presented = Array.isArray(event.data?.files) ? event.data.files : []
