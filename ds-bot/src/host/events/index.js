@@ -18,6 +18,8 @@ import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
 
 const LOCK_SYNC_MS = 5_000
+const RECOVERY_RETRY_BASE_MS = 2_000
+const RECOVERY_RETRY_MAX_MS = 60_000
 const PAUSE_ALERTS_MAX = 40
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
@@ -107,6 +109,17 @@ export function install(rt) {
   const activeBotCausal = new Map() // botId -> { sessionId, roomId, chain }
   let recoveryInFlight = null
   let recoveredGeneration = null
+  let recoveryRetryTimer = null
+  let recoveryRetryAttempt = 0
+  let nextRecoveryRetryAt = 0
+  let effectDisposed = false
+
+  function clearRecoveryRetryTimer() {
+    if (recoveryRetryTimer !== null) {
+      clearTimeout(recoveryRetryTimer)
+      recoveryRetryTimer = null
+    }
+  }
 
   function clearSessionCausal(sessionId, { botId } = {}) {
     if (!sessionId) return
@@ -198,21 +211,56 @@ export function install(rt) {
     },
   })
 
-  function schedulePendingRecovery(token) {
-    if (!token || !leaseFence.isCurrent(token)) return null
+  function scheduleRecoveryRetry(token) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
+    const rawBase = Number(rt.config?.events?.recoveryRetryMs)
+    const baseMs = Number.isFinite(rawBase) && rawBase >= 10
+      ? Math.min(RECOVERY_RETRY_MAX_MS, Math.round(rawBase))
+      : RECOVERY_RETRY_BASE_MS
+    const delayMs = Math.min(RECOVERY_RETRY_MAX_MS, baseMs * (2 ** Math.min(recoveryRetryAttempt, 5)))
+    recoveryRetryAttempt += 1
+    nextRecoveryRetryAt = Date.now() + delayMs
+    clearRecoveryRetryTimer()
+    recoveryRetryTimer = setTimeout(() => {
+      recoveryRetryTimer = null
+      if (effectDisposed || !leaseFence.isCurrent(token)) return
+      if (recoveredGeneration !== token.generation) {
+        schedulePendingRecovery(token, { force: true })
+      }
+    }, delayMs)
+    recoveryRetryTimer.unref?.()
+  }
+
+  function schedulePendingRecovery(token, { force = false } = {}) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return null
     if (rt.hasLoaded?.() === false) return null
     if (recoveredGeneration === token.generation) return recoveryInFlight
-    recoveredGeneration = token.generation
+    if (recoveryInFlight) return recoveryInFlight
+    if (!force && nextRecoveryRetryAt > Date.now()) return null
+    clearRecoveryRetryTimer()
     const run = Promise.resolve().then(async () => {
-      if (!leaseFence.isCurrent(token)) {
-        if (recoveredGeneration === token.generation) recoveredGeneration = null
-        return { recovered: 0, pruned: 0 }
+      if (effectDisposed || !leaseFence.isCurrent(token)) {
+        return { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
       }
-      return await router.recoverPendingDeliveries({ token })
+      const res = await router.recoverPendingDeliveries({ token })
+      if (effectDisposed || !leaseFence.isCurrent(token)) {
+        return res ?? { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
+      }
+      const unresolved = (res?.deferred ?? 0) + (res?.remaining ?? 0)
+      if (unresolved > 0) {
+        scheduleRecoveryRetry(token)
+      } else {
+        recoveredGeneration = token.generation
+        recoveryRetryAttempt = 0
+        nextRecoveryRetryAt = 0
+      }
+      return res
     }).catch((err) => {
-      if (recoveredGeneration === token.generation) recoveredGeneration = null
       rt.warn?.('ds-bot: pending event recovery failed: %s', err)
-      return { recovered: 0, pruned: 0 }
+      if (!effectDisposed && leaseFence.isCurrent(token)) {
+        scheduleRecoveryRetry(token)
+      }
+      return { recovered: 0, pruned: 0, deferred: 1, remaining: 0 }
     }).finally(() => {
       if (recoveryInFlight === run) recoveryInFlight = null
     })
@@ -223,15 +271,21 @@ export function install(rt) {
   // On lock acquisition or reclaim: reload all durable state from disk BEFORE
   // any write or timer fires, then recover any pending deliveries.
   leaseFence.onTakeover((token) => {
+    clearRecoveryRetryTimer()
+    recoveryRetryAttempt = 0
+    nextRecoveryRetryAt = 0
     activeSessionCausal.clear()
     activeBotCausal.clear()
     router.reloadForLease(token)
     probes?.reloadForLease(token)
     internal?.reloadForLease(token)
-    schedulePendingRecovery(token)
+    schedulePendingRecovery(token, { force: true })
   })
   leaseFence.onLost(() => {
+    clearRecoveryRetryTimer()
     recoveredGeneration = null
+    recoveryRetryAttempt = 0
+    nextRecoveryRetryAt = 0
     activeSessionCausal.clear()
     activeBotCausal.clear()
     probes?.stopForLostLease()
@@ -1305,7 +1359,7 @@ export function install(rt) {
 
   // --- Host lock lifecycle effect ---
   ctx.effect(() => {
-    let effectDisposed = false
+    effectDisposed = false
     const sync = () => {
       if (effectDisposed || rt.hasLoaded?.() === false) return
       const token = leaseFence.sync()
@@ -1340,6 +1394,7 @@ export function install(rt) {
     return () => {
       effectDisposed = true
       clearInterval(timer)
+      clearRecoveryRetryTimer()
       offLoad?.()
       offAdopted?.()
       offSaved?.()
@@ -1347,6 +1402,8 @@ export function install(rt) {
       offBotDelete?.()
       offRoomDelete?.()
       recoveredGeneration = null
+      recoveryRetryAttempt = 0
+      nextRecoveryRetryAt = 0
       activeSessionCausal.clear()
       activeBotCausal.clear()
       probes.dispose()
@@ -1387,7 +1444,7 @@ export function install(rt) {
       syncLease: (opts) => {
         const token = leaseFence.sync(opts)
         if (token && rt.hasLoaded?.() !== false && recoveredGeneration !== token.generation) {
-          schedulePendingRecovery(token)
+          schedulePendingRecovery(token, { force: true })
         }
         return token
       },

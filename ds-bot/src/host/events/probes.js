@@ -1106,9 +1106,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           nowMs,
         })
         if (res.etag) etags.pulls = res.etag
+        const nextTracked = {}
+        const openPagePrs = []
         if (!res.notModified && Array.isArray(res.data)) {
-          const nextTracked = {}
-          const openPagePrs = []
+          rtState.openPageTracked = true
           for (const item of res.data.slice(0, cfg.maxPrs)) {
             const num = Number(item?.number)
             if (!Number.isSafeInteger(num) || num <= 0) continue
@@ -1123,6 +1124,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               author: String(item.user?.login ?? ''),
               actor: String(item.user?.login ?? ''),
               trackedAt: nowMs,
+              onOpenPage: true,
             }
             nextTracked[String(num)] = currPr
             if (currPr.state === 'open') openPagePrs.push(currPr)
@@ -1131,149 +1133,172 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
             }
           }
-          // Check previously tracked open PRs that left page 1 when `pr_state` is enabled,
-          // retaining still-open overflow PRs AND closed/merged baselines (bounded by TRACKED_PRS_CAP)
-          // so neither late merges nor closed->open reopens are silently dropped.
-          if (signals.has('pr_state')) {
-            const overflowOpen = []
-            for (const [numKey, prevPr] of Object.entries(prevTracked)) {
-              if (nextTracked[numKey] || !prevPr) continue
-              if (isBaselined && prevPr.state === 'open') {
-                overflowOpen.push([numKey, prevPr])
-              } else {
-                nextTracked[numKey] = prevPr
-              }
+        } else {
+          // On HTTP 304 Not Modified, keep page-1 open PRs intact while STILL reconciling
+          // previously tracked overflow open PRs off page 1 and preserving overflow ETags.
+          const pageEntries = rtState.openPageTracked === true
+            ? Object.entries(prevTracked).filter(([, pr]) => pr && pr.state === 'open' && pr.onOpenPage === true)
+            : Object.entries(prevTracked)
+                .filter(([, pr]) => pr && pr.state === 'open')
+                .sort(([, a], [, b]) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
+                .slice(0, cfg.maxPrs)
+          for (const [numKey, pr] of pageEntries) {
+            nextTracked[numKey] = pr
+            openPagePrs.push(pr)
+          }
+        }
+
+        // Check previously tracked open PRs that are NOT on page 1 whenever `pr_state` is enabled
+        // (on BOTH 200 and 304 open-list responses), retaining still-open overflow PRs AND
+        // closed/merged baselines (bounded by TRACKED_PRS_CAP) so neither late merges nor
+        // closed->open reopens are silently dropped.
+        if (signals.has('pr_state')) {
+          const overflowOpen = []
+          for (const [numKey, prevPr] of Object.entries(prevTracked)) {
+            if (nextTracked[numKey] || !prevPr) continue
+            if (isBaselined && prevPr.state === 'open') {
+              overflowOpen.push([numKey, prevPr])
+            } else {
+              nextTracked[numKey] = { ...prevPr, onOpenPage: false }
             }
-            if (overflowOpen.length > 0) {
-              const rawCap = Number(eventsCfg().maxGithubOverflowChecksPerPoll)
-              const overflowCap = Number.isFinite(rawCap) && rawCap >= 1
-                ? Math.min(TRACKED_PRS_CAP, Math.floor(rawCap))
-                : DEFAULT_MAX_PR_STATE_OVERFLOW_CHECKS
-              const resolvedViaClosedBatch = new Set()
-              // When overflow exceeds the per-poll detail cap, run a single ETag-cached batch query
-              // for recently updated closed PRs so closed/merged tracked PRs are detected in O(1).
-              if (overflowOpen.length > overflowCap) {
-                activeEtagKeys.add('pullsClosed')
-                try {
-                  const closedRes = await githubGetJson(
-                    `${apiBase}/repos/${cfg.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100`,
-                    { headers, etag: etags.pullsClosed, nowMs },
-                  )
-                  if (closedRes.etag) etags.pullsClosed = closedRes.etag
-                  if (!closedRes.notModified && Array.isArray(closedRes.data)) {
-                    const closedByNum = new Map()
-                    for (const item of closedRes.data) {
-                      const num = Number(item?.number)
-                      if (Number.isSafeInteger(num) && num > 0) closedByNum.set(String(num), item)
-                    }
-                    for (const [numKey, prevPr] of overflowOpen) {
-                      const closedItem = closedByNum.get(numKey)
-                      if (!closedItem) continue
-                      const currPr = {
-                        number: Number(closedItem.number ?? numKey),
-                        title: String(closedItem.title ?? prevPr.title ?? ''),
-                        state: String(closedItem.state ?? 'closed'),
-                        merged: closedItem.merged === true || Boolean(closedItem.merged_at),
-                        draft: closedItem.draft === true,
-                        headSha: String(closedItem.head?.sha ?? prevPr.headSha ?? ''),
-                        url: String(closedItem.html_url ?? prevPr.url),
-                        author: String(closedItem.user?.login ?? prevPr.author ?? ''),
-                        actor: String(closedItem.merged_by?.login ?? closedItem.user?.login ?? ''),
-                        trackedAt: nowMs,
-                        overflowCheckedAt: nowMs,
-                      }
-                      nextTracked[numKey] = currPr
-                      resolvedViaClosedBatch.add(numKey)
-                      const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
-                      if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
-                    }
+          }
+          if (overflowOpen.length > 0) {
+            const rawCap = Number(eventsCfg().maxGithubOverflowChecksPerPoll)
+            const overflowCap = Number.isFinite(rawCap) && rawCap >= 1
+              ? Math.min(TRACKED_PRS_CAP, Math.floor(rawCap))
+              : DEFAULT_MAX_PR_STATE_OVERFLOW_CHECKS
+            const resolvedViaClosedBatch = new Set()
+            // When overflow exceeds the per-poll detail cap, run a single ETag-cached batch query
+            // for recently updated closed PRs so closed/merged tracked PRs are detected in O(1).
+            if (overflowOpen.length > overflowCap) {
+              activeEtagKeys.add('pullsClosed')
+              try {
+                const closedRes = await githubGetJson(
+                  `${apiBase}/repos/${cfg.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100`,
+                  { headers, etag: etags.pullsClosed, nowMs },
+                )
+                if (closedRes.etag) etags.pullsClosed = closedRes.etag
+                if (!closedRes.notModified && Array.isArray(closedRes.data)) {
+                  const closedByNum = new Map()
+                  for (const item of closedRes.data) {
+                    const num = Number(item?.number)
+                    if (Number.isSafeInteger(num) && num > 0) closedByNum.set(String(num), item)
                   }
-                } catch (err) {
-                  if (err?.rateLimited === true || err?.authFailed === true) throw err
-                }
-              }
-
-              // Round-robin check remaining still-open overflow PRs oldest-checked-first,
-              // passing & retaining per-PR ETags and strictly capping per-poll requests.
-              const remainingOverflow = overflowOpen
-                .filter(([numKey]) => !resolvedViaClosedBatch.has(numKey))
-                .sort(([, a], [, b]) => (Number(a?.overflowCheckedAt ?? a?.trackedAt ?? 0)) - (Number(b?.overflowCheckedAt ?? b?.trackedAt ?? 0)))
-
-              let checkedCount = 0
-              for (const [numKey, prevPr] of remainingOverflow) {
-                if (checkedCount >= overflowCap) {
-                  nextTracked[numKey] = prevPr
-                  continue
-                }
-                checkedCount += 1
-                const prKey = `pr:${numKey}`
-                try {
-                  const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, {
-                    headers,
-                    etag: etags[prKey],
-                    nowMs,
-                  })
-                  if (detail.etag) etags[prKey] = detail.etag
-                  if (detail.notModified) {
-                    nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs }
-                    continue
-                  }
-                  if (detail.data) {
+                  for (const [numKey, prevPr] of overflowOpen) {
+                    const closedItem = closedByNum.get(numKey)
+                    if (!closedItem) continue
                     const currPr = {
-                      number: Number(detail.data.number ?? numKey),
-                      title: String(detail.data.title ?? prevPr.title ?? ''),
-                      state: String(detail.data.state ?? 'closed'),
-                      merged: detail.data.merged === true || Boolean(detail.data.merged_at),
-                      draft: detail.data.draft === true,
-                      headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
-                      url: String(detail.data.html_url ?? prevPr.url),
-                      author: String(detail.data.user?.login ?? prevPr.author ?? ''),
-                      actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
+                      number: Number(closedItem.number ?? numKey),
+                      title: String(closedItem.title ?? prevPr.title ?? ''),
+                      state: String(closedItem.state ?? 'closed'),
+                      merged: closedItem.merged === true || Boolean(closedItem.merged_at),
+                      draft: closedItem.draft === true,
+                      headSha: String(closedItem.head?.sha ?? prevPr.headSha ?? ''),
+                      url: String(closedItem.html_url ?? prevPr.url),
+                      author: String(closedItem.user?.login ?? prevPr.author ?? ''),
+                      actor: String(closedItem.merged_by?.login ?? closedItem.user?.login ?? ''),
                       trackedAt: nowMs,
                       overflowCheckedAt: nowMs,
+                      onOpenPage: false,
                     }
                     nextTracked[numKey] = currPr
+                    resolvedViaClosedBatch.add(numKey)
                     const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
                     if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
-                    continue
                   }
-                } catch (err) {
-                  if (err?.rateLimited === true || err?.authFailed === true) throw err
-                  /* best-effort disappeared PR check; retain prevPr and rotate to back of queue */
                 }
-                nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs }
+              } catch (err) {
+                if (err?.rateLimited === true || err?.authFailed === true) throw err
               }
             }
-          }
-          const entries = Object.entries(nextTracked)
-          if (entries.length > TRACKED_PRS_CAP) {
-            entries.sort(([, a], [, b]) => {
-              const aOpen = a?.state === 'open' ? 1 : 0
-              const bOpen = b?.state === 'open' ? 1 : 0
-              if (aOpen !== bOpen) return bOpen - aOpen
-              return (b?.trackedAt ?? 0) - (a?.trackedAt ?? 0)
-            })
-            const kept = Object.fromEntries(entries.slice(0, TRACKED_PRS_CAP))
-            for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
-            Object.assign(trackedPrs, kept)
-          } else {
-            for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
-            Object.assign(trackedPrs, nextTracked)
-          }
-          if (signals.has('pr_state')) {
-            for (const [numKey, pr] of Object.entries(trackedPrs)) {
-              if (pr?.state === 'open' && typeof etags[`pr:${numKey}`] === 'string' && etags[`pr:${numKey}`] !== '') {
-                activeEtagKeys.add(`pr:${numKey}`)
+
+            // Round-robin check remaining still-open overflow PRs oldest-checked-first,
+            // passing & retaining per-PR ETags and strictly capping per-poll requests.
+            const remainingOverflow = overflowOpen
+              .filter(([numKey]) => !resolvedViaClosedBatch.has(numKey))
+              .sort(([, a], [, b]) => (Number(a?.overflowCheckedAt ?? a?.trackedAt ?? 0)) - (Number(b?.overflowCheckedAt ?? b?.trackedAt ?? 0)))
+
+            let checkedCount = 0
+            for (const [numKey, prevPr] of remainingOverflow) {
+              if (checkedCount >= overflowCap) {
+                nextTracked[numKey] = { ...prevPr, onOpenPage: false }
+                continue
               }
+              checkedCount += 1
+              const prKey = `pr:${numKey}`
+              try {
+                const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, {
+                  headers,
+                  etag: etags[prKey],
+                  nowMs,
+                })
+                if (detail.etag) etags[prKey] = detail.etag
+                if (detail.notModified) {
+                  nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs, onOpenPage: false }
+                  continue
+                }
+                if (detail.data) {
+                  const currPr = {
+                    number: Number(detail.data.number ?? numKey),
+                    title: String(detail.data.title ?? prevPr.title ?? ''),
+                    state: String(detail.data.state ?? 'closed'),
+                    merged: detail.data.merged === true || Boolean(detail.data.merged_at),
+                    draft: detail.data.draft === true,
+                    headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
+                    url: String(detail.data.html_url ?? prevPr.url),
+                    author: String(detail.data.user?.login ?? prevPr.author ?? ''),
+                    actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
+                    trackedAt: nowMs,
+                    overflowCheckedAt: nowMs,
+                    onOpenPage: false,
+                  }
+                  nextTracked[numKey] = currPr
+                  const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+                  if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+                  continue
+                }
+              } catch (err) {
+                if (err?.rateLimited === true || err?.authFailed === true) throw err
+                /* best-effort disappeared PR check; retain prevPr and rotate to back of queue */
+              }
+              nextTracked[numKey] = { ...prevPr, overflowCheckedAt: nowMs, onOpenPage: false }
             }
           }
-          activePrs = openPagePrs.slice(0, cfg.maxPrs)
-        } else {
-          activePrs = Object.values(trackedPrs)
-            .filter(pr => pr && pr.state === 'open')
-            .sort((a, b) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
-            .slice(0, cfg.maxPrs)
+        } else if (res.notModified) {
+          for (const [numKey, prevPr] of Object.entries(prevTracked)) {
+            if (!nextTracked[numKey] && prevPr) nextTracked[numKey] = prevPr
+          }
         }
+
+        const entries = Object.entries(nextTracked)
+        if (entries.length > TRACKED_PRS_CAP) {
+          entries.sort(([, a], [, b]) => {
+            const aOpen = a?.state === 'open' ? 1 : 0
+            const bOpen = b?.state === 'open' ? 1 : 0
+            if (aOpen !== bOpen) return bOpen - aOpen
+            return (b?.trackedAt ?? 0) - (a?.trackedAt ?? 0)
+          })
+          const kept = Object.fromEntries(entries.slice(0, TRACKED_PRS_CAP))
+          for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+          Object.assign(trackedPrs, kept)
+        } else {
+          for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+          Object.assign(trackedPrs, nextTracked)
+        }
+        // Preserve overflow ETags (`pullsClosed` and per-PR `pr:<num>`) across BOTH 200 and 304 responses.
+        if (signals.has('pr_state')) {
+          if (typeof etags.pullsClosed === 'string' && etags.pullsClosed !== '') {
+            activeEtagKeys.add('pullsClosed')
+          }
+          for (const [numKey, pr] of Object.entries(trackedPrs)) {
+            if (pr?.state === 'open' && typeof etags[`pr:${numKey}`] === 'string' && etags[`pr:${numKey}`] !== '') {
+              activeEtagKeys.add(`pr:${numKey}`)
+            }
+          }
+        }
+        activePrs = openPagePrs
+          .sort((a, b) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
+          .slice(0, cfg.maxPrs)
       }
     }
 

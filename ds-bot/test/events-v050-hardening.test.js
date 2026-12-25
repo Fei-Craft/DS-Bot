@@ -1510,3 +1510,558 @@ test('B3-P2: tool/ptc-dispatch-start and tool/ptc-dispatch refresh watchdog last
   // Once script actually stalls for > 30s (at t0 + 90s), watchdog still alerts cleanly!
   assert.equal((await h.rt.events.internal.pollWatch(wd.id, { nowMs: t0 + 90_000 })).emitted, 1, 'genuinely stalled PTC script must still trigger watchdog.stalled')
 })
+
+// =============================================================================
+// PR #4697 Review-1 (P1): deferPendingRemoval callers (flushCoalescedEntry,
+// drainDeferred, recoverPendingDeliveries) retain pending receipts and avoid
+// marking folded items `coalesced_into` when post-delivery bookkeeping fails
+// =============================================================================
+test('PR4697-R1: coalesced, deferred, and folded recovery retain pending receipts when deliverNow post-delivery bookkeeping fails', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const deliveredKeys = new Set()
+  const origDeliver = h.rt.deliver
+  h.rt.deliver = async (opts) => {
+    const res = await origDeliver(opts)
+    if (opts?.idempotencyKey) deliveredKeys.add(opts.idempotencyKey)
+    return res
+  }
+  h.rt.queryDeliveryStatus = async (_sid, query) => {
+    if (query?.idempotencyKey && deliveredKeys.has(query.idempotencyKey)) {
+      return { status: 'completed', consumed: true, idempotencyKey: query.idempotencyKey }
+    }
+    return { status: 'not_found', consumed: false }
+  }
+
+  // --- Subcase A: Coalesced batch (`flushCoalescedEntry`, deferPendingRemoval: true) ---
+  const coalWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesced bookkeeping watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r1-coal' }, fastPath: { coalesceMs: 5_000 } },
+    },
+  })).value.watch
+
+  const t0 = Date.now()
+  const c1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r1-coal', name: 'R1Coal' },
+    eventType: 'build.step',
+    entityKey: 'job-1',
+    summary: 'Step 1 (folded)',
+    dedupeKey: 'pr4697-r1-c1',
+  }, { nowMs: t0 })
+  const c2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r1-coal', name: 'R1Coal' },
+    eventType: 'build.step',
+    entityKey: 'job-1',
+    summary: 'Step 2 (leader)',
+    dedupeKey: 'pr4697-r1-c2',
+  }, { nowMs: t0 + 10 })
+
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  let failLeaderDecision = true
+  h.rt.events.ledger.recordDecision = async (dec, opts) => {
+    if (failLeaderDecision && dec?.outcome === 'delivered') {
+      throw new Error('Simulated ledger failure after coalesced target delivery')
+    }
+    return await origRecordDecision(dec, opts)
+  }
+
+  // Trigger coalesced flush via recoverPendingDeliveries past dueAt while ledger decision fails!
+  const firstCoalRec = await h.rt.events.router.recoverPendingDeliveries({ nowMs: t0 + 10_000 })
+  assert.equal(h.followups.length, 1, 'coalesced leader must be delivered once')
+  assert.ok(firstCoalRec.deferred >= 1, 'bookkeeping failure during coalesced flush must report deferred')
+  const coalPendingAfterFail = h.rt.events.router.listPendingDeliveries()
+  assert.equal(coalPendingAfterFail.length, 1, 'pending receipt must be RETAINED when coalesced bookkeeping fails')
+  assert.equal(coalPendingAfterFail[0].targetAccepted?.outcome, 'delivered', 'durable targetAccepted receipt must remain on disk')
+  assert.equal(h.rt.events.ledger.readEvent(c1.event.id).decisions.some(d => d.outcome === 'coalesced_into'), false, 'folded item must NOT be marked coalesced_into while leader decision failed')
+  assert.equal(h.rt.events.ledger.readEvent(c2.event.id).decisions.some(d => d.outcome === 'delivered'), false)
+
+  // Clear ledger failure and recover -> reconciles idempotently with ZERO duplicate delivery!
+  failLeaderDecision = false
+  const secondCoalRec = await h.rt.events.router.recoverPendingDeliveries({ nowMs: t0 + 15_000 })
+  assert.equal(secondCoalRec.deferred, 0)
+  assert.equal(h.followups.length, 1, 'coalesced recovery must NOT double-deliver')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0, 'pending receipt must drain once bookkeeping completes')
+  assert.ok(h.rt.events.ledger.readEvent(c2.event.id).decisions.some(d => d.outcome === 'delivered' && d.deduplicated === true))
+  assert.ok(h.rt.events.ledger.readEvent(c1.event.id).decisions.some(d => d.outcome === 'coalesced_into'))
+
+  // --- Subcase B: Quiet-hours deferred one-shot watch (`drainDeferred`, completeWatch fails) ---
+  const deferOnceWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Deferred one-shot watch',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b2' },
+      config: {
+        match: { sourceId: 'r1-defer' },
+        fastPath: { coalesceMs: 0, quietHours: { start: '23:00', end: '07:00', tz: 'UTC', action: 'defer' } },
+      },
+    },
+  })).value.watch
+
+  const quietTs = Date.UTC(2026, 11, 14, 23, 30)
+  const d1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r1-defer', name: 'R1Defer' },
+    eventType: 'digest',
+    entityKey: 'dig-1',
+    summary: 'Quiet event 1',
+    dedupeKey: 'pr4697-r1-d1',
+  }, { nowMs: quietTs })
+  const d2 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r1-defer', name: 'R1Defer' },
+    eventType: 'digest',
+    entityKey: 'dig-1',
+    summary: 'Quiet event 2',
+    dedupeKey: 'pr4697-r1-d2',
+  }, { nowMs: quietTs + 1_000 })
+
+  // Break watches.json right after target delivery so completeWatch fails during drainDeferred!
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  let watchesBackup = null
+  const origDeliver2 = h.rt.deliver
+  h.rt.deliver = async (opts) => {
+    const res = await origDeliver2(opts)
+    if (opts?.toId === 'b2') {
+      watchesBackup = readFileSync(watchesPath, 'utf8')
+      rmSync(watchesPath, { recursive: true, force: true })
+      mkdirSync(watchesPath, { recursive: true })
+    }
+    return res
+  }
+
+  const morningTs = Date.UTC(2026, 11, 15, 10, 0)
+  await h.rt.events.router.drainDeferred(morningTs)
+  h.rt.deliver = origDeliver2
+
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1, 'deferred leader must deliver once to b2')
+  assert.equal(h.rt.events.router.getWatch(deferOnceWatch.id).status, 'claimed', 'one-shot watch remains claimed when completeWatch fails')
+  const deferPending = h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === deferOnceWatch.id)
+  assert.ok(deferPending.length >= 1, 'promoted pending receipt must be retained when drainDeferred bookkeeping fails')
+  assert.equal(deferPending[0].targetAccepted?.outcome, 'delivered')
+  assert.equal(h.rt.events.ledger.readEvent(d1.event.id).decisions.some(d => d.outcome === 'coalesced_into'), false, 'folded deferred item must not be marked coalesced_into prematurely')
+
+  // Restore watches.json and recover -> completes one-shot watch & cleans pending with ZERO duplicate delivery!
+  rmSync(watchesPath, { recursive: true, force: true })
+  writeFileSync(watchesPath, watchesBackup)
+  await h.rt.events.router.recoverPendingDeliveries({ nowMs: morningTs + 5_000 })
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1, 'must NOT double-deliver deferred one-shot on recovery')
+  assert.equal(h.rt.events.router.getWatch(deferOnceWatch.id).status, 'completed')
+  assert.equal(h.rt.events.router.listPendingDeliveries().filter(p => p.watchId === deferOnceWatch.id).length, 0)
+  assert.ok(h.rt.events.ledger.readEvent(d2.event.id).decisions.some(d => d.outcome === 'delivered'))
+
+  // --- Subcase C: recoverPendingDeliveries with folded immediate entry when recordDecision fails ---
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const evFoldedId = h.rt.events.ledger.newEventId()
+  const evLeaderId = h.rt.events.ledger.newEventId()
+  const dKeyRec1 = h.rt.events.router.deliveryKeyOf(evFoldedId, coalWatch.id, 'bot:b1')
+  const dKeyRec2 = h.rt.events.router.deliveryKeyOf(evLeaderId, coalWatch.id, 'bot:b1')
+  const evFolded = await h.rt.events.ledger.recordEvent({
+    id: evFoldedId,
+    source: { kind: 'api', id: 'r1-coal', name: 'R1Coal' },
+    trust: 'external_untrusted',
+    eventType: 'build.step',
+    entityKey: 'job-rec',
+    summary: 'Folded recovery #1',
+    dedupeKey: 'pr4697-r1-rec-1',
+    deliveryPlan: [{
+      deliveryKey: dKeyRec1,
+      watchId: coalWatch.id,
+      watchVersion: coalWatch.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+    }],
+  })
+  const evLeader = await h.rt.events.ledger.recordEvent({
+    id: evLeaderId,
+    source: { kind: 'api', id: 'r1-coal', name: 'R1Coal' },
+    trust: 'external_untrusted',
+    eventType: 'build.step',
+    entityKey: 'job-rec',
+    summary: 'Leader recovery #2',
+    dedupeKey: 'pr4697-r1-rec-2',
+    deliveryPlan: [{
+      deliveryKey: dKeyRec2,
+      watchId: coalWatch.id,
+      watchVersion: coalWatch.version,
+      target: { kind: 'bot', botId: 'b1' },
+      targetKey: 'bot:b1',
+      mode: 'wake',
+      isVirtual: false,
+    }],
+  })
+  writeFileSync(pendingPath, JSON.stringify([{
+    deliveryKey: dKeyRec2,
+    kind: 'immediate',
+    eventId: evLeader.id,
+    event: evLeader,
+    watchId: coalWatch.id,
+    watchVersion: coalWatch.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    coalescedCount: 2,
+    folded: [{ eventId: evFolded.id, deliveryKey: dKeyRec1 }],
+    foldedDeliveryKeys: [dKeyRec1],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  failLeaderDecision = true
+  const b1Before = h.followups.filter(f => f.sessionId === 'b1').length
+  const recFail = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, b1Before + 1)
+  assert.ok(recFail.deferred >= 1 && recFail.remaining >= 1, 'recoverPendingDeliveries must report unresolved pending when bookkeeping fails')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 1, 'folded immediate pending entry must remain on disk')
+  assert.equal(h.rt.events.ledger.readEvent(evFolded.id).decisions.length, 0, 'folded item must not be marked coalesced_into when leader decision failed')
+
+  failLeaderDecision = false
+  const recOk = await h.rt.events.router.recoverPendingDeliveries()
+  assert.equal(recOk.deferred, 0)
+  assert.equal(recOk.remaining, 0)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, b1Before + 1, 'recovery retry must NOT double-deliver')
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 0)
+  assert.ok(h.rt.events.ledger.readEvent(evFolded.id).decisions.some(d => d.outcome === 'coalesced_into'))
+  h.rt.events.ledger.recordDecision = origRecordDecision
+})
+
+// =============================================================================
+// PR #4697 Review-2 (P1 + P2): GitHub open-list 304 still reconciles overflow
+// PRs AND preserves `pullsClosed` & per-PR `pr:<num>` ETags
+// =============================================================================
+test('PR4697-R2: GitHub open-list 304 reconciles merged/closed overflow PRs and preserves pullsClosed and per-PR ETags', async (t) => {
+  const openEtag = '"open-v1"'
+  let closedEtag = '"closed-v1"'
+  const openList = [
+    { number: 1, title: 'PR 1', state: 'open', head: { sha: 's1' }, html_url: 'https://github.com/acme/repo/pull/1', user: { login: 'dev' } },
+    { number: 2, title: 'PR 2', state: 'open', head: { sha: 's2' }, html_url: 'https://github.com/acme/repo/pull/2', user: { login: 'dev' } },
+  ]
+  let closedList = []
+  const prDetails = {
+    201: { number: 201, title: 'PR 201', state: 'open', merged: false, etag: '"pr-201-v1"' },
+    202: { number: 202, title: 'PR 202', state: 'open', merged: false, etag: '"pr-202-v1"' },
+    203: { number: 203, title: 'PR 203', state: 'open', merged: false, etag: '"pr-203-v1"' },
+    204: { number: 204, title: 'PR 204', state: 'open', merged: false, etag: '"pr-204-v1"' },
+  }
+  const hits = []
+
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    const inm = req.headers['if-none-match'] ?? ''
+    if (req.url.includes('/pulls?state=open')) {
+      const matched = inm === openEtag
+      hits.push({ url: req.url, inm, status: matched ? 304 : 200 })
+      if (matched) { res.writeHead(304, { ETag: openEtag }); res.end(); return }
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: openEtag })
+      res.end(JSON.stringify(openList))
+      return
+    }
+    if (req.url.includes('/pulls?state=closed')) {
+      const matched = inm === closedEtag
+      hits.push({ url: req.url, inm, status: matched ? 304 : 200 })
+      if (matched) { res.writeHead(304, { ETag: closedEtag }); res.end(); return }
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: closedEtag })
+      res.end(JSON.stringify(closedList))
+      return
+    }
+    const m = /\/pulls\/(\d+)$/.exec(req.url)
+    if (m && prDetails[m[1]]) {
+      const d = prDetails[m[1]]
+      const matched = inm === d.etag
+      hits.push({ url: req.url, inm, status: matched ? 304 : 200 })
+      if (matched) { res.writeHead(304, { ETag: d.etag }); res.end(); return }
+      res.writeHead(200, { 'Content-Type': 'application/json', ETag: d.etag })
+      res.end(JSON.stringify({
+        number: d.number,
+        title: d.title,
+        state: d.state,
+        merged: d.merged,
+        head: { sha: `s${d.number}` },
+        html_url: `https://github.com/acme/repo/pull/${d.number}`,
+        user: { login: 'dev' },
+      }))
+      return
+    }
+    res.writeHead(404); res.end()
+  })
+
+  const h = createHost(t, {
+    eventsConfig: { allowLoopbackHttp: true, maxGithubOverflowChecksPerPoll: 2 },
+  })
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: '304 overflow watch',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { repo: 'acme/repo', apiBase: baseUrl, watch: ['pr_state'], maxPrs: 2, tokenSecret: '', fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // Poll 1: baseline page 1 (#1, #2) with openEtag '"open-v1"'
+  assert.equal((await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 1_000 })).emitted, 0)
+
+  // Seed 4 overflow open PRs (#201..#204) into runtime trackedPrs
+  const rtPath = join(h.home, 'events', 'runtime', `${w.id}.json`)
+  const rtState = JSON.parse(readFileSync(rtPath, 'utf8'))
+  for (let n = 201; n <= 204; n += 1) {
+    rtState.trackedPrs[String(n)] = {
+      number: n,
+      title: `PR ${n}`,
+      state: 'open',
+      merged: false,
+      draft: false,
+      headSha: `s${n}`,
+      url: `https://github.com/acme/repo/pull/${n}`,
+      author: 'dev',
+      actor: 'dev',
+      trackedAt: 500 + n,
+      onOpenPage: false,
+    }
+  }
+  writeFileSync(rtPath, JSON.stringify(rtState, null, 2))
+
+  // Poll 2: open-list returns 304 Not Modified!
+  // Overflow reconciliation STILL runs -> caches pullsClosed ETag + pr:201 & pr:202 ETags.
+  hits.length = 0
+  assert.equal((await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 10_000 })).emitted, 0)
+  assert.equal(hits.find(x => x.url.includes('state=open'))?.status, 304, 'open-list must have returned 304')
+  const rtAfterP2 = h.rt.events.probes.readRuntime(w.id)
+  assert.equal(rtAfterP2.etags.pulls, openEtag)
+  assert.equal(rtAfterP2.etags.pullsClosed, '"closed-v1"', 'open-list 304 must persist pullsClosed ETag')
+  assert.equal(rtAfterP2.etags['pr:201'], '"pr-201-v1"', 'open-list 304 must persist per-PR overflow ETag')
+  assert.equal(rtAfterP2.etags['pr:202'], '"pr-202-v1"')
+
+  // Now PR #204 merges (in state=closed) and PR #203 closes (via detail) while page 1 is STILL 304!
+  closedEtag = '"closed-v2"'
+  closedList = [{
+    number: 204,
+    title: 'PR 204',
+    state: 'closed',
+    merged_at: '2026-12-25T12:00:00Z',
+    head: { sha: 's204' },
+    html_url: 'https://github.com/acme/repo/pull/204',
+    user: { login: 'dev' },
+  }]
+  prDetails[203] = { ...prDetails[203], state: 'closed', etag: '"pr-203-v2"' }
+
+  // Poll 3: open-list is STILL 304 -> MUST detect BOTH #204 merged (closed batch) AND #203 closed (detail)!
+  hits.length = 0
+  const r3 = await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 20_000 })
+  assert.equal(hits.find(x => x.url.includes('state=open'))?.status, 304)
+  assert.equal(hits.find(x => x.url.includes('state=closed'))?.inm, '"closed-v1"', 'closed batch must send cached ETag')
+  assert.equal(r3.emitted, 2, 'open-list 304 must detect both closed-batch merge and detail-checked close')
+  const texts3 = h.followups.slice(-2).map(f => f.msg.content[0].text).join('\n')
+  assert.match(texts3, /PR #204 merged/)
+  assert.match(texts3, /PR #203 closed/)
+
+  // Poll 4: steady-state 304 on open-list (only #201, #202 remain overflow, <= cap) ->
+  // MUST send If-None-Match for pr:201 & pr:202, receive 304, AND retain pullsClosed + pr:201 + pr:202 ETags!
+  hits.length = 0
+  assert.equal((await h.rt.events.pollWatch(w.id, { manual: true, nowMs: 30_000 })).emitted, 0)
+  assert.equal(hits.find(x => x.url.endsWith('/pulls/201'))?.status, 304, 'pr:201 must hit 304 with retained ETag')
+  assert.equal(hits.find(x => x.url.endsWith('/pulls/202'))?.status, 304, 'pr:202 must hit 304 with retained ETag')
+  const rtAfterP4 = h.rt.events.probes.readRuntime(w.id)
+  assert.equal(rtAfterP4.etags.pulls, openEtag)
+  assert.equal(rtAfterP4.etags.pullsClosed, '"closed-v2"', 'steady-state 304 must NOT wipe pullsClosed ETag')
+  assert.equal(rtAfterP4.etags['pr:201'], '"pr-201-v1"', 'steady-state 304 must NOT wipe pr:201 ETag')
+  assert.equal(rtAfterP4.etags['pr:202'], '"pr-202-v1"', 'steady-state 304 must NOT wipe pr:202 ETag')
+})
+
+// =============================================================================
+// PR #4697 Review-3 (P1): schedulePendingRecovery retries deferred_status_unknown
+// automatically within the same lease generation until settled
+// =============================================================================
+test('PR4697-R3: cold-start recovery retries automatically with backoff in the same lease generation when queryDeliveryStatus initially returns claimed', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-pr4697-r3-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-pr4697-r3-ws-'))
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  // Seed watch + immediate pending wake entry on disk
+  const h1 = createHost(t, { home: sharedHome, workRoot, seed: team })
+  await h1.rt.load()
+  const w = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Claimed status retry watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r3-claimed' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const ev = await h1.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r3-claimed', name: 'R3Claimed' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    summary: 'Initially claimed then settled',
+    dedupeKey: 'pr4697-r3-claimed-1',
+  })
+  const dKey = h1.rt.events.router.deliveryKeyOf(ev.id, w.id, 'bot:b1')
+  writeFileSync(join(sharedHome, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: dKey,
+    kind: 'immediate',
+    eventId: ev.id,
+    event: ev,
+    watchId: w.id,
+    watchVersion: w.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    isVirtual: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  await h1.dispose()
+
+  // Boot fresh minimal cold host with short recoveryRetryMs (30ms) where queryDeliveryStatus
+  // returns `claimed` on probes 1-2 and settles to `completed` on probe 3.
+  const ctx = fakeContext()
+  const delivered = []
+  let statusChecks = 0
+  const rt = {
+    ctx,
+    home: sharedHome,
+    statePath: join(sharedHome, 'state.json'),
+    config: { home: sharedHome, events: { recoveryRetryMs: 30 } },
+    teamTools: [],
+    warn: () => {},
+    autoRoomName: () => 'Group',
+    retitleRoom: async () => {},
+    deliver: async (opts) => { delivered.push(opts); return { ok: true } },
+    queryDeliveryStatus: async (_sid, query) => {
+      if (query?.idempotencyKey === dKey) {
+        statusChecks += 1
+        if (statusChecks <= 2) return { status: 'claimed', consumed: false }
+        return { status: 'completed', consumed: true }
+      }
+      return { status: 'not_found', consumed: false }
+    },
+  }
+  storeMod.install(rt)
+  ledgerMod.install(rt)
+  eventsMod.install(rt)
+  t.after(async () => {
+    await rt.ledger?.flush?.()
+    await ctx.dispose()
+  })
+
+  await rt.load()
+  const genAtLoad = rt.events.leaseGeneration()
+
+  // Wait WITHOUT calling recoverPending() or syncLease()! Backoff timer must settle within same generation.
+  const deadline = Date.now() + 3_000
+  while (rt.events.router.listPendingDeliveries().length > 0 && Date.now() < deadline) {
+    await delay(20)
+  }
+  await rt.events.waitForRecovery()
+
+  assert.equal(rt.events.leaseGeneration(), genAtLoad, 'retry must settle within the SAME lease generation')
+  assert.ok(statusChecks >= 3, `expected >= 3 automatic status checks across retries, got ${statusChecks}`)
+  assert.equal(rt.events.router.listPendingDeliveries().length, 0, 'pending delivery must settle automatically')
+  assert.equal(delivered.length, 0, 'completed target must reconcile without duplicate delivery')
+  const storedEv = rt.events.ledger.readEvent(ev.id)
+  assert.ok(storedEv.decisions.some(d => d.deliveryKey === dKey && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // Once settled, generation is pinned: further syncLease() calls must not trigger extra recovery passes.
+  let extraCalls = 0
+  const origRec = rt.events.router.recoverPendingDeliveries
+  rt.events.router.recoverPendingDeliveries = async (...args) => {
+    extraCalls += 1
+    return await origRec(...args)
+  }
+  rt.events.syncLease()
+  await rt.events.waitForRecovery()
+  assert.equal(extraCalls, 0, 'recovery must stop retrying once generation has zero unresolved items')
+})
+
+// =============================================================================
+// PR #4697 Review-4 (P2): claimOneShotWatch preserves competing pending entries
+// if saveWatches fails
+// =============================================================================
+test('PR4697-R4: claimOneShotWatch does not prune competing pending deliveries if saveWatches fails', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const oneShot = (await h.call('events-watch-save', {
+    watch: {
+      name: 'One-shot atomic claim',
+      kind: 'push',
+      once: true,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r4-once' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const ev1 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r4-once', name: 'R4Once' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Candidate #1',
+    dedupeKey: 'pr4697-r4-1',
+  })
+  const ev2 = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r4-once', name: 'R4Once' },
+    trust: 'external_untrusted',
+    eventType: 'ping',
+    summary: 'Competing candidate #2',
+    dedupeKey: 'pr4697-r4-2',
+  })
+  const dKey1 = h.rt.events.router.deliveryKeyOf(ev1.id, oneShot.id, 'bot:b1')
+  const dKey2 = h.rt.events.router.deliveryKeyOf(ev2.id, oneShot.id, 'bot:b1')
+
+  h.rt.events.router.stagePlannedDeliveries(ev1, [{
+    deliveryKey: dKey1,
+    watchId: oneShot.id,
+    watchVersion: oneShot.version,
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    mode: 'wake',
+    isVirtual: false,
+  }])
+  h.rt.events.router.stagePlannedDeliveries(ev2, [{
+    deliveryKey: dKey2,
+    watchId: oneShot.id,
+    watchVersion: oneShot.version,
+    target: { kind: 'bot', botId: 'b1' },
+    targetKey: 'bot:b1',
+    mode: 'wake',
+    isVirtual: false,
+  }])
+  assert.equal(h.rt.events.router.listPendingDeliveries().length, 2)
+
+  // Break watches.json with a directory so saveWatches throws EISDIR inside claimOneShotWatch!
+  const watchesPath = join(h.home, 'events', 'watches.json')
+  const watchesBackup = readFileSync(watchesPath, 'utf8')
+  rmSync(watchesPath, { recursive: true, force: true })
+  mkdirSync(watchesPath, { recursive: true })
+
+  await assert.rejects(() => h.rt.events.router.deliverToWatch(ev1, oneShot))
+
+  // Watch MUST still be active AND competing pending entry dKey2 MUST still exist in memory and on disk!
+  assert.equal(h.rt.events.router.getWatch(oneShot.id).status, 'active')
+  assert.equal(h.rt.events.router.getWatch(oneShot.id).enabled, true)
+  const pendingInMem = h.rt.events.router.listPendingDeliveries()
+  assert.ok(pendingInMem.some(p => p.deliveryKey === dKey2), 'competing pending entry dKey2 must remain in memory when saveWatches fails')
+  const pendingOnDisk = JSON.parse(readFileSync(join(h.home, 'events', 'pending-deliveries.json'), 'utf8'))
+  assert.ok(pendingOnDisk.some(p => p.deliveryKey === dKey2), 'competing pending entry dKey2 must remain on disk when saveWatches fails')
+
+  // Restore watches.json -> delivery now claims, completes, and prunes competing pending cleanly!
+  rmSync(watchesPath, { recursive: true, force: true })
+  writeFileSync(watchesPath, watchesBackup)
+  const okRes = await h.rt.events.router.deliverToWatch(ev1, oneShot)
+  assert.equal(okRes.outcome, 'delivered')
+  assert.equal(h.rt.events.router.getWatch(oneShot.id).status, 'completed')
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKey2), false, 'competing pending entry must be pruned once claim succeeds')
+})
