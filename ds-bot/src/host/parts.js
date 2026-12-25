@@ -24,14 +24,13 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
-import { isImageUrlRejection } from './overload.js'
 import {
   assessPruneCacheImpact,
   calibratedRetainTokens,
@@ -46,7 +45,7 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
@@ -670,8 +669,9 @@ export function install(rt) {
     })
   }
 
-  // Resolves the target model's context window (preferring the Bot's newly selected
-  // model on an engine/model switch so the handoff package fits the destination window).
+  // Resolves the target model's usable input window (preferring the Bot's newly
+  // selected model on an engine/model switch and accounting for output reserve
+  // and learned inputCeiling so the handoff package fits the destination budget).
   async function targetWindowTokensOf(bot, session, fallbackWindow) {
     const ref = bot === undefined ? undefined : await Promise.resolve(rt.desiredModel?.(bot)).catch(() => undefined)
     const target = splitRef(ref)
@@ -679,7 +679,9 @@ export function install(rt) {
       const current = session?.requestHeader?.()?.config
       const sameLocal = current?.provider === target.provider && current?.model === target.model && localPart(session)
       const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: target }, { route: target }).catch(() => undefined)
-      if (Number.isInteger(resolved?.window) && resolved.window > 0) return resolved.window
+      if (Number.isInteger(resolved?.window) && resolved.window > 0) {
+        return linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
+      }
     }
     return Number.isInteger(fallbackWindow) && fallbackWindow > 0 ? fallbackWindow : undefined
   }
@@ -1459,6 +1461,7 @@ export function install(rt) {
       const status = current?.status ?? current?.failure?.status
       const message = String(current?.message ?? current?.failure?.message ?? current ?? '')
       if (isImageUrlRejection(current?.failure ?? current, message)) return false
+      if (status === 429 || httpStatusOfError(current?.failure ?? current, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
       if (!isOutputConfigLimitMessage(message) && (code === OVERFLOW || code === REQUEST_TOO_LARGE || status === 413 || TOO_LARGE.test(message) || isContextWindowExceededError(message) || isContextOverflowMessage(message) || isRequestTooLargeMessage(current, message))) return true
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
@@ -1674,10 +1677,11 @@ export function install(rt) {
       }
       return plan
     }
-    // Which attempts actually carried `reasoningEffort: 'off'` on the wire. Only those
-    // failures prove anything about the level — a 400 on any other effort is the
-    // request's own shape, and retrying past 'off' for it heals nothing (#4057).
-    const effortAsked = { off: false }
+    // Which attempts actually carried `reasoningEffort: 'off'` and which explicit
+    // `maxTokens` went out on the wire. Only those failures prove anything about the
+    // level (#4057), and learning a combined 400 must know the effective `maxTokens`
+    // sent so a handoff cap never pollutes the global default reserve.
+    const effortAsked = { off: false, maxTokens: undefined }
     return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false, skipOff = false } = {}) => {
       const { effort, limit, window } = await planned(compactInput, skipOff)
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
@@ -1693,6 +1697,7 @@ export function install(rt) {
       // configured one; a stepped-down ask goes out at the planned level.
       effortAsked.off = keepPrefix ? route.reasoningEffort === 'off' : effort === 'off'
       const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
+      effortAsked.maxTokens = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : undefined
       const stripped = dropTools ? stripToolBlocks(messages, route, session.id) : messages
       const history = compactInput
         ? fitHistoryForOutput(stripped, { route, window, targetOutput: maxTokens, prompt, minimalSystem: 'You are writing a concise internal handoff note for this conversation.' })
@@ -1790,10 +1795,16 @@ export function install(rt) {
       } catch (error) {
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
-          const currentLines = !compactInput
-            ? await contextRuntime.linesForSession?.(session, { route, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+          const sentMaxTokens = Number.isInteger(effortAsked?.maxTokens) && effortAsked.maxTokens > 0
+            ? effortAsked.maxTokens
             : undefined
-          contextRuntime.learnWindowCeiling?.(route, {
+          const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== route.maxTokens
+            ? { ...route, maxTokens: sentMaxTokens }
+            : route
+          const currentLines = !compactInput
+            ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+            : undefined
+          contextRuntime.learnWindowCeiling?.(learnRoute, {
             error,
             code: error?.code ?? error?.failure?.code,
             status: error?.status ?? error?.statusCode ?? error?.failure?.status ?? error?.failure?.statusCode,
@@ -2114,9 +2125,10 @@ export function install(rt) {
       const wanted = splitRef(ref)
       if (wanted !== undefined && routes.every(one => one.provider !== wanted.provider || one.model !== wanted.model)) routes.push({ ...wanted, sameRoute: false })
     }
-    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` on
-    // the wire — the only failures that prove the level itself unanswerable (#4057).
+    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` and
+    // which explicit `maxTokens` went out on the wire.
     let askedOff = false
+    let sentMaxTokens
     const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort, skipOff = false } = {}) => {
       const dropTools = withoutTools || compactInput
       const knownOffRefusal = Boolean(one?.provider && one?.model && rt.offRefusalOf?.(one.provider, one.model) !== undefined)
@@ -2132,6 +2144,7 @@ export function install(rt) {
         const { sameRoute: _sameRoute, ...preserved } = one
         // The preserved ask goes out at the session's configured effort verbatim.
         askedOff = one.reasoningEffort === 'off'
+        sentMaxTokens = Number.isInteger(routeMaxTokens) && routeMaxTokens > 0 ? routeMaxTokens : undefined
         callOptions = {
           ...preserved,
           provider: one.provider,
@@ -2152,6 +2165,7 @@ export function install(rt) {
         const windowCap = Number.isInteger(plan.window) && plan.window > 0 ? Math.max(512, Math.floor(plan.window * 0.25)) : NOTE_RETRY_MAX_TOKENS
         const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, plan.limit, windowCap)
         const callMaxTokens = shorter ? retryBudget : routeMaxTokens
+        sentMaxTokens = Number.isInteger(callMaxTokens) && callMaxTokens > 0 ? callMaxTokens : undefined
         const stripped = dropTools && !trimmed ? stripToolBlocks([...head, ...tail], one, session.id) : [...head, ...tail]
         const baseHistory = compactInput && !trimmed
           ? fitHistoryForOutput(stripped, { route: one, window: plan.window, targetOutput: callMaxTokens ?? retryBudget, prompt: effectivePrompt, minimalSystem: 'You are writing a concise internal checkpoint summary for this conversation.' })
@@ -2199,6 +2213,7 @@ export function install(rt) {
       let routeEpoch
       try {
         askedOff = false
+        sentMaxTokens = undefined
         routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
         let res = await callOnce(one, { routeMaxTokens })
         if (res.finish !== 'max-tokens' && (res.summary === '' || res.finish === 'tool-calls') && input.tools?.length > 0) {
@@ -2240,10 +2255,13 @@ export function install(rt) {
         for (;;) {
           const sizeFailure = isSizeError(failure)
           if (sizeFailure && one?.provider && one?.model) {
+            const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== one.maxTokens
+              ? { ...one, maxTokens: sentMaxTokens }
+              : one
             const currentLines = !compacted
-              ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+              ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
               : undefined
-            contextRuntime.learnWindowCeiling?.(one, {
+            contextRuntime.learnWindowCeiling?.(learnRoute, {
               error: failure,
               code: failure?.code ?? failure?.failure?.code,
               status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
@@ -2412,6 +2430,10 @@ export function install(rt) {
     }
     if (rt.hasSubagents?.(id) === true) {
       reasons.push('running-subagents')
+      hasLiveActivity = true
+    }
+    if (rt.hasDispatchedSessions?.(id) === true) {
+      reasons.push('dispatched-sessions')
       hasLiveActivity = true
     }
     if (rt.waitsForApproval?.(id) === true) {
@@ -6935,6 +6957,7 @@ export function install(rt) {
   async function overflowed(agent, failure) {
     if (isContentModerationFailure(failure) || isImageUrlRejection(failure)) return false
     const message = String(failure?.message ?? '')
+    if (httpStatusOfError(failure, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
     if (isOutputConfigLimitMessage(message)) return false
     if (failure?.code === OVERFLOW || failure?.code === REQUEST_TOO_LARGE) return true
     const normalized = failure === undefined || failure === null ? undefined : normalizeFailureCode(failure)
@@ -8776,7 +8799,7 @@ export function install(rt) {
     // must never recreate the deleted Bot's plaintext preview file.
     deletingBots.add(botId)
     pendingTailSnapshots.delete(botId)
-    tailWriteSeq.set(botId, (tailWriteSeq.get(botId) ?? 0) + 1)
+    tailWriteSeq.delete(botId)
     const bot = rt.botOf?.(botId)
     const ids = new Set([
       botId,
@@ -8863,6 +8886,7 @@ export function install(rt) {
     return Promise.allSettled(inFlight).finally(() => {
       tailsDisposed = true
       deletingBots.clear()
+      tailWriteSeq.clear()
     })
   }
   const projectionLatestTurn = async (sessionId) => {
