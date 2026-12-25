@@ -4493,3 +4493,102 @@ test('PowerShell brace blocks close their branch so later same-drive variables s
     `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
   ]) await blocked(command)
 })
+
+test('literal braces in pwsh and bash commands are not blocked as protected-file globs', async (t) => {
+  const { run, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  // Populate the workspace past MAX_GLOB_WALK_ENTRIES (2048) so walkGlobSymlinks truncates
+  // just as a populated default desktop workspace inside rt.home does.
+  for (let i = 0; i < 2055; i += 1) writeFileSync(join(team, `f${i}`), '')
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+  for (const [toolName, command] of [
+    ['pwsh', "Write-Output 'plain-text-ok'"],
+    ['pwsh', "Write-Output '{a}'"],
+    ['pwsh', "Write-Output '{}'"],
+    ['pwsh', "Write-Output 'a{x}'"],
+    ['pwsh', "Write-Output 'a {x}'"],
+    ['pwsh', 'Write-Output \'{"key":1}\''],
+    ['pwsh', 'Write-Output \'{"a":1,"b":2}\''],
+    ['pwsh', '1..3 | ForEach-Object { 1 }'],
+    ['pwsh', 'Write-Output {a,b}'],
+    ['bash', "echo '{a}'"],
+    ['bash', "echo '{}'"],
+    ['bash', "echo 'a{x}'"],
+    ['bash', 'echo \'{"a":1,"b":2}\''],
+    ['bash', "echo '{a,b}'"],
+    ['bash', 'echo "{a,b}"'],
+    ['bash', 'echo {a}'],
+    ['bash', 'echo {}'],
+    ['bash', 'echo {a..}'],
+    ['bash', 'echo {..}'],
+    ['bash', 'echo {..b}'],
+    ['bash', 'echo "{1..2}"'],
+  ]) {
+    assert.deepEqual(
+      await run(toolName, { command, workdir: team }, 'b', agent),
+      { ran: true },
+      `expected allowed in large workspace: ${toolName} ${command}`,
+    )
+  }
+  // Directly inside rt.home, literal braces must not trip the API-token glob refusal either.
+  agent.session.header.cwd = home
+  for (const [toolName, command] of [
+    ['pwsh', "Write-Output '{a}'"],
+    ['pwsh', "Write-Output '{}'"],
+    ['pwsh', "Write-Output 'a{x}'"],
+    ['pwsh', 'Write-Output \'{"key":1}\''],
+    ['pwsh', '1..3 | ForEach-Object { 1 }'],
+    ['bash', "echo 'a{x}'"],
+    ['bash', 'echo \'{"a":1,"b":2}\''],
+  ]) {
+    const res = await run(toolName, { command, workdir: home }, 'b', agent)
+    assert.doesNotMatch(res.error ?? '', /API token/, `unexpected API token block at rt.home: ${toolName} ${command}`)
+  }
+})
+
+test('real unquoted POSIX brace expansions remain blocked across privacy guards', async (t) => {
+  const { run, home, team, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = home
+  for (const [toolName, command, pattern] of [
+    ['bash', 'cat {mcp,other}.json', /API token/],
+    ['bash', "cat 'mcp'{.json,.bak}", /API token/],
+    ['bash', 'cat {api-tokens.json,other}', /API token/],
+    ['bash', "cat 'api-'{tokens,config}.json", /API token/],
+    ['bash', 'cat api-{1..2}', /API token/],
+    ['bash', 'cat {"mcp.json","other"}', /API token/],
+    ['bash', 'cat safe,{mcp,other}.json', /API token/],
+    ['bash', 'cat {a,{mcp,other}}.json', /API token/],
+    ['bash', 'cat mcp.json{,.bak}', /API token/],
+    ['bash', 'cat {state,other}.json', /API token|host state/],
+    ['bash', 'cat state{,.bak}.json', /host state/],
+    ['bash', 'ls {secret-refs,other}', /API token|secret/i],
+    ['bash', 'ls secret-refs{,/}', /secret/i],
+    ['bash', 'cat a*', /API token/],
+    ['pwsh', "bash -c 'cat {mcp,other}.json'", /API token/],
+    ['pwsh', 'Get-Content api-tokens.json', /API token/],
+    ['pwsh', 'Get-Content mcp.json', /API token/],
+    ['bash', 'cat {${x},mcp.json}', /API token/],
+  ]) {
+    const res = await run(toolName, { command, workdir: home }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked at rt.home: ${toolName} ${command}`)
+    assert.match(res.error, pattern, `unexpected error for ${toolName} ${command}: ${res.error}`)
+  }
+  // Ensure brace-expansion blocking still fires under walk truncation inside a populated workspace.
+  for (let i = 0; i < 2055; i += 1) writeFileSync(join(team, `f${i}`), '')
+  agent.session.header.cwd = team
+  for (const [toolName, command] of [
+    ['bash', 'cat {mcp,other}.json'],
+    ['bash', "cat 'api-'{tokens,config}.json"],
+    ['bash', 'cat api-{1..2}'],
+    ['bash', 'cat safe,{mcp,other}.json'],
+    ['pwsh', "bash -c 'cat {mcp,other}.json'"],
+  ]) {
+    const res = await run(toolName, { command, workdir: team }, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked in large workspace: ${toolName} ${command}`)
+    assert.match(res.error, /API token/)
+  }
+})
