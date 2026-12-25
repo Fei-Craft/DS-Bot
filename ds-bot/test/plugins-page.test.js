@@ -14,6 +14,12 @@ async function loadBundle(contents) {
     platform: 'browser',
     write: false,
     logLevel: 'silent',
+    plugins: [{
+      name: 'mock-folder-picker',
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/folder-menu\.js$/ }, args => ({ path: args.path, external: true }))
+      },
+    }],
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
   })
   return outputFiles[0].text
@@ -101,6 +107,11 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', bundleCode)(mod, mod.exports, (id) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    if (id === './folder-menu.js') return {
+      FolderMenu: ({ pickerLabel, disabled, onPick }) => React.createElement('button', {
+        disabled, onClick: () => onPick('/selected'),
+      }, pickerLabel),
+    }
     return React
   })
   const { PluginsPage } = mod.exports
@@ -155,6 +166,195 @@ function textOf(node) {
 }
 
 const flush = () => new Promise(r => setTimeout(r, 0))
+
+test('managed installation confirms the preview, discards stale previews and shows persisted conflicts', async () => {
+  const installs = []
+  const install = Promise.withResolvers()
+  let fingerprint = 'before'
+  const managed = [{
+    sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
+    components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: 'notes belongs to other-toolkit' }],
+  }]
+  const { draw, calls } = mountPluginsPage({ actions: {
+    pluginsPreview: async () => ({ preview: {
+      sourceCandidate: '/canonical', fingerprint, name: 'toolkit', schemaVersion: 1,
+      components: fingerprint === 'empty' ? [] : [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    } }),
+    pluginsInstallManaged: async body => {
+      installs.push(body)
+      if (body.fingerprint === 'before') return install.promise
+      return { managed }
+    },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  button('Cancel').props.onClick()
+  fingerprint = 'empty'
+  await button('Choose a folder…').props.onClick()
+  assert.equal(button('Confirm installation'), undefined)
+  button('Cancel').props.onClick()
+  assert.deepEqual(installs, [])
+  fingerprint = 'before'
+  await button('Choose a folder…').props.onClick()
+  const back = () => findAll(draw(), n => n.type === 'button' && n.props['aria-label'] === 'Back')[0]
+  const pending = button('Confirm installation').props.onClick()
+  assert.equal(button('Cancel').props.disabled, true)
+  assert.equal(back().props.disabled, true)
+  install.reject(new Error('Preview again'))
+  await pending
+  assert.match(textOf(draw()), /Preview again/)
+  assert.equal(button('Confirm installation'), undefined)
+  assert.equal(button('Cancel').props.disabled, false)
+  assert.equal(back().props.disabled, false)
+  button('Cancel').props.onClick()
+  fingerprint = 'after'
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
+  assert.deepEqual(calls, [])
+  assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*notes belongs to other-toolkit/)
+
+  const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })
+  reopened.draw()
+  await flush()
+  assert.doesNotMatch(textOf(reopened.draw()), /No matching plugins/)
+  findAll(reopened.draw(), n => n.type === 'button' && textOf(n) === '1 installed')[0].props.onClick()
+  assert.match(textOf(reopened.draw()), /toolkit.*Not authorized/)
+  assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
+})
+
+test('local preview of an already-registered source guides to update/restore instead of a doomed install', async () => {
+  const installs = []
+  const managed = [{ sourceId: 'local-tools', packageId: 'toolkit', sourcePath: '/selected', generation: 1, components: [] }]
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
+    pluginsPreview: async () => ({ preview: {
+      sourceCandidate: '/selected', fingerprint: 'fp', name: 'toolkit', schemaVersion: '1.0.0',
+      components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+    } }),
+    pluginsInstallManaged: async body => { installs.push(body); throw new Error('Use the original plugin sourceId') },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  await flush()
+  assert.equal(button('Confirm installation'), undefined)
+  assert.match(textOf(draw()), /Managed plugin source is already registered/)
+  assert.deepEqual(installs, [])
+})
+
+test('managed changes review local differences and bind each confirmation to its generation and token', async () => {
+  const requests = []
+  const pkg = { sourceId: 'notes', packageId: 'Notes', components: [], dataBots: ['writer'] }
+  const revision = { name: 'Notes', sourceCandidate: '/private-snapshot', fingerprint: 'old', components: [], diagnostics: [] }
+  const removed = { removed: true, tombstones: [{ type: 'skill', id: 'notes', key: 'local.notes', shortName: 'notes-2' }] }
+  const result = (generation, extra) => ({ managed: [{ ...pkg, generation, ...extra }] })
+  const apply = (name, generation, extra) => async body => {
+    requests.push([name, body])
+    return result(generation, extra)
+  }
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], ...result(1) }, actions: {
+    pluginsPreviewChangeManaged: async body => {
+      requests.push(['preview', body])
+      return {
+        before: body.change === 'restore-managed' ? null : revision,
+        after: body.change === 'uninstall-managed' ? null : { ...revision, sourceCandidate: '/local', fingerprint: 'new' },
+        changes: ['demo · args[0], env.NAME, cwd'], matches: ['notes-2'], bots: ['chief'], dataBots: ['writer'],
+        grants: [{ subject: { id: 'chief' }, operation: 'connect', component: 'demo', target: 'notes.example', purpose: 'lookup' }],
+        token: 'review-' + body.expectedGeneration,
+      }
+    },
+    pluginsUpdateManaged: apply('update', 2),
+    pluginsUninstallManaged: apply('uninstall', 3, { ...removed, pendingCleanup: true }),
+    pluginsRetryCleanupManaged: apply('retry', 4, removed),
+    pluginsRestoreManaged: apply('restore', 5),
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  const click = label => button(label).props.onClick()
+  draw()
+  await flush()
+  click('1 installed')
+  await click('Update package')
+  assert.match(textOf(draw()), /local.*old.*new.*args\[0\].*env.NAME.*notes-2.*chief.*demo.*connect.*notes.example.*lookup.*Grant access again.*writer/)
+  assert.doesNotMatch(textOf(draw()), /private-snapshot|review-1/)
+  click('Cancel')
+  assert.deepEqual(requests, [['preview', { sourceId: 'notes', expectedGeneration: 1, change: 'update-managed' }]])
+  await click('Update package')
+  await click('Confirm Update package')
+  assert.deepEqual(requests.at(-1), ['update', { sourceId: 'notes', expectedGeneration: 1, token: 'review-1', purgeData: false }])
+  await click('Uninstall package')
+  assert.match(textOf(draw()), /Plugin data will be kept/)
+  const toggle = findAll(draw(), n => n.props?.role === 'switch')[0]
+  assert.equal(toggle.props['aria-checked'], false)
+  toggle.props.onClick()
+  assert.match(textOf(draw()), /Deleted data cannot be restored/)
+  await click('Confirm Uninstall package')
+  assert.deepEqual(requests.at(-1), ['uninstall', { sourceId: 'notes', expectedGeneration: 2, token: 'review-2', purgeData: true }])
+  assert.equal(button('Restore package'), undefined)
+  await click('Retry cleanup')
+  assert.deepEqual(requests.at(-1), ['retry', { sourceId: 'notes', expectedGeneration: 3 }])
+  assert.match(textOf(draw()), /Removed component.*notes-2/)
+  await click('Restore package')
+  await click('Confirm Restore package')
+  assert.deepEqual(requests.at(-1), ['restore', { sourceId: 'notes', expectedGeneration: 4, token: 'review-4', purgeData: false }])
+})
+
+test('managed grants require review and bind exact operations to one Bot and target', async () => {
+  const requests = []
+  const source = { sourceId: 'local', expectedGeneration: 1 }
+  const scope = { ...source, component: 'local.notes', botId: 'writer' }
+  const managed = [{ sourceId: 'local', packageId: 'Notes', generation: 1, components: [
+    { type: 'mcp', id: 'notes', key: 'local.notes', shortName: 'notes', grants: [{ botId: 'chief', operations: ['connect', 'tools/list'] }] },
+    { type: 'skill', id: 'old', key: 'local.old', grants: [], reason: 'terminated' },
+  ] }]
+  const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
+    pluginsDescribeManaged: async body => { requests.push(['describe', body]); return { target: 'https://notes.example', purpose: 'lookup' } },
+    pluginsGrantManaged: async body => { requests.push(['grant', body]); return { managed } },
+    pluginsRevokeManaged: async body => { requests.push(['revoke', body]); return { managed } },
+    pluginsDisableManaged: async body => { requests.push(['disable', body]); return { managed } },
+  } })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  const fill = (label, value) => findAll(draw(), n => n.props?.['aria-label'] === label)[0].props.onChange({ target: { value } })
+  draw()
+  await flush()
+  button('1 installed').props.onClick()
+  assert.match(textOf(draw()), /Chief.*tools\/list.*Writer.*terminated/)
+  button('Grant').props.onClick()
+  await button('Review access').props.onClick()
+  assert.match(textOf(draw()), /notes\.example.*Allow connection and tool discovery.*connect, tools\/list/)
+  button('Cancel').props.onClick()
+  assert.deepEqual(requests, [['describe', scope]])
+  button('Grant').props.onClick()
+  fill('Secret reference ID (optional)', 'ref')
+  assert.equal(button('Review access').props.disabled, true)
+  fill('Secret field', 'token')
+  fill('Secret purpose', 'lookup')
+  fill('Extra operations (one per line)', 'tools/call:*')
+  assert.equal(button('Review access').props.disabled, true)
+  fill('Extra operations (one per line)', 'tools/call:admin.reset')
+  assert.equal(button('Review access').props.disabled, true)
+  fill('Extra operations (one per line)', 'resources/read:uri')
+  assert.equal(button('Review access').props.disabled, true)
+  const operations = findAll(draw(), n => n.props?.['aria-label'] === 'Extra operations (one per line)')[0]
+  fill('Extra operations (one per line)', operations.props.placeholder)
+  assert.equal(button('Review access').props.disabled, false)
+  fill('Extra operations (one per line)', 'tools/call:lookup\nresources/list\nresources/read:notes://one')
+  await button('Review access').props.onClick()
+  assert.match(textOf(draw()), /mcp__notes__lookup/)
+  await button('Confirm grant').props.onClick()
+  const body = { ...scope, binding: { kind: 'secret', id: 'ref', field: 'token', purpose: 'lookup' },
+    operations: ['tools/call:lookup', 'resources/list', 'resources/read:notes://one'] }
+  await button('Revoke').props.onClick()
+  await button('Disable package').props.onClick()
+  assert.deepEqual(requests.slice(1), [
+    ['describe', body], ['grant', { ...body, target: 'https://notes.example' }],
+    ['revoke', { ...scope, botId: 'chief' }], ['disable', source],
+  ])
+})
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
@@ -1196,6 +1396,30 @@ test('PluginsPage omits redundant category chips when only Browser exists and ke
   assert.equal(findAll(ucTree, n => n.type === 'button' && textOf(n) === 'Approve').length, 0, 'no misleading Approve button for unsupported disabled plugin')
   assert.match(textOf(ucTree), /Not supported on this platform\./, 'detail hero error prioritizes unsupported-platform reason')
   assert.doesNotMatch(textOf(ucTree), /changed since it was approved/)
+})
+
+test('failed managed changes refresh the generation and offer cleanup retry immediately', async () => {
+  const pkg = { sourceId: 'kit', packageId: 'Kit', generation: 1, components: [] }
+  let current = pkg
+  let retry
+  const { draw } = mountPluginsPage({ actions: {
+    pluginsList: async () => ({ ...SAMPLE_VIEW, plugins: [], managed: [current] }),
+    pluginsPreviewChangeManaged: async () => ({ changes: [], grants: [], dataBots: [], bots: [], matches: [], token: 'local' }),
+    pluginsUninstallManaged: async () => {
+      current = { ...pkg, generation: 2, pendingCleanup: true }
+      throw new Error('Cleanup failed')
+    },
+    pluginsRetryCleanupManaged: async body => { retry = body; return { managed: [] } },
+  } })
+  const click = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0].props.onClick()
+  draw()
+  await flush()
+  click('1 installed')
+  await click('Uninstall package')
+  await click('Confirm Uninstall package')
+  await flush()
+  await click('Retry cleanup')
+  assert.deepEqual(retry, { sourceId: 'kit', expectedGeneration: 2 })
 })
 
 test('PluginsPage supports search, multi-source filtering, >6 direct display with pagination, quoted &path: copy commands, and custom registry form', async () => {

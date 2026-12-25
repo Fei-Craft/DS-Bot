@@ -4,6 +4,9 @@
 // mark that sits in refined grayscale when inactive and blooms into full brand
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FolderMenu } from './folder-menu.js'
+import { DeepViewFields } from './ui/deep-view-blocks.js'
+import { DeepViewActions, StatusAlert } from './ui/index.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -17,6 +20,7 @@ import { Segmented } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { isReservedCuaPlugin, isUnsupportedPlatform, pluginText as localizedField, shownPlugins } from './plugin-text.js'
 import { DelayedLoading } from './delayed-loading.js'
+import { isManagedMcpOperation, managedToolPrefix } from '../shared/managed-mcp-operations.js'
 
 const DISCOVER_PAGE_SIZE = 24
 
@@ -59,6 +63,8 @@ function pluginErrorText(raw) {
   if (text === 'unsupported-platform') return t('Not supported on this platform.')
   return hostText(text)
 }
+
+const ALREADY_REGISTERED_SOURCE_MESSAGE = 'Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.'
 function safeExternalUrl(raw) {
   if (typeof raw !== 'string') return null
   const text = raw.trim()
@@ -253,10 +259,10 @@ function RefreshGlyph({ spinning }) {
     h('path', { d: 'M16 3.5v4h-4' }))
 }
 
-function Subview({ title, onBack, end = null, children }) {
+function Subview({ title, onBack, backDisabled, end = null, children }) {
   return h('div', { className: 'bt-plg-subview' },
     h('div', { className: 'bt-plg-sub-head' },
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: onBack }, h(ChevronLeftIcon)),
+      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), disabled: backDisabled, onClick: onBack }, h(ChevronLeftIcon)),
       h('h3', null, title),
       end ? h('div', { className: 'bt-plg-sub-end' }, end) : null),
     children)
@@ -557,7 +563,170 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
       : null)
 }
 
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section, Row }) {
+function LocalPluginPreview({ result, onBack, onInstall, managed, busy, Section, Row }) {
+  const { preview, error } = result
+  const existing = preview && (managed ?? []).find(item => item.sourcePath && item.sourcePath === preview.sourceCandidate)
+  const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
+  return h(Subview, {
+    title: t('Preview local plugin'), onBack, backDisabled: busy,
+    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onBack }, t('Cancel')),
+  },
+  error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
+    h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },
+      field(t('Source'), preview.sourceCandidate),
+      field(t('Plugin name'), preview.name),
+      field(t('Schema version'), preview.schemaVersion),
+      field(t('Fingerprint'), preview.fingerprint)),
+    ...preview.components.map(component => h(Section, {
+      key: component.type + ':' + component.id,
+      title: component.type === 'skill' ? t('Skill') : t('MCP server'),
+    },
+    field(t('Name'), component.id),
+    component.transport ? field(t('Transport'), component.transport) : null,
+    component.program ? field(t('Command'), component.program) : null,
+    component.target ? field(t('URL'), component.target) : null,
+    field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
+    h(Section, { key: 'diagnostics', title: t('Diagnostics') },
+      h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
+    existing
+      ? h(StatusAlert, { key: 'registered', error: pluginErrorText(ALREADY_REGISTERED_SOURCE_MESSAGE) })
+      : onInstall && preview.components.length > 0 && h(DeepViewActions, {
+      key: 'install', start: t('Installation grants no permissions and runs no code.'),
+      actions: [{ variant: 'primary', busy, onClick: onInstall, label: busy ? t('Installing…') : t('Confirm installation') }],
+    }),
+  ])
+}
+
+function ManagedChange({ preview, uninstall, label, busy, cancel, confirm, purgeData, setPurgeData }) {
+  const { before, after, changes, grants, dataBots, matches, bots } = preview
+  const list = (title, items) => items.length > 0 && h('div', null, h('strong', null, title), ' · ', items.join(', '))
+  const revision = (title, item) => item && h('div', null,
+    h('strong', null, title), ' · ', [item.name, item.version, item.fingerprint].filter(Boolean).join(' · '),
+    item.components.map(c => h('div', { key: c.type + ':' + c.id },
+      [c.type, c.id, c.transport, c.program, c.target, ...c.dependencies].filter(Boolean).join(' · '))),
+    item.diagnostics.map((reason, i) => h(StatusAlert, { key: i, error: pluginErrorText(reason) })))
+  const purgeLabel = t('Permanently delete plugin data for all listed Bots')
+  return h('div', null,
+    after && h('code', { className: 'bt-plg-code' }, after.sourceCandidate),
+    revision(t('Current package'), before), revision(t('Proposed package'), after),
+    list(t('Changed settings'), changes), list(t('Matching components'), matches),
+    list(t('Affected Bots'), bots),
+    list(t('Permissions to revoke'), grants.map(g => [g.subject.id, g.component, g.operation, g.target, g.purpose].filter(Boolean).join(' · '))),
+    h('div', null, t('Grant access again before using this plugin.')),
+    list(t('Bots with plugin data'), dataBots),
+    uninstall && dataBots.length > 0 && h('div', null, purgeLabel,
+      h(Switch, { label: purgeLabel, on: purgeData, disabled: busy, onChange: setPurgeData })),
+    h(DeepViewActions, {
+      start: purgeData ? t('Deleted data cannot be restored.') : t('Plugin data will be kept.'),
+      actions: [
+        { label: t('Cancel'), disabled: busy, onClick: cancel },
+        { label: t('Confirm {action}', { action: label }), variant: purgeData ? 'danger' : 'primary',
+          disabled: busy || !preview.token, onClick: () => confirm(purgeData) },
+      ],
+    }))
+}
+
+function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update }) {
+  const [review, setReview] = useState(null)
+  const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
+  const granted = pkg.components.some(component => component.grants?.length)
+  const status = pkg.pendingCleanup ? t('Cleanup pending') : pkg.removed ? t('Package uninstalled')
+    : granted ? t('Access granted') : t('Not authorized')
+  const changeAction = (change, label, apply) => actions.pluginsPreviewChangeManaged && apply && {
+    label, disabled: busy || review?.pending,
+    onClick: async () => {
+      setReview({ pending: true })
+      try {
+        const preview = await actions.pluginsPreviewChangeManaged({ ...source, change })
+        setReview({ change, label, apply, preview, purgeData: false })
+      } catch (error) {
+        setReview({ error: pluginErrorText(error.message) })
+      }
+    },
+  }
+  const controls = pkg.pendingCleanup ? [
+    actions.pluginsRetryCleanupManaged && { label: t('Retry cleanup'), disabled: busy,
+      onClick: () => update(actions.pluginsRetryCleanupManaged(source)) },
+  ] : pkg.removed ? [changeAction('restore-managed', t('Restore package'), actions.pluginsRestoreManaged)] : [
+    granted && actions.pluginsDisableManaged && { label: t('Disable package'), disabled: busy || review?.pending,
+      onClick: () => update(actions.pluginsDisableManaged(source)) },
+    changeAction('update-managed', t('Update package'), actions.pluginsUpdateManaged),
+    changeAction('uninstall-managed', t('Uninstall package'), actions.pluginsUninstallManaged),
+  ]
+  return h(Row, { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(' · '), hint: pkg.sourceId },
+    pkg.tombstones?.map(c => h('div', { key: c.key }, [t('Removed component'), c.type, c.id, c.shortName].join(' · '))),
+    pkg.dataBots?.length > 0 && !review?.preview && h('div', null, t('Bots with plugin data'), ' · ', pkg.dataBots.join(', ')),
+    !pkg.removed && !pkg.pendingCleanup && !review?.preview && pkg.components.map(component => h('div', { key: component.key ?? component.type + ':' + component.id },
+      [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
+      [component.conflict, component.reason].filter(Boolean).map(reason => h(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
+      component.key && bots.map(bot => h(ManagedAccess, {
+        key: bot.id, bot, component, source, actions, busy: busy || review?.pending, update, readOnly, disabled: Boolean(component.reason || component.conflict),
+      })))),
+    review?.error && h(StatusAlert, { error: review.error }),
+    !readOnly && (review?.preview ? h(ManagedChange, {
+      preview: review.preview, label: review.label, uninstall: review.change === 'uninstall-managed', busy,
+      purgeData: review.purgeData, setPurgeData: purgeData => setReview({ ...review, purgeData }),
+      cancel: () => setReview(null),
+      confirm: purgeData => {
+        setReview(null)
+        return update(review.apply({ ...source, token: review.preview.token, purgeData }))
+      },
+    }) : h(DeepViewActions, { actions: controls, start: review?.pending && t('Loading…') })))
+}
+
+function ManagedAccess({ bot, component, source, actions, busy, update, readOnly, disabled }) {
+  const [draft, setDraft] = useState(null)
+  const [review, setReview] = useState(null)
+  const [error, setError] = useState('')
+  const grant = component.grants?.find(item => item.botId === bot.id)
+  const scope = { ...source, component: component.key, botId: bot.id }
+  const mcp = component.type === 'mcp'
+  const start = [bot.name || bot.id, grant ? grant.operations.join(', ') : t('Not authorized')].join(' · ')
+  if (readOnly) return h('div', null, start)
+  if (!draft || disabled || grant) return h(DeepViewActions, { start, actions: [
+    grant && { label: t('Revoke'), disabled: busy, onClick: () => update(actions.pluginsRevokeManaged(scope)) },
+    !disabled && !grant && actions.pluginsDescribeManaged && { label: t('Grant'), disabled: busy, onClick: () => setDraft({}) },
+  ] })
+  const field = (key, label, extra) => ({ key, label, value: draft[key] ?? '', onChange: value => setDraft({ ...draft, [key]: value }), ...extra })
+  const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim()
+  const binding = id || name || purpose ? { kind: 'secret', id, field: name, purpose } : null
+  const operations = (draft.operations ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const invalid = Boolean(binding && !(id && name && purpose)) ||
+    operations.some(op => !isManagedMcpOperation(component.shortName, op))
+  const describe = async () => {
+    const body = { ...scope, ...(binding && { binding }), ...(operations.length && { operations }) }
+    setError('')
+    setReview({ pending: true })
+    try {
+      const description = await actions.pluginsDescribeManaged(body)
+      setReview({ body: { ...body, target: description.target }, purpose: description.purpose })
+    } catch (failure) {
+      setError(pluginErrorText(failure.message))
+      setReview(null)
+    }
+  }
+  const close = () => { setReview(null); setDraft(null); setError('') }
+  return h('div', null,
+    h('strong', null, bot.name, ' · ', bot.id),
+    mcp && !review && h(DeepViewFields, { dense: true, busy, fields: [
+      field('id', t('Secret reference ID (optional)')), field('field', t('Secret field')), field('purpose', t('Secret purpose')),
+      field('operations', t('Extra operations (one per line)'), { kind: 'textarea', placeholder: 'tools/call:alias\nresources/list\nresources/read:file:///example' }),
+    ] }),
+    error && h(StatusAlert, { error }),
+    review?.body && h('div', null,
+      h('div', null, review.body.target, ' · ', review.purpose),
+      h('div', null, mcp ? t('Allow connection and tool discovery') : t('Skill'), ' · ',
+        (mcp ? ['connect', 'tools/list', ...operations.map(op => op.startsWith('tools/call:')
+          ? managedToolPrefix(component.shortName) + op.slice(11) : op)] : ['skill.read']).join(', '))),
+    h(DeepViewActions, { actions: [
+      { label: t('Cancel'), disabled: busy || review?.pending, onClick: close },
+      review?.body ? { label: t('Confirm grant'), variant: 'primary', disabled: busy || !review.body.target,
+        onClick: () => { close(); return update(actions.pluginsGrantManaged(review.body)) } }
+        : { label: t('Review access'), disabled: busy || invalid || review?.pending, onClick: describe },
+    ] }))
+}
+
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onInstallManaged, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [name, setName] = useState('')
@@ -574,6 +743,34 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const disabled = readOnly || busy || !view
+  const pickerActions = useMemo(() => ({
+    folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
+  }), [actions.folders, actions.folderList, actions.folderPick])
+  const [result, setResult] = useState(null)
+  const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
+  const previewFolder = async path => {
+    const pending = { path }
+    setResult(pending)
+    try {
+      const response = await actions.pluginsPreview(path)
+      setResult(current => current === pending ? response : current)
+    } catch (error) {
+      setResult(current => current === pending ? showError(error) : current)
+    }
+  }
+  if (result) return h(LocalPluginPreview, {
+    result, busy, Section, Row, managed: view?.managed,
+    onBack: () => setResult(null),
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+      if (disabled) return
+      const { sourceCandidate, fingerprint } = result.preview
+      try {
+        await onInstallManaged({ path: sourceCandidate, fingerprint })
+      } catch (error) {
+        setResult(current => current === result ? showError(error) : current)
+      }
+    } : null,
+  })
 
   const submitCustom = async (event) => {
     event.preventDefault()
@@ -652,6 +849,12 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   return h(Subview, { title: t('Custom plugin'), onBack },
     localError ? h('div', { className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(localError))) : null,
+    actions.pluginsPreview && h(Section, { title: t('Preview local plugin') },
+      h(Row, { label: t('Folder'), hint: t('Preview only. Nothing will be installed or run.') },
+        h(FolderMenu, {
+          actions: pickerActions, disabled, team: true, pickerLabel: t('Choose a folder…'), onPick: previewFolder,
+          run: task => task.catch(error => setResult(showError(error))),
+        }))),
     h(Section, { title: t('Package or repository') },
       h('form', { className: 'bt-plg-form', onSubmit: submitCustom },
         kind === 'dsh'
@@ -854,6 +1057,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         if (!aliveRef.current || seq !== seqRef.current) throw failure
         const handled = onError?.(failure) === true
         if (!handled) setError(hostText(failure?.message ?? String(failure)))
+        if (id === 'managed') return load(false, { keepError: true }).then(() => { throw failure })
         throw failure
       })
       .finally(() => {
@@ -1096,13 +1300,19 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(AddCustomSection, {
-        key: 'add-custom',
+        key: 'add-custom', actions,
         view,
         busy: busyId !== null,
         readOnly,
         onBack: () => setSubview(null),
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: body => runInstall(body, 'custom'),
+        onInstallManaged: async body => {
+          await exec('managed', actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
+            onError: () => true,
+          })
+          setSubview('installed')
+        },
         onSaveSource: body => exec('source', actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: id => exec('source', actions.pluginsSourceRemove(id)).catch(() => {}),
         Section,
@@ -1117,6 +1327,12 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(Subview, { title: t('Installed'), onBack: () => setSubview(null) },
+        view?.managed?.length > 0 ? h(Section, { title: t('Managed plugins') },
+          view.managed.map(pkg => h(ManagedPackage, {
+            key: JSON.stringify([pkg.sourceId, pkg.generation]), pkg, bots, Row, actions, readOnly,
+            busy: busyId !== null,
+            update: promise => exec('managed', promise.then(result => result.managed ? { ...view, managed: result.managed } : result)).catch(() => {}),
+          }))) : null,
         installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser plugins')),
@@ -1186,7 +1402,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       h('div', { className: 'bt-plg-bar-end' },
         h(InstalledSummary, {
           plugins: activeInstalledIcons,
-          count: installedAll.length,
+          count: installedAll.length + (view?.managed?.length ?? 0),
           onClick: () => setSubview('installed'),
         }),
         h('button', {
@@ -1310,7 +1526,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               className: 'bt-soft bt-soft-sm',
               onClick: () => setDiscoverLimit(n => n + DISCOVER_PAGE_SIZE),
             }, t('Show more ({count})', { count: remainingCommunity }))) : null) : null,
-        !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
+        !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 && !(category === 'all' && view?.managed?.length)
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],

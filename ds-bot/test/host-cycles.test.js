@@ -32,6 +32,7 @@ test('channel.js re-exports errorCode from zero-dependency errors.js leaf', () =
   assert.equal(isInternalError(Object.assign(new Error('missing'), { code: 'ENOENT' })), true)
   assert.equal(isInternalError(new Error('refused')), false)
   assert.equal(errorCode(Object.assign(new Error('ro'), { code: 'bot/read-only' })), 'bot/read-only')
+  assert.equal(errorCode(Object.assign(new Error('lost lock'), { code: 'ELOCKLOST' })), 'bot/read-only')
   assert.equal(errorCode(new RangeError('boom')), 'bot/internal')
   assert.equal(errorCode(new Error('Unknown Bot')), 'bot/refused')
 })
