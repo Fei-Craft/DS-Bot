@@ -531,6 +531,56 @@ test('the time a Bot names is shown, also when an event came before its first lo
   host.end('b')
 })
 
+test('a look cut off at the output limit is no result: the Bot rests', async (t) => {
+  const host = await start(t, { bot: CARES })
+  await host.look()
+  host.say('b', 'I looked at the checks and', 'bash'); host.end('b', { kind: 'max-tokens' })
+  const { done, today, look } = host.bot().pace
+  assert.deepEqual([done, today?.done ?? 0, look.idle], [undefined, 0, 1])
+  assert.ok(look.at > Date.now() + HOUR / 2)
+})
+
+test('what another Bot asks for does not undo the return the user was told of', async (t) => {
+  const host = await start(t)
+  host.open('b', host.userWrites('b'))
+  await host.comeBack({ in_minutes: 60, for: 'See the build' })
+  host.end('b')
+  const set = host.bot().pace.next
+  const asked = { content: textBlock('Fix the links'), source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'a', exchangeId: 'r1' } }
+  host.open('b', asked)
+  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'See the links' }), /You already come back at .* \(See the build\), and that stands/)
+  await assert.rejects(host.comeBack({ in_minutes: 0 }), /that stands/)
+  assert.deepEqual(host.bot().pace.next, set)
+  // The user in that turn can change it, and so can the request that set one.
+  host.joins('b', 'Never mind the build')
+  assert.match(await host.comeBack({ in_minutes: 0 }), /^Called off/)
+  host.end('b')
+  host.open('b', asked)
+  await host.comeBack({ in_minutes: 5, for: 'See the links' })
+  assert.match(await host.comeBack({ in_minutes: 10, for: 'See the pages' }), /It replaces the return/)
+  host.end('b')
+})
+
+test('a watch that rests again while the others start is not forgotten', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const { router } = host.rt.events
+  await host.look()
+  for (const name of ['One', 'Two']) await host.call('watch', { kind: 'session', name, config: { botId: 'a' } })
+  host.end('b')
+  const bot = host.bot()
+  const [one, two] = router.listWatches({ isUser: true }).map(({ id }) => id)
+  const enabled = () => [one, two].map(id => router.getWatch(id).enabled)
+  await host.rt.dutyWatches(bot, 'off')
+  const starting = host.rt.dutyWatches(bot, 'on')
+  for (let i = 0; i < 50 && !enabled()[0]; i += 1) await Promise.resolve()
+  assert.deepEqual(enabled(), [true, false])
+  await host.rt.dutyWatches(bot, 'off')
+  await starting
+  assert.deepEqual([enabled(), bot.pace.resting], [[false, true], [one]])
+  await host.rt.dutyWatches(bot, 'on')
+  assert.deepEqual([enabled(), bot.pace.resting], [[true, true], undefined])
+})
+
 test('a new Bot greets the user before it looks for work', async (t) => {
   const host = await start(t)
   let ready

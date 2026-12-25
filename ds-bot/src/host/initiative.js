@@ -528,6 +528,11 @@ export function install(rt) {
       const pace = bot.pace ??= {}
       const own = ownTurn(id)
       const before = own ? (pace.look?.for === undefined ? undefined : pace.look) : returnOf(bot)
+      const turn = rt.live?.get(id)?.info
+      // What another Bot asks for does not undo what was set for someone else.
+      if (!own && before !== undefined && turn?.role === 'request' && rt.userInTurn?.(id) !== true && before.by !== turn.exchangeId) {
+        refuse(`You already come back at ${clock(before.at)} for something else (${before.for}), and that stands. Do this then as well, or answer with how far it is.`)
+      }
       const drop = () => {
         if (!own) dropReturn(bot)
         else { delete pace.look.at; delete pace.look.for }
@@ -556,7 +561,7 @@ export function install(rt) {
       else {
         const imOrigin = rt.captureImOrigin?.(id)
         // The exchange it is set in: that stays the same when the chat moves on in the middle.
-        const by = rt.live?.get(id)?.info?.exchangeId
+        const by = turn?.exchangeId
         pace.next = { at, for: about, setAt: now, ...(typeof by === 'string' ? { by } : {}), ...(imOrigin === undefined ? {} : { imOrigin }) }
       }
       await rt.save()

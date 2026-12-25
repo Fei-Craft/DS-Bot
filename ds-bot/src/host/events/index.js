@@ -1259,26 +1259,27 @@ export function install(rt) {
     if (rt.readOnly?.() !== undefined) return
     const pace = bot.pace ??= {}
     const own = router.listWatches({ isUser: true }).filter(watch => watch.duty === bot.id)
-    const resting = new Set((pace.resting ?? []).filter(id => own.some(watch => watch.id === id)))
-    const keep = () => { if (resting.size > 0) pace.resting = [...resting]; else delete pace.resting }
-    keep()
+    // Read again each time: the user can switch once more while a secret is loaded.
+    const rests = id => pace.resting?.includes(id) === true
+    const keep = (ids) => { if (ids.length > 0) pace.resting = ids; else delete pace.resting }
+    keep((pace.resting ?? []).filter(id => own.some(watch => watch.id === id)))
     for (const { id, enabled } of own) {
       try {
         if (state === 'drop') deleteWatch(id, { isUser: true })
         else if (state === 'off' && enabled) {
           router.toggleWatch(id, false, { isUser: true })
-          resting.add(id)
-        } else if (state === 'on' && resting.has(id)) {
+          if (!rests(id)) keep([...pace.resting ?? [], id])
+        } else if (state === 'on' && rests(id)) {
           await loadSecretsForWatch(id)
           // Stopped or switched off again meanwhile.
           if (bot.duty?.on !== true || bot.duty.text === '' || pace.look?.held === true) return
+          if (!rests(id)) continue
           router.toggleWatch(id, true, { isUser: true })
-          resting.delete(id)
+          keep(pace.resting.filter(other => other !== id))
         }
       } catch (error) {
         rt.warn('ds-bot: the watch %s of %s was not switched: %s', id, bot.id, error?.message ?? error)
       }
-      keep()
     }
     if (state === 'drop') delete pace.resting
     if (state === 'on') void rt.save().catch(() => {})

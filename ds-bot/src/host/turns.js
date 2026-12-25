@@ -4067,7 +4067,7 @@ export function install(rt) {
             silent: isSilentTurnText(silentReply),
             seen: uiToolCount > 0 || changedFiles || asks,
             reply: silentReply,
-            failed: failure !== undefined || reasonKind === 'aborted',
+            failed: failure !== undefined || cutOff || reasonKind === 'aborted',
             // DSH also cuts turns off by itself, as when the account is signed out.
             stoppedByUser: reasonKind === 'aborted' && (cancelCause === 'user' || reason.reason?.reason === 'ds-bot/stopped'),
             hostStopped: reasonKind === 'interrupted' || (reasonKind === 'aborted' && cancelCause === 'disposed'),
