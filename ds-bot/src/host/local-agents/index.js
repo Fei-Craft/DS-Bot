@@ -9,7 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
-import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
+import { output, projectToolSchemaEntry, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
@@ -662,31 +662,42 @@ export function install(rt, {
       // schedule tools ride along too: they are not team tools (they belong to the
       // harness preset), but without them the CLI finds no scheduling tool in the
       // MCP catalog at all and falls back on its own native scheduler — invisible
-      // to the user's team — exactly what the bridge instructions forbid.
+      // to the user's team — exactly what the bridge instructions forbid. MCP capabilities attached to this Bot cross too.
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
+      const mounted = rt.mountedMcpOf?.(sessionId, liveAgent)?.tools ?? []
+      const owned = new Set(mounted)
+      const capabilityNames = new Set(mounted.map(tool => tool.name))
+      const accepts = definition => names.has(definition?.name) || owned.has(definition)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(tool => names.has(tool.name))
+      if (live !== undefined) {
+        const probed = capabilityNames.size === 0 ? [] : toolSchemasByName(ctx, liveAgent, capabilityNames, accepts)
+        const capabilities = new Map((probed ?? mounted.map(projectToolSchemaEntry)).map(tool => [tool.name, tool]))
+        return live.flatMap(tool => names.has(tool.name) ? [tool] : capabilities.has(tool.name) ? [capabilities.get(tool.name)] : [])
+      }
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
       // restrictions remain authoritative (#2553).
-      if (liveAgent !== undefined) {
-        const probed = toolSchemasByName(ctx, liveAgent, names)
-        if (probed !== undefined && probed.length > 0) return probed
-      }
-      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool.name))
-      if (fromOptions.length > 0) return fromOptions
-      // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
-      // the host cannot enumerate or look up bound tools by name: project the Bot's
-      // currently scoped team/local-agent tools directly.
+      const probed = liveAgent === undefined ? undefined
+        : toolSchemasByName(ctx, liveAgent, new Set([...names, ...capabilityNames]), accepts)
+      if (probed?.length > 0) return probed
+
+      // Refresh mounted MCP schemas even when the host cannot probe; the options
+      // list belongs to the turn that opened the bridge, not the current tool set.
+      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool?.name))
       const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
-      if (ptcOnly && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
-        return rt.scopedToolsOf(sessionId).filter(tool => names.has(tool.name))
+      const fallback = fromOptions.length === 0 && ptcOnly && sessionId !== undefined
+        ? (rt.scopedToolsOf?.(sessionId) ?? []).filter(tool => names.has(tool?.name)) : fromOptions
+      if (probed !== undefined || mounted.length === 0) return fallback
+      const schemas = new Map(fallback.map(tool => [tool.name, tool]))
+      for (const tool of mounted) {
+        const schema = projectToolSchemaEntry(tool)
+        if (schema !== undefined) schemas.set(schema.name, schema)
       }
-      return []
+      return [...schemas.values()]
     },
   })
 
