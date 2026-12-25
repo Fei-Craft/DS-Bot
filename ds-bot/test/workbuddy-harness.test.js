@@ -1070,7 +1070,7 @@ test('explicit false or null MCP capabilities never advertise http transport', a
   assert.equal(engine.caps.mcpMode, 'http')
 })
 
-test('canSteer requires a live peer and requestId, and steer rejects when it cannot land', async () => {
+test('canSteer reports live ACP turns while steer requires a requestId and rejects when it cannot land', async () => {
   const engine = makeEngine()
   const requests = []
   let failRequest = false
@@ -1090,10 +1090,16 @@ test('canSteer requires a live peer and requestId, and steer rejects when it can
   session.running = true
   session.promptTurn = { cancelled: false, settle: () => {} }
 
-  // Before the session/prompt ACK records messageId, canSteer must be false and steer must reject.
-  assert.equal(engine.canSteer(session), false, 'cannot steer before requestId ACK arrives')
+  // Before the session/prompt ACK records messageId, canSteer still reports a live
+  // turn (the adapter's kind='acp' liveness contract), while steer itself refuses
+  // to send a frame without expectedRequestId.
+  assert.equal(engine.canSteer(session), true, 'running turn stays live for ACP liveness checks before ACK')
   await assert.rejects(engine.steer(session, 'follow up'), /no live request id/)
   assert.equal(requests.length, 0)
+
+  session.running = false
+  assert.equal(engine.canSteer(session), false, 'an ended turn is not live')
+  session.running = true
 
   // Once requestId is present, canSteer is true and steer sends expectedRequestId and calls beforeDispatch.
   session.promptTurn.messageId = 'req-42'
@@ -1211,4 +1217,70 @@ test('open failure does not evict a replacement session from the sessions regist
   engine.peer = noIdPeer
   await assert.rejects(engine.open('s1', { cwd: tempDir('dsb-wb-cwd-'), preset: 'workspace-write', requiredPreset: () => undefined }), error => error?.code === 'LOCAL_AGENT_PROTOCOL')
   assert.equal(engine.sessions.get('s1'), replacement, 'missing sessionId must not delete a replacement entry')
+})
+
+test('idle close does not kill the shared child while a listModels probe is in flight', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 100 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    await engine.closeSession(session, { forget: true })
+    assert.equal([...engine.sessions.values()].filter(item => !item.dead).length, 0, 'no live session remains to hold the idle timer')
+
+    const peer = engine.peer
+    const realRequest = peer.request.bind(peer)
+    peer.request = async (method, params, options) => {
+      const result = await realRequest(method, params, options)
+      if (method === 'session/new') await delay(300)
+      return result
+    }
+
+    const models = await engine.listModels({ cwd })
+    assert.ok(models.length > 0, 'model catalog probe completes across the idle boundary')
+    assert.ok(engine.child !== undefined, 'child must survive an idle timer that fired mid-probe')
+    assert.ok(engine.idleTimer !== undefined, 'idle timer is re-armed once the probe finishes')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('cancel-ack timeout with an unconfirmed session/close never resumes that id on the same peer', async () => {
+  const logFile = join(tempDir('dsb-wb-rec-'), 'wire.jsonl')
+  const engine = makeEngine({
+    fixtureArgs: ['--no-cancel-ack', '--no-session-close', '--record', logFile],
+    deps: { cancelAckTimeoutMs: 100, closeTimeoutMs: 120 },
+  })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const sibling = await engine.open('s2', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const wedgedCliId = session.acpSessionId
+
+    const wedged = engine.prompt(session, [{ type: 'text', text: 'hang forever' }], {}).catch(error => error)
+    await delay(60)
+    engine.cancel(session)
+    await assert.rejects(engine.waitForPrompt(session), error => error?.code === 'LOCAL_AGENT_EXIT')
+    void wedged
+
+    assert.equal(session.dead, true)
+    assert.equal(engine.sessions.has('s1'), false)
+    assert.notEqual(session.remoteClosed, true, 'an unconfirmed session/close must not mark remoteClosed true')
+
+    await assert.rejects(
+      engine.open('s1-resume-only', { cwd, resumeId: wedgedCliId, resumeOnly: true, preset: 'workspace-write', requiredPreset: () => undefined }),
+      error => error?.code === 'LOCAL_AGENT_SESSION_LOST',
+    )
+
+    const reopened = await engine.open('s1-retry', { cwd, resumeId: wedgedCliId, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.notEqual(reopened.acpSessionId, wedgedCliId, 'fallback opens a fresh session rather than resuming the un-detached id on the same peer')
+    assert.equal(reopened.resumed, false)
+    await engine.prompt(reopened, [{ type: 'text', text: 'after detach timeout' }], {})
+    await engine.prompt(sibling, [{ type: 'text', text: 'sibling still works' }], {})
+
+    const frames = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(frames.some(frame => frame.method === 'session/close' && frame.params.sessionId === wedgedCliId))
+    assert.equal(frames.some(frame => frame.method === 'session/resume' && frame.params.sessionId === wedgedCliId), false)
+  } finally {
+    await closeEngine(engine)
+  }
 })

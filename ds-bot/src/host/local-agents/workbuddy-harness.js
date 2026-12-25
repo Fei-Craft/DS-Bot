@@ -249,6 +249,11 @@ export class WorkbuddyHarnessEngine {
     this.starting = undefined
     this.epoch = 0
     this.sessions = new Map()
+    this.activeProbes = 0
+    // `acpSessionId -> peer` for session/close requests whose confirmation never
+    // arrived while that child stayed alive: a late close could still detach the
+    // id on this peer, so resumeSession must not reuse it there.
+    this.unconfirmedCloses = new Map()
     this.catalog = deps.catalog ?? { listed: { modes: [], configOptions: [], models: [] }, writeEpoch: 0, invalidateEpoch: 0 }
     this.listed = this.catalog.listed
     this.commands = new Map()
@@ -1070,6 +1075,14 @@ export class WorkbuddyHarnessEngine {
   }
 
   async resumeSession(peer, { cwd, mcp, resumeId, resumeOnly, mcpModes, signal }) {
+    if (this.unconfirmedCloses.get(resumeId) === peer && peer.closeError === undefined) {
+      // An earlier close of this attachment on the same live child never
+      // confirmed. Open a fresh branch instead of resuming into a still-held or
+      // late-closed remote session; the adapter replays history on resumed=false.
+      if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
+      const fresh = await this.newSession(peer, { cwd, mcp, mcpModes: this.mcpModes(mcp), signal })
+      return { reply: fresh.reply, loaded: false, mcpAttached: fresh.mcpAttached }
+    }
     let index = 0
     let busyRetries = 0
     while (index < mcpModes.length) {
@@ -1144,12 +1157,24 @@ export class WorkbuddyHarnessEngine {
       // child alive is the last chance to detach the wedged turn remotely: a
       // later forget() finds no entry and would skip session/close.
       const peer = session._peer ?? this.peer
-      if (session.acpSessionId !== undefined && !session.remoteClosed && peer !== undefined && peer.closeError === undefined) {
+      if (session.acpSessionId !== undefined && !session.remoteClosed) {
         // Await the bounded close: a resume that starts right after this
         // failure must not overtake the detach on a shared child, which would
         // attach the new conversation to a still-held session.
-        await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
-        session.remoteClosed = true
+        if (peer !== undefined && peer.closeError === undefined) {
+          try {
+            await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
+            session.remoteClosed = true
+          } catch {
+            // A timed-out local RPC leaves the detach unconfirmed on a live
+            // shared child: keep remoteClosed false and bar resuming that id on
+            // this peer while a late close could still detach it.
+            if (peer.closeError === undefined && this.peer === peer) this.unconfirmedCloses.set(session.acpSessionId, peer)
+            else session.remoteClosed = true
+          }
+        } else {
+          session.remoteClosed = true
+        }
       }
       session.dead = true
       if (this.sessions.get(String(session.dshSessionId)) === session) {
@@ -1267,10 +1292,10 @@ export class WorkbuddyHarnessEngine {
 
   canSteer(session) {
     const peer = session?._peer ?? this.peer
-    const expectedRequestId = session?.promptTurn?.messageId
-    return session?.running === true
-      && peer !== undefined && peer.closeError === undefined
-      && typeof expectedRequestId === 'string' && expectedRequestId !== ''
+    // The adapter treats kind='acp' like AcpEngine and reads canSteer as turn
+    // liveness, never to send a steer frame. Whether steer() can address a turn
+    // requires the ACK requestId and is enforced inside steer() itself.
+    return session?.running === true && peer !== undefined && peer.closeError === undefined
   }
 
   // Steering mid-turn goes out as a second prompt frame in the harness's own
@@ -1366,9 +1391,11 @@ export class WorkbuddyHarnessEngine {
       try {
         await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
         session.remoteClosed = true
+        this.unconfirmedCloses.delete(session.acpSessionId)
       } catch {
         unloaded = peer.closeError !== undefined || this.peer !== peer
         if (unloaded) session.remoteClosed = true
+        else this.unconfirmedCloses.set(session.acpSessionId, peer)
       }
     }
     if (forget) this.forget(session.dshSessionId, { expectedSession: session, skipRemoteClose: true })
@@ -1434,31 +1461,37 @@ export class WorkbuddyHarnessEngine {
   }
 
   async listModels({ cwd }) {
-    const peer = await this.ensure()
-    // A throwaway session lists the model catalog without touching any real
-    // conversation: new, read config, delete (or close if delete is absent).
-    // When the agent refuses session creation unauthenticated, the error is
-    // the honest answer.
-    const probeReply = await peer.request('session/new', { cwd: cwd ?? resolve('.'), mcpServers: [] }, { timeout: OPEN_TIMEOUT_MS })
-    const probeSession = probeReply?.sessionId
+    this.activeProbes += 1
     try {
-      const configOptions = Array.isArray(probeReply?.configOptions) ? probeReply.configOptions : []
-      this.rememberConfig(configOptions)
-      const models = this.modelsFromConfig(configOptions)
-      const thoughtEntry = configEntryOf(configOptions, 'thought_level')
-      if (thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string' && !this.defaultEfforts.has('')) {
-        this.defaultEfforts.set('', thoughtEntry.currentValue)
-      }
-      return models
-    } finally {
-      if (probeSession !== undefined && peer.closeError === undefined) {
-        if (this.caps.deleteSession) {
-          await peer.request('session/delete', { sessionId: probeSession }, { timeout: 10_000 })
-            .catch(() => peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {}))
-        } else {
-          await peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {})
+      const peer = await this.ensure()
+      // A throwaway session lists the model catalog without touching any real
+      // conversation: new, read config, delete (or close if delete is absent).
+      // When the agent refuses session creation unauthenticated, the error is
+      // the honest answer.
+      const probeReply = await peer.request('session/new', { cwd: cwd ?? resolve('.'), mcpServers: [] }, { timeout: OPEN_TIMEOUT_MS })
+      const probeSession = probeReply?.sessionId
+      try {
+        const configOptions = Array.isArray(probeReply?.configOptions) ? probeReply.configOptions : []
+        this.rememberConfig(configOptions)
+        const models = this.modelsFromConfig(configOptions)
+        const thoughtEntry = configEntryOf(configOptions, 'thought_level')
+        if (thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string' && !this.defaultEfforts.has('')) {
+          this.defaultEfforts.set('', thoughtEntry.currentValue)
+        }
+        return models
+      } finally {
+        if (probeSession !== undefined && peer.closeError === undefined) {
+          if (this.caps.deleteSession) {
+            await peer.request('session/delete', { sessionId: probeSession }, { timeout: 10_000 })
+              .catch(() => peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {}))
+          } else {
+            await peer.request('session/close', { sessionId: probeSession }, { timeout: 10_000 }).catch(() => {})
+          }
         }
       }
+    } finally {
+      this.activeProbes -= 1
+      this.rearmIdleClose()
     }
   }
 
@@ -1466,13 +1499,13 @@ export class WorkbuddyHarnessEngine {
   // Idle lifecycle: the child exits when nothing used it for a while. The
   // agent keeps its durable sessions; a later open resumes them.
   scheduleIdleClose() {
-    if (this.deps.idleCloseMs === 0) return
+    if (this.deps.idleCloseMs === 0 || this.activeProbes > 0) return
     clearTimeout(this.idleTimer)
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined
-      // A session that outlived the window keeps the child: its end re-arms
-      // this timer, so an idle child never stays behind for want of one.
-      if ([...this.sessions.values()].some(session => !session.dead)) return
+      // A session or model probe that outlived the window keeps the child: its
+      // end re-arms this timer, so an idle child never stays behind for want of one.
+      if (this.activeProbes > 0 || [...this.sessions.values()].some(session => !session.dead)) return
       void this.close({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
     }, this.deps.idleCloseMs ?? IDLE_CLOSE_MS)
     this.idleTimer.unref?.()
@@ -1514,6 +1547,7 @@ export class WorkbuddyHarnessEngine {
       this.endTurn(session)
     }
     this.sessions.clear()
+    this.unconfirmedCloses.clear()
     if (peer !== undefined) {
       peer.close(Object.assign(new Error(`${this.name} closed`), { code: 'LOCAL_AGENT_EXIT' }))
     }

@@ -179,7 +179,8 @@ test('the harness catalog entry is exactly what the adapter must spawn', async (
   const spec = harnessSpec()
   assert.equal(spec.kind, 'acp', 'the adapter treats it as an ACP family route')
   assert.equal(spec.productId, 'workbuddy-desktop')
-  assert.deepEqual(spec.version ?? [], [], 'no CLI version probe exists for a harness route')
+  assert.equal(Object.hasOwn(spec, 'version'), false, 'no CLI version probe exists for a harness route')
+  assert.equal(spec.version, undefined)
 })
 
 test('a user turn streams through the harness engine into the agent loop', async (t) => {
