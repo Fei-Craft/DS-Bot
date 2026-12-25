@@ -813,6 +813,7 @@ var init_zh = __esm({
       "example.com — leave empty for all sites": "example.com — 留空表示所有网站",
       About: "关于",
       "Show less": "收起",
+      "Interactive view": "交互视图",
       "Show more": "展开",
       "Admin leads": "管理员主持",
       "The admin answers plain messages.": "管理员回答未点名的消息。",
@@ -5264,6 +5265,7 @@ var init_ja = __esm({
       "example.com — leave empty for all sites": "example.com — 空欄ですべてのサイト",
       "About": "概要",
       "Show less": "折りたたむ",
+      "Interactive view": "インタラクティブビュー",
       "Show more": "もっと見る",
       "Admin leads": "管理者が進行",
       "The admin answers plain messages.": "通常のメッセージには管理者が返信します。",
@@ -9994,6 +9996,7 @@ var init_ko = __esm({
       "example.com — leave empty for all sites": "example.com — 비워 두면 모든 사이트에 적용",
       About: "소개",
       "Show less": "접기",
+      "Interactive view": "인터랙티브 뷰",
       "Show more": "더 보기",
       "Admin leads": "관리자 진행",
       "The admin answers plain messages.": "일반 메시지에는 관리자가 답합니다.",
@@ -14760,6 +14763,7 @@ var init_es = __esm({
       "example.com — leave empty for all sites": "example.com — déjalo vacío para todos los sitios",
       About: "Acerca de",
       "Show less": "Mostrar menos",
+      "Interactive view": "Vista interactiva",
       "Show more": "Mostrar más",
       "Admin leads": "El administrador dirige",
       "The admin answers plain messages.": "El administrador responde a los mensajes sin menciones.",
@@ -19517,6 +19521,7 @@ var init_fr = __esm({
       "example.com — leave empty for all sites": "example.com — laisser vide pour tous les sites",
       "About": "À propos",
       "Show less": "Voir moins",
+      "Interactive view": "Vue interactive",
       "Show more": "Voir plus",
       "Admin leads": "L’admin dirige",
       "The admin answers plain messages.": "Les messages sans mention reçoivent une réponse de l’admin.",
@@ -24247,6 +24252,7 @@ var init_de = __esm({
       "example.com — leave empty for all sites": "example.com – leer lassen für alle Websites",
       About: "Über",
       "Show less": "Weniger anzeigen",
+      "Interactive view": "Interaktive Ansicht",
       "Show more": "Mehr anzeigen",
       "Admin leads": "Admin moderiert",
       "The admin answers plain messages.": "Der Admin antwortet auf Nachrichten ohne Erwähnungen.",
@@ -29299,7 +29305,7 @@ function relaysBefore(contexts, steps, step) {
   }
   return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
+function commRunIndex(order, peers, hiddenTurns = []) {
   const turns2 = [];
   for (const entry of order) {
     const peer = peers[entry];
@@ -29307,19 +29313,34 @@ function commRunOf(order, peers, turn, hiddenTurns = []) {
     if (hidden && peer === void 0) continue;
     turns2.push({ turn: entry, peer, hidden });
   }
-  const at3 = turns2.findIndex((entry) => entry.turn === turn);
-  if (at3 === -1 || turns2[at3].peer === void 0) return null;
+  const at3 = /* @__PURE__ */ new Map();
+  for (let index = 0; index < turns2.length; index += 1) {
+    const turn = turns2[index].turn;
+    if (!at3.has(turn)) at3.set(turn, index);
+  }
+  const countFrom = [];
+  const peerIdsFrom = [];
+  for (let index = turns2.length - 1; index >= 0; index -= 1) {
+    const entry = turns2[index];
+    if (entry.peer === void 0) continue;
+    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
+    const rest = next >= 0 ? peerIdsFrom[next] : [];
+    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
+  }
+  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
+}
+function commRunFromIndex(index, turn) {
+  const at3 = index.at.get(turn);
+  if (at3 === void 0) return null;
+  const turns2 = index.turns;
+  if (turns2[at3].peer === void 0) return null;
   const previous = turns2[at3 - 1];
   if (previous?.peer !== void 0 && previous.hidden) return "folded";
-  let count = 0;
-  const peerIds = [];
-  for (let index = at3; index < turns2.length; index += 1) {
-    const entry = turns2[index];
-    if (entry.peer === void 0 || index > at3 && !turns2[index - 1].hidden) break;
-    count += entry.hidden ? 2 : 1;
-    if (!peerIds.includes(entry.peer)) peerIds.push(entry.peer);
-  }
-  return { count, peerIds };
+  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
+}
+function commRunOf(order, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn);
 }
 function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
@@ -46951,7 +46972,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
   .bt-msg:has(>.bt-msg-line>.bt-tools[data-open]){margin-bottom:40px}
   .bt-tool{width:36px;height:36px}
   .bt-menu button,.bt-menu [role=menuitem],.bt-react-strip button{min-height:44px}
-  .bt-utools[data-open]{opacity:1;visibility:visible}
+  .bt-utools[data-open]{opacity:1;pointer-events:auto}
   .bt-utools button{width:44px;height:44px}
 }
 :is(body[data-bt-room],.dsb-chat[data-bt-room]) .bt-voice{display:none!important}
@@ -49879,6 +49900,7 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-fields{display:flex;flex-direction:column;gap:8px;min-width:0}
 .bt-q-fields-dense{gap:6px}
 .bt-q-field-row{display:flex;flex-direction:column;gap:4px;min-width:0}
+.bt-q-field-row>.bt-q-field{flex:none}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}
@@ -51452,6 +51474,12 @@ var COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-coll
 var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
 var FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
 var FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])';
+var DSH_RETURN_CSS = `
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name),
+:has(>[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name),
+[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+`;
 var DSH_SHELL_CSS = `
 :root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
@@ -71376,7 +71404,7 @@ var SECRET_CSS = `
 .bt-secret-field-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
 .bt-secret-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-secret-field{align-items:center;min-height:36px}
-.bt-secret-field-multi{padding:7px 11px}
+.bt-secret-field-multi{padding:7px 11px;align-items:stretch}
 .bt-secret .bt-secret-field,.bt-secret .bt-secret-ref-input{min-height:38px;padding:8px 12px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .12s ease,box-shadow .12s ease,background-color .12s ease}
 .bt-secret .bt-secret-field:focus-within,.bt-secret .bt-secret-ref-input:focus{border-color:var(--bt-accent);background:var(--bt-card);box-shadow:0 0 0 2px var(--bt-accent-soft);outline:none}
 .bt-secret-body>.bt-secret-field,.bt-secret-input-group>.bt-secret-field,.bt-secret-add>.bt-secret-field{flex:none}
@@ -71898,12 +71926,14 @@ var AGENT_CARDS_CSS = `
 .bt-field-label .bt-loading{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-weight:400;color:var(--bt-ink-3)}
 .bt-loading-spin{flex:none;width:10px;height:10px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-3);animation:bt-model-spin .7s linear infinite}
 .bt-cli-group-row{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-cli-group-toggle,.bt-cli-group-head{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+.bt-menu button.bt-cli-group-toggle,.bt-cli-group-toggle,.bt-cli-group-head{flex:1;width:auto;min-width:0;display:flex;align-items:center;gap:6px}
 .bt-cli-menu-logo{flex:none;width:16px;height:16px;border-radius:4px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover;font-size:8px}
 .bt-cli-menu-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);margin-right:2px}
 .bt-cli-menu-dot[data-state=true]{background:var(--bt-green)}
 .bt-cli-menu-dot[data-state=false]{background:var(--bt-warn)}
-.bt-cli-menu-login{flex:none;min-height:22px;padding:0 6px}
+.bt-cli-menu-login,.bt-menu button.bt-cli-menu-login{flex:none;width:auto;min-height:22px;padding:0 6px;font-size:12px;line-height:18px;color:var(--bt-ink-2);justify-content:center;white-space:nowrap}
+.bt-menu button.bt-cli-menu-login:hover{background:var(--bt-active);color:var(--bt-ink)}
+@media (hover:none){.bt-menu button.bt-cli-menu-login{min-height:44px;padding:0 8px}}
 .bt-menu button.bt-cli-model-item{padding-left:28px}
 .bt-cli-reading{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-runmode{display:flex;flex-direction:column;gap:12px;padding:0 12px 12px}
@@ -79920,39 +79950,137 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
-var FENCE = /^ {0,3}(`{3,}|~{3,})/;
-var UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i;
-var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
+var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
+var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
+  "dsh-ui",
+  ...DEEP_VIEW_FENCE_LANGUAGES,
+  ...DEEP_VIEW_HTML_FENCE_LANGUAGES
+]);
+var CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+var stripCR = (line) => line.endsWith("\r") ? line.slice(0, -1) : line;
 var closes = (line, open) => {
-  const marker = CLOSE.exec(line)?.[1];
+  const marker = CLOSE.exec(stripCR(line))?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
-function hasCompleteUiFence(text) {
-  if (typeof text !== "string" || !text.includes("dsh-ui")) return false;
+function parseFenceOpen(line) {
+  const clean = stripCR(line);
+  const match = BACKTICK_FENCE_OPEN.exec(clean) ?? TILDE_FENCE_OPEN.exec(clean);
+  if (match === null) return null;
+  const marker = match[1];
+  const lang = (match[2] ?? "").toLowerCase();
+  return { marker, lang, isUi: UI_FENCE_LANGUAGES.has(lang) };
+}
+function analyzeUiFences(text) {
+  if (typeof text !== "string" || !text.includes("```") && !text.includes("~~~")) {
+    return { hasCompleteUi: false, nonUiChars: typeof text === "string" ? text.length : 0, nonUiLines: 0 };
+  }
   const lines = text.split("\n");
   let open = null;
-  let isUi = false;
+  let hasCompleteUi = false;
+  let nonUiChars = 0;
+  let nonUiLines = 0;
+  let pendingChars = 0;
+  let pendingLines = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    const span = line.length + (i > 0 ? 1 : 0);
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line);
-      if (uiMatch) {
-        open = uiMatch[1];
-        isUi = true;
-        continue;
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        open = opened;
+        if (opened.isUi) {
+          pendingChars = span;
+          pendingLines = 1;
+        } else {
+          nonUiChars += span;
+          nonUiLines += 1;
+        }
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-      const anyMatch = FENCE.exec(line);
-      if (anyMatch) {
-        open = anyMatch[1];
-        isUi = false;
+    } else if (closes(line, open.marker)) {
+      if (open.isUi) {
+        hasCompleteUi = true;
+        pendingChars = 0;
+        pendingLines = 0;
+      } else {
+        nonUiChars += span;
+        nonUiLines += 1;
       }
-    } else if (closes(line, open)) {
-      if (isUi) return true;
       open = null;
-      isUi = false;
+    } else if (open.isUi) {
+      pendingChars += span;
+      pendingLines += 1;
+    } else {
+      nonUiChars += span;
+      nonUiLines += 1;
     }
   }
-  return false;
+  if (open !== null && open.isUi) {
+    nonUiChars += pendingChars;
+    nonUiLines += pendingLines;
+  }
+  return { hasCompleteUi, nonUiChars, nonUiLines };
+}
+function shouldExemptUiMessage(text, limit) {
+  if (limit !== FOLD_AT || text.length > FOLD_HUGE.chars) return false;
+  const info = analyzeUiFences(text);
+  if (!info.hasCompleteUi) return false;
+  return info.nonUiChars <= limit.chars && info.nonUiLines <= limit.lines;
+}
+function findFenceClose(lines, fromLine, openMarker) {
+  for (let i = fromLine; i < lines.length; i += 1) {
+    if (closes(lines[i], openMarker)) return i;
+  }
+  return -1;
+}
+function decodeBasicEntities(text) {
+  return text.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'");
+}
+function cleanTitle(raw) {
+  const normalized2 = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (normalized2 === "") return void 0;
+  return normalized2.length > 80 ? `${cutAt(normalized2, 79)}…` : normalized2;
+}
+function extractUiFenceTitle(lang, content) {
+  const sample = String(content ?? "").slice(0, 2e3);
+  if (sample.trim() === "") return void 0;
+  if (isDeepViewHtmlFenceLanguage(lang)) {
+    const titleMatch = /<title\b[^>]*>([^<]{1,200})<\/title>/i.exec(sample);
+    if (titleMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(titleMatch[1]));
+      if (parsed) return parsed;
+    }
+    const headingMatch = /<h[12]\b[^>]*>([\s\S]{1,300}?)<\/h[12]>/i.exec(sample);
+    if (headingMatch) {
+      const parsed = cleanTitle(decodeBasicEntities(headingMatch[1].replace(/<[^>]+>/g, " ")));
+      if (parsed) return parsed;
+    }
+    return void 0;
+  }
+  const langMatch = /^[ \t]*title[ \t]*=[ \t]*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/m.exec(sample);
+  if (langMatch) {
+    if (langMatch[1] !== void 0) {
+      try {
+        const parsed = JSON.parse(`"${langMatch[1]}"`);
+        if (typeof parsed === "string") return cleanTitle(parsed);
+      } catch {
+      }
+    } else if (langMatch[2] !== void 0) {
+      return cleanTitle(langMatch[2].replace(/\\(.)/g, (_, ch) => ch === "n" ? " " : ch === "t" ? " " : ch));
+    }
+  }
+  const jsonMatch = /"title"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(sample);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(`"${jsonMatch[1]}"`);
+      if (typeof parsed === "string") return cleanTitle(parsed);
+    } catch {
+    }
+  }
+  return void 0;
 }
 function cutAt(text, end) {
   const code = text.charCodeAt(end - 1);
@@ -79967,16 +80095,15 @@ function moreLines(text, max) {
 }
 function openedFence(lines) {
   let open = null;
-  let openLine = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    const marker = FENCE.exec(lines[i])?.[1];
-    if (marker === void 0) continue;
     if (open === null) {
-      open = marker;
-      openLine = i;
-    } else if (closes(lines[i], open)) open = null;
+      const parsed = parseFenceOpen(lines[i]);
+      if (parsed !== null) open = { ...parsed, line: i };
+    } else if (closes(lines[i], open.marker)) {
+      open = null;
+    }
   }
-  return open === null ? null : { marker: open, line: openLine };
+  return open;
 }
 function blockCode(body, fenceLine, open) {
   const lines = body.split("\n");
@@ -79988,19 +80115,46 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true) {
+function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
   let head = body.split("\n", PREVIEW_LINES).join("\n");
   if (head.length > PREVIEW_CHARS) {
-    const cut = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS);
+    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
   }
   if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
+  if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
+    head = cutAt(body, PREVIEW_CHARS);
+    opened = openedFence(head.split("\n"));
+  }
+  if (opened !== null && opened.isUi) {
+    const headLines = head.split("\n");
+    const prose = headLines.slice(0, opened.line).join("\n").replace(/[ \t\r\n]+$/, "");
+    if (prose !== "") {
+      return { start, head: prose, fade: false };
+    }
+    const bodyLines = body.split("\n");
+    const closeLine = findFenceClose(bodyLines, opened.line + 1, opened.marker);
+    if (closeLine !== -1) {
+      const closedBlock = bodyLines.slice(0, closeLine + 1).join("\n");
+      if (closedBlock.length <= FOLD_HUGE.chars) {
+        const hasTrailing = bodyLines.slice(closeLine + 1).some((line) => line.trim() !== "");
+        if (!hasTrailing && !cut) return null;
+        return { start, head: closedBlock, fade: false };
+      }
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1, closeLine).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+    if (cut) {
+      const uiTitle = extractUiFenceTitle(opened.lang, bodyLines.slice(opened.line + 1).join("\n"));
+      return { start, head: "", uiFolded: true, ...uiTitle ? { uiTitle } : {}, fade: false };
+    }
+  }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
     head = cutAt(body, PREVIEW_CHARS);
     opened = openedFence(head.split("\n"));
@@ -80024,8 +80178,11 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
-  const effectiveLimit = !cut && markdown && limit === FOLD_AT && text.length <= FOLD_HUGE.chars && hasCompleteUiFence(text) ? FOLD_HUGE : limit;
-  const view = (0, import_react64.useMemo)(() => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown), [text, live2, effectiveLimit, markdown, cut]);
+  const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
+  const view = (0, import_react64.useMemo)(
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
+    [text, live2, effectiveLimit, markdown, cut]
+  );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
     if (cut) return Number.isFinite(whole2?.displayLength) ? whole2.displayLength : whole2.length;
@@ -80046,7 +80203,7 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   };
   const code = view.code === void 0 ? void 0 : !cut ? view.code : async () => {
     const loaded2 = await readWhole();
-    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown)?.code : void 0;
+    const full2 = loaded2.whole === true ? foldView(loaded2.text, ALWAYS, markdown, { cut: false })?.code : void 0;
     if (full2 === void 0) throw new Error("Could not read the whole code block");
     return full2;
   };
@@ -80060,6 +80217,8 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
     return {
       shown,
       folded: true,
+      fade: view.fade !== false,
+      ...view.uiFolded ? { uiPlaceholder: { title: view.uiTitle } } : {},
       code,
       codeHead: view.codeHead,
       shownMentionRefs: sliceMentionRefs(mentionRefs, view.start, view.start + shown.length),
@@ -82161,40 +82320,124 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused 
 }
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
+var roomProgressPolls = /* @__PURE__ */ new WeakMap();
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true;
+  const tick = async () => {
+    poll.timer = void 0;
+    if (poll.stopped) return;
+    let result;
+    let ok = false;
+    try {
+      result = await actions.roomProgress(sessionId);
+      ok = Array.isArray(result);
+    } catch {
+      ok = false;
+    }
+    if (poll.stopped) return;
+    if (ok) {
+      poll.delay = 1e3;
+      poll.last = result;
+      poll.hasLast = true;
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue;
+        try {
+          listener(result);
+        } catch {
+        }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 3e4);
+    }
+    if (poll.stopped) return;
+    const hidden = typeof document !== "undefined" && document.hidden === true;
+    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+  };
+  void tick();
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== "function") return () => {
+  };
+  let bySession = roomProgressPolls.get(actions);
+  if (bySession === void 0) {
+    bySession = /* @__PURE__ */ new Map();
+    roomProgressPolls.set(actions, bySession);
+  }
+  let poll = bySession.get(sessionId);
+  if (poll === void 0) {
+    poll = { listeners: /* @__PURE__ */ new Set(), timer: void 0, delay: 1e3, last: void 0, hasLast: false, started: false, stopped: false };
+    bySession.set(sessionId, poll);
+  }
+  poll.listeners.add(listener);
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll);
+  else if (poll.hasLast) listener(poll.last);
+  return () => {
+    if (!poll.listeners.delete(listener)) return;
+    if (poll.listeners.size > 0) return;
+    poll.stopped = true;
+    clearTimeout(poll.timer);
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId);
+      if (bySession.size === 0) roomProgressPolls.delete(actions);
+    }
+  };
+}
+var groupRowsInflight = /* @__PURE__ */ new WeakMap();
+function groupRowsOnce(actions, sessionId, range, scopeKey = "") {
+  if (typeof actions?.groupRows !== "function") {
+    return { promise: Promise.resolve(null), release() {
+    } };
+  }
+  let byKey = groupRowsInflight.get(actions);
+  if (byKey === void 0) {
+    byKey = /* @__PURE__ */ new Map();
+    groupRowsInflight.set(actions, byKey);
+  }
+  const key = `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}:${scopeKey}`;
+  let entry = byKey.get(key);
+  const drop = () => {
+    if (byKey.get(key) === entry) {
+      byKey.delete(key);
+      if (byKey.size === 0) groupRowsInflight.delete(actions);
+    }
+  };
+  if (entry === void 0) {
+    const shared2 = Promise.resolve().then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor)).finally(drop);
+    entry = { promise: shared2, refs: 0 };
+    byKey.set(key, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
+      if (entry.refs <= 0) drop();
+    }
+  };
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
   const [live2, setLive] = (0, import_react68.useState)({ replies: [], speaking: [] });
   (0, import_react68.useEffect)(() => {
     if (done) return void 0;
-    let stop = false;
-    let timer3;
+    let disposed = false;
     let seen = "";
-    let delay = 1e3;
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId);
-        if (stop) return;
-        if (Array.isArray(result)) {
-          delay = 1e3;
-          const entry = result.find((item) => item.callId === callId) ?? result[0];
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
-          if (entry && key !== seen) {
-            seen = key;
-            setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
-          }
-        } else {
-          delay = Math.min(delay * 2, 3e4);
-        }
-      } catch {
-        if (stop) return;
-        delay = Math.min(delay * 2, 3e4);
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return;
+      const entry = result.find((item) => item.callId === callId) ?? result[0];
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
+      if (entry && key !== seen) {
+        seen = key;
+        setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive);
     return () => {
-      stop = true;
-      clearTimeout(timer3);
+      disposed = true;
+      unsubscribe();
     };
   }, [done, sessionId, callId]);
   const resultText = done ? contentText(content) : "";
@@ -82227,9 +82470,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let timer3;
     let seen = "";
     let delay = 1e3;
+    const pendingRows = /* @__PURE__ */ new Set();
+    const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick = async () => {
+      const req = groupRowsOnce(actions, sessionId, range, scopeKey);
+      pendingRows.add(req);
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor);
+        const next = await req.promise;
         if (stop) return;
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1e3;
@@ -82246,6 +82493,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       } catch {
         if (stop) return;
         delay = Math.min(delay * 2, 3e4);
+      } finally {
+        pendingRows.delete(req);
+        req.release();
       }
       timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
@@ -82253,6 +82503,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     return () => {
       stop = true;
       clearTimeout(timer3);
+      for (const req of pendingRows) req.release();
+      pendingRows.clear();
     };
   }, [rowsKey, quietKey]);
   let replies = live2.replies;
@@ -83186,7 +83438,10 @@ var ViaTag = ({ via }) => {
   }
   return (0, import_react70.createElement)("span", { className: "bt-uvia" }, t("via {platform}", { platform: t(imPlatform(via)?.name ?? via) }));
 };
-function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs }) {
+function userMessageBody(body, tools) {
+  return tools ? (0, import_react70.createElement)("div", { className: "bt-ubody-line" }, body, tools) : body;
+}
+function ProjectedContent({ data, text, shown, folded, control, fullSecrets, revealedSecrets, onToggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, onClick, mentionRefs, tools }) {
   const { attachments, rest } = contentParts(data.content);
   const referenceLabels = data.referenceLabels ?? [];
   const references = openFile && openSkill ? { openFile, openSkill } : void 0;
@@ -83204,35 +83459,40 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     references,
     actions
   });
+  const bubble = text !== "" || rest.length > 0 ? (0, import_react70.createElement)(
+    "div",
+    { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
+    control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, body) : body,
+    rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
+  ) : null;
+  const bubbleLine = userMessageBody(bubble, tools);
   return (0, import_react70.createElement)(
     import_react70.Fragment,
     null,
     attachments.length > 0 ? (0, import_react70.createElement)(Attachments, { attachments, renderMessageImages }) : null,
-    text !== "" || rest.length > 0 ? (0, import_react70.createElement)(
-      "div",
-      { className: "bt-ubody", "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
-      control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, body) : body,
-      control,
-      rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
-    ) : null,
+    control ? (0, import_react70.createElement)("div", { className: "bt-uhost" }, bubbleLine, control) : bubbleLine,
     referenceLabels.length > 0 ? (0, import_react70.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
   );
 }
-function HostContent({ data, prepared, shown, folded, control, loadImage: loadImage2, renderFactorySlot, onClick, mentionRefs }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage: loadImage2, renderFactorySlot, onClick, mentionRefs, tools }) {
   const referenceLabels = data.referenceLabels ?? [];
-  const content = renderFactorySlot("conversation.chat.user.content", {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+  const renderContent = (text, attachments2, extraBlocks) => renderFactorySlot("conversation.chat.user.content", {
+    content: { text, attachments: attachments2, extraBlocks },
     loadImage: loadImage2,
     facts: mentionRefs === void 0 ? prepared.facts : { ...prepared.facts, botMentionRefs: mentionRefs },
     interactive: true
   });
+  const separateAttachments = tools !== null && prepared.attachments.length > 0;
+  const attachments = separateAttachments ? renderContent("", prepared.attachments, []) : null;
+  const content = renderContent(shown, separateAttachments ? [] : prepared.attachments, prepared.extraBlocks);
   return (0, import_react70.createElement)(
     import_react70.Fragment,
     null,
+    attachments ? (0, import_react70.createElement)("div", { className: "bt-uhost" }, attachments) : null,
     (0, import_react70.createElement)(
       "div",
       { className: "bt-uhost", "data-folded": folded || void 0, onClick },
-      control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, content) : content,
+      userMessageBody(control ? (0, import_react70.createElement)("div", { className: "bt-fold-body" }, content) : content, tools),
       control
     ),
     referenceLabels.length > 0 ? (0, import_react70.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
@@ -83296,7 +83556,8 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     if (!noHover() || event.target instanceof Element && event.target.closest("a,button,input,textarea,select,pre,code,[role=button],[role=link]")) return;
     setToolsOpen((value) => !value);
   };
-  const fold = { data, text, shown, folded, control, onClick: tapTools };
+  const tools = text === "" ? null : (0, import_react70.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react70.createElement)(CopyButton, { text: copyText }));
+  const fold = { data, text, shown, folded, control, onClick: tapTools, tools };
   return (0, import_react70.createElement)(
     "div",
     { ref: row, className: "bt-umsg", "data-steering": steering || void 0, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, "prompt", sessionEventMessageId(data.seq)) },
@@ -83305,13 +83566,15 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       { className: "bt-ustack", title: timeTitle },
       prepared === void 0 ? (0, import_react70.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react70.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
       via ? (0, import_react70.createElement)("div", { className: "bt-utime" }, (0, import_react70.createElement)(ViaTag, { via })) : null
-    ),
-    text === "" ? null : (0, import_react70.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react70.createElement)(CopyButton, { text: copyText }))
+    )
   );
 }
 var USER_MESSAGE_CSS = `
-.bt-umsg{display:flex;flex-direction:row-reverse;align-items:center;justify-content:flex-start;gap:4px}
-.bt-ustack{min-width:0;max-width:calc(var(--bt-msg-w) * 100%);display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-umsg{display:flex;justify-content:flex-end}
+.bt-umsg:has(.bt-utools){--bt-user-tool-space:28px}
+@media (hover:none){.bt-umsg:has(.bt-utools){--bt-user-tool-space:48px}}
+.bt-ustack{min-width:0;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - var(--bt-user-tool-space,0px)));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.bt-ubody-line{position:relative;min-width:0;max-width:100%}
 .bt-ubody{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:7px 12px;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
 .bt-ubody a{color:inherit}
 /* The host's content stack sits in DS Bot's: the width follows --bt-msg-w (the user's
@@ -83351,8 +83614,8 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-pfiles{margin-left:30px}
 .bt-pfile-ico svg{width:15px;height:15px}
 .bt-urefs{font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:16px;vertical-align:1px}
-.bt-utools{display:flex;flex:none;gap:2px;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility .12s}
-.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;visibility:visible}
+.bt-utools{position:absolute;inset-inline-end:100%;margin-inline-end:4px;top:50%;transform:translateY(-50%);display:flex;opacity:0;pointer-events:none;transition:opacity .12s ease}
+.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;pointer-events:auto}
 .dsb-secret{display:inline;border-radius:4px;padding:1px 4px;background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 .dsb-secret.is-revealed{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .dsb-secret-val{font-family:var(--bt-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);font-size:.92em;overflow-wrap:anywhere;word-break:break-word}
@@ -83473,16 +83736,24 @@ function FoldCodeCopy({ code, actions }) {
   };
   return (0, import_react71.createElement)("button", { type: "button", className: "bt-tool bt-fold-copy", "aria-label": copied ? t("Copied") : t("Copy"), title: copied ? t("Copied") : t("Copy"), onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon));
 }
-var foldArea = (body, code, codeHead, actions) => code === void 0 ? body : (0, import_react71.createElement)(
-  "div",
-  { className: "bt-fold-code" },
-  body,
-  (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
-  (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
-);
+var foldArea = (body, code, codeHead, actions, uiPlaceholder) => {
+  if (code !== void 0) {
+    return (0, import_react71.createElement)(
+      "div",
+      { className: "bt-fold-code" },
+      body,
+      (0, import_react71.createElement)("pre", { className: "bt-fold-pre" }, (0, import_react71.createElement)("code", null, codeHead)),
+      (0, import_react71.createElement)(FoldCodeCopy, { code, actions })
+    );
+  }
+  if (uiPlaceholder !== void 0 && body === null) {
+    return (0, import_react71.createElement)("div", { className: "bt-fold-note" }, uiPlaceholder.title || t("Interactive view"));
+  }
+  return body;
+};
 var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
 var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
   const linked = (0, import_react71.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
@@ -83513,7 +83784,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
     setToolsOpen((value) => !value);
   };
   const bubble = (0, import_react71.useRef)(null);
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   return (0, import_react71.createElement)(
     "div",
     {
@@ -83532,7 +83803,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       (0, import_react71.createElement)(
         "div",
         { ref: bubble, className: "bt-bubble", title: Number.isFinite(time) ? clockLabel(time) : void 0, "data-folded": folded || void 0, "data-text-interaction-source": textInteractionSource ? "" : void 0 },
-        control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+        control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
         control
       ),
       (0, import_react71.createElement)(ReplyGuide, { box: bubble, active: !live2 && !folded }),
@@ -84134,7 +84405,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullText = row.text ?? "";
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs
   });
@@ -84174,11 +84445,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     event.preventDefault();
     actions.openSession(target);
   } }, (0, import_react71.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
-  const area = foldArea(body, code, codeHead, actions);
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
-  const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
+  const showBubble = Boolean(body || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
   return (0, import_react71.createElement)(
     "div",
     { className: "bt-urow", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0, ...messageAnchor(row.sessionId ?? sessionId, row.turn, "prompt", sessionEventMessageId(row.seq)) },
@@ -84186,7 +84457,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     showBubble ? (0, import_react71.createElement)(
       "div",
       { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
-      control ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
+      control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area,
       control,
       !hasRich && row.images ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
@@ -84871,15 +85142,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   (0, import_react71.useLayoutEffect)(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId);
   }, [relayed, sessionId, turn, source.senderSessionId]);
-  const order = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
-    return Array.isArray(outline2) ? outline2.map((entry) => entry.turn).join(",") : "";
-  });
-  const peers = useTurnClock((state) => {
-    if (!relayed) return "";
-    const turns2 = state[sessionId] ?? {};
-    return Object.keys(turns2).filter((key) => turns2[key].peer !== void 0).map((key) => `${key}:${turns2[key].peer}`).join(",");
-  });
+  const order = useSessions((list) => outlineSummary(
+    list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId?.[sessionId]?.projectionValues?.turnOutline
+  ).order);
+  const peers = useTurnClock((state) => relayed ? peersKeyOfTurns(state[sessionId]) : "");
   const visit = useUi((state) => state.visits?.[sessionId]);
   const hiddenTurns = roster.exchangeTurns[sessionId];
   const unreadOpening = useTurnClock((state) => {
@@ -84948,12 +85214,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
-      const run2 = relayed ? commRunOf(
-        order.split(",").filter(Boolean).map(Number),
-        Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
-        turn,
-        hiddenTurns
-      ) : null;
+      const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
       const count = run2?.count ?? (isHiddenTurn(roster, sessionId, turn) ? 2 : 1);
@@ -85061,14 +85322,126 @@ function nextTurnStart(turns2, turn) {
   }
   return lo < ordered.length ? ordered[lo][1] : void 0;
 }
-function openingTurn(turns2, firstTurns, hiddenTurns) {
-  if (!turns2 || !firstTurns) return null;
+var outlineSummaryCache = /* @__PURE__ */ new WeakMap();
+var EMPTY_OUTLINE_SUMMARY = Object.freeze({ order: "", length: 0, lastTurn: void 0 });
+function outlineSummary(outline2) {
+  if (!Array.isArray(outline2)) return EMPTY_OUTLINE_SUMMARY;
+  const length = outline2.length;
+  const cached = outlineSummaryCache.get(outline2);
+  if (cached !== void 0 && cached.length === length) {
+    if (length === 0) return cached;
+    if (cached.lastTurn === outline2[length - 1]?.turn) return cached;
+  }
+  const raw = outline2.map((entry) => entry?.turn);
+  const summary = { order: raw.join(","), length, lastTurn: length === 0 ? void 0 : raw[length - 1] };
+  outlineSummaryCache.set(outline2, summary);
+  return summary;
+}
+var relayOrderCache = /* @__PURE__ */ new Map();
+function parsedRelayOrder(order) {
+  let turns2 = relayOrderCache.get(order);
+  if (turns2 !== void 0) return turns2;
+  turns2 = order === "" ? [] : order.split(",").filter(Boolean).map(Number);
+  if (relayOrderCache.size >= 64) relayOrderCache.clear();
+  relayOrderCache.set(order, turns2);
+  return turns2;
+}
+var hiddenTurnsKeyCache = /* @__PURE__ */ new WeakMap();
+function hiddenTurnsKey(hiddenTurns) {
+  if (!Array.isArray(hiddenTurns) || hiddenTurns.length === 0) return "";
+  const length = hiddenTurns.length;
+  const last = hiddenTurns[length - 1];
+  const cached = hiddenTurnsKeyCache.get(hiddenTurns);
+  if (cached !== void 0 && cached.length === length && cached.last === last) return cached.key;
+  const key = hiddenTurns.join(",");
+  hiddenTurnsKeyCache.set(hiddenTurns, { length, last, key });
+  return key;
+}
+var turnPeersCache = /* @__PURE__ */ new WeakMap();
+function peersKeyOfTurns(turns2) {
+  if (!turns2) return "";
+  const cached = turnPeersCache.get(turns2);
+  if (cached !== void 0) return cached;
+  const key = Object.keys(turns2).filter((turn) => turns2[turn].peer !== void 0).map((turn) => `${turn}:${turns2[turn].peer}`).join(",");
+  turnPeersCache.set(turns2, key);
+  return key;
+}
+var parsedPeersCache = /* @__PURE__ */ new Map();
+var EMPTY_PEERS = Object.freeze({});
+function parsedPeers(peers) {
+  if (peers === "") return EMPTY_PEERS;
+  const cached = parsedPeersCache.get(peers);
+  if (cached !== void 0) return cached;
+  const map = {};
+  for (const pair2 of peers.split(",").filter(Boolean)) {
+    const at3 = pair2.indexOf(":");
+    map[Number(pair2.slice(0, at3))] = pair2.slice(at3 + 1);
+  }
+  const frozen = Object.freeze(map);
+  if (parsedPeersCache.size >= 64) parsedPeersCache.clear();
+  parsedPeersCache.set(peers, frozen);
+  return frozen;
+}
+var commRunIndexCache = /* @__PURE__ */ new WeakMap();
+function commRunIndexOf(order, peers, hiddenTurns) {
+  let byOrder2 = commRunIndexCache.get(peers);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    commRunIndexCache.set(peers, byOrder2);
+  }
+  let byHidden = byOrder2.get(order);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(order, byHidden);
+  }
+  const key = hiddenTurnsKey(hiddenTurns);
+  let index = byHidden.get(key);
+  if (index === void 0) {
+    if (byHidden.size >= 8) byHidden.clear();
+    index = commRunIndex(parsedRelayOrder(order), peers, hiddenTurns ?? []);
+    byHidden.set(key, index);
+  }
+  return index;
+}
+var parsedFirstTurns = /* @__PURE__ */ new Map();
+function parsedFirstTurnsOf(firstTurns) {
+  const cached = parsedFirstTurns.get(firstTurns);
+  if (cached !== void 0) return cached;
+  const listed = firstTurns.split(",").map(Number);
+  const parsed = { listed, listedSet: new Set(listed) };
+  if (parsedFirstTurns.size >= 64) parsedFirstTurns.clear();
+  parsedFirstTurns.set(firstTurns, parsed);
+  return parsed;
+}
+var openingTurnCache = /* @__PURE__ */ new WeakMap();
+function computeOpeningTurn(turns2, firstTurns, hiddenTurns) {
   const start = nextTurnStart(turns2, -Infinity);
   if (start === void 0) return null;
   const turn = Number(Object.keys(turns2).filter((key) => turns2[key].first === start)[0]);
-  const listed = firstTurns.split(",").map(Number);
+  const { listed, listedSet } = parsedFirstTurnsOf(firstTurns);
   const earlier = listed.filter((entry) => entry < turn);
-  return listed.includes(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+  return listedSet.has(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+}
+function openingTurn(turns2, firstTurns, hiddenTurns) {
+  if (!turns2 || !firstTurns) return null;
+  let byOrder2 = openingTurnCache.get(turns2);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    openingTurnCache.set(turns2, byOrder2);
+  }
+  let byHidden = byOrder2.get(firstTurns);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(firstTurns, byHidden);
+  }
+  const hiddenKey = hiddenTurnsKey(hiddenTurns);
+  if (byHidden.has(hiddenKey)) return byHidden.get(hiddenKey);
+  const result = computeOpeningTurn(turns2, firstTurns, hiddenTurns);
+  if (byHidden.size >= 8) byHidden.clear();
+  byHidden.set(hiddenKey, result);
+  return result;
 }
 var unseenSince = (visit, time) => typeof visit?.seen === "number" && time > visit.seen && time <= visit.entered;
 function TurnTailCell({ turn: location2, sessionId, useTurnClock, useUi, actions }) {
@@ -133838,7 +134211,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.input.dock", { id: "queue", order: 20, priority: BOT_PRIORITY, inject: queueFace }, SessionQueueDock)
   ];
   shadow("conversation.input.dock", { id: "bot-tail", order: -100, priority: BOT_PRIORITY, inject: face2 }, PluginTail);
-  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, "return"), "ds-bot: return styles");
+  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, "return"), "ds-bot: return styles");
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, "computer"), "ds-bot: computer styles");
   shadow("sidebar.footer.action", { id: "bot-return", order: -300, inject: face2 }, BotReturn);
   ctx.effect(() => {
