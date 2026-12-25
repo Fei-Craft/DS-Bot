@@ -27,8 +27,8 @@ describe('sandbox-permission', () => {
   })
 
   it('replaces the innermost app.asar segment and ignores non-asar, already-unpacked, and lookalike paths', () => {
-    const nested = '/Users/alice/app.asar/DS Bot.app/Contents/Resources/app.asar/node_modules/ds-bot/src/host/browser/script-child.js'
-    const expected = '/Users/alice/app.asar/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/ds-bot/src/host/browser/script-child.js'
+    const nested = '/opt/app.asar/DS Bot.app/Contents/Resources/app.asar/node_modules/ds-bot/src/host/browser/script-child.js'
+    const expected = '/opt/app.asar/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/ds-bot/src/host/browser/script-child.js'
     assert.equal(unpackedAsarPath(nested, { exists: p => p === expected }), expected)
 
     let probeCalls = 0

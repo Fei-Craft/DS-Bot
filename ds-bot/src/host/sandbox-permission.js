@@ -244,7 +244,7 @@ export function probePermissionFlag(env = {}, options) {
   // Probe real file reads under `--permission` using the exact allowlist args
   // we will pass to child workers (each path in its own `--allow-fs-read=`
   // flag, which Node 20.7+ / Electron 44 treats literally even when paths
-  // contain commas like `C:\Users\Smith, John\...`). Any runtime where a path
+  // contain commas like `C:\Projects\Smith, John\...`). Any runtime where a path
   // is unreadable (e.g., older Node splitting on `,` or broken package layout)
   // fails the probe and falls back cleanly with a warning.
   const probeCode = probeFiles.length > 0
