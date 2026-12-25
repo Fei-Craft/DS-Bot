@@ -1,0 +1,112 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
+
+// The cell draws JSX components, so it is bundled the way the client is; the parts DSH
+// supplies at run time are stand-ins here.
+const { outputFiles } = await build({
+  stdin: { contents: "export { WidgetCell } from './src/client/widget-cell.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
+  external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
+})
+const load = createRequire(import.meta.url)
+const host = new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : () => null) })
+const cell = { exports: {} }
+new Function('require', 'module', 'exports', outputFiles[0].text)(id => (id.startsWith('@deepseek-ai/') ? host : load(id)), cell, cell.exports)
+const { WidgetCell } = cell.exports
+
+const metric = value => ({ type: 'metric', label: 'Done', value })
+
+async function bot(t) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-view-in-place-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  rt.state.bots.b1 = { id: 'b1', name: 'Chief', sessionId: 's1', parts: [], createdAt: 1 }
+  rt.chatOwners.set('s1', 'b1')
+  const tool = rt.teamTools.find(entry => entry.name === 'show_view')
+  const calls = []
+  const feed = []
+  rt.publishFeed = (event, data) => feed.push([event, data])
+  const show = async (turn, callId, args) => {
+    rt.live.set('s1', { texts: [], shown: 0, turn })
+    calls.push({ turn, callId, args })
+    return tool.execute(args, { agent: { id: 's1' }, callId })
+  }
+  // What the phone lists, and what each call draws in the web and desktop chat.
+  const phone = (list = calls) => rt.displayItems('s1', list.map(({ turn, callId, args }, index) => (
+    { type: 'tool/call', seq: index + 1, time: 1000 + index, data: { name: 'show_view', turn, callId, arguments: args } }
+  ))).filter(item => item.kind === 'view').map(item => item.view.value)
+  const web = () => calls.map(({ turn, callId, args }) => {
+    const html = renderToStaticMarkup(h(WidgetCell, {
+      sessionId: 's1', turn, callId, done: true, isError: false, actions: {}, heldCards: {}, roster: rt.state,
+      args: { text: key => (typeof args[key] === 'string' ? args[key] : undefined), value: key => args[key] },
+    }))
+    return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
+  })
+  return { rt, show, phone, web, calls, feed }
+}
+
+test('updates of a view in one turn stay on the card that drew it first', async (t) => {
+  const { show, phone, web, calls, feed } = await bot(t)
+  assert.match(await show(1, 'a', { view_id: 'report', view: metric(1) }), /revision: 1/)
+  assert.deepEqual(feed, [])
+  assert.match(await show(1, 'b', { view_id: 'report', base_revision: 1, view: metric(2) }), /revision: 2/)
+  assert.match(await show(1, 'c', { view_id: 'report', base_revision: 2, view: metric(3) }), /revision: 3/)
+  assert.deepEqual(web(), ['3', null, null])
+  assert.deepEqual(phone(), [3])
+  assert.deepEqual(phone(calls.slice(1)), [], 'a page that starts after the card does not draw it again')
+  assert.deepEqual(feed, [['message', { botId: 'b1', sessionId: 's1' }], ['message', { botId: 'b1', sessionId: 's1' }]], 'a phone reads the chat again')
+})
+
+test('a later turn gets a card of its own and leaves the earlier one as it was', async (t) => {
+  const { show, phone, web } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  await show(1, 'b', { view_id: 'report', base_revision: 1, view: metric(2) })
+  await show(2, 'c', { view_id: 'report', base_revision: 2, view: metric(3) })
+  await show(2, 'd', { view_id: 'report', base_revision: 3, view: metric(4) })
+  assert.deepEqual(web(), ['2', null, '4', null])
+  assert.deepEqual(phone(), [2, 4])
+})
+
+test('models that reuse one call id still update the right card', async (t) => {
+  const { show, phone, web } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: metric(2) })
+  await show(2, 'call_0', { view: metric(9) })
+  await show(3, 'call_0', { view_id: 'other', view: metric(5) })
+  await show(3, 'call_0', { view_id: 'report', base_revision: 2, view: metric(6) })
+  assert.deepEqual(web(), ['2', null, '9', '5', '6'])
+  assert.deepEqual(phone(), [2, 9, 5, 6])
+})
+
+test('a refused update changes nothing and draws nothing', async (t) => {
+  const { show, phone, web } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  assert.match(await show(1, 'b', { view_id: 'report', base_revision: 7, view: metric(2) }), /is at revision 1, not 7/)
+  assert.deepEqual(web(), ['1', null])
+  assert.deepEqual(phone(), [1])
+})
+
+test('an update that asks for an answer is a card of its own', async (t) => {
+  const { rt, show, phone } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  await show(1, 'b', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
+  assert.equal(rt.state.views.s1.callId, 'b')
+  assert.equal(rt.state.resolvedViews.s1['@1:report'].view.value, 1)
+  assert.deepEqual(rt.state.resolvedViews.s1['@1:report'].apart, [1])
+  assert.deepEqual(phone().slice(0, 1), [1])
+})

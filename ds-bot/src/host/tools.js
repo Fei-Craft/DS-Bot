@@ -32,6 +32,7 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { keepViewApart, placeView } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
@@ -2248,14 +2249,22 @@ export function install(rt) {
           ...(resolved.source !== undefined ? { source: resolved.source } : {}),
         })
       }
-      let recordedPatch = false
-      if (baseRevision !== undefined && exec.callId) {
+      const turn = rt.live?.get(id)?.turn
+      const place = viewId !== undefined && exec.callId && Number.isInteger(turn)
+        ? { turn, viewId, baseRevision, callId: exec.callId, title, view }
+        : undefined
+      const inPlace = place !== undefined && !checked.interactive
+      let recordedView = false
+      if (inPlace || (baseRevision !== undefined && exec.callId)) {
         if (state.resolvedViews === undefined) state.resolvedViews = {}
-        const nextBucket = { ...rt.own(state.resolvedViews, id), [exec.callId]: { title, view, interactive: checked.interactive } }
+        const saved = rt.own(state.resolvedViews, id)
+        const nextBucket = inPlace
+          ? placeView(saved, place)
+          : { ...(place === undefined ? saved : keepViewApart(saved, place)), [exec.callId]: { title, view, interactive: checked.interactive } }
         const keys = Object.keys(nextBucket)
         while (keys.length > 64) delete nextBucket[keys.shift()]
         state.resolvedViews[id] = nextBucket
-        recordedPatch = true
+        recordedView = true
       }
       const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
       const awaitReply = args.await_reply ?? checked.interactive
@@ -2266,8 +2275,13 @@ export function install(rt) {
           if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
           else log()
           await rt.save()
-        } else if (recordedPatch) {
+        } else if (recordedView) {
           await rt.save()
+        }
+        // A phone drew the call when it started; the card it updated is further up.
+        if (inPlace && baseRevision !== undefined) {
+          const botId = rt.chatOwners.get(id)
+          if (botId !== undefined) rt.publishFeed?.('message', { botId, sessionId: id })
         }
         return `The view is on screen.${revisionNote}`
       }

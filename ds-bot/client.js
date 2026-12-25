@@ -63556,6 +63556,30 @@ function legacyAnswer(card, text) {
 // src/deep-view/core.js
 setDagre(dagre_esm_exports);
 
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var placeOf = (value) => Number.isInteger(value) ? value : 0;
+function placedView(saved, { turn, viewId, baseRevision, callId }) {
+  const id = typeof viewId === "string" ? viewId.trim() : "";
+  if (id === "" || !Number.isInteger(turn) || saved === null || typeof saved !== "object") return void 0;
+  const key = placedViewKey(turn, id);
+  const placed = Object.hasOwn(saved, key) ? saved[key] : void 0;
+  if (placed === void 0) return void 0;
+  const base = placeOf(baseRevision);
+  if (placed.base === base && placed.callId === callId) return placed;
+  return placed.apart?.includes(base) ? void 0 : null;
+}
+function placeView(saved, { turn, viewId, baseRevision, callId, title, view }) {
+  const key = placedViewKey(turn, viewId);
+  const { [key]: placed, ...rest } = saved ?? {};
+  return { ...rest, [key]: { callId, base: placeOf(baseRevision), ...placed, title, view, interactive: false } };
+}
+function keepViewApart(saved, { turn, viewId, baseRevision }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+  return placed === void 0 ? saved : { ...saved, [key]: { ...placed, apart: [...placed.apart ?? [], placeOf(baseRevision)] } };
+}
+
 // src/deep-view/workspace-image.js
 var WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 var IMAGE_TYPES2 = {
@@ -70326,12 +70350,14 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
-function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, heldCards }) {
+function WidgetCell({ sessionId, turn, callId, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
   const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && record.callId === callId;
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
-  const savedResolved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId]?.[callId] : void 0;
+  const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
+  const placed = placedView(saved, { turn, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId });
+  const savedResolved = placed ?? saved?.[callId];
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
   const resolved = skipShown ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
@@ -70348,7 +70374,7 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react47.createElement)(PendingView, { key: JSON.stringify([sessionId, record.id]), sessionId, view: record, actions, inline: true, bare: true })
     );
   }
-  if (done && isError) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
+  if (done && isError || placed === null) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
   if (shown.error !== void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
   if (interactive) {
     if (closed === void 0) return (0, import_react47.createElement)(CellEmpty, { className: "bt-q-gone" });
@@ -85150,7 +85176,7 @@ function useShownCards(actions, sessionId, callIds) {
     return () => actions.noteCards(sessionId, ids, -1);
   }, [sessionId, key]);
 }
-function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
+function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
   const tool = toolName(call2);
   const done = call2.kind === "tool-result";
   const { text: arg, value: argValue } = toolArgs(call2);
@@ -85237,7 +85263,7 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
     case "ask_user":
       return (0, import_react72.createElement)(AskUserCell, { sessionId, callId: call2.callId, arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react72.createElement)(WidgetCell, { sessionId, callId: call2.callId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react72.createElement)(WidgetCell, { sessionId, turn, callId: call2.callId, args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react72.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
@@ -85315,7 +85341,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   useShownCards(actions, sessionId, drawn.filter((call2) => (CARDS.has(toolName(call2)) || isCua(toolName(call2))) && call2.callId).map((call2) => call2.callId));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react72.createElement)(CellEmpty);
-  const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
+  const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
   const isDroppedWrapper = (call2) => toolName(call2) === "cua_run_code" && call2?.isError !== true && Array.isArray(call2.subCalls) && call2.subCalls.some((child) => isCua(toolName(child)));
   const runningParentChildren = /* @__PURE__ */ new Set();
   for (const call2 of visibleCalls) {
