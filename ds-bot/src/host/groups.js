@@ -847,6 +847,7 @@ export function install(rt) {
   const isTrustedOwnerSessionMessage = (source) => {
     if (!source || typeof source !== 'object') return false
     if (isUntrustedEventSource(source)) return false
+    if (source.via !== undefined || source.imOrigin !== undefined) return false
     if (source.kind === 'user') return viaOf(source) === undefined
     if (source.kind === SOURCE_KIND && source.role === 'room' && source.userOriginated === true) return true
     return false
@@ -865,6 +866,10 @@ export function install(rt) {
   const hasPendingUntrustedWatch = (sessionId, room) => {
     const pending = sessionUntrustedContext.get(sessionId)
     if (pending === undefined) return false
+    // An unconsumed idle Watch injection, or one currently being consumed by an open turn,
+    // must never be cleared by the triggering owner post in `room.log` before that consuming
+    // turn completes (`turn/end`).
+    if (pending.consumed !== true || pending.consumingTurn !== undefined) return true
     const targetRoom = room ?? (pending.roomId ? rt.roomOf?.(pending.roomId) : undefined)
     if (targetRoom && pending.roomId === targetRoom.id) {
       const resetByOwner = (targetRoom.log ?? []).some(line => (
@@ -898,10 +903,19 @@ export function install(rt) {
     if (len === 0) return false
     const getAt = useSeqCursor ? (idx => session.eventAt(idx)) : (idx => events[idx])
     const explicitTurn = Number.isInteger(turn)
+    // Phases while scanning backwards from the session tail:
+    // - `seeking` (`explicitTurn` only): skipping events from turns > `turn`.
+    // - `in-turn`: inside the target turn `turn` (or the latest turn when `!explicitTurn`).
+    // - `pre-turn`: inter-turn window between the preceding `turn/end` and `turn/start`;
+    //   an unconsumed idle Watch `user/message` here enters the turn's LLM prompt even when
+    //   the turn was woken by a trusted owner message.
+    // - `earlier`: inside earlier turns (< `turn`) when the target turn had no trusted owner.
+    // A trusted owner message (`sawTrustedOwner`) terminates cleanly ONLY once we cross a
+    // preceding `turn/end` (or a second `turn/start` while already in `pre-turn`), ensuring we
+    // always inspect both the full turn body and its pre-turn unconsumed inbox.
+    let phase = explicitTurn ? 'seeking' : 'in-turn'
     let sawAnyTurnEnd = false
-    let inTargetTurn = !explicitTurn
-    let passedTargetTurn = false
-    let targetTurnHadTrustedOwner = false
+    let sawTrustedOwner = false
     let seenUntrustedInUnclosedTail = false
     let seenTrustedInUnclosedTail = false
     let scanned = 0
@@ -918,64 +932,55 @@ export function install(rt) {
       if (!ev) continue
       scanned += 1
       if (ev.type === 'turn/end' && Number.isInteger(ev.data?.turn)) {
-        if (!explicitTurn) {
-          if (targetTurnHadTrustedOwner) break
-          inTargetTurn = false
-          passedTargetTurn = true
-          continue
-        }
         sawAnyTurnEnd = true
         seenUntrustedInUnclosedTail = false
         seenTrustedInUnclosedTail = false
-        if (ev.data.turn === turn) {
-          inTargetTurn = true
-        } else if (inTargetTurn) {
-          if (targetTurnHadTrustedOwner) break
-          inTargetTurn = false
-          passedTargetTurn = true
-        } else if (ev.data.turn < turn) {
-          if (targetTurnHadTrustedOwner) break
-          passedTargetTurn = true
+        if (phase === 'seeking') {
+          if (ev.data.turn === turn) {
+            phase = 'in-turn'
+          } else if (ev.data.turn < turn) {
+            if (sawTrustedOwner) break
+            phase = 'earlier'
+          }
+          continue
         }
+        if (sawTrustedOwner) break
+        phase = 'earlier'
         continue
       }
       if (ev.type === 'turn/start' && Number.isInteger(ev.data?.turn)) {
-        if (!explicitTurn) {
-          if (targetTurnHadTrustedOwner) break
-          inTargetTurn = false
-          passedTargetTurn = true
-          continue
-        }
-        if (!sawAnyTurnEnd) {
-          if (ev.data.turn === turn) {
+        if (phase === 'seeking') {
+          if (!sawAnyTurnEnd && ev.data.turn === turn) {
             if (seenUntrustedInUnclosedTail) return true
-            if (seenTrustedInUnclosedTail || targetTurnHadTrustedOwner) break
-            passedTargetTurn = true
+            if (seenTrustedInUnclosedTail) sawTrustedOwner = true
+            phase = 'pre-turn'
           } else if (ev.data.turn < turn) {
-            if (targetTurnHadTrustedOwner) break
-            passedTargetTurn = true
+            if (sawTrustedOwner) break
+            phase = 'earlier'
           }
           seenUntrustedInUnclosedTail = false
           seenTrustedInUnclosedTail = false
-        } else if (inTargetTurn) {
-          if (targetTurnHadTrustedOwner) break
-          inTargetTurn = false
-          passedTargetTurn = true
-        } else if (ev.data.turn < turn) {
-          if (targetTurnHadTrustedOwner) break
-          passedTargetTurn = true
+          continue
         }
+        if (phase === 'in-turn' || phase === 'earlier') {
+          // Do not stop at `turn/start`: continue into `pre-turn` to inspect any unconsumed
+          // silent Watch event appended while the session was idle before this turn opened.
+          phase = 'pre-turn'
+          continue
+        }
+        // Already in `pre-turn` and hit an older `turn/start` with no intervening `turn/end`.
+        if (sawTrustedOwner) break
+        phase = 'earlier'
         continue
       }
       if (ev.type === 'user/message') {
         const src = ev.data?.source
         if (isUntrustedEventSource(src)) {
-          if (!explicitTurn || ev.data?.turn === turn || inTargetTurn || passedTargetTurn) return true
+          if (phase !== 'seeking' || ev.data?.turn === turn) return true
           if (!sawAnyTurnEnd) seenUntrustedInUnclosedTail = true
         } else if (isTrustedOwnerSessionMessage(src)) {
-          if (passedTargetTurn) return false
-          if (!explicitTurn || ev.data?.turn === turn || inTargetTurn) {
-            targetTurnHadTrustedOwner = true
+          if (phase !== 'seeking' || ev.data?.turn === turn) {
+            sawTrustedOwner = true
           } else if (!sawAnyTurnEnd) {
             seenTrustedInUnclosedTail = true
           }
@@ -7770,6 +7775,7 @@ export function install(rt) {
           ...(slot.workId ? { work: slot.workId, batchKey: slot.workId } : {}),
           ...(slot.resumedUpstream ? { resumedUpstream: true } : {}),
           ...(slot.userOriginated ? { userOriginated: true } : {}),
+          ...(slot.via !== undefined ? { via: slot.via } : {}),
           ...(ledgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs } : {}),
           ...(roomMessageIdentities.length > 0 ? { roomMessageIdentities } : {}),
           onFlushSettled: ({ ok }) => {
@@ -8081,6 +8087,7 @@ export function install(rt) {
     externalInvite = false,
     dedupExcludeExchangeId,
     userOriginated = false,
+    via,
     ledgerDispatchSeq,
   } = {}) {
     if (Number.isInteger(ledgerDispatchSeq)) {
@@ -8164,6 +8171,7 @@ export function install(rt) {
       }
       slot.batch = round.batches
       if (userOriginated === true) slot.userOriginated = true
+      if (via !== undefined) slot.via = via
       if (Number.isInteger(ledgerDispatchSeq)) {
         slot.ledgerDispatchSeqs ??= new Set()
         slot.ledgerDispatchSeqs.add(ledgerDispatchSeq)
@@ -8542,6 +8550,7 @@ export function install(rt) {
             ordered: invite.ordered === true,
             inviteText: line.text ?? '',
             userOriginated: true,
+            ...(line.via !== undefined ? { via: line.via } : {}),
             ...(Number.isInteger(activeRecord?.seq) ? { ledgerDispatchSeq: activeRecord.seq } : {}),
           })
         } finally {
@@ -9430,6 +9439,7 @@ export function install(rt) {
         ordered: invite.ordered === true,
         inviteText: post.text ?? '',
         userOriginated: true,
+        ...(post.via !== undefined ? { via: post.via } : {}),
         ...(pendingNativeLedger !== undefined ? { ledgerDispatchSeq: pendingNativeLedger.seq } : {}),
         activitySeq: record?.seq,
       })
@@ -9513,23 +9523,69 @@ export function install(rt) {
     const sid = session?.id
     if (typeof sid === 'string' && sid !== '') {
       if (event?.type === 'turn/start' && Number.isInteger(event.data?.turn)) {
-        setBoundedSessionMap(sessionOpenTurn, sid, event.data.turn)
+        const startedTurn = event.data.turn
+        setBoundedSessionMap(sessionOpenTurn, sid, startedTurn)
+        const pending = sessionUntrustedContext.get(sid)
+        if (pending !== undefined) {
+          if (pending.consumed !== true) {
+            // Carry any unconsumed idle silent Watch injection onto the turn that now opens to
+            // consume it — even when that turn is triggered by a trusted owner message.
+            recordTaintedSessionTurn(sid, startedTurn)
+            pending.consumed = true
+            pending.consumingTurn = startedTurn
+          } else if (pending.consumingTurn !== undefined && pending.consumingTurn !== startedTurn) {
+            // A previous consuming turn ended abnormally without `turn/end`; unlock owner reset
+            // for this new turn without bumping `roomSeq` past this turn's own owner trigger.
+            pending.consumingTurn = undefined
+          }
+        }
       } else if (event?.type === 'turn/end' && Number.isInteger(event.data?.turn)) {
-        if (sessionOpenTurn.get(sid) === event.data.turn) sessionOpenTurn.delete(sid)
+        const endedTurn = event.data.turn
+        if (sessionOpenTurn.get(sid) === endedTurn) sessionOpenTurn.delete(sid)
+        const pending = sessionUntrustedContext.get(sid)
+        if (pending !== undefined && pending.consumingTurn === endedTurn) {
+          pending.consumingTurn = undefined
+          const owner = rt.groupOwners.get(sid)
+          const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
+          if (ownerRoom && Number.isInteger(ownerRoom.seq)) {
+            pending.roomSeq = Math.max(pending.roomSeq, ownerRoom.seq)
+          }
+        }
       } else if (event?.type === 'user/message') {
         if (isUntrustedEventSource(event.data?.source)) {
-          const turn = Number.isInteger(event.data?.turn)
+          const openTurn = Number.isInteger(event.data?.turn)
             ? event.data.turn
-            : (sessionOpenTurn.get(sid) ?? rt.live?.get?.(sid)?.turn)
-          if (Number.isInteger(turn)) recordTaintedSessionTurn(sid, turn)
+            : sessionOpenTurn.get(sid)
+          if (Number.isInteger(openTurn)) recordTaintedSessionTurn(sid, openTurn)
           const owner = rt.groupOwners.get(sid)
           const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
           setBoundedSessionMap(sessionUntrustedContext, sid, {
+            consumed: Number.isInteger(openTurn),
+            consumingTurn: Number.isInteger(openTurn) ? openTurn : undefined,
             roomId: owner?.roomId,
             roomSeq: ownerRoom?.seq ?? 0,
           })
         } else if (isTrustedOwnerSessionMessage(event.data?.source)) {
-          sessionUntrustedContext.delete(sid)
+          const pending = sessionUntrustedContext.get(sid)
+          if (pending !== undefined) {
+            const msgTurn = Number.isInteger(event.data?.turn)
+              ? event.data.turn
+              : sessionOpenTurn.get(sid)
+            if (pending.consumed !== true) {
+              // Owner message arrived after an unconsumed idle Watch injection: if this event
+              // already carries a turn number, bind taint to that turn immediately; otherwise
+              // keep `pending` intact until `turn/start` binds it.
+              if (Number.isInteger(msgTurn)) {
+                recordTaintedSessionTurn(sid, msgTurn)
+                pending.consumed = true
+                pending.consumingTurn = msgTurn
+              }
+            } else if (pending.consumingTurn === undefined
+              && !(Number.isInteger(msgTurn) && taintedSessionTurns.get(sid)?.has(msgTurn) === true)) {
+              // The tainted turn has already completed; this fresh trusted owner turn is clean.
+              sessionUntrustedContext.delete(sid)
+            }
+          }
         }
       }
     }
@@ -10105,6 +10161,7 @@ export function install(rt) {
             externalInvite,
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
+            ...(post.via !== undefined ? { via: post.via } : {}),
             ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
           })
           if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
@@ -14010,6 +14067,7 @@ export function install(rt) {
             ordered: item.invite.ordered === true,
             inviteText: item.record.text ?? '',
             userOriginated: true,
+            ...(item.record.via !== undefined ? { via: item.record.via } : {}),
             ledgerDispatchSeq: item.record.seq,
           })
         }
@@ -14136,6 +14194,10 @@ export function install(rt) {
     rewakeAfterStrippedPreStep.delete(sessionId)
     strippedPreStepByTurn.delete(sessionId)
     sessionOpenTurn.delete(sessionId)
+    const pendingUntrusted = sessionUntrustedContext.get(sessionId)
+    if (pendingUntrusted !== undefined && pendingUntrusted.consumingTurn !== undefined) {
+      pendingUntrusted.consumingTurn = undefined
+    }
     const session = agent?.session ?? liveSessionOf(sessionId)
     if (session !== null && typeof session === 'object') {
       unhandledTurnScanCache.delete(session)
