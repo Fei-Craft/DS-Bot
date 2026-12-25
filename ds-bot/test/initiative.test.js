@@ -494,6 +494,20 @@ test('only what the user said gives a Bot something to take care of, also when t
   }
 })
 
+test('what a watch wakes the Bot for stays its own once the user approved a secret for it', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const { router } = host.rt.events
+  await host.look()
+  await host.call('watch', { kind: 'session', name: 'The builds', config: { botId: 'a' } })
+  host.end('b')
+  const [set] = router.listWatches({ isUser: true })
+  router.saveWatch({ ...set, config: { ...set.config, secretApprovedBy: 'user' } }, { isUser: true })
+  assert.equal(router.getWatch(set.id).createdBy, 'user')
+  host.worked('a')
+  const [{ message }] = await host.until(() => host.started('event').length === 1 && host.started('event'), 'the event')
+  assert.equal(message.source.duty, true)
+})
+
 test('a new Bot greets the user before it looks for work', async (t) => {
   const host = await start(t)
   let ready
