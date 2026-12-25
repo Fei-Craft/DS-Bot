@@ -716,11 +716,12 @@ test('Issue #4627: empty-part context switch preserves emptyContextSwitches acro
   )
 })
 
-test('Issue #4627: loaded skill-invocation (form: instructions) is reclaimable and resume:true Turn-1 overflow still recovers', async () => {
+test('Issue #4627: loaded skill-invocation (form: instructions) is reclaimable and resume:true Turn-1 overflow refuses to drop embedded request', async () => {
   // 1. A large invoked skill body (`kind: 'skill-invocation', form: 'instructions'`) is NOT
   //    re-injected on Part N+1 Turn 1 and must remain reclaimable so overflow recovery succeeds.
   // 2. A `resume: true` handoff part that overflows on Turn 1 before any assistant reply
-  //    (`work.length === 0`, `carry = []`, `held = []`) must still be allowed to shrink and switch.
+  //    (`work.length === 0`, `carry = []`, `held = []`) must refuse a second rollover instead
+  //    of silently dropping the unfinished user request embedded inside the handoff body.
   const runOverflow = async ({ derived, eventsBySeq, measure }) => {
     let created = 0
     const ctx = fakeContext({
@@ -848,6 +849,6 @@ test('Issue #4627: loaded skill-invocation (form: instructions) is reclaimable a
       ],
     }),
   })
-  assert.equal(res2.created, 1, 'resume:true handoff overflowing on Turn 1 must still shrink and switch when replacement fits usable')
-  assert.equal(res2.overflowFailure, false)
+  assert.equal(res2.created, 0, 'resume:true handoff overflowing on Turn 1 must refuse a rollover that would drop its embedded prompt')
+  assert.equal(res2.overflowFailure, true)
 })

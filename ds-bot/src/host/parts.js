@@ -709,20 +709,15 @@ export function install(rt) {
     }
     const tokens = measured?.totalTokens
     const projectedTokens = tokens === undefined ? undefined : tokens - replaceableHistory + replacement
-    // An unworked non-resume handoff part with no pending input has zero real work to
-    // compress; when fresh input just arrived (`carry`/`held`), only allow a one-shot
-    // shrink if the replacement handoff package itself is strictly smaller than the
-    // existing one AND (for non-mid-turn starts) brings the session below the hard line.
-    // A `resume: true` handoff embeds its unfinished turn inside the handoff body itself,
-    // so an activeTurn overflow recovery before any assistant reply is still allowed when
-    // the re-packed handoff strictly shrinks within `lines.usable`.
-    const resumeHandoffOverflow = activeTurn && lastHandoff?.source?.resume === true
-    if (work.length === 0 && !resumeHandoffOverflow && ((carry.length === 0 && held.length === 0)
+    // An unworked handoff part with no pending input has zero real work to compress —
+    // including a `resume: true` handoff whose unfinished prompt lives only inside the
+    // handoff body (re-rolling it via `handoffLines` would drop that prompt). When
+    // fresh input just arrived (`carry`/`held`), only allow a one-shot shrink if the
+    // replacement handoff itself is strictly smaller than the existing one AND (for
+    // non-mid-turn starts) brings the session below the hard line.
+    if (work.length === 0 && ((carry.length === 0 && held.length === 0)
       || handoffOnly >= size(lastHandoff)
       || (!activeTurn && lines !== undefined && projectedTokens !== undefined && projectedTokens >= lines.hard))) {
-      return false
-    }
-    if (work.length === 0 && resumeHandoffOverflow && handoffOnly >= size(lastHandoff)) {
       return false
     }
     // The system prompt, tool definitions, and resident context snapshots stay; pending input is forwarded whole.
@@ -754,7 +749,7 @@ export function install(rt) {
     const checkBytes = targetLines.check * DEFAULT_BYTES_PER_TOKEN
     const neededBytes = Math.max(
       Math.floor(checkBytes / checkShare),
-      checkBytes + DEFAULT_MIN_WORK_RESERVE_BYTES,
+      Math.min(checkBytes * 2, checkBytes + DEFAULT_MIN_WORK_RESERVE_BYTES),
     )
     const checkAligned = Math.max(1, Math.floor(neededBytes / DEFAULT_BYTES_PER_TOKEN))
     return Math.min(targetLines.usable, checkAligned)
