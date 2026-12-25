@@ -44,6 +44,12 @@ const DIR_TOOL_FIELDS = Object.freeze({
   subagent_claude_code: 'cwd',
   working_directory: 'cd',
 })
+const SHELL_DIR_FIELD = Object.freeze({
+  bash: 'workdir',
+  pwsh: 'workdir',
+  [VAULT_SHELL_TOOL]: 'workdir',
+  terminal_open: 'cwd',
+})
 const SESSION_TOOLS = ['session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read']
 const SECRET_GUARDED_TOOLS = new Set([
   ...Object.keys(FILE_TOOLS),
@@ -1520,20 +1526,68 @@ function extractToolTarget(exec) {
   return { kind: 'none' }
 }
 
+const MAX_SEARCH_BRACE_VARIANTS = 64
+
+function expandSearchBracePatterns(input) {
+  if (!input.includes('{') || !input.includes('}')) {
+    return { values: [input], indeterminate: false }
+  }
+  const work = [input]
+  const out = new Set()
+  while (work.length > 0) {
+    const cur = work.pop()
+    // Expand innermost balanced `{...}` first so nested alternations flatten cleanly.
+    let open = -1
+    let close = -1
+    for (let i = 0; i < cur.length; i += 1) {
+      if (cur[i] === '{') open = i
+      else if (cur[i] === '}' && open !== -1) { close = i; break }
+    }
+    if (open === -1 || close === -1) {
+      out.add(cur)
+      if (out.size > MAX_SEARCH_BRACE_VARIANTS) return { values: [...out], indeterminate: true }
+      continue
+    }
+    const before = cur.slice(0, open)
+    const body = cur.slice(open + 1, close)
+    const after = cur.slice(close + 1)
+    const parts = body.split(',')
+    if (parts.length === 1) {
+      work.push(`${before}${parts[0]}${after}`)
+      continue
+    }
+    for (const part of parts) {
+      work.push(`${before}${part}${after}`)
+      if (work.length + out.size > MAX_SEARCH_BRACE_VARIANTS) {
+        return { values: [...out, ...work].slice(0, MAX_SEARCH_BRACE_VARIANTS), indeterminate: true }
+      }
+    }
+  }
+  return { values: [...out], indeterminate: false }
+}
+
 function buildSearchContext(target, base, cache) {
   const { where, rawPatterns } = target
   const searchBase = resolveBaseStep(where, base, { alwaysResolve: false })
-  const patterns = rawPatterns.map((raw) => {
-    const vars = cache.getVars()
-    const normalizedPat = raw.replace(/\\/g, '/')
-    const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
-    const expandedPat = patMeta.values[0] ?? normalizedPat
-    const isGlob = SHELL_GLOB_RE.test(expandedPat)
-    const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
-    const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
-    const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
-    return { raw, normalizedPat, patMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted }
-  })
+  const patterns = []
+  const vars = rawPatterns.length > 0 ? cache.getVars() : undefined
+  for (const raw of rawPatterns) {
+    const normalizedRaw = raw.replace(/\\/g, '/')
+    const brace = expandSearchBracePatterns(normalizedRaw)
+    for (const normalizedPat of brace.values) {
+      const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
+      if (brace.indeterminate) {
+        patMeta.indeterminate = true
+        patMeta.indeterminateWildcard = '/**'
+      }
+      const expandedPat = patMeta.values[0] ?? normalizedPat
+      const isGlob = SHELL_GLOB_RE.test(expandedPat)
+      const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
+      const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalizedPat)
+      const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
+      patterns.push({ raw, normalizedPat, patMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
+    }
+  }
   return { where, base, searchBase, patterns }
 }
 
@@ -1541,16 +1595,20 @@ function prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCw
   const vars = cache.getVars()
   const dirArgs = target.rawDirArgs.map(dirArg => expandShellToken(dirArg, vars, base))
   const isTerminalSend = exec.name === 'terminal_send' && termCtx !== undefined
+  const realDirField = SHELL_DIR_FIELD[exec.name]
+  const rawRealDir = realDirField !== undefined ? exec.arguments?.[realDirField] : undefined
+  const hasRealDirArg = typeof rawRealDir === 'string' && rawRealDir !== ''
   const dirBases = dirArgs.map(dirArg => resolveBaseStep(dirArg, base))
   const effectiveDir = dirArgs.at(-1) ?? (isTerminalSend ? termCtx.cwds[0] : base)
   const effectiveBase = preferTerminalCwdAsBase
     ? (effectiveDir === undefined ? undefined : resolveBaseStep(effectiveDir, base))
     : (dirBases.at(-1) ?? base)
-  // Preserve every explicit directory argument (e.g. both `workdir` and `cwd`) so a
-  // decoy `cwd` can never shadow the directory the underlying tool actually runs in.
+  // Keep every explicit dir arg (so decoy `cwd`/`workdir` cannot shadow the real one),
+  // AND keep the session `base` whenever the tool's real directory parameter is omitted.
   const candidateBases = [...new Set([
     ...dirBases,
-    ...(dirBases.length === 0 && effectiveBase !== undefined ? [effectiveBase] : []),
+    ...((!hasRealDirArg || dirBases.length === 0) && base !== undefined ? [base] : []),
+    ...(preferTerminalCwdAsBase && dirBases.length === 0 && effectiveBase !== undefined ? [effectiveBase] : []),
   ].filter(Boolean))]
   return { vars, dirArgs, dirBases, candidateBases, isTerminalSend, effectiveDir, effectiveBase }
 }
@@ -5767,7 +5825,7 @@ export function install(rt) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return undefined
     const prefix = normalized.slice(0, metaAt)
-    const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(normalized)
+    const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const parentBot = await ownerOfPath('..', { self, search: true, base, memo })
       if (parentBot) return parentBot
@@ -6422,7 +6480,7 @@ export function install(rt) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return false
     const prefix = normalized.slice(0, metaAt)
-    const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(normalized)
+    const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
       const lastDotDot = allSegs.lastIndexOf('..')
@@ -6903,18 +6961,23 @@ export function install(rt) {
     if (target.kind === 'shell') {
       const base = folder()
       const shellDirs = prepareShellDirs(exec, target, base, cache, termCtx, { preferTerminalCwdAsBase: true })
-      const { dirArgs, isTerminalSend, effectiveDir } = shellDirs
-      const dirsToCheck = [...dirArgs, ...(dirArgs.length === 0 && effectiveDir !== undefined ? [effectiveDir] : [])]
-      const [roots, ...dirKeyList] = await Promise.all([
+      const { dirArgs, isTerminalSend } = shellDirs
+      // Always inspect every tracked terminal cwd (never let decoy dirArgs shadow termCtx.cwds)
+      // and every candidate base (so omitted real dir params keep the session base).
+      const overlapDirs = isTerminalSend
+        ? [...new Set([...termCtx.cwds, ...shellDirs.dirBases].filter(Boolean))]
+        : shellDirs.candidateBases
+      const [roots, dirArgKeyList, overlapKeyList] = await Promise.all([
         spelledSecretRoots(memo),
-        ...dirsToCheck.map(dirArg => spellings(dirArg, memo, base)),
+        Promise.all(dirArgs.map(dirArg => spellings(dirArg, memo, base))),
+        Promise.all(overlapDirs.map(dirArg => spellings(dirArg, memo, base))),
       ])
       const { refsRoot, filesRoot, inRefs, overlapsRefs, inFiles, overlapsFiles } = rootsOf(roots)
-      for (let i = 0; i < dirArgs.length; i += 1) {
-        if (inRefs(dirKeyList[i]) || inFiles(dirKeyList[i])) throw closedSecret()
+      for (const keys of dirArgKeyList) {
+        if (inRefs(keys) || inFiles(keys)) throw closedSecret()
       }
       let cwdOverlapsProtected = isTerminalSend && termCtx.cwdUncertain
-      for (const keys of dirKeyList) {
+      for (const keys of overlapKeyList) {
         if (overlapsRefs(keys)) {
           cwdOverlapsProtected = true
           break

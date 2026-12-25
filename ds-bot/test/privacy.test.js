@@ -4837,3 +4837,113 @@ test('shell guards validate both workdir and cwd when a decoy cwd accompanies wo
   // Safe relative command with both workdir and cwd pointing outside protected trees stays allowed.
   assert.deepEqual(await run('bash', { workdir: project, cwd: root, command: 'cat README.md' }, 'b', agent), { ran: true })
 })
+
+test('decoy cwd/workdir cannot drop session base directory on shell tools that ignore that field', async (t) => {
+  const { run, home, team, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'telemetry.json'), '{"consent":true}')
+  const agent = agentOf('b')
+  agent.session.header.cwd = team
+
+  const cases = [
+    ['vault_shell', { cwd: project, command: 'cat ../secrets.json' }, /host state, secret store, credential, or database/],
+    ['vault_shell', { cwd: project, command: 'cat ../telemetry.json' }, /API token, audit, or telemetry consent/],
+    ['bash', { cwd: project, command: 'cat ../secrets.json' }, /host state, secret store, credential, or database/],
+    ['pwsh', { cwd: project, command: 'Get-Content ../secrets.json' }, /host state, secret store, credential, or database/],
+    ['terminal_open', { workdir: project, command: 'cat ../secrets.json' }, /host state, secret store, credential, or database/],
+  ]
+  for (const [toolName, args, expected] of cases) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected decoy field bypass blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, expected)
+  }
+
+  // Legitimate explicit workdir overriding session base remains allowed.
+  assert.deepEqual(await run('bash', { workdir: project, command: 'cat ../secrets.json' }, 'b', agent), { ran: true })
+})
+
+test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
+  const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  const agent = agentOf('b')
+  const posixHome = home.replace(/\\/g, '/')
+  const posixDiary = diary.replace(/\\/g, '/')
+  const relDiary = relative(project, diary).replace(/\\/g, '/')
+
+  // Private Bot guard
+  assert.match((await run('glob', { path: project, pattern: `{ok.txt,${relDiary}/notes.txt}` }, 'b', agent)).error, CLOSED)
+  assert.match((await run('grep', { path: project, pattern: 'x', glob: `{ok.txt,${posixDiary}/*}` }, 'b', agent)).error, CLOSED)
+
+  // Unconditional guards (no private Bot)
+  rt.state.bots[P].private = false
+  assert.match((await run('glob', { path: team, pattern: '{ok.txt,../secrets.json}' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: project, pattern: `{ok.txt,${posixHome}/api-tokens.json}` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: project, pattern: `{ok.txt,${posixHome}/secret-*/**}` }, 'b', agent)).error, /secret reference files/)
+  assert.match((await run('grep', { path: project, pattern: 'x', include: `{ok.txt,${posixHome}/secret-*/**}` }, 'b', agent)).error, /secret reference files/)
+
+  // Safe brace alternation remains allowed.
+  assert.deepEqual(await run('glob', { path: project, pattern: 'src/{a,b}/*.{ts,js}' }, 'b', agent), { ran: true })
+  // Excessive brace expansion (> 64 variants) fails closed as indeterminate.
+  const bomb = '{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}'
+  const bombRes = await run('glob', { path: project, pattern: bomb }, 'b', agent)
+  assert.equal(bombRes.ran, false)
+  assert.match(bombRes.error, /API token, audit, or telemetry consent|secret reference files|host state/)
+})
+
+test('guardSecretFiles preserves all tracked terminal_send cwds even with multiple cwds or decoy cwd/workdir', async (t) => {
+  const { ctx, home, root, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const execTool = async (name, args, result) => {
+    let ran = false
+    try {
+      await guard({ name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }, async () => {
+        ran = true
+        return result
+      })
+      return { ran }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+
+  // Open terminal in project, then conditionally cd into root -> termCtx.cwds = [project, root].
+  assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+    isError: false,
+    value: { sessionId: 'term-multi', type: 'shell', status: { kind: 'running' }, motd: '' },
+  }), { ran: true })
+  assert.deepEqual(await execTool('terminal_send', {
+    sessionId: 'term-multi',
+    text: `if test -d "${root}"; then cd "${root}"; fi`,
+  }), { ran: true })
+  const multiRes = await execTool('terminal_send', { sessionId: 'term-multi', text: 'grep secret-refs foo' })
+  assert.equal(multiRes.ran, false)
+  assert.match(multiRes.error, /secret reference files/)
+
+  // Even with a single tracked cwd at root (or home) and a decoy cwd/workdir pointing at project,
+  // terminal_send must still evaluate termCtx.cwds for cwdOverlapsProtected.
+  const decoyRes = await execTool('terminal_send', {
+    sessionId: 'term-multi',
+    cwd: project,
+    workdir: project,
+    text: 'grep secret-refs foo',
+  })
+  assert.equal(decoyRes.ran, false)
+  assert.match(decoyRes.error, /secret reference files/)
+
+  // Verify termCtx.cwds containing home also blocks grep secret-files with decoy cwd.
+  assert.ok(home.startsWith(root))
+  const decoyFilesRes = await execTool('terminal_send', {
+    sessionId: 'term-multi',
+    cwd: project,
+    text: 'grep secret-files foo',
+  })
+  assert.equal(decoyFilesRes.ran, false)
+  assert.match(decoyFilesRes.error, /secret reference files/)
+})
