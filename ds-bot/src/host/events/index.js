@@ -14,7 +14,7 @@ import { mergeCausalChains, normalizeTrust } from './envelope.js'
 import { createInternalWatchRunner, INTERNAL_WATCH_KINDS } from './internal.js'
 import { createEventLedger, MAX_EVENT_PAYLOAD_BYTES, normalizeEventPayload, sliceUtf8 } from './ledger.js'
 import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
-import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
+import { createEventRouter, normalizeAlertTargets, normalizeMode, shouldDismissAlertItem, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
 
 const LOCK_SYNC_MS = 5_000
@@ -1020,44 +1020,18 @@ export function install(rt) {
   })
   function dismissEventAlert(input) {
     const token = leaseFence.capture()
-    const list = Array.isArray(input) ? input : [input]
-    const targets = new Map()
-    for (const entry of list) {
-      const ref = typeof entry === 'string'
-        ? entry.trim()
-        : typeof entry?.ref === 'string'
-          ? entry.ref.trim()
-          : ''
-      if (ref === '') continue
-      const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
-        ? entry.at
-        : undefined
-      const prev = targets.get(ref)
-      if (prev === undefined) targets.set(ref, at)
-      else if (prev === null || at === undefined) targets.set(ref, null)
-      else targets.set(ref, Math.max(prev, at))
-    }
+    const targets = normalizeAlertTargets(input)
     if (targets.size === 0) return { dismissed: [] }
 
     const dismissedSet = new Set()
     const routerRes = router.dismissAlerts(
-      [...targets.entries()].map(([ref, at]) => (at === undefined || at === null ? { ref } : { ref, at })),
+      [...targets.entries()].map(([ref, at]) => (at === null ? { ref } : { ref, at })),
       { token },
     )
     for (const ref of routerRes.dismissed ?? []) dismissedSet.add(ref)
 
-    const latestPauseAt = new Map()
-    for (const alert of pauseAlerts) {
-      if (!targets.has(alert.ref)) continue
-      const ts = Number.isFinite(alert.at) ? alert.at : 0
-      const cur = latestPauseAt.get(alert.ref)
-      if (cur === undefined || ts > cur) latestPauseAt.set(alert.ref, ts)
-    }
     clearPauseAlerts((alert) => {
-      if (!targets.has(alert.ref)) return false
-      const maxAt = targets.get(alert.ref)
-      const latest = latestPauseAt.get(alert.ref)
-      if (maxAt !== undefined && maxAt !== null && latest !== undefined && latest > maxAt) return false
+      if (!shouldDismissAlertItem(alert, targets)) return false
       dismissedSet.add(alert.ref)
       return true
     })

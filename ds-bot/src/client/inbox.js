@@ -705,8 +705,12 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
     if (calls.length === 0) return
     dismissingAllRef.current = true
     setDismissingAll(true)
-    void Promise.all(calls.map(fn => Promise.resolve().then(fn)))
-      .catch(error => actions.reportError?.(error, 'inbox'))
+    void Promise.allSettled(calls.map(fn => Promise.resolve().then(fn)))
+      .then((results) => {
+        for (const result of results) {
+          if (result.status === 'rejected') actions.reportError?.(result.reason, 'inbox')
+        }
+      })
       .finally(() => { dismissingAllRef.current = false; setDismissingAll(false) })
   }
   const showPills = tab === 'wait' && sources.length > 1

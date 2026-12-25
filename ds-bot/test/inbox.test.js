@@ -745,3 +745,72 @@ test('pauseAlerts auto-clear on watch resume, toggle/enable, update-to-active, d
   assert.equal(rt.events.pauseAlerts.some(a => a.ref === wRoom.id), false)
   assert.equal(rt.events.router.inboxItems().some(a => a.roomId === 'desk'), false)
 })
+
+test('dismiss-event-alert preserves unconditional dismiss in duplicate-ref batches and filters per-item timestamps', async (t) => {
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { normalizeAlertTargets } = await import('../src/host/events/router.js')
+
+  // 1. Duplicate ref normalization: unconditional (no `at`) dominates any bounded `at` in either order.
+  assert.equal(normalizeAlertTargets([{ ref: 'x' }, { ref: 'x', at: 12345 }]).get('x'), null)
+  assert.equal(normalizeAlertTargets([{ ref: 'x', at: 12345 }, { ref: 'x' }]).get('x'), null)
+  assert.equal(normalizeAlertTargets(['x', { ref: 'x', at: 12345 }]).get('x'), null)
+  assert.equal(normalizeAlertTargets([{ ref: 'x', at: 100 }, { ref: 'x', at: 300 }, { ref: 'x', at: 200 }]).get('x'), 300)
+
+  const { rt, call } = openHost(t)
+  await rt.load()
+
+  // Seed two persisted notifyAlerts sharing the same ref (`ev-dup`) at different timestamps.
+  const eventsDir = join(rt.home, 'events')
+  mkdirSync(eventsDir, { recursive: true })
+  writeFileSync(join(eventsDir, 'notify-alerts.json'), JSON.stringify({
+    version: 2,
+    items: [
+      { kind: 'event-alert', group: 'suggest', ref: 'ev-dup', at: 800, botId: 'chief', sessionId: 'chief', text: 'Newer notify' },
+      { kind: 'event-alert', group: 'suggest', ref: 'ev-dup', at: 500, botId: 'chief', sessionId: 'chief', text: 'Older notify' },
+    ],
+    receivedKeys: ['k-old', 'k-new'],
+  }))
+  rt.events.syncLease({ forceReload: true })
+  assert.equal(rt.events.router.inboxItems().filter(a => a.ref === 'ev-dup').length, 2)
+
+  // Seed two pauseAlerts sharing the same ref (`w-dup`) at different timestamps.
+  rt.events.pauseAlerts.unshift(
+    { kind: 'event-alert', group: 'fix', ref: 'w-dup', at: 800, botId: 'chief', sessionId: 'chief', text: 'Newer pause' },
+    { kind: 'event-alert', group: 'fix', ref: 'w-dup', at: 500, botId: 'chief', sessionId: 'chief', text: 'Older pause' },
+  )
+  rt.inboxChanged()
+
+  // 2. Per-item filtering: bounded `at: 500` dismisses the older item (at <= 500) and keeps the newer item (at === 800).
+  const partialNotify = await call('dismiss-event-alert', { ref: 'ev-dup', at: 500 })
+  assert.equal(partialNotify.ok, true, JSON.stringify(partialNotify.error))
+  assert.deepEqual(partialNotify.value, { dismissed: ['ev-dup'] })
+  assert.deepEqual(
+    rt.events.router.inboxItems().filter(a => a.ref === 'ev-dup').map(a => a.at),
+    [800],
+    'bounded dismiss removes older notifyAlert while preserving strictly newer alert with same ref',
+  )
+
+  const partialPause = await call('dismiss-event-alert', { ref: 'w-dup', at: 500 })
+  assert.equal(partialPause.ok, true, JSON.stringify(partialPause.error))
+  assert.deepEqual(partialPause.value, { dismissed: ['w-dup'] })
+  assert.deepEqual(
+    rt.events.pauseAlerts.filter(a => a.ref === 'w-dup').map(a => a.at),
+    [800],
+    'bounded dismiss removes older pauseAlert while preserving strictly newer alert with same ref',
+  )
+
+  // 3. Duplicate-ref batch with unconditional BEFORE bounded `at: 100` must dismiss remaining `at: 800` items.
+  const unconditionalBatch = await call('dismiss-event-alert', {
+    items: [
+      { ref: 'ev-dup' },
+      { ref: 'ev-dup', at: 100 },
+      { ref: 'w-dup' },
+      { ref: 'w-dup', at: 100 },
+    ],
+  })
+  assert.equal(unconditionalBatch.ok, true, JSON.stringify(unconditionalBatch.error))
+  assert.deepEqual(unconditionalBatch.value.dismissed.sort(), ['ev-dup', 'w-dup'])
+  assert.equal(rt.events.router.inboxItems().some(a => a.ref === 'ev-dup'), false)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === 'w-dup'), false)
+})

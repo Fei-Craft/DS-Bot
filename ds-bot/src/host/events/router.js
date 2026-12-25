@@ -278,6 +278,42 @@ function migrateLegacySub(sub) {
   })
 }
 
+/**
+ * Normalize one or more alert dismissal targets (`ref` string or `{ ref, at? }`)
+ * into a `Map<string, number | null>`, where `null` means unconditional dismissal
+ * of all items with that `ref`, and a finite number `maxAt` dismisses only items
+ * with `item.at <= maxAt`.
+ */
+export function normalizeAlertTargets(input) {
+  const list = Array.isArray(input) ? input : [input]
+  const targets = new Map()
+  for (const entry of list) {
+    const ref = typeof entry === 'string'
+      ? entry.trim()
+      : typeof entry?.ref === 'string'
+        ? entry.ref.trim()
+        : ''
+    if (ref === '') continue
+    const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
+      ? entry.at
+      : null
+    if (!targets.has(ref)) {
+      targets.set(ref, at)
+    } else {
+      const prev = targets.get(ref)
+      targets.set(ref, prev === null || at === null ? null : Math.max(prev, at))
+    }
+  }
+  return targets
+}
+
+export function shouldDismissAlertItem(item, targets) {
+  if (!item || !targets.has(item.ref)) return false
+  const maxAt = targets.get(item.ref)
+  if (maxAt === null) return true
+  return !(Number.isFinite(item.at) && item.at > maxAt)
+}
+
 export function createEventRouter(rt, eventLedger, {
   leaseFence,
   onCircuitBreak,
@@ -2637,56 +2673,18 @@ export function createEventRouter(rt, eventLedger, {
     return notifyAlerts.map(item => ({ ...item }))
   }
 
-  function normalizeAlertTargets(input) {
-    const list = Array.isArray(input) ? input : [input]
-    const targets = new Map()
-    for (const entry of list) {
-      const ref = typeof entry === 'string'
-        ? entry.trim()
-        : typeof entry?.ref === 'string'
-          ? entry.ref.trim()
-          : ''
-      if (ref === '') continue
-      const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
-        ? entry.at
-        : undefined
-      const prev = targets.get(ref)
-      if (prev === undefined) {
-        targets.set(ref, at)
-      } else if (prev === null || at === undefined) {
-        targets.set(ref, null)
-      } else {
-        targets.set(ref, Math.max(prev, at))
-      }
-    }
-    return targets
-  }
-
   function dismissAlerts(input, { token: explicitToken } = {}) {
     const token = captureToken(explicitToken)
     const targets = normalizeAlertTargets(input)
     if (targets.size === 0) return { dismissed: [] }
-    const latestAt = new Map()
-    for (const item of notifyAlerts) {
-      if (!targets.has(item.ref)) continue
-      const ts = Number.isFinite(item.at) ? item.at : 0
-      const cur = latestAt.get(item.ref)
-      if (cur === undefined || ts > cur) latestAt.set(item.ref, ts)
-    }
     const dismissedSet = new Set()
     const nextAlerts = []
     for (const item of notifyAlerts) {
-      if (!targets.has(item.ref)) {
+      if (shouldDismissAlertItem(item, targets)) {
+        dismissedSet.add(item.ref)
+      } else {
         nextAlerts.push(item)
-        continue
       }
-      const maxAt = targets.get(item.ref)
-      const latest = latestAt.get(item.ref)
-      if (maxAt !== undefined && maxAt !== null && latest !== undefined && latest > maxAt) {
-        nextAlerts.push(item)
-        continue
-      }
-      dismissedSet.add(item.ref)
     }
     if (dismissedSet.size === 0) return { dismissed: [] }
     // Persist before mutating memory, preserving `notifyReceivedKeys` so dismissed

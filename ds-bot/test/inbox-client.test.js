@@ -1179,3 +1179,77 @@ test('read-only windows disable Dismiss on event-alert cards and targetless even
   assert.deepEqual(called, [])
   assert.equal(button(rowOf(roTree, 'event-alert:w-2'), 'Open in chat'), undefined, 'targetless event-alert omits Open in chat')
 })
+
+test('mixed-section Dismiss all waits for all in-flight requests via allSettled and surfaces every rejection', async (t) => {
+  const restore = withDom()
+  const { harness, InboxPane } = await load()
+  t.after(() => { harness.unmount(); restore() })
+
+  let blockedCalls = 0
+  let alertCalls = 0
+  let rejectAlert
+  const reported = []
+  const roster = {
+    bots: [{ id: 'chief', name: 'Chief', sessionId: 'chief', createdAt: 1 }],
+    rooms: [],
+    byId: { chief: { id: 'chief', name: 'Chief', sessionId: 'chief', createdAt: 1 } },
+    roomsById: {},
+    inbox: {
+      count: 2,
+      counts: { decide: 0, fix: 2, suggest: 0 },
+      items: [
+        { id: 'blocked:chief', kind: 'blocked', group: 'fix', ref: 'chief', at: 10, botId: 'chief', sessionId: 'chief', text: 'QUOTA' },
+        { id: 'event-alert:w-1', kind: 'event-alert', group: 'fix', ref: 'w-1', at: 20, botId: 'chief', sessionId: 'chief', text: 'Watch paused' },
+      ],
+    },
+  }
+  const actions = {
+    closeInbox: () => {},
+    openSession: () => {},
+    dismissBlocked: () => {
+      blockedCalls += 1
+      return Promise.reject(new Error('blocked dismiss failed'))
+    },
+    dismissEventAlert: () => {
+      alertCalls += 1
+      return new Promise((_resolve, reject) => { rejectAlert = reject })
+    },
+    reportError: (error, scope) => { reported.push([scope, error.message]) },
+  }
+  const draw = () => harness.render(harness.React.createElement(InboxPane, {
+    paneLeft: 280, roster, actions,
+    useWork: pick => pick({ approvals: [], paused: [] }),
+    useComputer: pick => pick({ asks: {}, holds: {} }),
+    useBrowserHolds: pick => pick({}),
+    useSessionStatus: pick => pick(new Map()),
+    useBotCompletions: pick => pick({}),
+  }))
+
+  let tree = draw()
+  const dismissAllBtn = button(tree, 'Dismiss all')
+  assert.ok(dismissAllBtn, 'mixed fix section shows Dismiss all')
+  assert.equal(dismissAllBtn.props.disabled, false)
+
+  // Click Dismiss all: dismissBlocked rejects immediately, while dismissEventAlert is still pending.
+  dismissAllBtn.props.onClick()
+  await sleep(15)
+  tree = draw()
+  assert.equal(button(tree, 'Dismiss all').props.disabled, true, 'Dismiss all stays disabled while sibling request is still in flight')
+  assert.deepEqual(reported, [], 'does not finish prematurely before sibling settles')
+
+  // Duplicate click while sibling is still in flight is ignored.
+  button(tree, 'Dismiss all').props.onClick()
+  await sleep(0)
+  assert.equal(blockedCalls, 1)
+  assert.equal(alertCalls, 1)
+
+  // Once the sibling settles with its own rejection, button unlocks and BOTH errors are reported.
+  rejectAlert(new Error('alert dismiss failed'))
+  await sleep(15)
+  tree = draw()
+  assert.equal(button(tree, 'Dismiss all').props.disabled, false, 'Dismiss all unlocks once all requests settle')
+  assert.deepEqual(reported, [
+    ['inbox', 'blocked dismiss failed'],
+    ['inbox', 'alert dismiss failed'],
+  ])
+})

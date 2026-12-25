@@ -125608,7 +125608,11 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     if (calls.length === 0) return;
     dismissingAllRef.current = true;
     setDismissingAll(true);
-    void Promise.all(calls.map((fn2) => Promise.resolve().then(fn2))).catch((error) => actions.reportError?.(error, "inbox")).finally(() => {
+    void Promise.allSettled(calls.map((fn2) => Promise.resolve().then(fn2))).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") actions.reportError?.(result.reason, "inbox");
+      }
+    }).finally(() => {
       dismissingAllRef.current = false;
       setDismissingAll(false);
     });
