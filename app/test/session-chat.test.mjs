@@ -2007,7 +2007,7 @@ test('createTeam propagates live api/apiVia on unchanged revision, wires browser
   }
 })
 
-test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft DSH user bubbles, hover actions, and zero iMessage date separators while keeping Bot DM unchanged', async () => {
+test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft DSH user bubbles, hover actions, and 30-minute time separators while keeping Bot DM unchanged', async () => {
   const snapshot = {
     type: 'snapshot',
     header: { id: 'agent-s1', cwd: '/repo' },
@@ -2029,11 +2029,11 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     actions: {},
   }
 
-  // Classic DSH Agent mode: unboxed Markdown prose, soft DSH user bubble, zero bt-time-sep / bt-umsg / Bubbles.
+  // Classic DSH Agent mode: unboxed Markdown prose, soft DSH user bubble, bt-time-sep / no bt-umsg / Bubbles.
   const classicInst = mount(SessionTranscript, { ...baseProps, classic: true })
   try {
     const tree = classicInst.render()
-    assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 0, 'classic DSH transcript omits iMessage date separators')
+    assert.equal(all(tree, n => n.props?.className === 'bt-time-sep').length, 1, 'classic DSH transcript keeps the opening time separator')
     assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 0, 'classic DSH user prompt does not render DS Bot bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble').length, 1, 'classic DSH user prompt renders soft-tinted DSH bubble')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-actions').length, 1, 'classic DSH user prompt provides hover action bar')
@@ -2041,9 +2041,75 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.type === 'markdown').length, 1, 'classic DSH assistant reply renders MarkdownText directly without Bot Bubbles')
     assert.equal(all(tree, n => n.type === 'bubbles').length, 0, 'classic DSH assistant reply does not wrap prose in DS Bot Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst-actions').length, 1, 'classic DSH assistant reply renders subtle tail action bar')
-    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 1, 'classic DSH assistant timestamp is hover-scoped')
+    assert.equal(all(tree, n => String(n.props?.className ?? '').includes('dsb-dsh-asst-time')).length, 0, 'classic DSH assistant bubble drops the per-message clock')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-stack' && typeof n.props?.title === 'string').length, 1, 'classic DSH user stack keeps exact time as title tooltip')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-bubble' && n.props?.title !== undefined).length, 0, 'classic DSH user bubble does not duplicate the timestamp title')
+    const [classicAsst] = all(tree, n => n.props?.className === 'dsb-dsh-asst')
+    assert.ok(classicAsst, 'classic DSH assistant container exists')
+    assert.equal(classicAsst.props.title, undefined, 'classic DSH assistant container does not title over its action buttons')
+    const [classicAsstBody] = all(tree, n => n.props?.className === 'dsb-dsh-asst-body')
+    assert.ok(classicAsstBody, 'classic DSH assistant body exists')
+    assert.equal(typeof classicAsstBody.props.title, 'string', 'classic DSH assistant body keeps exact time as title tooltip')
+    assert.match(classicAsstBody.props.title, /\d{4}.*\d{1,2}:\d{2}|\d{1,2}:\d{2}/, 'classic assistant title is the precise clock label')
+    assert.doesNotMatch(textOf(classicAsst), /dsb-dsh-asst-time|^\d{1,2}:\d{2}$/m, 'classic assistant shows no visible per-message clock text')
+    assert.equal(classicAsstBody.props.title.includes('undefined'), false, 'classic assistant title has no undefined leak')
   } finally {
     classicInst.unmount()
+  }
+
+  // Classic reply without a finite row.time must not hang a title at all.
+  {
+    const noTimeSnapshot = {
+      type: 'snapshot',
+      header: { id: 'agent-s1', cwd: '/repo' },
+      cursor: 3,
+      hasMore: false,
+      records: [
+        { type: 'event', event: { type: 'turn/start', seq: 1, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'assistant/message', seq: 2, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'No-time reply' }] } } } },
+        { type: 'event', event: { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'done' } } } },
+      ],
+    }
+    const { log: noTimeLog } = applyFrame(emptyLog(), noTimeSnapshot)
+    const noTimeInst = mount(SessionTranscript, { ...baseProps, log: noTimeLog, classic: true })
+    try {
+      const noTimeTree = noTimeInst.render()
+      const [noTimeBody] = all(noTimeTree, n => n.props?.className === 'dsb-dsh-asst-body')
+      assert.ok(noTimeBody, 'classic DSH no-time assistant body exists')
+      assert.equal(noTimeBody.props.title, undefined, 'classic assistant without row.time hangs no title')
+    } finally {
+      noTimeInst.unmount()
+    }
+  }
+
+  // Classic mode inserts the same 30-minute separator before the first visible row after a gap.
+  {
+    const t0 = 1_700_000_000_000
+    const gapMs = 45 * 60 * 1000
+    const gapSnapshot = {
+      type: 'snapshot',
+      header: { id: 'agent-s2', cwd: '/repo' },
+      cursor: 8,
+      hasMore: false,
+      records: [
+        { type: 'event', event: { type: 'user/message', seq: 1, time: t0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'First' }] } } },
+        { type: 'event', event: { type: 'turn/start', seq: 2, time: t0 + 1000, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'assistant/message', seq: 3, time: t0 + 2000, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Reply one' }] } } } },
+        { type: 'event', event: { type: 'turn/end', seq: 4, time: t0 + 3000, data: { turn: 1, reason: { kind: 'done' } } } },
+        { type: 'event', event: { type: 'user/message', seq: 5, time: t0 + gapMs, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Second' }] } } },
+        { type: 'event', event: { type: 'turn/start', seq: 6, time: t0 + gapMs + 1000, data: { turn: 2 } } },
+        { type: 'event', event: { type: 'assistant/message', seq: 7, time: t0 + gapMs + 2000, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Reply two' }] } } } },
+        { type: 'event', event: { type: 'turn/end', seq: 8, time: t0 + gapMs + 3000, data: { turn: 2, reason: { kind: 'done' } } } },
+      ],
+    }
+    const { log: gapLog } = applyFrame(emptyLog(), gapSnapshot)
+    const gapInst = mount(SessionTranscript, { ...baseProps, sessionId: 'agent-s2', log: gapLog, classic: true })
+    try {
+      const gapTree = gapInst.render()
+      assert.equal(all(gapTree, n => n.props?.className === 'bt-time-sep').length, 2, 'classic DSH transcript keeps opening and 45-minute time separators')
+    } finally {
+      gapInst.unmount()
+    }
   }
 
   // Bot DM mode (classic: false): preserves iMessage date separator, DS Bot user bubble, and Bubbles.
@@ -2054,8 +2120,69 @@ test('SessionTranscript in classic DSH mode renders unboxed Markdown prose, soft
     assert.equal(all(tree, n => n.props?.className === 'bt-umsg').length, 1, 'Bot DM keeps DS Bot user bubble')
     assert.equal(all(tree, n => n.type === 'bubbles').length, 1, 'Bot DM keeps DS Bot assistant Bubbles')
     assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst').length, 0)
+    assert.equal(all(tree, n => n.props?.className === 'bt-group-time').length, 0, 'Bot DM speaker head drops the inline clock')
   } finally {
     botInst.unmount()
+  }
+})
+
+test('classic attachment-only prompts keep a hover time and image-only replies keep no empty action bar', () => {
+  const snapshot = {
+    type: 'snapshot',
+    header: { id: 'agent-media', cwd: '/repo' },
+    cursor: 5,
+    hasMore: false,
+    records: [
+      {
+        type: 'event',
+        event: {
+          type: 'user/message',
+          seq: 1,
+          time: 1_700_000_000_000,
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'image', attachment: { attachmentId: 'att-user-img', name: 'in.png', width: 20, height: 20 } }],
+          },
+        },
+      },
+      { type: 'event', event: { type: 'turn/start', seq: 2, time: 1_700_000_001_000, data: { turn: 1 } } },
+      {
+        type: 'event',
+        event: {
+          type: 'assistant/message',
+          seq: 3,
+          time: 1_700_000_002_000,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { content: [{ type: 'image', attachment: { attachmentId: 'att-asst-img', name: 'out.png', width: 20, height: 20 } }] },
+          },
+        },
+      },
+      { type: 'event', event: { type: 'turn/end', seq: 4, time: 1_700_000_003_000, data: { turn: 1, reason: { kind: 'done' } } } },
+    ],
+  }
+  const { log } = applyFrame(emptyLog(), snapshot)
+  const inst = mount(SessionTranscript, {
+    log,
+    sessionId: 'agent-media',
+    bot: undefined,
+    roster: { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: {} },
+    actions: {},
+    classic: true,
+  })
+  try {
+    const tree = inst.render()
+    const [stack] = all(tree, n => n.props?.className === 'dsb-dsh-user-stack')
+    assert.ok(stack, 'classic attachment-only user row renders its stack')
+    assert.equal(typeof stack.props.title, 'string', 'classic attachment-only user row keeps exact time as hover title')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-user-actions').length, 0, 'classic attachment-only user row renders no empty action bar')
+    const [asstBody] = all(tree, n => n.props?.className === 'dsb-dsh-asst-body')
+    assert.ok(asstBody, 'classic image-only assistant reply renders its body')
+    assert.equal(typeof asstBody.props.title, 'string', 'classic image-only assistant reply keeps exact time as hover title')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-dsh-asst-actions').length, 0, 'classic image-only assistant reply renders no empty action bar')
+  } finally {
+    inst.unmount()
   }
 })
 
@@ -3163,6 +3290,8 @@ test('pending steering (Queue->Steer & snapshot reload) renders unread bubble in
     const unreadNodes = all(classicSteer[0], n => n.props?.['data-pending-steering-label'] === '')
     assert.equal(unreadNodes.length, 1)
     assert.equal(textOf(unreadNodes[0]), 'Not read yet')
+    assert.match(String(unreadNodes[0].props?.className ?? ''), /dsb-pending-meta/, 'classic pending steering keeps its styled pending-meta label')
+    assert.doesNotMatch(String(unreadNodes[0].props?.className ?? ''), /dsb-dsh-msg-time/, 'classic pending steering does not rely on the removed per-message clock class')
   } finally {
     classicInst.unmount()
   }
