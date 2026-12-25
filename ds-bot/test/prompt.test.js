@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { goalSkillPath } from '../src/host/goal-skills.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { install } from '../src/host/prompt.js'
 import { fakeContext } from './fake-ctx.js'
@@ -71,6 +72,16 @@ test('Bots are told how to open a PDF the user attached, once, in the shared pre
     assert.match(rule[0], /never answer only that the file cannot be read/)
   }
   assert.equal(prompt('group-worker'), prompt('worker'))
+})
+
+test('every Bot is told to load import-from-other-bots when migrating from another assistant', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const rule = '- Load the import-from-other-bots skill when the user wants to import or migrate memories, Bot personas, skills, or scheduled tasks from ChatGPT, Claude, Cursor, Grok Bot, OpenClaw, Coze, Dify, Poe, or another assistant into DS Bot.'
+  for (const id of ['main', 'worker', 'group-worker']) {
+    assert.equal(prompt(id).split(rule).length - 1, 1)
+    assert.ok(prompt(id).includes(`${rule} If you have no skill loader, use your read tool to open ${JSON.stringify(goalSkillPath('import-from-other-bots'))} and its linked references directly.`))
+  }
 })
 
 test('every Bot can read the manual directly when no skill loader is available', (t) => {

@@ -148,7 +148,7 @@ test('maintenanceProvider rewrites app.asar to app.asar.unpacked for locator and
 test('bundled skills follow progressive disclosure, line budgets, valid references, required tokens, and docs hygiene', () => {
   // goal-grill belongs to another provider (goal-skills.js); its SKILL.md sits in the same
   // skills directory, so this layout check covers it too.
-  for (const skillName of ['ds-bot-maintenance', 'ds-bot-plugin-dev', 'goal-grill']) {
+  for (const skillName of ['ds-bot-maintenance', 'ds-bot-plugin-dev', 'goal-grill', 'import-from-other-bots']) {
     const skillPath = join(SKILLS_DIR, skillName, 'SKILL.md')
     const raw = readFileSync(skillPath, 'utf8')
     const lines = lineCount(raw)

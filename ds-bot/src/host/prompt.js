@@ -1,6 +1,7 @@
 // Prompt: one section whose text depends only on the rendering Session's own Bot
 // record, so the prefix stays byte-stable across turns and roster changes.
 import { join } from 'node:path'
+import { goalSkillPath } from './goal-skills.js'
 import { manualDirectory } from './manual-skills.js'
 
 const TEAM_RULES = [
@@ -29,6 +30,7 @@ const TEAM_RULES = [
   '- Your conversations are long-lived. Older turns may be condensed in place ("[Checkpoint N]") or rotated to a fresh part ("[Handoff · part N]"), while everything remains in a searchable evidence archive. Whenever you need exact earlier wording, file/command history, past errors, or pruned/archived tool outputs instead of guessing from memory, use read_own_chat (view "overview", view "browse", query, tool/file/only_errors, around, part, call_id, task, group — see its schema).',
   '- Slow shell commands move to DSH native background jobs on their own after the configured wait, and their results return automatically when done. For parallel multi-step work, delegate to another Bot with delegate_work.',
   `- Load the ds-bot-manual skill when the user asks how to use or configure DS Bot, what it can do, or wants a tour, and before changing DS Bot settings yourself; if you have no skill loader, use your read tool to open ${JSON.stringify(join(manualDirectory(), 'SKILL.md'))} and its linked references directly. Read the relevant references and respect their user-only controls and approvals.`,
+  `- Load the import-from-other-bots skill when the user wants to import or migrate memories, Bot personas, skills, or scheduled tasks from ChatGPT, Claude, Cursor, Grok Bot, OpenClaw, Coze, Dify, Poe, or another assistant into DS Bot. If you have no skill loader, use your read tool to open ${JSON.stringify(goalSkillPath('import-from-other-bots'))} and its linked references directly.`,
   '- Reply in the user\'s language.',
 ].join('\n')
 
