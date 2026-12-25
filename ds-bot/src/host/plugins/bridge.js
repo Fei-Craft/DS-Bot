@@ -550,12 +550,25 @@ export function installPluginManagerBridge(rt, api) {
 
       const installSpec = item ? (item.installSpec || item.packageName || rawTarget) : rawTarget
       const specPkg = api.packageNameForSpec?.(installSpec)
+      const specTargets = api.packageNamesForSpec?.(installSpec) ?? []
+      const candidatePkgs = [
+        rawTarget.replace(/^dsh:/, ''),
+        item?.packageName,
+        specPkg,
+        ...specTargets,
+      ].filter(Boolean)
       if (
         api.isReservedCuaPackage?.(rawTarget.replace(/^dsh:/, ''))
         || api.isReservedCuaPackage?.(item?.packageName)
         || api.isReservedCuaPackage?.(specPkg || installSpec)
       ) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
+      }
+      if (candidatePkgs.some(pkg => api.isSystemPackage?.(pkg))) {
+        return failResult('management-required', `"${rawTarget}" is a host system bundle and cannot be installed as a plugin.`)
+      }
+      if (candidatePkgs.some(pkg => api.isBlockedEnginePackage?.(pkg))) {
+        return failResult('management-required', `"${rawTarget}" is a blocked engine bundle and cannot be installed as a plugin.`)
       }
       if (item && api.isBundleInstalled(item.packageName)) {
         return failResult(
@@ -756,7 +769,11 @@ export function installPluginManagerBridge(rt, api) {
           nextStep: `${item.packageName || item.id} is already inactive in the "${item.slot}" slot.`,
         })
       }
-      if (!item.slot && Boolean(item.active) === enabling && !api.pendingRestartFor?.(item.packageName)) {
+      if (
+        !item.slot
+        && (enabling ? Boolean(item.active) : (!item.active && !item.desired))
+        && !api.pendingRestartFor?.(item.packageName)
+      ) {
         return okResult({
           changed: false,
           application: 'applied',

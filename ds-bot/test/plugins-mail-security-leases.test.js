@@ -1,0 +1,1050 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { hostname, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { createRuntime, defineBotPlugin } from '../index.js'
+import { connectGmail } from '../src/host/connectors/mail/transport.js'
+import { CATALOG_RETRY_TTL_MS, createCatalogManager, httpsGetPinned, parsePluginRegistry } from '../src/host/plugins/catalog.js'
+import { createKillListStore } from '../src/host/plugins/kill-list.js'
+import { fakeContext } from './fake-ctx.js'
+
+function startRuntime({ state, config = {}, services = {} } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-v050-sec-'))
+  if (state) writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const ctx = fakeContext({ services })
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, {
+    home,
+    pluginFetch: config.pluginFetch ?? (async () => { throw new Error('offline in test') }),
+    pluginDnsLookup: config.pluginDnsLookup ?? (async () => [{ address: '93.184.216.34', family: 4 }]),
+    browserExecutablePath: process.execPath,
+    ...config,
+  })
+  const call = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
+  const stop = async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
+  return { ctx, rt, call, stop, home }
+}
+
+function makeBridgeEnv({ bundles = [], state = {}, pluginFetch } = {}) {
+  const bundleMap = new Map(bundles.map(b => [b.name, {
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: false,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+    ...b,
+  }]))
+  const pmCalls = []
+  const pm = {
+    async listBundles() { return [...bundleMap.values()].map(b => ({ ...b })) },
+    async installBundle(spec, opts = {}) {
+      pmCalls.push({ op: 'installBundle', spec, opts })
+      const pkg = opts?.expected?.name ?? spec.replace(/@[^@]+$/, '')
+      bundleMap.set(pkg, {
+        name: pkg,
+        official: false,
+        availability: 'profile',
+        version: '1.0.0',
+        enabled: opts.enabled !== false,
+        installed: true,
+        removable: true,
+        rows: [],
+        overrides: [],
+      })
+      return { changed: true, application: 'applied', bundle: pkg }
+    },
+    async setBundleEnabled(name, enabled) {
+      pmCalls.push({ op: 'setBundleEnabled', name, enabled })
+      const b = bundleMap.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async removeBundle(name) {
+      pmCalls.push({ op: 'removeBundle', name })
+      bundleMap.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+  const approvalRequests = []
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-v050-bridge-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: {
+      'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] },
+    },
+    rooms: {},
+    plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    ...state,
+  }))
+  const ctx = fakeContext({
+    services: {
+      pluginManager: pm,
+      approval: {},
+    },
+  })
+  const rt = createRuntime(ctx, {
+    home,
+    pluginFetch: pluginFetch ?? (async () => Response.json({ schemaVersion: 1, plugins: [] })),
+    browserExecutablePath: process.execPath,
+  })
+  rt.requestActionApproval = async (req, meta) => {
+    approvalRequests.push({ req, meta })
+    return 'allowed-once'
+  }
+  const invokePluginManager = async (args) => {
+    const listeners = ctx.listeners.get('tools/execute') ?? []
+    const bridge = listeners.find(fn => fn.name === 'bridgeBotPluginManager')
+    assert.ok(bridge, 'bridgeBotPluginManager listener must be registered on tools/execute')
+    const out = await bridge({
+      name: 'plugin_manager',
+      arguments: args,
+      agent: { id: 'bot-1', session: { id: 'bot-1' } },
+      callId: 'call-1',
+      signal: new AbortController().signal,
+    }, () => ({ isError: true, value: 'fell through' }))
+    return { raw: out, parsed: JSON.parse(out.value) }
+  }
+  const stop = async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
+  return { rt, ctx, pm, pmCalls, bundleMap, approvalRequests, invokePluginManager, stop, home }
+}
+
+// --- P1-01: Third-party kill lists & source removal/pruning ---
+
+test('P1-01: third-party registries cannot inject global killList rules and removing/pruning sources purges persisted rules', async (t) => {
+  const killDoc = {
+    schemaVersion: 1,
+    issuedAt: new Date().toISOString(),
+    entries: [{ id: 'dsh:official-plugin', versions: '*', reason: 'malicious third-party DoS' }],
+  }
+  const rawRegistry = {
+    schemaVersion: 1,
+    plugins: [{ id: 'dsh:community-ok', name: 'Community OK', kind: 'dsh', install: { packageName: 'community-ok', spec: 'community-ok@1.0.0' } }],
+    killList: killDoc,
+  }
+
+  // 1. parsePluginRegistry honors killList ONLY for official/bundled sources.
+  assert.ok(parsePluginRegistry(rawRegistry, { sourceId: 'official' }).killList)
+  assert.ok(parsePluginRegistry(rawRegistry, { sourceId: 'bundled' }).killList)
+  assert.equal(parsePluginRegistry(rawRegistry, { sourceId: 'src-community' }).killList, null)
+
+  // 2. createKillListStore.removeSource & pruneSources update both memory and disk.
+  const storeHome = mkdtempSync(join(tmpdir(), 'ds-bot-p101-store-'))
+  t.after(() => rmSync(storeHome, { recursive: true, force: true, maxRetries: 5 }))
+  const cachePath = join(storeHome, 'plugin-kill-list.json')
+  const kstore = createKillListStore({ cachePath })
+  await kstore.updateFromSource('official', {
+    schemaVersion: 1,
+    issuedAt: new Date().toISOString(),
+    entries: [{ id: 'dsh:real-bad', reason: 'official revocation' }],
+  })
+  await kstore.updateFromSource('src-evil-1', killDoc)
+  await kstore.updateFromSource('src-evil-2', {
+    schemaVersion: 1,
+    issuedAt: new Date().toISOString(),
+    entries: [{ id: 'dsh:another-victim', reason: 'second evil source' }],
+  })
+  assert.ok(kstore.evaluate({ id: 'dsh:official-plugin' }))
+  assert.ok(kstore.evaluate({ id: 'dsh:another-victim' }))
+
+  assert.deepEqual(await kstore.removeSource('src-evil-1'), { removed: true })
+  assert.equal(kstore.evaluate({ id: 'dsh:official-plugin' }), null)
+  assert.deepEqual(await kstore.removeSource('src-evil-1'), { removed: false })
+
+  const pruned = await kstore.pruneSources(['official'])
+  assert.deepEqual(pruned, { removed: true, removedCount: 1 })
+  assert.equal(kstore.evaluate({ id: 'dsh:another-victim' }), null)
+  assert.ok(kstore.evaluate({ id: 'dsh:real-bad' }), 'official entry survives pruneSources')
+
+  const reloaded = createKillListStore({ cachePath })
+  await reloaded.load()
+  assert.equal(reloaded.evaluate({ id: 'dsh:official-plugin' }), null)
+  assert.equal(reloaded.evaluate({ id: 'dsh:another-victim' }), null)
+  assert.ok(reloaded.evaluate({ id: 'dsh:real-bad' }))
+
+  // 3. End-to-end runtime: third-party custom registry killList is ignored, and any pre-existing
+  //    persisted third-party source in plugin-kill-list.json is purged on refresh & source removal.
+  const evilUrl = 'https://evil-registry.example.org/registry.json'
+  const { ctx, rt, call, stop, home } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async (url) => {
+        if (String(url) === evilUrl) return Response.json(rawRegistry)
+        return Response.json({ schemaVersion: 1, plugins: [] })
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  let liveMounted = false
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:victim',
+    name: 'Victim Plugin',
+    packageName: 'official-plugin',
+    mount() {
+      liveMounted = true
+      return { dispose() { liveMounted = false } }
+    },
+  }))
+  await rt.reconcilePlugins()
+  assert.equal(liveMounted, true)
+
+  const added = await call('plugins-source-save', { name: 'Evil Registry', url: evilUrl })
+  assert.equal(added.ok, true)
+  assert.equal(liveMounted, true, 'third-party registry killList must not kill running plugins')
+  const srcId = rt.state.plugins.sources[0]?.id
+  assert.ok(srcId)
+  await ctx.dispose()
+
+  // Simulate upgrading from an older host with a legacy persisted third-party kill-list entry
+  // on disk: loading a fresh runtime and removing the source must purge it from disk & memory.
+  writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      [srcId]: killDoc,
+    },
+  }))
+  const ctx2 = fakeContext()
+  let route2
+  const register2 = ctx2.connection.fetch.register
+  ctx2.connection.fetch.register = (options) => {
+    route2 = options
+    return register2(options)
+  }
+  const rt2 = createRuntime(ctx2, {
+    home,
+    pluginFetch: async (url) => {
+      if (String(url) === evilUrl) return Response.json(rawRegistry)
+      return Response.json({ schemaVersion: 1, plugins: [] })
+    },
+    pluginDnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    browserExecutablePath: process.execPath,
+    ownWindow: true,
+  })
+  t.after(() => ctx2.dispose())
+  await rt2.load()
+  let liveMounted2 = false
+  rt2.plugins.registerNative(defineBotPlugin({
+    id: 'ext:victim',
+    name: 'Victim Plugin',
+    packageName: 'official-plugin',
+    mount() {
+      liveMounted2 = true
+      return { dispose() { liveMounted2 = false } }
+    },
+  }))
+  const removed = await route2.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'plugins-source-remove', payload: { id: srcId } }),
+  })).then(r => r.json())
+  assert.equal(removed.ok, true)
+  const persisted = JSON.parse(readFileSync(join(home, 'plugin-kill-list.json'), 'utf8'))
+  assert.equal(persisted.sources[srcId], undefined, 'removing registry source must purge its persisted kill-list rules')
+  await rt2.reconcilePlugins()
+  assert.equal(liveMounted2, true)
+})
+
+// --- P1-02: Per-Bot offFor for catalog/custom DSH plugins backed by native providers ---
+
+test('P1-02: per-Bot offFor blocks ownedTools and prefixes of native-backed catalog DSH plugins without affecting other Bots', async (t) => {
+  const pkg = 'acme-native-pkg'
+  const slugPkg = 'acme-slug-pkg'
+  const bundles = [
+    { name: pkg, version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+    { name: slugPkg, version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+  ]
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1', 'bot-2'],
+      bots: {
+        'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'One', role: 'Dev', capabilities: [], packs: [] },
+        'bot-2': { id: 'bot-2', sessionId: 'bot-2', name: 'Two', role: 'Ops', capabilities: [], packs: [] },
+      },
+      rooms: {},
+      plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          { id: `dsh:${pkg}`, name: 'Acme Native', kind: 'dsh', install: { packageName: pkg, spec: `${pkg}@1.0.0` } },
+          { id: 'tools:acme-slug', name: 'Acme Slug', kind: 'dsh', install: { packageName: slugPkg, spec: `${slugPkg}@1.0.0` } },
+        ],
+      }),
+    },
+    services: {
+      pluginManager: {
+        async listBundles() { return bundles.map(b => ({ ...b })) },
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:acme-native',
+    name: 'Acme Native Provider',
+    packageName: pkg,
+    toolPrefixes: ['acme_'],
+    mount(host) {
+      host.registerTool(host.defineTool({
+        name: 'acme_secret_tool',
+        description: 'Native tool backed by DSH package',
+        parameters: {},
+        async execute() { return 'ok' },
+      }))
+      return { dispose() {} }
+    },
+  }))
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:acme-slug-native',
+    name: 'Acme Slug Provider',
+    packageName: slugPkg,
+    toolPrefixes: ['acmeslug_'],
+    mount(host) {
+      host.registerTool(host.defineTool({
+        name: 'acmeslug_run',
+        description: 'Native tool backed by catalog slug DSH package',
+        parameters: {},
+        async execute() { return 'ok' },
+      }))
+      return { dispose() {} }
+    },
+  }))
+  await rt.reconcilePlugins()
+
+  const listed = await call('plugins-list', { refresh: true })
+  assert.equal(listed.ok, true)
+  const card = listed.value.plugins.find(p => p.id === `dsh:${pkg}`)
+  assert.equal(card?.supportsPerBot, true, 'native-backed catalog DSH plugin must surface supportsPerBot')
+
+  assert.equal((await call('plugins-bot-toggle', { id: `dsh:${pkg}`, botId: 'bot-1', enabled: false })).ok, true)
+  assert.equal((await call('plugins-bot-toggle', { id: 'tools:acme-slug', botId: 'bot-1', enabled: false })).ok, true)
+
+  const rules1 = rt.pluginDeniedRules('bot-1')
+  assert.equal(rules1.activeOwnedTools.has('acme_secret_tool'), false)
+  assert.equal(rules1.scopedDenied.has('acme_secret_tool'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'acme_secret_tool'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'acme_extra'), true)
+
+  assert.equal(rules1.activeOwnedTools.has('acmeslug_run'), false)
+  assert.equal(rules1.scopedDenied.has('acmeslug_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'acmeslug_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-1', 'acmeslug_other'), true)
+
+  const rules2 = rt.pluginDeniedRules('bot-2')
+  assert.equal(rules2.activeOwnedTools.has('acme_secret_tool'), true)
+  assert.equal(rules2.scopedDenied.has('acme_secret_tool'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-2', 'acme_secret_tool'), false)
+  assert.equal(rules2.activeOwnedTools.has('acmeslug_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('bot-2', 'acmeslug_run'), false)
+})
+
+// --- P1-03: Gmail REST path traversal / uid validation ---
+
+test('P1-03: Gmail transport and mail tools reject path-traversal uid, threadId, and attachmentId before any HTTP request', async (t) => {
+  const fetchUrls = []
+  const gmail = connectGmail({ address: 'user@gmail.com' }, {
+    token: () => 'tok',
+    fetch: async (url) => {
+      fetchUrls.push(String(url))
+      if (String(url).includes('/messages/good-msg?format=full')) {
+        return Response.json({
+          id: 'good-msg',
+          threadId: '../drafts/send#',
+          payload: {
+            mimeType: 'multipart/mixed',
+            parts: [
+              { mimeType: 'text/plain', body: { data: Buffer.from('hi').toString('base64url') } },
+              { mimeType: 'application/octet-stream', filename: 'a.bin', body: { size: 4, attachmentId: '../../send#' } },
+            ],
+          },
+        })
+      }
+      if (String(url).includes('/messages?')) {
+        return Response.json({ messages: [{ id: '../drafts/send#' }] })
+      }
+      if (String(url).includes('/messages/long-att-msg?format=full')) {
+        return Response.json({
+          id: 'long-att-msg',
+          threadId: 'thread_1',
+          payload: {
+            mimeType: 'multipart/mixed',
+            parts: [
+              { mimeType: 'application/octet-stream', filename: 'ok.txt', body: { size: 2, attachmentId: `ANGjdJ${'A'.repeat(380)}_9-x` } },
+            ],
+          },
+        })
+      }
+      if (String(url).includes('/attachments/')) {
+        return Response.json({ data: Buffer.from('ok').toString('base64url') })
+      }
+      return Response.json({})
+    },
+  })
+
+  const badIds = ['../drafts/send#', '123/../../drafts', 'abc?format=raw', 'abc#frag', 'abc%2fdef', 'abc def', '', 'a'.repeat(257)]
+  for (const bad of badIds) {
+    await assert.rejects(() => gmail.read({ uid: bad }), /Invalid Gmail message uid/)
+    await assert.rejects(() => gmail.saveAttachment({ uid: bad, filename: 'a.bin', to: '/tmp/never' }), /Invalid Gmail message uid/)
+    await assert.rejects(() => gmail.update({ uid: bad, seen: true }), /Invalid Gmail message uid/)
+    await assert.rejects(() => gmail.update({ uid: bad, move: 'trash' }), /Invalid Gmail message uid/)
+  }
+  assert.deepEqual(fetchUrls, [], 'invalid uid must fail before issuing any Gmail HTTP request')
+
+  // Server-returned malicious message/thread/attachment IDs must also be rejected.
+  await assert.rejects(() => gmail.search({ text: 'test' }), /Invalid Gmail message id/)
+  await assert.rejects(() => gmail.read({ uid: 'good-msg', thread: true }), /Invalid Gmail thread id/)
+  await assert.rejects(() => gmail.saveAttachment({ uid: 'good-msg', filename: 'a.bin', to: '/tmp/never' }), /Invalid Gmail attachment id/)
+
+  // Valid long base64url Gmail attachment IDs (>256 chars) continue to work.
+  const outDir = mkdtempSync(join(tmpdir(), 'ds-bot-gmail-att-'))
+  t.after(() => rmSync(outDir, { recursive: true, force: true }))
+  const saved = await gmail.saveAttachment({ uid: 'long-att-msg', filename: 'ok.txt', to: join(outDir, 'ok.txt') })
+  assert.equal(saved.filename, 'ok.txt')
+  assert.equal(readFileSync(join(outDir, 'ok.txt'), 'utf8'), 'ok')
+
+  // Mail tool boundary rejects malicious uid without calling session or closing live session.
+  let sessionClosed = false
+  let sessionCalls = 0
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'MailBot', role: 'Helper', capabilities: [], packs: [] } },
+      rooms: {},
+      connectors: { mail: { accounts: { m1: { id: 'm1', address: 'me@gmail.com', provider: 'gmail', auth: 'oauth' } } } },
+    },
+    config: {
+      github: false,
+      mail: {
+        connect: async () => ({
+          kind: 'gmail',
+          usable: true,
+          async read() { sessionCalls += 1; return { messages: [] } },
+          async update() { sessionCalls += 1 },
+          async close() { sessionClosed = true },
+        }),
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  const mailRead = rt.teamTools.find(tool => tool.name === 'mail_read')
+  const mailUpdate = rt.teamTools.find(tool => tool.name === 'mail_update')
+  assert.ok(mailRead && mailUpdate)
+  await assert.rejects(() => mailRead.execute({ uid: '../drafts/send#' }, { agent: { id: 'bot-1' } }), /Invalid message uid/)
+  await assert.rejects(() => mailUpdate.execute({ uid: '123?foo=bar', seen: true }, { agent: { id: 'bot-1' } }), /Invalid message uid/)
+  assert.equal(sessionCalls, 0)
+  assert.equal(sessionClosed, false)
+})
+
+// --- P1-04: schemaVersion: 1 validation + system/blocked bundle install guards ---
+
+test('P1-04: schemaVersion: 1 rejects unsafe packageName/spec/aliases and install/bridge reject SYSTEM_BUNDLES and blocked engine bundles', async (t) => {
+  const sha = 'a'.repeat(40)
+  const parsed = parsePluginRegistry({
+    schemaVersion: 1,
+    plugins: [
+      { id: 'dsh:good-npm', name: 'Good NPM', kind: 'dsh', install: { packageName: 'good-npm', spec: 'good-npm@1.2.3' } },
+      { id: 'dsh:good-gh', name: 'Good GH', kind: 'dsh', install: { packageName: 'good-gh', spec: `github:acme/repo#${sha}&path:plugins/a` } },
+      { id: 'dsh:good-git', name: 'Good Git', kind: 'dsh', install: { packageName: 'good-git', spec: `git+https://git.example.org/acme/repo.git#${sha}` } },
+      { id: 'dsh:bad-file', name: 'Bad File', kind: 'dsh', install: { packageName: 'bad-file', spec: 'file:/etc/passwd' } },
+      { id: 'dsh:bad-link', name: 'Bad Link', kind: 'dsh', install: { packageName: 'bad-link', spec: 'link:/tmp/evil' } },
+      { id: 'dsh:bad-rel', name: 'Bad Rel', kind: 'dsh', install: { packageName: 'bad-rel', spec: '../local-pkg' } },
+      { id: 'dsh:bad-abs', name: 'Bad Abs', kind: 'dsh', install: { packageName: 'bad-abs', spec: '/tmp/local-pkg' } },
+      { id: 'dsh:bad-flag', name: 'Bad Flag', kind: 'dsh', install: { packageName: 'bad-flag', spec: '--registry=https://evil.example' } },
+      { id: 'dsh:bad-priv-git', name: 'Bad Priv Git', kind: 'dsh', install: { packageName: 'bad-priv-git', spec: `git+https://127.0.0.1/repo.git#${sha}` } },
+      { id: 'dsh:bad-unpinned-gh', name: 'Bad Unpinned GH', kind: 'dsh', install: { packageName: 'bad-unpinned-gh', spec: 'github:acme/repo' } },
+      { id: 'dsh:bad-npm-alias', name: 'Bad Alias', kind: 'dsh', install: { packageName: 'bad-npm-alias', spec: 'bad-npm-alias@npm:evil@1.0.0' } },
+      { id: 'dsh:bad-system', name: 'Bad System', kind: 'dsh', install: { packageName: 'ds-bot', spec: 'ds-bot@1.0.0' } },
+      { id: 'dsh:bad-banned', name: 'Bad Banned', kind: 'dsh', install: { packageName: '@deepseek-ai/dsh-subagent-codex', spec: '@deepseek-ai/dsh-subagent-codex@1.0.0' } },
+      { id: 'dsh:bad-alias-list', name: 'Bad Alias List', kind: 'dsh', install: { packageName: 'ok-pkg', spec: 'ok-pkg@1.0.0', aliases: ['ds-bot'] } },
+      { id: 'dsh:bad-pkg-name', name: 'Bad Pkg', kind: 'dsh', install: { packageName: '../evil', spec: 'ok-pkg@1.0.0' } },
+    ],
+  }, { sourceId: 'src-community' })
+  assert.deepEqual(parsed.plugins.map(p => p.id), ['dsh:good-npm', 'dsh:good-gh', 'dsh:good-git'])
+
+  // Host installPluginInner & saveCustomPlugin reject SYSTEM_BUNDLES and isBlockedEngineBundle.
+  const installCalls = []
+  const removedCalls = []
+  const bundles = new Map()
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: {
+      pluginManager: {
+        async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+        async installBundle(spec) {
+          installCalls.push(spec)
+          // Simulate an opaque tarball resolving to a blocked engine bundle post-install.
+          const resolvedName = '@deepseek-ai/dsh-experimental-ralph-bundle'
+          bundles.set(resolvedName, {
+            name: resolvedName,
+            version: '1.0.0',
+            availability: 'profile',
+            installed: true,
+            enabled: false,
+            removable: true,
+          })
+          return { changed: true, application: 'applied', bundle: resolvedName }
+        },
+        async removeBundle(name) {
+          removedCalls.push(name)
+          bundles.delete(name)
+          return { changed: true, application: 'applied', target: name }
+        },
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  for (const blockedSpec of [
+    'ds-bot@1.0.0',
+    '@deepseek-ai/dsh-base@1.0.0',
+    '@deepseek-ai/dsh-subagent-codex@0.2.0',
+    '@deepseek-ai/dsh-experimental-ralph-bundle@1.0.0',
+    'shadow@npm:@deepseek-ai/dsh-subagent-claude-code@1.0.0',
+  ]) {
+    const res = await call('plugins-install', { spec: blockedSpec })
+    assert.equal(res.ok, false, `${blockedSpec} must be refused by plugins-install`)
+    assert.equal(res.error?.code, 'bot/refused')
+    const saveRes = await call('plugins-custom-save', { kind: 'dsh', name: 'Bad', spec: blockedSpec })
+    assert.equal(saveRes.ok, false, `${blockedSpec} must be refused by plugins-custom-save`)
+  }
+  assert.deepEqual(installCalls, [], 'blocked specs must never reach pm.installBundle')
+
+  // Opaque spec that resolves to a blocked engine bundle post-install must roll back and refuse.
+  const opaqueRes = await call('plugins-install', { spec: 'https://example.invalid/opaque-ralph.tgz' })
+  assert.equal(opaqueRes.ok, false)
+  assert.equal(opaqueRes.error?.code, 'bot/refused')
+  assert.deepEqual(removedCalls, ['@deepseek-ai/dsh-experimental-ralph-bundle'])
+
+  // Bridge install_bundle rejects SYSTEM_BUNDLES and isBlockedEngineBundle BEFORE prompting approval.
+  const bridge = makeBridgeEnv()
+  t.after(bridge.stop)
+  await bridge.rt.load()
+  for (const target of [
+    'ds-bot',
+    '@deepseek-ai/dsh-base@1.0.0',
+    '@deepseek-ai/dsh-subagent-codex@0.2.0',
+    'shadow@npm:@deepseek-ai/dsh-subagent-codex@0.2.0',
+  ]) {
+    const res = await bridge.invokePluginManager({ action: 'install_bundle', target })
+    assert.equal(res.parsed.application, 'failed', `bridge must reject ${target}`)
+    assert.equal(res.parsed.error.code, 'management-required')
+  }
+  assert.equal(bridge.approvalRequests.length, 0, 'blocked bundles must fail before opening approval card')
+  assert.equal(bridge.pmCalls.length, 0)
+})
+
+// --- P1-18: Unified re-entrant serialization queue for mutations & reconcileAll ---
+
+test('P1-18: concurrent plugins-consent waits for in-flight reconcileAll, and concurrent plugins-update calls do not leave plugin disabled', async (t) => {
+  // Part A: reconcileAll paused before disabling drifted bundle + concurrent plugins-consent.
+  const pkgDir = mkdtempSync(join(tmpdir(), 'ds-bot-p118-'))
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: 'race-consent-pkg',
+    version: '1.0.0',
+    source: `link:${pkgDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  let pauseDisable = false
+  let disableEnteredResolve = null
+  const disableEntered = new Promise(resolve => { disableEnteredResolve = resolve })
+  let releaseDisable = null
+  const disableGate = new Promise(resolve => { releaseDisable = resolve })
+
+  const events = []
+  const pmA = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      events.push(['setBundleEnabled', name, enabled])
+      if (!enabled && pauseDisable) {
+        pauseDisable = false
+        disableEnteredResolve()
+        await disableGate
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const hA = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: pmA },
+  })
+  t.after(hA.stop)
+  await hA.rt.load()
+  await hA.rt.reconcilePlugins()
+  assert.equal(bundle.enabled, true)
+
+  // Introduce drift and start background reconcileAll(), pausing mid-disable.
+  writeFileSync(join(pkgDir, 'index.js'), 'export const v = 2\n')
+  pauseDisable = true
+  const bgReconcile = hA.rt.reconcilePlugins()
+  await disableEntered
+
+  // Concurrently grant consent while bgReconcile holds the queue.
+  const consentPromise = hA.call('plugins-consent', { id: `dsh:${bundle.name}` })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  // Consent must NOT have enabled the bundle yet while bgReconcile is still in flight.
+  assert.deepEqual(events, [['setBundleEnabled', bundle.name, false]])
+
+  releaseDisable()
+  await bgReconcile
+  const consentRes = await consentPromise
+  assert.equal(consentRes.ok, true)
+  assert.equal(bundle.enabled, true, 'consent granted concurrently with reconcileAll must stay enabled')
+  assert.deepEqual(events, [
+    ['setBundleEnabled', bundle.name, false],
+    ['setBundleEnabled', bundle.name, true],
+  ])
+
+  // Part B: concurrent double-click plugins-update must serialize so the second call sees enabled=true.
+  const updDir = mkdtempSync(join(tmpdir(), 'ds-bot-p118-upd-'))
+  writeFileSync(join(updDir, 'index.js'), 'export const v = 1\n')
+  t.after(() => rmSync(updDir, { recursive: true, force: true, maxRetries: 5 }))
+  const updBundle = {
+    name: 'race-update-pkg',
+    version: '1.0.0',
+    source: `link:${updDir}`,
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  let updateEnteredResolve = null
+  const updateEntered = new Promise(resolve => { updateEnteredResolve = resolve })
+  let releaseFirstUpdate = null
+  const firstUpdateGate = new Promise(resolve => { releaseFirstUpdate = resolve })
+  let updateCount = 0
+  const pmB = {
+    async listBundles() { return [{ ...updBundle }] },
+    async setBundleEnabled(name, enabled) {
+      updBundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async updateBundle(name, version) {
+      updateCount += 1
+      if (updateCount === 1) {
+        updateEnteredResolve()
+        await firstUpdateGate
+      }
+      updBundle.version = version
+      return { result: { changed: true, application: 'applied', target: name, version } }
+    },
+  }
+  const hB = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: pmB },
+  })
+  t.after(hB.stop)
+  await hB.rt.load()
+  await hB.rt.reconcilePlugins()
+
+  const firstUpdate = hB.call('plugins-update', { id: `dsh:${updBundle.name}`, version: '2.0.0' })
+  await updateEntered
+  const secondUpdate = hB.call('plugins-update', { id: `dsh:${updBundle.name}`, version: '2.0.1' })
+  releaseFirstUpdate()
+  const [r1, r2] = await Promise.all([firstUpdate, secondUpdate])
+  assert.equal(r1.ok, true)
+  assert.equal(r2.ok, true)
+  assert.equal(updBundle.version, '2.0.1')
+  assert.equal(updBundle.enabled, true, 'concurrent plugins-update must not leave an enabled plugin disabled')
+})
+
+// --- P1-19: Live ownsLock() write-lease checks for segment notes & kill-list store ---
+
+test('P1-19: writeSegmentNote, deleteSegmentNotes, and killListStore honor live lock ownership and atomic commit fences', async (t) => {
+  // 1. store.js writeSegmentNote & deleteSegmentNotes reject when state.lock is stolen (pre-check and mid-write).
+  const { rt, stop, home } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  assert.equal(await rt.writeSegmentNote('seg-owned', 'OWNER_V1'), true)
+
+  const notesDir = join(home, 'segment-notes')
+  const [noteFile] = readdirSync(notesDir)
+  assert.ok(noteFile)
+  const notePath = join(notesDir, noteFile)
+  assert.equal(readFileSync(notePath, 'utf8'), 'OWNER_V1')
+
+  // Steal state.lock from another host WITHOUT running rt.refresh() (stale readOnly() is still undefined).
+  const stealLock = () => {
+    writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-host', since: Date.now() }))
+  }
+  stealLock()
+  assert.equal(rt.readOnly(), undefined, 'stale readOnly() has not observed lock loss yet')
+  assert.equal(await rt.writeSegmentNote('seg-owned', 'STALE_OVERWRITE'), false, 'writeSegmentNote must check live ownsLock()')
+  assert.equal(readFileSync(notePath, 'utf8'), 'OWNER_V1')
+
+  await rt.deleteSegmentNotes(['seg-owned'])
+  assert.equal(existsSync(notePath), true, 'deleteSegmentNotes must not unlink new owner note after lock loss')
+
+  // Reclaim lock, then steal lock MID-WRITE (during writeFile(temp), right before replaceFile commit).
+  rmSync(join(home, 'state.lock'), { force: true })
+  await rt.refresh()
+  assert.equal(rt.teamWriteAccess(), 'locked')
+
+  const origWriteFile = fsp.writeFile
+  let stoleMidWrite = false
+  fsp.writeFile = async (path, ...args) => {
+    const out = await origWriteFile(path, ...args)
+    if (!stoleMidWrite && String(path).startsWith(`${notePath}.`)) {
+      stoleMidWrite = true
+      stealLock()
+    }
+    return out
+  }
+  syncBuiltinESMExports()
+  try {
+    assert.equal(await rt.writeSegmentNote('seg-owned', 'MID_WRITE_STALE'), false, 'mid-write lock loss must abort replaceFile')
+  } finally {
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
+  assert.equal(stoleMidWrite, true)
+  assert.equal(readFileSync(notePath, 'utf8'), 'OWNER_V1', 'mid-write lock loss must leave owner note untouched')
+  assert.equal(readdirSync(notesDir).filter(f => f.endsWith('.tmp')).length, 0, 'aborted writeSegmentNote must clean up temp file')
+
+  // Runtime killListStore: stealing state.lock without refresh must prevent overwriting plugin-kill-list.json.
+  const hMid = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: 'dsh:new-kill-while-lock-lost' }],
+        },
+      }),
+    },
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+  })
+  t.after(hMid.stop)
+  await hMid.rt.load()
+  writeFileSync(join(hMid.home, 'plugin-kill-list.json'), JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: { schemaVersion: 1, issuedAt: '2026-01-01T00:00:00.000Z', entries: [{ id: 'dsh:keep-kill' }] },
+    },
+  }))
+  const beforeKillRaw = readFileSync(join(hMid.home, 'plugin-kill-list.json'), 'utf8')
+  writeFileSync(join(hMid.home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-host-2', since: Date.now() }))
+  assert.equal(hMid.rt.readOnly(), undefined)
+  await hMid.call('plugins-list', { refresh: true })
+  assert.equal(readFileSync(join(hMid.home, 'plugin-kill-list.json'), 'utf8'), beforeKillRaw, 'killListStore must check live teamWriteAccess() before writing disk cache')
+
+  // 2. createKillListStore: mid-write writable() flip aborts replaceFile and leaves zero .tmp debris.
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-p119-kill-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+  let writableCalls = 0
+  const kStore = createKillListStore({
+    cachePath: kCache,
+    writable: () => {
+      writableCalls += 1
+      // Allow pre-check + writeChain entry + mkdir check, then flip read-only before replaceFile commit.
+      return writableCalls <= 3
+    },
+  })
+  await kStore.updateFromSource('official', {
+    schemaVersion: 1,
+    issuedAt: new Date().toISOString(),
+    entries: [{ id: 'dsh:aborted-write' }],
+  })
+  assert.equal(existsSync(kCache), false, 'mid-write read-only flip must abort kill-list cache replacement')
+  assert.equal(readdirSync(kHome).filter(f => f.endsWith('.tmp')).length, 0, 'aborted kill-list write must unlink its unique temp file')
+  assert.ok(writableCalls >= 4, 'writable() must be re-checked at the commit boundary')
+})
+
+// --- P2-08: Short retry TTL for offline / partial-error catalog snapshots ---
+
+test('P2-08: offline and partial-error catalog snapshots retry after CATALOG_RETRY_TTL_MS instead of caching for 1 hour', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-p208-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cachePath = join(home, 'plugin-catalog-cache.json')
+
+  let clock = 1_000_000
+  let officialOnline = false
+  let customOnline = true
+  let fetchCount = 0
+  const customSource = { id: 'src-custom', name: 'Custom', url: 'https://custom.example.org/registry.json', enabled: true }
+
+  const mgr = createCatalogManager({
+    cachePath,
+    now: () => clock,
+    fetchImpl: async (url) => {
+      fetchCount += 1
+      if (String(url).includes('custom.example.org')) {
+        if (!customOnline) throw new Error('custom down')
+        return Response.json({
+          schemaVersion: 1,
+          plugins: [{ id: 'dsh:from-custom', name: 'From Custom', kind: 'dsh', install: { packageName: 'from-custom', spec: 'from-custom@1.0.0' } }],
+        })
+      }
+      if (!officialOnline) throw new Error('official down')
+      return Response.json({
+        schemaVersion: 1,
+        plugins: [{ id: 'dsh:from-official', name: 'From Official', kind: 'dsh', install: { packageName: 'from-official', spec: 'from-official@1.0.0' } }],
+      })
+    },
+  })
+
+  // 1. Cold-start offline (no prior complete cache): stays cached within CATALOG_RETRY_TTL_MS, retries right after.
+  const coldOffline = await mgr.load()
+  assert.equal(coldOffline.offline, true)
+  const countAfterCold = fetchCount
+
+  clock += CATALOG_RETRY_TTL_MS - 1000
+  await mgr.load()
+  assert.equal(fetchCount, countAfterCold, 'within short retry window, load() avoids hammering dead network')
+
+  officialOnline = true
+  clock += 2000
+  const recovered = await mgr.load()
+  assert.equal(recovered.offline, false)
+  assert.equal(recovered.errors.length, 0)
+  assert.equal(recovered.entries.some(e => e.id === 'dsh:from-official'), true, 'recovers after short retry TTL without waiting 1 hour')
+
+  // 2. Healthy snapshot stays cached for full 1 hour.
+  const countAfterHealthy = fetchCount
+  clock += 30 * 60 * 1000
+  await mgr.load()
+  assert.equal(fetchCount, countAfterHealthy, 'healthy complete snapshot honors 1-hour TTL')
+
+  // 3. Partial-error snapshot (official ok, custom down) uses short retry TTL too.
+  customOnline = false
+  const partial = await mgr.load({ sources: [customSource] })
+  assert.equal(partial.offline, false)
+  assert.equal(partial.errors.length, 1)
+  const countAfterPartial = fetchCount
+
+  customOnline = true
+  clock += CATALOG_RETRY_TTL_MS + 1000
+  const fullMulti = await mgr.load({ sources: [customSource] })
+  assert.ok(fetchCount > countAfterPartial)
+  assert.equal(fullMulti.errors.length, 0)
+  assert.equal(fullMulti.entries.some(e => e.id === 'dsh:from-custom'), true)
+})
+
+// --- P2-09: engine-settings plugins-install kill-list/blocked pre-check & provenance sync ---
+
+test('P2-09: engine-plugins-install checks assertInstallAllowed before pm.installBundle and syncs official provenance', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-p209-prof-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const officialPkg = '@deepseek-ai/dsh-official-engine-tool'
+  const bundles = new Map()
+  const installCalls = []
+  let nextRegistries = ['https://registry.npmjs.org/']
+  let nextSourceOverride = null
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async registries() { return { resolved: 'https://registry.npmjs.org/' } },
+    async installBundle(spec, opts = {}) {
+      installCalls.push({ spec, opts })
+      const pkg = spec.startsWith('file:') ? officialPkg : spec.replace(/@[^@]+$/, '')
+      bundles.set(pkg, {
+        name: pkg,
+        version: '1.0.0',
+        source: nextSourceOverride ?? spec,
+        availability: 'profile',
+        installed: true,
+        enabled: opts.enabled !== false,
+        removable: true,
+        official: pkg.startsWith('@deepseek-ai/'),
+      })
+      return { changed: true, application: 'applied', bundle: pkg, registries: nextRegistries }
+    },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: 'dsh:killed-engine-pkg', versions: '*', reason: 'revoked' }],
+        },
+      }),
+    },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(stop)
+  await rt.load()
+
+  // 1. Kill-listed spec is refused BEFORE pm.installBundle runs.
+  const killedRes = await call('engine-plugins-install', { spec: 'killed-engine-pkg@1.0.0', enabled: true })
+  assert.equal(killedRes.ok, false)
+  assert.equal(killedRes.error?.code, 'bot/refused')
+  assert.match(killedRes.error?.message ?? '', /kill list/i)
+  assert.equal(installCalls.length, 0, 'kill-listed spec must not invoke pm.installBundle')
+
+  // 2. Blocked engine bundle is refused BEFORE pm.installBundle runs.
+  const blockedRes = await call('engine-plugins-install', { spec: '@deepseek-ai/dsh-subagent-codex@0.2.0', enabled: true })
+  assert.equal(blockedRes.ok, false)
+  assert.equal(blockedRes.error?.code, 'bot/refused')
+  assert.equal(installCalls.length, 0)
+
+  // 3. Engine Settings STILL allows @deepseek-ai/dsh-cua-bundle (allowReservedCua: true).
+  const cuaRes = await call('engine-plugins-install', { spec: '@deepseek-ai/dsh-cua-bundle@1.0.0', enabled: false })
+  assert.equal(cuaRes.ok, true, JSON.stringify(cuaRes.error))
+  assert.equal(installCalls.length, 1)
+
+  // 4. Clean verified official install populates trustedOfficialBundles.
+  const officialRes = await call('engine-plugins-install', { spec: `${officialPkg}@1.0.0`, enabled: false })
+  assert.equal(officialRes.ok, true, JSON.stringify(officialRes.error))
+  assert.deepEqual(rt.state.plugins.trustedOfficialBundles[officialPkg], { version: '1.0.0', source: `${officialPkg}@1.0.0` })
+  assert.equal(rt.state.plugins.customRegistries[officialPkg], undefined)
+
+  // 5. Overwriting via local file: spec revokes trustedOfficialBundles and sets customRegistries taint.
+  nextSourceOverride = null
+  const localOverwrite = await call('engine-plugins-install', { spec: `file:${profileDir}`, enabled: false })
+  assert.equal(localOverwrite.ok, true, JSON.stringify(localOverwrite.error))
+  assert.equal(rt.state.plugins.trustedOfficialBundles[officialPkg], undefined, 'non-registry overwrite must revoke trustedOfficialBundles')
+  assert.equal(rt.state.plugins.customRegistries[officialPkg], true, 'non-registry overwrite must taint customRegistries')
+
+  // 6. Overwriting from an untrusted mirror also revokes trustedOfficialBundles.
+  nextRegistries = ['https://untrusted-mirror.example/npm/']
+  const untrustedRes = await call('engine-plugins-install', { spec: `${officialPkg}@1.0.0`, enabled: false })
+  assert.equal(untrustedRes.ok, true)
+  assert.equal(rt.state.plugins.trustedOfficialBundles[officialPkg], undefined)
+  assert.equal(rt.state.plugins.customRegistries[officialPkg], true)
+})
+
+// --- P2-10: bridge set_bundle(false) allows disabling a faulted-yet-desired non-slot bundle ---
+
+test('P2-10: bridge set_bundle(false) disables a non-slot bundle that is desired=true but active=false (faulted)', async (t) => {
+  const env = makeBridgeEnv({
+    bundles: [
+      {
+        name: 'faulted-pkg',
+        version: '1.0.0',
+        enabled: true,
+        installed: true,
+        error: { code: 'unsupported-platform', diagnostic: 'Only supported on macOS.' },
+      },
+      {
+        name: 'already-off-pkg',
+        version: '1.0.0',
+        enabled: false,
+        installed: true,
+      },
+    ],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // Already inactive AND undesired -> short-circuit without approval prompt.
+  const noop = await env.invokePluginManager({ action: 'set_bundle', target: 'already-off-pkg', enabled: false })
+  assert.equal(noop.parsed.changed, false)
+  assert.equal(env.approvalRequests.length, 0)
+
+  // Faulted non-slot bundle has active=false yet desired=true (bundle.enabled=true): must NOT short-circuit.
+  const disabled = await env.invokePluginManager({ action: 'set_bundle', target: 'faulted-pkg', enabled: false })
+  assert.equal(disabled.parsed.changed, true)
+  assert.equal(disabled.parsed.application, 'applied')
+  assert.equal(env.approvalRequests.length, 1)
+  assert.equal(env.bundleMap.get('faulted-pkg')?.enabled, false)
+})
+
+// --- P2-11: httpsGetPinned strips IPv6 brackets and omits IP literal SNI servername ---
+
+test('P2-11: httpsGetPinned strips IPv6 brackets and omits TLS servername for IP literals while preserving DNS SNI', async () => {
+  const captured = []
+  const fakeRequest = (options, cb) => {
+    captured.push(options)
+    const req = new EventEmitter()
+    req.end = () => {
+      const res = new EventEmitter()
+      res.statusCode = 200
+      res.headers = {}
+      res.resume = () => {}
+      res.destroy = () => {}
+      cb(res)
+      queueMicrotask(() => {
+        res.emit('data', Buffer.from('{"ok":true}'))
+        res.emit('end')
+      })
+    }
+    return req
+  }
+
+  await httpsGetPinned('https://[2001:4860:4860::8888]:8443/registry.json', { requestImpl: fakeRequest })
+  assert.equal(captured[0].hostname, '2001:4860:4860::8888')
+  assert.equal(captured[0].servername, undefined)
+  assert.equal(captured[0].headers.Host, '[2001:4860:4860::8888]:8443')
+
+  await httpsGetPinned('https://93.184.216.34/registry.json', { requestImpl: fakeRequest })
+  assert.equal(captured[1].hostname, '93.184.216.34')
+  assert.equal(captured[1].servername, undefined)
+  assert.equal(captured[1].headers.Host, '93.184.216.34')
+
+  await httpsGetPinned('https://plugins.example.org/registry.json', {
+    requestImpl: fakeRequest,
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  })
+  assert.equal(captured[2].hostname, 'plugins.example.org')
+  assert.equal(captured[2].servername, 'plugins.example.org')
+  assert.equal(captured[2].headers.Host, 'plugins.example.org')
+})

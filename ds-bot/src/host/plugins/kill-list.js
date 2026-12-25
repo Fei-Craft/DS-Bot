@@ -10,7 +10,8 @@
 //     rejected, so a crafted document cannot pin itself ahead of every future update;
 //   - offline tolerance: evaluation always reads the local cache only, so startup
 //     never blocks on the network and a missing/invalid cache simply means no kills.
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { satisfies as semverSatisfies, valid as semverValid, validRange } from 'semver'
 import { replaceFile } from '../files.js'
@@ -156,12 +157,16 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
   /** @type {Map<string, { schemaVersion: 1, issuedAt: string, issuedAtMs: number, entries: object[] }>} */
   const perSource = new Map()
   let loadPromise = null
+  let loaded = false
   let writeChain = Promise.resolve()
 
   async function load() {
     if (!loadPromise) {
       loadPromise = (async () => {
-        if (!cachePath) return
+        if (!cachePath) {
+          loaded = true
+          return
+        }
         try {
           const text = await readFile(cachePath, 'utf8')
           const parsed = JSON.parse(text)
@@ -171,7 +176,9 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
               perSource.set(sourceId, validateKillListDocument(doc, { now: () => Number.POSITIVE_INFINITY }))
             } catch { /* a corrupt per-source entry is dropped, the rest survives */ }
           }
-        } catch { /* missing or corrupt cache means no kills yet */ }
+        } catch { /* missing or corrupt cache means no kills yet */ } finally {
+          loaded = true
+        }
       })()
     }
     return loadPromise
@@ -185,22 +192,69 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
     return { schemaVersion: 1, sources }
   }
 
+  const isWritable = () => (typeof writable === 'function' ? Boolean(writable()) : writable !== false)
+
   async function persist() {
     // Read-only windows share the team directory and must never write into it; their
     // kill evaluation is in-memory for the session, and the writable window owns the
     // cache. `writable` may be a function evaluated lazily because read-only state is
     // assigned after plugin-module creation.
-    if (!cachePath) return
-    if (typeof writable === 'function' ? !writable() : writable === false) return
+    if (!cachePath || !isWritable()) return
     writeChain = writeChain.then(async () => {
+      if (!isWritable()) return
+      const ensureWritable = () => {
+        if (!isWritable()) throw new Error('kill-list cache is read-only')
+      }
+      const temp = `${cachePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(dirname(cachePath), { recursive: true })
-        const temp = `${cachePath}.tmp-${process.pid}`
-        await writeFile(temp, JSON.stringify(snapshotSources(), null, 2))
-        await replaceFile(temp, cachePath)
-      } catch { /* cache write is best-effort; evaluation is in-memory anyway */ }
+        ensureWritable()
+        await writeFile(temp, JSON.stringify(snapshotSources(), null, 2), 'utf8')
+        ensureWritable()
+        await replaceFile(temp, cachePath, ensureWritable)
+      } catch {
+        await unlink(temp).catch(() => {})
+        /* cache write is best-effort; evaluation is in-memory anyway */
+      }
     }).catch(() => {})
     return writeChain
+  }
+
+  /**
+   * Remove one source's persisted kill-list rules (e.g. when a registry source is removed).
+   *
+   * @returns {Promise<{ removed: boolean }>}
+   */
+  async function removeSource(sourceId) {
+    if (!loaded) await load()
+    const id = String(sourceId ?? '').trim()
+    if (!id || !perSource.has(id)) return { removed: false }
+    perSource.delete(id)
+    await persist()
+    return { removed: true }
+  }
+
+  /**
+   * Drop any persisted source not present in `activeSourceIds`.
+   *
+   * @returns {Promise<{ removed: boolean, removedCount: number }>}
+   */
+  async function pruneSources(activeSourceIds) {
+    if (!loaded) await load()
+    const keep = new Set(
+      Array.isArray(activeSourceIds) || activeSourceIds instanceof Set
+        ? [...activeSourceIds].map(id => String(id ?? '').trim()).filter(Boolean)
+        : [],
+    )
+    let removedCount = 0
+    for (const id of perSource.keys()) {
+      if (!keep.has(id)) {
+        perSource.delete(id)
+        removedCount += 1
+      }
+    }
+    if (removedCount > 0) await persist()
+    return { removed: removedCount > 0, removedCount }
   }
 
   /**
@@ -211,7 +265,7 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
    * @returns {{ applied: boolean, reason?: string }}
    */
   async function updateFromSource(sourceId, rawDoc) {
-    await load()
+    if (!loaded) await load()
     const id = String(sourceId ?? '').trim() || 'unknown'
     let doc
     try {
@@ -256,5 +310,5 @@ export function createKillListStore({ cachePath, now = Date.now, writable = true
     return mergeKillLists([...perSource.values()]).entries.map(entry => ({ ...entry }))
   }
 
-  return { load, updateFromSource, evaluate, listEntries }
+  return { load, updateFromSource, removeSource, pruneSources, evaluate, listEntries }
 }

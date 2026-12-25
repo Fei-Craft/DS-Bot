@@ -3080,11 +3080,13 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
   await fourth.rt.load()
   await fourth.rt.reconcilePlugins()
 
-  // Start an out-of-queue slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
+  // Start a slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
   const slotSwitchPromise = fourth.call('plugins-slot-set', { slot: 'browser', id: 'builtin:refs' })
   await outOfQueueWriteEnteredPromise
 
-  // Simultaneously run a pure local mount on reconcileQueue that pauses mid-mount.
+  // Registering a native plugin while plugins-slot-set is in flight stays serialized on the
+  // unified plugin queue instead of interleaving mid-mutation, then starts once the switch ends.
+  let localMountStarted = false
   let localMountEntered
   const localMountEnteredPromise = new Promise((resolve) => { localMountEntered = resolve })
   let releaseLocalMount
@@ -3095,23 +3097,27 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
     name: 'Async Local',
     category: 'tools',
     async mount() {
+      localMountStarted = true
       localMountEntered()
       await localMountGate
       return { dispose() { localMountDisposed += 1 } }
     },
   }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(localMountStarted, false, 'background reconcile must wait behind an in-flight host mutation')
+
+  releaseOutOfQueueWrite()
   await localMountEnteredPromise
 
-  // Teardown must NOT skip draining reconcileQueue just because the out-of-queue PM write is pending.
+  // Teardown must drain the active local mount before returning and dispose it cleanly.
   let fourthStopped = false
   const fourthStopPromise = fourth.stop().then(() => { fourthStopped = true })
   await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal(fourthStopped, false, 'out-of-queue disableDshSlotBundle must not skip draining reconcileQueue')
+  assert.equal(fourthStopped, false, 'teardown must drain an active local reconcile before returning')
   releaseLocalMount()
   await fourthStopPromise
-  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
-  releaseOutOfQueueWrite()
   await slotSwitchPromise
+  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
 })
 
 test('native slot provider re-enable during teardown avoids a writer-lock deadlock and late mounts are disposed', async (t) => {

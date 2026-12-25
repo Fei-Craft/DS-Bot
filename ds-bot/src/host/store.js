@@ -266,23 +266,28 @@ export function install(rt) {
   }
   const writeSegmentNote = (sessionId, text) => {
     const sid = sessionIdOf(sessionId)
-    if (sid === undefined || typeof text !== 'string' || stopped || readOnly() !== undefined) return Promise.resolve(false)
+    if (sid === undefined || typeof text !== 'string' || teamWriteAccess() === undefined) return Promise.resolve(false)
     const epoch = lockEpoch
+    const ensureWritable = () => {
+      if (teamWriteAccess() === undefined || lockEpoch !== epoch) {
+        throw Object.assign(new Error('ds-bot lost the state lock to another dsh'), { code: 'ELOCKLOST' })
+      }
+    }
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (readOnly() !== undefined || lockEpoch !== epoch) return false
+      if (teamWriteAccess() === undefined || lockEpoch !== epoch) return false
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (readOnly() !== undefined || lockEpoch !== epoch) return false
+        if (teamWriteAccess() === undefined || lockEpoch !== epoch) return false
         await writeFile(temp, text, 'utf8')
-        if (readOnly() !== undefined || lockEpoch !== epoch) {
+        if (teamWriteAccess() === undefined || lockEpoch !== epoch) {
           await unlink(temp).catch(() => {})
           return false
         }
-        await replaceFile(temp, target)
+        await replaceFile(temp, target, ensureWritable)
         // Confirmed write replacement: clear any prior tombstone/negative entry unless a
         // newer write or delete was queued after us; only populate cache in the same epoch.
         if (noteSeq.get(sid) === seq) {
@@ -292,7 +297,9 @@ export function install(rt) {
         return true
       } catch (error) {
         await unlink(temp).catch(() => {})
-        warn('ds-bot: segment note for %s not written: %s', sid, error)
+        if (error?.code !== 'ELOCKLOST') {
+          warn('ds-bot: segment note for %s not written: %s', sid, error)
+        }
         return false
       }
     })
@@ -304,7 +311,7 @@ export function install(rt) {
     for (const sid of ids) {
       noteCache.delete(sid)
     }
-    if (stopped || readOnly() !== undefined) return Promise.resolve()
+    if (teamWriteAccess() === undefined) return Promise.resolve()
     const epoch = lockEpoch
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
@@ -313,7 +320,7 @@ export function install(rt) {
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (readOnly() !== undefined || lockEpoch !== epoch) return
+        if (teamWriteAccess() === undefined || lockEpoch !== epoch) return
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {

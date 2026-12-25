@@ -19,6 +19,7 @@ import { normalizeExecutionWithImplied } from './tiers.js'
 import { validateKillListDocument } from './kill-list.js'
 
 const CATALOG_CACHE_TTL_MS = 60 * 60 * 1000
+export const CATALOG_RETRY_TTL_MS = 20 * 1000
 const FETCH_TIMEOUT_MS = 10_000
 const MAX_REGISTRY_BYTES = 8 * 1024 * 1024
 const MAX_REGISTRY_MB_LABEL = `${Math.round(MAX_REGISTRY_BYTES / (1024 * 1024))} MB`
@@ -748,6 +749,90 @@ function format1InstallSpec(pkgName, versions) {
   return null
 }
 
+function isTrustedKillListSource(sourceId) {
+  return sourceId === 'official' || sourceId === 'bundled'
+}
+
+function isAllowedRegistryDshPackageName(name) {
+  const pkgName = String(name ?? '').trim()
+  if (!pkgName || pkgName.length > 214 || pkgName.includes('..') || !NPM_PACKAGE_NAME_RE.test(pkgName)) return false
+  const lower = pkgName.toLowerCase()
+  if (FORMAT1_EXCLUDED_PACKAGES.has(lower) || isBlockedEngineBundle(lower, { desktop: false })) return false
+  return true
+}
+
+function isValidPinnedGitRefAndPath(refAndPath) {
+  if (!refAndPath || refAndPath.includes('?') || refAndPath.includes('#')) return false
+  const pathMarker = '&path:'
+  const pathIdx = refAndPath.indexOf(pathMarker)
+  if (pathIdx === -1) {
+    return GIT_SHA40_RE.test(refAndPath)
+  }
+  const commit = refAndPath.slice(0, pathIdx)
+  if (!GIT_SHA40_RE.test(commit)) return false
+  const rawSubpath = refAndPath.slice(pathIdx + pathMarker.length)
+  if (!rawSubpath || rawSubpath.includes('&')) return false
+  return cleanSafeSubpath(rawSubpath) !== null
+}
+
+// Validate a remote DSH `install.spec` delivered by a schemaVersion: 1 registry document.
+// Blocks local paths (`file:`, `link:`, relative/absolute paths), CLI flag injection (`-...`),
+// `npm:` alias smuggling, private/non-HTTPS URLs, and unpinned git specs.
+function isValidRemoteDshSpec(rawSpec) {
+  const spec = String(rawSpec ?? '').trim()
+  if (!spec || spec.length > 512 || spec.startsWith('-')) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f]/.test(spec)) return false
+  if (spec.includes('..') || spec.includes('\\')) return false
+
+  if (spec.startsWith('github:')) {
+    const rest = spec.slice('github:'.length)
+    const hashIdx = rest.indexOf('#')
+    if (hashIdx <= 0) return false
+    const repoPart = rest.slice(0, hashIdx)
+    const refAndPath = rest.slice(hashIdx + 1)
+    const parts = repoPart.split('/')
+    if (
+      parts.length !== 2
+      || !GITHUB_SLUG_RE.test(parts[0]) || parts[0] === '.' || parts[0] === '..'
+      || !GITHUB_SLUG_RE.test(parts[1]) || parts[1] === '.' || parts[1] === '..'
+    ) {
+      return false
+    }
+    return isValidPinnedGitRefAndPath(refAndPath)
+  }
+
+  if (spec.startsWith('git+https://')) {
+    const rest = spec.slice('git+'.length)
+    const hashIdx = rest.indexOf('#')
+    if (hashIdx <= 0) return false
+    const urlPart = rest.slice(0, hashIdx)
+    const refAndPath = rest.slice(hashIdx + 1)
+    if (urlPart.includes('?')) return false
+    try {
+      validateRegistryUrl(urlPart)
+    } catch {
+      return false
+    }
+    return isValidPinnedGitRefAndPath(refAndPath)
+  }
+
+  // Reject any other protocol scheme (file:, link:, workspace:, portal:, npm:, http:, https:, ssh:, git:, etc.)
+  // and local/Windows path forms.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.startsWith('.') || spec.startsWith('/')) {
+    return false
+  }
+
+  // Plain npm package spec: `<pkg>` or `<pkg>@<version-or-tag>`.
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  const pkgPart = (at === -1 ? spec : spec.slice(0, at)).trim()
+  if (!isAllowedRegistryDshPackageName(pkgPart)) return false
+  if (at === -1) return true
+  const versionPart = spec.slice(at + 1).trim()
+  if (!versionPart || versionPart.startsWith('-') || /[:\\/?#\s]/.test(versionPart)) return false
+  return true
+}
+
 function parseDshFormat1Registry(doc, { sourceId = 'custom', sourceName = 'Community', sourceUrl = null } = {}) {
   const plugins = []
   const seen = new Set()
@@ -846,6 +931,7 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       const spec = String(raw.install?.spec ?? raw.install?.packageName ?? '').trim()
       const packageName = String(raw.install?.packageName ?? spec).trim()
       if (!spec || !packageName) continue
+      if (!isAllowedRegistryDshPackageName(packageName) || !isValidRemoteDshSpec(spec)) continue
       install.spec = spec
       install.packageName = packageName
       if (raw.install?.registry !== undefined && String(raw.install.registry).trim() !== '') {
@@ -856,6 +942,7 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
         }
       }
       const aliases = cleanStringList(raw.install?.aliases, 10)
+      if (aliases.some(alias => !isAllowedRegistryDshPackageName(alias))) continue
       if (aliases.length > 0) install.aliases = aliases
     } else {
       let mcp
@@ -902,11 +989,10 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       sourceUrl,
     })
   }
-  // Optional embedded kill list. It is validated structurally here and applied by the
-  // plugin runtime's kill-list store, which enforces per-source anti-rollback; an
-  // invalid kill list never invalidates the registry document it rides in.
+  // Optional embedded kill list. Only official/bundled registries may carry global
+  // kill-list revocations so third-party custom sources cannot DoS official or host plugins.
   let killList = null
-  if (doc.killList != null) {
+  if (doc.killList != null && isTrustedKillListSource(sourceId)) {
     try {
       killList = validateKillListDocument(doc.killList)
     } catch { /* a malformed kill list is inert */ }
@@ -1143,8 +1229,10 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
 
 // Perform an HTTPS GET whose TCP socket connects strictly to a DNS-validated public IP
 // (eliminating the DNS rebinding TOCTOU window between validation and connection).
-function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES } = {}) {
+export function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_REGISTRY_BYTES, requestImpl = httpsRequest } = {}) {
   const parsed = new URL(urlText)
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, '')
+  const servername = isIP(bareHost) ? undefined : bareHost
   return new Promise((resolve, reject) => {
     let settled = false
     const finish = (err, value) => {
@@ -1186,13 +1274,13 @@ function httpsGetPinned(urlText, { dnsLookup = lookup, signal, maxBytes = MAX_RE
       }, err => cb(err))
     }
 
-    const req = httpsRequest({
+    const req = requestImpl({
       protocol: parsed.protocol,
-      hostname: parsed.hostname,
+      hostname: bareHost,
       port: parsed.port || undefined,
       path: `${parsed.pathname}${parsed.search}`,
       method: 'GET',
-      servername: parsed.hostname,
+      servername,
       lookup: pinnedLookup,
       agent: false,
       headers: {
@@ -1375,11 +1463,18 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     return signatureOf(activeSourcesFor(sources))
   }
 
+  const isHealthySnapshot = snapshot => Boolean(
+    snapshot
+    && snapshot.offline !== true
+    && (!Array.isArray(snapshot.errors) || snapshot.errors.length === 0),
+  )
+
   async function load({ sources = [], force = false, signal } = {}) {
     const activeSources = activeSourcesFor(sources)
     const sourceSignature = signatureOf(activeSources)
 
-    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - memoryCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
+    const cacheTtl = isHealthySnapshot(memoryCache) ? CATALOG_CACHE_TTL_MS : CATALOG_RETRY_TTL_MS
+    if (!force && memoryCache && memoryCache.signature === sourceSignature && now() - memoryCache.fetchedAt < cacheTtl) {
       return memoryCache
     }
     const existing = force
@@ -1405,7 +1500,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       }
       if (!force && memoryCache?.signature !== sourceSignature) {
         const disk = await readDiskOnce()
-        if (disk && disk.signature === sourceSignature && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
+        if (disk && disk.signature === sourceSignature && isHealthySnapshot(disk) && now() - (disk.fetchedAt ?? 0) < CATALOG_CACHE_TTL_MS) {
           rememberCompleteSnapshot(sourceSignature, disk)
           if (memoryCache?.signature !== sourceSignature) memoryCache = disk
           return disk
@@ -1441,7 +1536,9 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           } else {
             customLists.push(item.parsed.plugins)
           }
-          if (item.parsed.killList) killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+          if (item.parsed.killList && (item.src.official === true || isTrustedKillListSource(item.src.id))) {
+            killLists.push({ sourceId: item.src.id, killList: item.parsed.killList })
+          }
         } else {
           errors.push({ sourceId: item.src.id, url: item.src.url, message: item.error?.message ?? String(item.error) })
         }

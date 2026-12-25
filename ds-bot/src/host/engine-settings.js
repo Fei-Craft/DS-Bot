@@ -1180,6 +1180,7 @@ export function install(rt) {
         if (spec === '' || spec.length > MAX_SPEC_LENGTH || /[\x00-\x1f\x7f]/.test(spec)) {
           throw invalid('A valid plugin package spec is required')
         }
+        await rt.plugins?.assertInstallAllowed?.({ spec, allowReservedCua: true })
         const enableAfterInstall = body.enabled !== false
         const usePreEnableGate = enableAfterInstall
           && typeof rt.plugins?.enableDshBundleGated === 'function'
@@ -1193,6 +1194,11 @@ export function install(rt) {
             return res
           }
           const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+          if (bundleName) {
+            await rt.plugins?.syncExternalBundleInstall?.(bundleName, spec, res).catch((error) => {
+              rt.warn?.('ds-bot: sync provenance after gated bundle install failed: %s', error)
+            })
+          }
           if (bundleName && installApp === 'restart-required') {
             // Persist restart-required disable mask BEFORE gating enablement so a rejected
             // gate (killed / consent-drifted / unverifiable) never leaves v1 tools unmasked.
@@ -1274,6 +1280,11 @@ export function install(rt) {
         const res = await pm.installBundle(spec, { enabled: enableAfterInstall })
         const app = res?.application ?? res?.outcome
         const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+        if (bundleName && app !== 'failed' && app !== 'cancelled') {
+          await rt.plugins?.syncExternalBundleInstall?.(bundleName, spec, res).catch((error) => {
+            rt.warn?.('ds-bot: sync provenance after bundle install failed: %s', error)
+          })
+        }
         if (enableAfterInstall && app === 'applied') {
           if (bundleName) {
             await rt.plugins?.recordExternalBundleTools?.(bundleName, beforeTools).catch((error) => {
