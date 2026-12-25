@@ -4124,15 +4124,20 @@ export function install(rt) {
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
         const matchedDispatched = matchDispatchedReceipt(id, source, event.data?.content, ownerComposer)
         let dispatchedReceiptAdopted = false
-        if (matchedDispatched === undefined) {
+        if (matchedDispatched === undefined && ownerComposer !== true && !DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(source?.kind)) {
           const stoppedSender = extractReceiptSenderId(source)
           if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
-            if (entry.turn === undefined) {
-              entry.pendingSuppressedDispatchedReceipt = true
-            } else {
-              entry.suppressedSubagent = true
-              markExchangeTurn(id, entry.turn)
-              cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
+            const canSuppressTurn = entry.turn === undefined
+              ? (entry.pending === undefined && entry.pendingUserInput !== true)
+              : (entry.opened !== true && entry.userInput !== true && entry.info === undefined)
+            if (canSuppressTurn) {
+              if (entry.turn === undefined) {
+                entry.pendingSuppressedDispatchedReceipt = true
+              } else {
+                entry.suppressedSubagent = true
+                markExchangeTurn(id, entry.turn)
+                cancelAgentKeepingInbox(id, { kind: 'hook', reason: 'ds-bot/stopped' })
+              }
             }
             break
           }

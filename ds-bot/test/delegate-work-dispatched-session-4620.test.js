@@ -1258,7 +1258,7 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   assert.equal(rt.coordDb.getWork(w2Id).status, 'stopped')
   assert.equal(agentOf('b').inbox.nextTurn.length, 0, 'cancel_work must purge queued receipt from parent inbox')
 
-  // Even if another late receipt arrives afterwards, it must be hidden and cancelled (not run visibly).
+  // Even if another late receipt arrives afterwards on an idle turn, it must be hidden and cancelled (not run visibly).
   const cancelsBefore = agentOf('b').calls.filter(([k]) => k === 'cancel').length
   emit('b', 'turn/start', { turn: 4 })
   emit('b', 'user/message', {
@@ -1268,4 +1268,20 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   assert.ok((rt.state.exchangeTurns?.b ?? []).includes(4), 'late receipt from cancelled child must be marked hidden')
   assert.ok(agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBefore, 'late receipt from cancelled child must be cancelled')
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'aborted' } })
+
+  // R9-P1-1: if that late receipt instead arrives during an unrelated live foreground user turn, it must NOT cancel or hide the user's turn.
+  const cancelsBeforeUser = agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  emit('b', 'turn/start', { turn: 5 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'User normal question' }],
+    source: { kind: 'user', rpcId: 'u-live-turn' },
+  })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'late receipt during user turn' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'sup-child' },
+  })
+  assert.equal(agentOf('b').calls.filter(([k]) => k === 'cancel').length, cancelsBeforeUser, 'late stopped receipt must never cancel an unrelated live user turn')
+  assert.equal((rt.state.exchangeTurns?.b ?? []).includes(5), false, 'late stopped receipt must never hide an unrelated live user turn')
+  emit('b', 'assistant/message', assistantText('Normal user answer.'))
+  emit('b', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
 })
