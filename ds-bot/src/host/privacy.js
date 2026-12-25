@@ -6815,9 +6815,38 @@ export function install(rt) {
         if (await matchesProtectedGlob(globPat, searchBase, refsSet, memo, { search: true })) throw closedSecret()
         const filesSet = { files: [], filePrefixes: [], dirs: filesRoot, containers: [] }
         if (await matchesProtectedGlob(globPat, searchBase, filesSet, memo, { search: true })) {
+          const normalizedGlob = globPat.replace(/\\/g, '/')
+          const isRelativeSafeGlob = !isAbsolute(globPat)
+            && !/^([a-z]:|\/|~)/i.test(normalizedGlob)
+            && !hasDotDotSegment(normalizedGlob)
+          if (!isRelativeSafeGlob) throw closedSecret()
           const ownDir = await getOwnDir()
           const searchKeys = await spellings(searchBase, memo)
           if (!allInOwnSecretDir(searchKeys, ownDir)) throw closedSecret()
+          const metaAt = normalizedGlob.search(SHELL_GLOB_RE)
+          const staticPrefix = metaAt === -1 ? normalizedGlob : normalizedGlob.slice(0, metaAt)
+          let dirPart = '.'
+          let patternTail = normalizedGlob
+          if (staticPrefix.endsWith('/')) {
+            dirPart = staticPrefix
+            patternTail = normalizedGlob.slice(staticPrefix.length)
+          } else {
+            const lastSlash = staticPrefix.lastIndexOf('/')
+            if (lastSlash !== -1) {
+              dirPart = staticPrefix.slice(0, lastSlash + 1)
+              patternTail = normalizedGlob.slice(lastSlash + 1)
+            }
+          }
+          const dirKeys = await spellings(dirPart, memo, searchBase)
+          if (!allInOwnSecretDir(dirKeys, ownDir)) throw closedSecret()
+          const rawGlobSegs = patternTail.split('/').filter(Boolean)
+          const globSegs = fold(patternTail).split('/').filter(Boolean)
+          const startDirs = resolveGlobStartDirs(dirPart, searchBase)
+          const escapedWalk = await walkGlobSymlinks(startDirs, rawGlobSegs, globSegs, async (entryPath) => {
+            const targetKeys = await spellings(entryPath, memo)
+            return !allInOwnSecretDir(targetKeys, ownDir)
+          })
+          if (escapedWalk.hit || escapedWalk.truncated) throw closedSecret()
         }
       }
       for (const pat of patterns) {

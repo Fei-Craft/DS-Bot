@@ -4726,3 +4726,68 @@ test('unified tool path extractor enforces consistent fences across all four gua
     assert.deepEqual(await run(subName, { cwd: '', prompt: 'inspect' }, 'b', agent), { ran: true })
   }
 })
+
+test('guardSecretFiles blocks rooted, traversal, and escaping-symlink globs even when search path is inside own secret-files dir', async (t) => {
+  const { run, home, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  const ownDir = join(home, 'secret-files', 'b')
+  const otherDir = join(home, 'secret-files', 'other-bot')
+  const opDir = join(home, 'secret-files', '_op')
+  mkdirSync(ownDir, { recursive: true })
+  mkdirSync(otherDir, { recursive: true })
+  mkdirSync(opDir, { recursive: true })
+  writeFileSync(join(ownDir, 'own.txt'), 'own-secret')
+  writeFileSync(join(otherDir, 'other.txt'), 'other-secret')
+  writeFileSync(join(opDir, 'op.txt'), 'op-secret')
+
+  const agent = agentOf('b')
+  agent.session.header.cwd = ownDir
+  const posixHome = home.replace(/\\/g, '/')
+  const SECRET_CLOSED = /secret reference files/
+
+  // Relative globs strictly within own secret-files/<self> remain allowed.
+  assert.deepEqual(await run('glob', { path: ownDir, pattern: '*.txt' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('glob', { path: ownDir, pattern: './*.txt' }, 'b', agent), { ran: true })
+  assert.deepEqual(await run('grep', { path: ownDir, pattern: 'own', glob: '*.txt' }, 'b', agent), { ran: true })
+
+  // Rooted/absolute/traversal/indeterminate globs cannot escape own secret-files dir.
+  const escaping = [
+    ['glob', { path: ownDir, pattern: `${posixHome}/secret-file*/other-bot/*` }],
+    ['glob', { path: ownDir, pattern: `${posixHome}/secret-file*/**` }],
+    ['glob', { path: ownDir, pattern: `${posixHome}/secret-file*/_op/*` }],
+    ['grep', { path: ownDir, pattern: 'secret', glob: `${posixHome}/secret-file*/other-bot/*` }],
+    ['grep', { path: ownDir, pattern: 'secret', include: `${posixHome}/secret-file*/**` }],
+    ['glob', { path: ownDir, pattern: '../other-bot/*' }],
+    ['glob', { path: ownDir, pattern: 'sub/../../_op/*' }],
+    ['glob', { path: ownDir, pattern: '$DS_BOT_HOME/secret-file*/**' }],
+  ]
+  for (const [toolName, args] of escaping) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, SECRET_CLOSED, `expected closedSecret for ${toolName} ${JSON.stringify(args)}`)
+  }
+  // Wildcards broad enough to also cover api-protected files are blocked before or at guardSecretFiles.
+  for (const [toolName, args] of [
+    ['glob', { path: ownDir, pattern: '/**' }],
+    ['glob', { path: ownDir, pattern: '~nonexistent_dsb_user/*' }],
+  ]) {
+    const res = await run(toolName, args, 'b', agent)
+    assert.equal(res.ran, false, `expected blocked: ${toolName} ${JSON.stringify(args)}`)
+    assert.match(res.error, /API token, audit, or telemetry consent|secret reference files/)
+  }
+
+  // Symlinks inside own secret-files dir pointing to another Bot's secret dir are also blocked.
+  if (process.platform !== 'win32') {
+    symlinkSync(otherDir, join(ownDir, 'escape-dir'))
+    symlinkSync(join(otherDir, 'other.txt'), join(ownDir, 'escape-file.secret'))
+    for (const [toolName, args] of [
+      ['glob', { path: ownDir, pattern: 'escape-dir/*' }],
+      ['glob', { path: ownDir, pattern: '**/*' }],
+      ['glob', { path: ownDir, pattern: '*.secret' }],
+    ]) {
+      const res = await run(toolName, args, 'b', agent)
+      assert.equal(res.ran, false, `expected symlink escape blocked: ${toolName} ${JSON.stringify(args)}`)
+      assert.match(res.error, SECRET_CLOSED)
+    }
+  }
+})
