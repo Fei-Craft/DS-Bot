@@ -281,16 +281,10 @@ function useMentions(bots, registryVersion) {
       defs.push(`${varName}:${mask}`)
     }
     const css = (defs.length > 0 ? `:root{${defs.join(';')}}\n` : '') + rules.join('\n')
-    const cssChanged = css !== lastCssRef.current
-    if (cssChanged) {
+    if (css !== lastCssRef.current) {
       style.textContent = css
       lastCssRef.current = css
     }
-    const nextUserCss = safe ? '' : (appearance.css ?? '')
-    if (lastUserCssRef.current !== null && nextUserCss !== lastUserCssRef.current && !cssChanged && typeof document.dispatchEvent === 'function' && typeof Event === 'function') {
-      document.dispatchEvent(new Event('ds-bot:user-stylesheet'))
-    }
-    lastUserCssRef.current = nextUserCss
   }, [bots, registryVersion])
 }
 
