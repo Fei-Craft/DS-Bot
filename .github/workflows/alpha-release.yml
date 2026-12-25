@@ -168,7 +168,7 @@ jobs:
             node --input-type=module -e '
               import { execFileSync } from "node:child_process";
               import { existsSync, readFileSync, writeFileSync } from "node:fs";
-              import { formatAlphaReleaseNotes } from "./scripts/alpha-version.mjs";
+              import { buildAlphaInAppReleaseNotesEntry, formatAlphaReleaseNotes } from "./scripts/alpha-version.mjs";
 
               const devSha = process.env.DEV_SHA;
               const shortSha = process.env.SHORT_SHA;
@@ -179,6 +179,7 @@ jobs:
               const buildAndroid = process.env.BUILD_ANDROID === "true";
 
               const logRange = prevAlphaSource ? `${prevAlphaSource}..${devSha}` : `${mainTag}..${devSha}`;
+              const changesBaseTag = prevAlphaSource ? prevAlphaTag : mainTag;
               let recentCommits = [];
               let totalCommitCount = null;
               try {
@@ -209,12 +210,28 @@ jobs:
                 shortSha,
                 mainTag,
                 prevAlphaTag,
+                changesBaseTag,
                 buildAndroid,
                 recentCommits,
                 totalCommitCount,
                 releaseNotes,
               });
               writeFileSync(`${process.env.RUNNER_TEMP}/notes/alpha-notes.md`, body);
+
+              const inAppEntry = buildAlphaInAppReleaseNotesEntry({
+                version,
+                mainTag,
+                prevAlphaTag,
+                changesBaseTag,
+                buildAndroid,
+                recentCommits,
+                totalCommitCount,
+                releaseNotes,
+              });
+              writeFileSync(
+                `${process.env.RUNNER_TEMP}/notes/alpha-notes-entry.json`,
+                `${JSON.stringify(inAppEntry, null, 2)}\n`,
+              );
             '
           fi
 
@@ -234,7 +251,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: alpha-notes
-          path: ${{ runner.temp }}/notes/alpha-notes.md
+          path: ${{ runner.temp }}/notes
           retention-days: 3
           if-no-files-found: error
 
@@ -259,13 +276,20 @@ jobs:
           cache-dependency-path: |
             ds-bot/package-lock.json
             link/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
       - run: npm ci --no-fund --no-audit
+      - name: Rebuild plugin client bundle for Alpha release notes
+        run: node scripts/build-client.mjs
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -306,10 +330,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Name the download cache
         id: downloads-key
         env:
@@ -377,10 +406,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Name the download cache
         id: downloads-key
         env:
@@ -447,10 +481,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Name the download cache
         id: downloads-key
         env:
@@ -517,10 +556,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Name the download cache
         id: downloads-key
         env:
@@ -592,10 +636,15 @@ jobs:
           cache-dependency-path: |
             mobile/package-lock.json
             link/package-lock.json
+      - name: Download Alpha release notes draft
+        uses: actions/download-artifact@v4
+        with:
+          name: alpha-notes
+          path: ${{ runner.temp }}/notes
       - name: Stamp Alpha version
         env:
           ALPHA_VERSION: ${{ needs.plan.outputs.version }}
-        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+        run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -746,10 +795,10 @@ jobs:
             fi
             echo "Tag $ALPHA_TAG already exists on remote for $DEV_SHA; reusing idempotently."
           else
-            node scripts/alpha-version.mjs stamp "$ALPHA_VERSION"
+            node scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json
+            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json ds-bot/src/shared/release-notes.json ds-bot/src/shared/release-notes-generated.js
             git commit -m "release: $ALPHA_TAG" -m "Alpha-Source-Sha: $DEV_SHA"
             git tag "$ALPHA_TAG" HEAD
             git push origin "refs/tags/$ALPHA_TAG"

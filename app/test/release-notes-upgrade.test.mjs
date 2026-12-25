@@ -322,6 +322,30 @@ describe('pre-update release notes summary', () => {
     const htmlHrDivider = '<h3>更新亮点</h3><p>中文说明</p><hr><p>English note after divider</p>'
     assert.equal(summarizeReleaseNotes(htmlHrDivider, { locale: 'en' }), '• English note after divider')
     assert.equal(summarizeReleaseNotes(htmlHrDivider, { locale: 'zh' }), '• 中文说明')
+
+    // Mixed bilingual heading uses dominant-script detection so an English bullet quoting
+    // a short Chinese UI label stays in English summaries instead of routing to Chinese.
+    const mixedHeadingQuotedCjk = [
+      '### 更新亮点 / Highlights',
+      '- 修复「关于」按钮对齐',
+      '- Fixed 「关于」 button alignment',
+    ].join('\n')
+    assert.equal(summarizeReleaseNotes(mixedHeadingQuotedCjk, { locale: 'en' }), '• Fixed 「关于」 button alignment')
+    assert.equal(summarizeReleaseNotes(mixedHeadingQuotedCjk, { locale: 'zh' }), '• 修复「关于」按钮对齐')
+
+    // ASCII-only topic subheadings inside a Chinese section preserve Chinese section context.
+    const asciiSubheadingInZh = [
+      '## 更新亮点',
+      '### UI',
+      '- 优化侧边栏布局',
+      '### MCP',
+      '- 支持按需加载工具',
+      '## Release Highlights',
+      '### UI',
+      '- Polished sidebar layout',
+    ].join('\n')
+    assert.equal(summarizeReleaseNotes(asciiSubheadingInZh, { locale: 'zh' }), '• 优化侧边栏布局\n• 支持按需加载工具')
+    assert.equal(summarizeReleaseNotes(asciiSubheadingInZh, { locale: 'en' }), '• Polished sidebar layout')
   })
 
   test('watchReleases and watchUpdates pass dynamic locale to summarizeReleaseNotes', async () => {

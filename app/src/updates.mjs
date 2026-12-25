@@ -32,6 +32,9 @@ function decodeEntities(text) {
 }
 
 const CJK_RE = /[\u3400-\u9fff]/u
+const CJK_GLOBAL_RE = /[\u3400-\u9fff]/gu
+const LATIN_GLOBAL_RE = /[A-Za-z]/gu
+const EXPLICIT_EN_HEADING_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:release\s+highlights|highlights|alpha\s+preview\s+notes|what['’]s\s+new|added|fixed|improved|changed|changes\s+since|developer\s+&|contributors)\b/iu
 const BUILD_META_LINE_RE = /^(?:Version|Source commit|Base stable|Android APK|\u7248\u672c|\u6e90\u63d0\u4ea4|\u57fa\u51c6\u7a33\u5b9a\u7248|\u57fa\u51c6\u7a33\u5b9a)\s*[:\uff1a]/iu
 
 function cleanNoteLine(raw) {
@@ -57,6 +60,16 @@ function resolveNotesLocale(locale) {
     }
   }
   return typeof locale === 'string' && locale.trim() !== '' ? locale.trim() : undefined
+}
+
+function detectTextLang(text) {
+  const cjkCount = text.match(CJK_GLOBAL_RE)?.length ?? 0
+  if (cjkCount === 0) return 'en'
+  const latinCount = text.match(LATIN_GLOBAL_RE)?.length ?? 0
+  if (latinCount === 0) return 'zh'
+  // Chinese carries ~3-4x information density per character compared to Latin letters,
+  // so English bullets quoting a short CJK UI label (e.g. `Fixed 「关于」 button`) stay 'en'.
+  return cjkCount * 3 >= latinCount ? 'zh' : 'en'
 }
 
 function detectHeadingLang(headingText) {
@@ -134,19 +147,27 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, local
   const seenProse = new Set()
   let inDownloads = false
   let sectionLang = null
+  let sectionLangLevel = 0
   for (const rawLine of text.split(/\r?\n/u)) {
     const trimmed = rawLine.trim()
     if (trimmed === '') continue
     if (/^[-*_]{3,}$/u.test(trimmed)) {
       sectionLang = null
+      sectionLangLevel = 0
       continue
     }
-    const heading = /^#{1,6}\s+(.+)$/u.exec(trimmed)
+    const heading = /^(#{1,6})\s+(.+)$/u.exec(trimmed)
     if (heading !== null) {
-      const headingText = heading[1].trim()
+      const level = heading[1].length
+      const headingText = heading[2].trim()
       inDownloads = /^download\b|\u4e0b\u8f7d/iu.test(headingText)
       const detected = detectHeadingLang(headingText)
-      if (detected !== undefined) sectionLang = detected
+      if (detected === 'en' && sectionLang === 'zh' && level > sectionLangLevel && !EXPLICIT_EN_HEADING_RE.test(headingText)) {
+        // Keep Chinese section context across ASCII-only topic subheadings (e.g. `### UI`, `### MCP`).
+      } else if (detected !== undefined) {
+        sectionLang = detected
+        sectionLangLevel = detected === null ? 0 : level
+      }
       continue
     }
     if (inDownloads || trimmed.startsWith('|') || trimmed.startsWith('>')) continue
@@ -155,14 +176,14 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, local
       const cleaned = cleanNoteLine(bullet[1])
       if (cleaned !== '' && !BUILD_META_LINE_RE.test(cleaned) && !seenBullets.has(cleaned)) {
         seenBullets.add(cleaned)
-        const lang = sectionLang ?? (CJK_RE.test(cleaned) ? 'zh' : 'en')
+        const lang = sectionLang ?? detectTextLang(cleaned)
         bullets.push({ text: cleaned, lang })
       }
     } else {
       const cleaned = cleanNoteLine(trimmed)
       if (cleaned !== '' && !BUILD_META_LINE_RE.test(cleaned) && !seenProse.has(cleaned)) {
         seenProse.add(cleaned)
-        const lang = sectionLang ?? (CJK_RE.test(cleaned) ? 'zh' : 'en')
+        const lang = sectionLang ?? detectTextLang(cleaned)
         prose.push({ text: cleaned, lang })
       }
     }
