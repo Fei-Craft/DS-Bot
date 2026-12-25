@@ -2381,17 +2381,17 @@ export function install(rt) {
       const liveEntry = rt.live?.get?.(sessionId)
       const switching = rt.isSwitchingPart?.(sessionId) === true
       const running = work !== undefined || agent?.status === 'running' || liveEntry?.turn !== undefined
-      const hasOpenCard = state.questions?.[sessionId] !== undefined
-        || state.views?.[sessionId] !== undefined
-        || (rt.approvalsView?.() ?? []).some(entry => entry.botId === target.botId && entry.roomId === undefined)
+      const hasOpenCard = rt.own?.(state.questions, sessionId) !== undefined
+        || rt.own?.(state.views, sessionId) !== undefined
+        || (rt.approvalsView?.() ?? []).some(entry => entry.botId === target.botId && entry.roomId === undefined && entry.taskId === undefined)
       const since = work?.since ?? liveEntry?.since
-      const elapsed = running && Number.isFinite(since) ? formatElapsed(Date.now() - since) : ''
+      const elapsed = running && !hasOpenCard && Number.isFinite(since) ? formatElapsed(Date.now() - since) : ''
       const stateLabel = switching
         ? text('statusSwitching')
-        : running
-          ? text('statusRunning', { elapsed })
-          : hasOpenCard
-            ? text('statusWaitingCard')
+        : hasOpenCard
+          ? text('statusWaitingCard')
+          : running
+            ? text('statusRunning', { elapsed })
             : text('statusIdle')
       const lines = [`**${bot?.name ?? target.botId}** — ${stateLabel}`]
       const routeConfig = session?.requestHeader?.()?.config
@@ -3438,23 +3438,7 @@ export function install(rt) {
         await sendText(conn, msg.chat, text('backgroundRetired'))
         return
       }
-      // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
-      // connection, chat, and sender already own a clean live IM turn on that Bot's
-      // foreground session. Idle turns, other IM users/chats, Desktop/Web turns, API
-      // turns, and group rooms default to `queue` so ordinary IM messages never trigger
-      // cross-user `mixed` reply drops or hijack/leak concurrent turns from other channels.
-      const targetSid = target?.botId !== undefined ? rt.chatOf(target.botId) : undefined
-      const liveOrigin = targetSid === undefined ? undefined : origins.get(targetSid)
-      const canDefaultSteer = targetSid !== undefined
-        && liveOrigin !== undefined
-        && !mixed.has(targetSid)
-        && !nonImTurn.has(targetSid)
-        && !nonImInput.has(targetSid)
-        && !apiOrigins.has(targetSid)
-        && liveOrigin.connId === conn.id
-        && liveOrigin.chatKey === msg.chat.key
-        && liveOrigin.senderId === msg.sender.id
-      let promptMode = canDefaultSteer ? 'steer' : 'queue'
+      let explicitPromptMode
       let effectiveBody = body
       if (slash?.name === 'queue') {
         if (target === undefined) {
@@ -3469,7 +3453,7 @@ export function install(rt) {
           return
         }
         effectiveBody = slash.arg
-        promptMode = 'queue'
+        explicitPromptMode = 'queue'
       } else if (slash?.name === 'steer') {
         if (target === undefined) {
           if (await checkPriorImAdmission()) return
@@ -3483,7 +3467,7 @@ export function install(rt) {
           return
         }
         effectiveBody = slash.arg
-        if (target.botId !== undefined) promptMode = 'steer'
+        explicitPromptMode = 'steer'
       }
       if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
         const picked = body.trim().split(/\s+/).map(Number)
@@ -3551,30 +3535,34 @@ export function install(rt) {
       // enqueued as a DUPLICATE ordinary message, the exact leak the
       // deterministic typed receipt exists to close.
       if (await checkPriorImAdmission()) return
-      if (target === undefined) {
+      const liveConnNow = fresh(conn.id) ?? conn
+      const liveChatNow = liveConnNow.chats?.[msg.chat.key]
+      const liveTarget = resolveTarget(liveConnNow, liveChatNow)
+      if (liveTarget === undefined) {
         await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
         return
       }
-      const sessionId = target.botId ?? target.roomId
+      const sessionId = liveTarget.botId ?? liveTarget.roomId
       let requestId
       try {
-        // The receipt has to sit on the Session that takes the message. A group's own
-        // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
-        // first one, so uploading under the id leaves the receipt on a Session the
-        // message never reaches and DSH drops the file (#1121).
-        const uploadTo = target.botId !== undefined
-          ? rt.chatOf(target.botId)
-          : rt.sessionOfRoom(rt.roomOf(target.roomId))
         const content = []
         // A quoted reply goes in as the quoted message, then what the user said:
         // commands above are read from the reply alone.
-        const quoted = msg.quote === undefined ? undefined : await quotedText(conn, msg.chat.key, msg.quote)
+        const quoted = msg.quote === undefined ? undefined : await quotedText(liveConnNow, msg.chat.key, msg.quote)
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-        const env = await envFor(conn)
+        const env = await envFor(liveConnNow)
         for (const file of msg.files ?? []) {
           try {
+            // The receipt has to sit on the Session that takes the message. A group's own
+            // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
+            // first one, so uploading under the id leaves the receipt on a Session the
+            // message never reaches and DSH drops the file (#1121). Resolve freshly before
+            // each upload so part rotation during earlier awaits does not leave a stale id.
+            const uploadTo = liveTarget.botId !== undefined
+              ? rt.chatOf(liveTarget.botId)
+              : rt.sessionOfRoom(rt.roomOf(liveTarget.roomId))
             const receiptId = await env.uploadFile(uploadTo, file)
             content.push({ type: 'file', receiptId })
           } catch {
@@ -3585,15 +3573,55 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
-        const attribution = imAttribution(conn, msg, chat)
+        const attribution = imAttribution(liveConnNow, msg, liveChatNow)
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
-        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
-        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
-        if (!waitingForUser(target)) pulseTyping(conn, msg.chat.key, chat)
+        if (conn.platform === 'weixin') await rememberWeixinRequest(liveConnNow, requestId, msg.chat.key, msg.sender.id, attribution)
+        else rememberRequest(requestId, liveConnNow, msg.chat.key, msg.sender.id, { attribution })
+        // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
+        // connection, chat, and sender still own a clean live IM turn on that Bot's
+        // current foreground session at dispatch time (after all async I/O). Idle turns,
+        // other IM users/chats, Desktop/Web turns, API turns, and group rooms default to
+        // `queue` so ordinary IM messages never trigger cross-user `mixed` reply drops or
+        // hijack/leak concurrent turns from other channels.
+        const canDefaultSteerFor = (botId, expectedSid) => {
+          if (botId === undefined) return false
+          const currentConn = fresh(conn.id)
+          if (currentConn === undefined || currentConn.enabled === false || !paired(currentConn, msg.sender.id)) return false
+          const currentBinding = bindingOf(currentConn, msg.chat.key)
+          if (currentBinding !== `bot:${botId}`) return false
+          const targetSid = rt.chatOf(botId)
+          if (targetSid === undefined) return false
+          if (expectedSid !== undefined && targetSid !== expectedSid) return false
+          const liveOrigin = origins.get(targetSid)
+          return liveOrigin !== undefined
+            && liveOrigin.binding === currentBinding
+            && !mixed.has(targetSid)
+            && !nonImTurn.has(targetSid)
+            && !nonImInput.has(targetSid)
+            && !apiOrigins.has(targetSid)
+            && liveOrigin.connId === currentConn.id
+            && liveOrigin.chatKey === msg.chat.key
+            && liveOrigin.senderId === msg.sender.id
+        }
+        const promptMode = explicitPromptMode === 'queue'
+          ? 'queue'
+          : explicitPromptMode === 'steer'
+            ? (liveTarget.botId !== undefined ? 'steer' : 'queue')
+            : (canDefaultSteerFor(liveTarget.botId) ? 'steer' : 'queue')
+        const canSteer = explicitPromptMode === undefined && promptMode === 'steer'
+          ? (sid) => canDefaultSteerFor(liveTarget.botId, sid)
+          : undefined
+        const delivered = await rt.sendUser({
+          sessionId,
+          content,
+          requestId,
+          mode: promptMode,
+          ...(canSteer === undefined ? {} : { canSteer }),
+        })
+        if (!waitingForUser(liveTarget)) pulseTyping(liveConnNow, msg.chat.key, liveChatNow)
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -6181,7 +6209,10 @@ export function install(rt) {
         recordTurnSignal(session.id, sig)
       }
       const usage = extractTurnUsage(event.data)
-      if (usage !== undefined) sig.usage = usage
+      if (usage !== undefined) {
+        const hasPositive = (u) => (u?.outputTokens ?? 0) > 0 || (u?.reasoningTokens ?? 0) > 0
+        if (hasPositive(usage) || !hasPositive(sig.usage)) sig.usage = usage
+      }
       const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
       if (blocks.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '' && !shouldHideSilentText(block.text, false))) {
         sig.wroteText = true
@@ -6201,10 +6232,14 @@ export function install(rt) {
       const groupOwner = rt.groupOwners.get(session.id)
       const autoRecovering = rt.live?.get(session.id)?.lastSwitched === true
         || rt.isSwitchingPart?.(session.id) === true
+      const preferUsage = (primary, fallback) => {
+        const hasPositive = (u) => (u?.outputTokens ?? 0) > 0 || (u?.reasoningTokens ?? 0) > 0
+        return hasPositive(primary) ? primary : (hasPositive(fallback) ? fallback : (primary ?? fallback))
+      }
       if (!wasMixed && !wasNonIm && !wasNonImInput && !wasApi && !autoRecovering && (reason?.kind === 'max-tokens' || reason?.kind === 'error')) {
         if (botIdForTurn !== undefined && !rt.taskOwners?.has(session.id) && turnOrigin !== undefined) {
           if (reason.kind === 'max-tokens') {
-            const usage = extractTurnUsage(event.data) ?? sig?.usage
+            const usage = preferUsage(extractTurnUsage(event.data), sig?.usage)
             const maxTokens = session.requestHeader?.()?.config?.maxTokens
             sendNotice(turnOrigin, formatTruncationNotice({ usage, maxTokens, wroteText: sig?.wroteText === true, text }))
           } else {
@@ -6217,7 +6252,7 @@ export function install(rt) {
           // through `onRoomLine` with the raw English bracket marker; stash token usage
           // here so `onRoomLine` upgrades that single line cleanly instead of posting a
           // duplicate truncation notice.
-          const usage = extractTurnUsage(event.data) ?? sig?.usage
+          const usage = preferUsage(extractTurnUsage(event.data), sig?.usage)
           const maxTokens = session.requestHeader?.()?.config?.maxTokens
           recordMemberCutoff(`${groupOwner.roomId}\0${groupOwner.botId}`, { usage, maxTokens, at: Date.now() })
         }

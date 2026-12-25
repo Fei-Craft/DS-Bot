@@ -11,6 +11,7 @@ import {
   formatCompactTokens,
   formatElapsed,
   formatHelperErrorNotice,
+  formatTokenDetail,
   formatTruncationNotice,
   formatTurnErrorNotice,
   matchImSlashCommand,
@@ -56,7 +57,7 @@ const makeFakeAdapter = ({ id = 'telegram', accountName = '@fakebot' } = {}) => 
   return adapter
 }
 
-async function startHarness({ platform = 'telegram', language = 'English', accountName = '@fakebot', sessionConfig } = {}) {
+async function startHarness({ platform = 'telegram', language = 'English', accountName = '@fakebot', sessionConfig, adapterExtra, fileUploads } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsb-im-ux5-'))
   const dataHome = join(root, 'home')
   const workDir = join(root, 'workspace')
@@ -144,9 +145,9 @@ async function startHarness({ platform = 'telegram', language = 'English', accou
     sessions: { flush: async () => true },
   })
   const realGet = ctx.get
-  ctx.get = name => (name === 'agents' ? agents : realGet(name))
+  ctx.get = name => (name === 'agents' ? agents : (name === 'fileUploads' && fileUploads !== undefined ? fileUploads : realGet(name)))
 
-  const fake = makeFakeAdapter({ id: platform, accountName })
+  const fake = Object.assign(makeFakeAdapter({ id: platform, accountName }), adapterExtra)
   const originalAdapter = adapters[platform]
   adapters[platform] = fake
   const rt = createRuntime(ctx, { home: dataHome })
@@ -225,8 +226,13 @@ test('turn-notice pure helpers: slash command parsing, usage extraction, redacti
   assert.equal(formatElapsed(135_000), '2m 15s')
 
   const fakeText = (key, v = {}) => `${key}:${JSON.stringify(v)}`
+  assert.equal(formatTokenDetail({ usage: { outputTokens: 0 }, maxTokens: 6553, text: fakeText }), 'cap 6,553 tokens')
+  assert.equal(formatTokenDetail({ usage: { outputTokens: 0 }, maxTokens: undefined, text: fakeText }), '')
+  assert.equal(formatTokenDetail({ usage: { outputTokens: 0, reasoningTokens: 500 }, maxTokens: 6553, text: fakeText }), 'cap 6,553 tokens, cutOffReasoning:{"count":"500"}')
   assert.match(formatTruncationNotice({ usage: { outputTokens: 6012, reasoningTokens: 1000 }, maxTokens: 6553, wroteText: true, text: fakeText }), /6,012 \/ 6,553 tokens/)
   assert.match(formatTruncationNotice({ usage: { outputTokens: 6553 }, maxTokens: 6553, wroteText: false, text: fakeText }), /cutOffEmpty/)
+  assert.match(formatTruncationNotice({ usage: { outputTokens: 0 }, maxTokens: 6553, wroteText: true, text: fakeText }), /cap 6,553 tokens/)
+  assert.doesNotMatch(formatTruncationNotice({ usage: { outputTokens: 0 }, maxTokens: 6553, wroteText: true, text: fakeText }), /0 \/ 6,553/)
   assert.match(formatTurnErrorNotice({ code: 'AUTH', status: 401, message: 'sk-fake-value' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'MISSING_CREDENTIAL', message: 'missing key' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 're-sign in' }, { text: fakeText }), /^turnErrorAuth:/)
@@ -351,6 +357,24 @@ test('IM slash commands /help, /status, /new (and /new-part) across Bot DM, Grou
   assert.match(statusMsg, /Queued messages: 1/)
   assert.match(statusMsg, /RATE_LIMIT 429/)
   assert.match(statusMsg, /\/queue/)
+
+  // 2b. /status while a Bot turn is running AND paused on a pending foreground approval card
+  //     must surface `statusWaitingCard` instead of letting `running` shadow it.
+  const origApprovalsView = s.rt.approvalsView
+  s.rt.live.set('a', { turn: 1, since: Date.now() - 15_000 })
+  s.rt.approvalsView = () => [{ id: 'ap-fg-1', botId: 'a', sessionId: 'a', answerable: true }]
+  await s.dm('u1', '/status', { messageId: 'cmd-status-card' })
+  await s.rt.imWhenIdle()
+  const waitingCardMsg = s.fake.sent.at(-1).text
+  assert.match(waitingCardMsg, /\*\*Chief\*\* — Waiting for your reply on a card/)
+  assert.doesNotMatch(waitingCardMsg, /Running/)
+  // Background-task approvals (`taskId !== undefined`) do NOT shadow the foreground running state.
+  s.rt.approvalsView = () => [{ id: 'ap-bg-1', botId: 'a', sessionId: 'task-1', taskId: 'task-1', answerable: true }]
+  await s.dm('u1', '/status', { messageId: 'cmd-status-bg-card' })
+  await s.rt.imWhenIdle()
+  assert.match(s.fake.sent.at(-1).text, /\*\*Chief\*\* — Running/)
+  s.rt.approvalsView = origApprovalsView
+  s.rt.live.delete('a')
 
   // 3. /new calls rt.recoverNewPart with { manual: true, clean: true } and persists seenInbound BEFORE replying.
   let newPartCalls = 0
@@ -480,6 +504,21 @@ test('IM turn error and output-token truncation notices: Bot DM, Group, redactio
   assert.equal(s.fake.sent.length, 1)
   assert.match(s.fake.sent[0].text, /before writing a reply \(6,553 \/ 6,553 tokens\)/)
 
+  // 2b. Unreported final usage (`outputTokens: 0`) omits `0 /` and displays cap only.
+  s.fake.sent.length = 0
+  await s.dm('u1', 'stream without usage', { messageId: 't-trunc-zero-usage' })
+  s.imTurn('a', 21)
+  s.emitEvent('a', 'assistant/message', {
+    turn: 21,
+    usage: { outputTokens: 0 },
+    message: { content: [{ type: 'text', text: 'Partial output' }] },
+  })
+  s.emitEvent('a', 'turn/end', { turn: 21, reason: { kind: 'max-tokens' } })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 2)
+  assert.match(s.fake.sent[1].text, /output token limit \(cap 6,553 tokens\)/)
+  assert.doesNotMatch(s.fake.sent[1].text, /0 \/ 6,553/)
+
   // 3. Upstream auth error NEVER leaks raw API key / secret token.
   s.fake.sent.length = 0
   await s.dm('u1', 'check auth', { messageId: 't-err-auth' })
@@ -607,4 +646,193 @@ test('IM slash commands and turn notices render localized Chinese copy when uiLa
   await s.rt.imWhenIdle()
   assert.match(s.fake.sent.at(-1).text, /已达到输出 token 上限/)
   assert.match(s.fake.sent.at(-1).text, /8,192 \/ 8,192 tokens/)
+})
+
+test('IM default steer recomputes after async awaits to prevent TOCTOU hijacks while honoring explicit /steer', async (t) => {
+  let uploadHook
+  const fileUploads = {
+    uploadStream: async (req) => {
+      if (typeof uploadHook === 'function') await uploadHook(req)
+      return { receiptId: 'rcpt-1' }
+    },
+  }
+  const s = await startHarness({ fileUploads })
+  t.after(s.stop)
+  const conn = await s.addPairedConn()
+  conn.paired.push({ id: 'u2', name: 'U2', at: 2 })
+  await s.rt.save()
+
+  const sendUserCalls = []
+  const origSendUser = s.rt.sendUser
+  s.rt.sendUser = async (args) => {
+    sendUserCalls.push({ sessionId: args.sessionId, mode: args.mode, requestId: args.requestId })
+    return origSendUser(args)
+  }
+
+  // Helper to seed an active clean IM turn for u1 on Bot A's current foreground session.
+  const startU1Turn = async (messageId, turn) => {
+    await s.dm('u1', `seed ${messageId}`, { messageId })
+    const sid = s.rt.chatOf('a')
+    s.imTurn(sid, turn)
+    return sid
+  }
+
+  // 1. Race across `await env.uploadFile`: u1's turn ends and a Desktop/Web turn starts while uploading.
+  await startU1Turn('race-seed-1', 1)
+  let releaseUpload
+  const uploadEntered = new Promise((resolve) => {
+    uploadHook = () => {
+      resolve()
+      return new Promise((done) => { releaseUpload = done })
+    }
+  })
+  const pendingDesktopRace = s.dm('u1', 'follow-up with file', {
+    messageId: 'race-upload-desktop',
+    files: [{ name: 'note.txt', data: Buffer.from('hello') }],
+  })
+  await uploadEntered
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { turn: 2, source: { kind: 'user', rpcId: 'web:desktop-race' }, content: [{ type: 'text', text: 'desktop work' }] })
+  releaseUpload()
+  await pendingDesktopRace
+  assert.equal(sendUserCalls.at(-1).mode, 'queue', 'ordinary IM message must fall back to queue when Desktop turn starts during uploadFile')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  uploadHook = undefined
+
+  // 2. Race across `await env.uploadFile`: Desktop injects nonImInput into u1's live turn mid-upload.
+  await startU1Turn('race-seed-2', 3)
+  uploadHook = async () => {
+    s.emitEvent('a', 'user/message', { turn: 3, source: { kind: 'user', rpcId: 'web:desktop-inject' }, content: [{ type: 'text', text: 'desktop inject' }] })
+  }
+  await s.dm('u1', 'follow-up after desktop inject', {
+    messageId: 'race-upload-nonim-input',
+    files: [{ name: 'note2.txt', data: Buffer.from('world') }],
+  })
+  assert.equal(sendUserCalls.at(-1).mode, 'queue', 'ordinary IM message must fall back to queue when nonImInput taints live turn during uploadFile')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  uploadHook = undefined
+
+  // 3. Race across `await env.uploadFile`: Bot A rotates to a new part (`a-part-2`) mid-upload.
+  await startU1Turn('race-seed-3', 4)
+  uploadHook = async () => {
+    s.rt.state.bots.a.sessionId = 'a-part-2'
+    s.rt.chatOwners.set('a-part-2', 'a')
+  }
+  await s.dm('u1', 'follow-up during part switch', {
+    messageId: 'race-upload-part-switch',
+    files: [{ name: 'note3.txt', data: Buffer.from('part') }],
+  })
+  assert.equal(sendUserCalls.at(-1).mode, 'queue', 'ordinary IM message must fall back to queue when foreground part rotates during uploadFile')
+  assert.equal(s.prompts.at(-1).sessionId, 'a-part-2')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  s.emitEvent('a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  uploadHook = undefined
+
+  // 4. Race across `await checkPriorImAdmission()`: u1's turn ends and u2's turn starts during admission scan.
+  const activeSid = await startU1Turn('race-seed-4', 5)
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  let injectedU2 = false
+  s.rt.findAdmittedForSend = async (args) => {
+    if (!injectedU2 && typeof args?.requestId === 'string' && args.requestId.endsWith(':race-prior-u2')) {
+      injectedU2 = true
+      s.emitEvent(activeSid, 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+      await s.dm('u2', 'u2 starts own turn', { messageId: 'u2-turn-seed' })
+      s.imTurn(activeSid, 6)
+    }
+    return origFindAdmitted(args)
+  }
+  await s.dm('u1', 'u1 message racing u2 turn', { messageId: 'race-prior-u2' })
+  s.rt.findAdmittedForSend = origFindAdmitted
+  assert.equal(injectedU2, true)
+  assert.equal(sendUserCalls.at(-1).mode, 'queue', 'ordinary IM message must fall back to queue when u2 starts a turn during checkPriorImAdmission')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  s.emitEvent(activeSid, 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+
+  // 5. Race inside `rt.sendUser` (after processInboundInner passed `mode: 'steer'`): Desktop turn starts
+  //    while `sendUser` awaits `findAdmittedForSend`, and `canSteer` still degrades prompt to `queue`.
+  await startU1Turn('race-seed-5', 7)
+  let sendUserScanHit = false
+  s.rt.findAdmittedForSend = async (args) => {
+    if (!sendUserScanHit && args?.targetOnly !== true && typeof args?.requestId === 'string' && args.requestId.endsWith(':race-inside-senduser')) {
+      sendUserScanHit = true
+      s.emitEvent(activeSid, 'turn/end', { turn: 7, reason: { kind: 'completed' } })
+      s.emitEvent(activeSid, 'turn/start', { turn: 8 })
+      s.emitEvent(activeSid, 'user/message', { turn: 8, source: { kind: 'user', rpcId: 'web:inside-senduser' }, content: [{ type: 'text', text: 'desktop late' }] })
+    }
+    return origFindAdmitted(args)
+  }
+  await s.dm('u1', 'message racing sendUser internal await', { messageId: 'race-inside-senduser' })
+  s.rt.findAdmittedForSend = origFindAdmitted
+  assert.equal(sendUserScanHit, true)
+  assert.equal(sendUserCalls.at(-1).mode, 'steer', 'processInboundInner saw clean IM turn when invoking sendUser')
+  assert.equal(s.prompts.at(-1).mode, 'queue', 'sendUser canSteer guard must degrade steer to queue when foreign turn starts during sendUser awaits')
+  s.emitEvent(activeSid, 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+
+  // 6. Explicit `/steer` STILL honors explicit override even if turn state changes during async `uploadFile`.
+  await startU1Turn('race-seed-6', 9)
+  uploadHook = async () => {
+    s.emitEvent(activeSid, 'turn/end', { turn: 9, reason: { kind: 'completed' } })
+    s.emitEvent(activeSid, 'turn/start', { turn: 10 })
+    s.emitEvent(activeSid, 'user/message', { turn: 10, source: { kind: 'user', rpcId: 'web:desktop-override' }, content: [{ type: 'text', text: 'desktop override' }] })
+  }
+  await s.dm('u1', '/steer urgent override', {
+    messageId: 'race-explicit-steer',
+    files: [{ name: 'urgent.txt', data: Buffer.from('now') }],
+  })
+  assert.equal(sendUserCalls.at(-1).mode, 'steer', 'explicit /steer must still pass mode: steer across async awaits')
+  assert.equal(s.prompts.at(-1).mode, 'steer')
+  s.emitEvent(activeSid, 'turn/end', { turn: 10, reason: { kind: 'completed' } })
+  uploadHook = undefined
+})
+
+test('Weixin IM default steer recomputes after async rememberWeixinRequest save', async (t) => {
+  const s = await startHarness({
+    platform: 'weixin',
+    adapterExtra: {
+      buttons: false,
+      async loginStart() { return { loginId: 'wx-l1', qr: 'weixin://qr/test', expiresAt: Date.now() + 60_000 } },
+      async loginWait() {
+        return {
+          status: 'done',
+          connection: { settings: { baseUrl: 'http://ilink/' }, secrets: { token: 'wx-tok' }, account: { id: 'wx-bot', name: 'wxbot' } },
+          owner: { id: 'u1', name: 'U1' },
+        }
+      },
+    },
+  })
+  t.after(s.stop)
+  await s.rt.imEndpoint('im-login-start', { platform: 'weixin', botId: 'a' })
+  await s.rt.imEndpoint('im-login-wait', { platform: 'weixin', botId: 'a', loginId: 'wx-l1' })
+  await s.rt.imWhenIdle()
+
+  const sendUserCalls = []
+  const origSendUser = s.rt.sendUser
+  s.rt.sendUser = async (args) => {
+    sendUserCalls.push({ sessionId: args.sessionId, mode: args.mode, requestId: args.requestId })
+    return origSendUser(args)
+  }
+
+  await s.dm('u1', 'wx seed', { messageId: 'wx-seed-1', chat: { key: 'u1', kind: 'direct', title: 'U1' } })
+  s.imTurn('a', 1)
+
+  const origSave = s.rt.save
+  let racedSave = false
+  s.rt.save = async (opts) => {
+    if (!racedSave && opts?.required === true) {
+      racedSave = true
+      s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+      s.emitEvent('a', 'turn/start', { turn: 2 })
+      s.emitEvent('a', 'user/message', { turn: 2, source: { kind: 'user', rpcId: 'api:wx-race' }, content: [{ type: 'text', text: 'api work' }] })
+    }
+    return origSave(opts)
+  }
+  await s.dm('u1', 'wx follow-up during save race', { messageId: 'wx-race-1', chat: { key: 'u1', kind: 'direct', title: 'U1' } })
+  s.rt.save = origSave
+
+  assert.equal(racedSave, true)
+  assert.equal(sendUserCalls.at(-1).mode, 'queue', 'Weixin ordinary message must fall back to queue when API turn starts during rememberWeixinRequest save')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
 })

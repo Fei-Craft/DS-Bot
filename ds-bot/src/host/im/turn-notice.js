@@ -115,12 +115,13 @@ export function formatElapsed(ms) {
 
 export function formatTokenDetail({ usage, maxTokens, text }) {
   const out = finiteNonNeg(usage?.outputTokens)
+  const validOut = out !== undefined && out > 0 ? out : undefined
   const reasoning = finiteNonNeg(usage?.reasoningTokens)
   const cap = finiteNonNeg(maxTokens)
   const validCap = cap !== undefined && cap > 0 ? cap : undefined
   let base = ''
-  if (out !== undefined && validCap !== undefined) base = `${formatCount(out)} / ${formatCount(validCap)} tokens`
-  else if (out !== undefined) base = `${formatCount(out)} tokens`
+  if (validOut !== undefined && validCap !== undefined) base = `${formatCount(validOut)} / ${formatCount(validCap)} tokens`
+  else if (validOut !== undefined) base = `${formatCount(validOut)} tokens`
   else if (validCap !== undefined) base = `cap ${formatCount(validCap)} tokens`
   if (base === '') return ''
   if (reasoning !== undefined && reasoning > 0) {
