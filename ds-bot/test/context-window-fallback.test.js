@@ -1744,6 +1744,60 @@ test('combined overflow without explicit output-reserve number infers conservati
     assert.equal(afterLrLines.hard, 64_125)
     assert.equal(afterLrLines.check, 54_000)
   }
+
+  // Merging a prior learned-overflow estimate or smaller non-combined learned-limit with a later combined 400
+  // preserves the exact combined input cliff without dropping it or subtracting against a mismatched window.
+  {
+    // (a) Prior learned-overflow (720k) followed by combined 400 (1,048,576 / 384,000 -> cliff 664,576).
+    const ctxA = fakeContext()
+    ctxA.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }) }
+    const crA = installContextRuntime({ ctx: ctxA, config: { checkRatio: 0.86 }, state: {} })
+    const routeA = { provider: 'gw', model: 'merge-a' }
+    const sessionA = { id: 's-a', requestHeader: () => ({ config: routeA }) }
+    crA.learnWindowCeiling(routeA, { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'prompt is too long', lastInputTokens: 800_000, currentHard: 950_000, currentWindowSource: 'model-declared' })
+    assert.equal((await crA.linesForSession(sessionA)).usable, 720_000)
+    crA.learnWindowCeiling(routeA, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'This model configuration accepts at most 1048576 combined input and output tokens. However, your request has 670000 input tokens and asks for 384000 output tokens.',
+      lastInputTokens: 670_000,
+    })
+    const linesA = await crA.linesForSession(sessionA)
+    assert.equal(linesA.usable, 664_576, 'tighter combined cliff (664,576) must override prior 720k learned-overflow estimate')
+    assert.ok(linesA.hard < 664_576)
+
+    // (b) Prior non-combined learned-limit (700k) followed by combined 400 (1,048,576 / 384,000 -> cliff 664,576, never 700k - 384k = 316k).
+    const ctxB = fakeContext()
+    ctxB.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }) }
+    const crB = installContextRuntime({ ctx: ctxB, config: { checkRatio: 0.86 }, state: {} })
+    const routeB = { provider: 'gw', model: 'merge-b' }
+    const sessionB = { id: 's-b', requestHeader: () => ({ config: routeB }) }
+    crB.learnWindowCeiling(routeB, { code: 'INVALID_REQUEST', status: 400, message: "This model's maximum context length is 700000 tokens." })
+    crB.learnWindowCeiling(routeB, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'This model configuration accepts at most 1048576 combined input and output tokens. However, your request has 670000 input tokens and asks for 384000 output tokens.',
+      lastInputTokens: 670_000,
+    })
+    const linesB = await crB.linesForSession(sessionB)
+    assert.equal(linesB.usable, 664_576, 'must apply exact 664,576 cliff instead of subtracting 384k from 700k (316k)')
+
+    // (c) Prior non-combined learned-limit (128k) followed by combined 400 (200k / 128k -> cliff 72k).
+    const ctxC = fakeContext()
+    ctxC.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 1_000_000 } }) }
+    const crC = installContextRuntime({ ctx: ctxC, config: { checkRatio: 0.86 }, state: {} })
+    const routeC = { provider: 'gw', model: 'merge-c' }
+    const sessionC = { id: 's-c', requestHeader: () => ({ config: routeC }) }
+    crC.learnWindowCeiling(routeC, { code: 'INVALID_REQUEST', status: 400, message: "This model's maximum context length is 128000 tokens." })
+    crC.learnWindowCeiling(routeC, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'input length and `max_tokens` exceed context limit: 80000 + 128000 > 200000',
+      lastInputTokens: 80_000,
+    })
+    const linesC = await crC.linesForSession(sessionC)
+    assert.equal(linesC.usable, 72_000, 'tighter 72k combined cliff must not be dropped when prior learned-limit is 128k')
+  }
 })
 
 test('rate/quota/periodic limits, standalone output-config errors, and unrecoverable combined reserves never misclassify as overflow or poison ceilings', async () => {
@@ -1800,6 +1854,7 @@ test('rate/quota/periodic limits, standalone output-config errors, and unrecover
     assert.equal(cr.learnWindowCeiling(route, { ...failure, lastInputTokens: 50_000 }), undefined, `must not learn window: ${message}`)
   }
 
+  assert.equal(isTokenContextOverflow('429 Combined input and output tokens limit is 128000'), false, 'plain string 429 must not classify as token overflow')
   assert.equal(cr.learnedCeilingOf('gateway', 'guard-model'), undefined)
 
   // Verify parts.js agent/request-error never switches or learns on 429 / periodic quota /
