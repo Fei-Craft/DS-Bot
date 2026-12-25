@@ -24,14 +24,13 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, RATE_OR_QUOTA_LIMIT, httpStatusOfError, isContentModerationFailure, isContextOverflowMessage, isImageUrlRejection, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
-import { isImageUrlRejection } from './overload.js'
 import {
   assessPruneCacheImpact,
   calibratedRetainTokens,
@@ -46,7 +45,7 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
@@ -670,8 +669,9 @@ export function install(rt) {
     })
   }
 
-  // Resolves the target model's context window (preferring the Bot's newly selected
-  // model on an engine/model switch so the handoff package fits the destination window).
+  // Resolves the target model's usable input window (preferring the Bot's newly
+  // selected model on an engine/model switch and accounting for output reserve
+  // and learned inputCeiling so the handoff package fits the destination budget).
   async function targetWindowTokensOf(bot, session, fallbackWindow) {
     const ref = bot === undefined ? undefined : await Promise.resolve(rt.desiredModel?.(bot)).catch(() => undefined)
     const target = splitRef(ref)
@@ -679,7 +679,9 @@ export function install(rt) {
       const current = session?.requestHeader?.()?.config
       const sameLocal = current?.provider === target.provider && current?.model === target.model && localPart(session)
       const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: target }, { route: target }).catch(() => undefined)
-      if (Number.isInteger(resolved?.window) && resolved.window > 0) return resolved.window
+      if (Number.isInteger(resolved?.window) && resolved.window > 0) {
+        return linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
+      }
     }
     return Number.isInteger(fallbackWindow) && fallbackWindow > 0 ? fallbackWindow : undefined
   }
@@ -1459,6 +1461,7 @@ export function install(rt) {
       const status = current?.status ?? current?.failure?.status
       const message = String(current?.message ?? current?.failure?.message ?? current ?? '')
       if (isImageUrlRejection(current?.failure ?? current, message)) return false
+      if (status === 429 || httpStatusOfError(current?.failure ?? current, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
       if (!isOutputConfigLimitMessage(message) && (code === OVERFLOW || code === REQUEST_TOO_LARGE || status === 413 || TOO_LARGE.test(message) || isContextWindowExceededError(message) || isContextOverflowMessage(message) || isRequestTooLargeMessage(current, message))) return true
       current = typeof current === 'object' ? (current.cause ?? current.failure?.cause) : undefined
     }
@@ -1674,10 +1677,11 @@ export function install(rt) {
       }
       return plan
     }
-    // Which attempts actually carried `reasoningEffort: 'off'` on the wire. Only those
-    // failures prove anything about the level — a 400 on any other effort is the
-    // request's own shape, and retrying past 'off' for it heals nothing (#4057).
-    const effortAsked = { off: false }
+    // Which attempts actually carried `reasoningEffort: 'off'` and which explicit
+    // `maxTokens` went out on the wire. Only those failures prove anything about the
+    // level (#4057), and learning a combined 400 must know the effective `maxTokens`
+    // sent so a handoff cap never pollutes the global default reserve.
+    const effortAsked = { off: false, maxTokens: undefined }
     return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false, skipOff = false } = {}) => {
       const { effort, limit, window } = await planned(compactInput, skipOff)
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
@@ -1693,6 +1697,7 @@ export function install(rt) {
       // configured one; a stepped-down ask goes out at the planned level.
       effortAsked.off = keepPrefix ? route.reasoningEffort === 'off' : effort === 'off'
       const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
+      effortAsked.maxTokens = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : undefined
       const stripped = dropTools ? stripToolBlocks(messages, route, session.id) : messages
       const history = compactInput
         ? fitHistoryForOutput(stripped, { route, window, targetOutput: maxTokens, prompt, minimalSystem: 'You are writing a concise internal handoff note for this conversation.' })
@@ -1790,10 +1795,16 @@ export function install(rt) {
       } catch (error) {
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
-          const currentLines = !compactInput
-            ? await contextRuntime.linesForSession?.(session, { route, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+          const sentMaxTokens = Number.isInteger(effortAsked?.maxTokens) && effortAsked.maxTokens > 0
+            ? effortAsked.maxTokens
             : undefined
-          contextRuntime.learnWindowCeiling?.(route, {
+          const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== route.maxTokens
+            ? { ...route, maxTokens: sentMaxTokens }
+            : route
+          const currentLines = !compactInput
+            ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+            : undefined
+          contextRuntime.learnWindowCeiling?.(learnRoute, {
             error,
             code: error?.code ?? error?.failure?.code,
             status: error?.status ?? error?.statusCode ?? error?.failure?.status ?? error?.failure?.statusCode,
@@ -2114,9 +2125,10 @@ export function install(rt) {
       const wanted = splitRef(ref)
       if (wanted !== undefined && routes.every(one => one.provider !== wanted.provider || one.model !== wanted.model)) routes.push({ ...wanted, sameRoute: false })
     }
-    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` on
-    // the wire — the only failures that prove the level itself unanswerable (#4057).
+    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` and
+    // which explicit `maxTokens` went out on the wire.
     let askedOff = false
+    let sentMaxTokens
     const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort, skipOff = false } = {}) => {
       const dropTools = withoutTools || compactInput
       const knownOffRefusal = Boolean(one?.provider && one?.model && rt.offRefusalOf?.(one.provider, one.model) !== undefined)
@@ -2132,6 +2144,7 @@ export function install(rt) {
         const { sameRoute: _sameRoute, ...preserved } = one
         // The preserved ask goes out at the session's configured effort verbatim.
         askedOff = one.reasoningEffort === 'off'
+        sentMaxTokens = Number.isInteger(routeMaxTokens) && routeMaxTokens > 0 ? routeMaxTokens : undefined
         callOptions = {
           ...preserved,
           provider: one.provider,
@@ -2152,6 +2165,7 @@ export function install(rt) {
         const windowCap = Number.isInteger(plan.window) && plan.window > 0 ? Math.max(512, Math.floor(plan.window * 0.25)) : NOTE_RETRY_MAX_TOKENS
         const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, plan.limit, windowCap)
         const callMaxTokens = shorter ? retryBudget : routeMaxTokens
+        sentMaxTokens = Number.isInteger(callMaxTokens) && callMaxTokens > 0 ? callMaxTokens : undefined
         const stripped = dropTools && !trimmed ? stripToolBlocks([...head, ...tail], one, session.id) : [...head, ...tail]
         const baseHistory = compactInput && !trimmed
           ? fitHistoryForOutput(stripped, { route: one, window: plan.window, targetOutput: callMaxTokens ?? retryBudget, prompt: effectivePrompt, minimalSystem: 'You are writing a concise internal checkpoint summary for this conversation.' })
@@ -2199,6 +2213,7 @@ export function install(rt) {
       let routeEpoch
       try {
         askedOff = false
+        sentMaxTokens = undefined
         routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
         let res = await callOnce(one, { routeMaxTokens })
         if (res.finish !== 'max-tokens' && (res.summary === '' || res.finish === 'tool-calls') && input.tools?.length > 0) {
@@ -2240,10 +2255,13 @@ export function install(rt) {
         for (;;) {
           const sizeFailure = isSizeError(failure)
           if (sizeFailure && one?.provider && one?.model) {
+            const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== one.maxTokens
+              ? { ...one, maxTokens: sentMaxTokens }
+              : one
             const currentLines = !compacted
-              ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+              ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
               : undefined
-            contextRuntime.learnWindowCeiling?.(one, {
+            contextRuntime.learnWindowCeiling?.(learnRoute, {
               error: failure,
               code: failure?.code ?? failure?.failure?.code,
               status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
@@ -2324,6 +2342,63 @@ export function install(rt) {
     return undefined
   }
 
+  // Fail-closed privacy guard for cross-provider auxiliary steward calls: resolve
+  // ownership across foreground chats, group sessions, background tasks, archived
+  // segments, room sessions, and subagent parentSession chains. Return true ONLY
+  // when ownership is affirmatively proven to be active, non-private, and absent
+  // from state.privateArchives; any deleted, archived-private, or unknown identity
+  // fails closed.
+  function stewardAllowsCrossProvider(agent) {
+    const archivedPrivate = Array.isArray(state.privateArchives) ? state.privateArchives : []
+    const isArchivedPrivateId = id => archivedPrivate.some(entry => entry?.id === id)
+    const isArchivedPrivateSession = sid => archivedPrivate.some(entry =>
+      entry?.id === sid || (Array.isArray(entry?.sessionIds) && entry.sessionIds.includes(sid))
+    )
+    const isProvenNonPrivateBotId = (id) => {
+      if (typeof id !== 'string' || id === '') return false
+      if (isArchivedPrivateId(id)) return false
+      const bot = rt.botOf?.(id)
+      if (bot === undefined) return false
+      return bot.private !== true && rt.isPrivate?.(id) !== true
+    }
+    const isProvenNonPrivateRoom = (roomId) => {
+      if (typeof roomId !== 'string' || roomId === '') return false
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined) return false
+      if (!Array.isArray(room.members) || room.members.length === 0) return false
+      if (!room.members.every(isProvenNonPrivateBotId)) return false
+      if (Object.keys(room.sessions ?? {}).some(isArchivedPrivateId)) return false
+      if (Object.keys(room.segments ?? {}).some(isArchivedPrivateId)) return false
+      if (Array.isArray(room.log) && room.log.some(line => isArchivedPrivateId(line?.botId))) return false
+      return true
+    }
+    const seen = new Set()
+    let cur = agent?.id
+    while (typeof cur === 'string' && cur !== '' && !seen.has(cur) && seen.size < 16) {
+      seen.add(cur)
+      if (isArchivedPrivateSession(cur)) return false
+      const botId = rt.selfOf?.(cur) ?? rt.taskOwners?.get(cur)?.botId ?? rt.pastOwners?.get(cur)?.botId
+      const roomId = rt.groupOwners?.get(cur)?.roomId
+        ?? rt.taskOwners?.get(cur)?.roomId
+        ?? rt.pastOwners?.get(cur)?.roomId
+        ?? rt.roomOwners?.get(cur)
+        ?? placeOf(cur)?.roomId
+      if (botId !== undefined) {
+        if (!isProvenNonPrivateBotId(botId)) return false
+        if (roomId !== undefined && !isProvenNonPrivateRoom(roomId)) return false
+        return true
+      }
+      if (roomId !== undefined) {
+        return isProvenNonPrivateRoom(roomId)
+      }
+      const nextParent = cur === agent?.id
+        ? agent?.session?.header?.parentSession
+        : ctx.sessions?.get?.(cur)?.header?.parentSession
+      cur = typeof nextParent === 'string' && nextParent !== '' ? nextParent : undefined
+    }
+    return false
+  }
+
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
   async function askSteward(agent, { midTurn }) {
@@ -2349,52 +2424,58 @@ export function install(rt) {
     const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
-    const route = own
-    // The decision needs no long thinking: the cheapest level first. A gateway or
-    // adaptive-only model that rejects that ask gets one retry without it — the
-    // steward failing entirely would default the decision blind (#4057).
-    // `plan` is the single object the ask actually sends, shared with the error
-    // judgment below: re-planning beside the call would let the two drift apart —
-    // including nondeterministic effort ordering — so what was judged could differ
-    // from what was sent (#4057 review).
-    const askOnce = async (plan) => {
-      const { effort, limit } = plan
-      const callOptions = {
-        provider: route.provider,
-        model: route.model,
-        ...(effort === undefined ? {} : { reasoningEffort: effort }),
-        system: STEWARD_SYSTEM,
-        messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
-        maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
-        sessionId: session.id,
-        // The steward decides whether and how room is made; it is no compaction
-        // checkpoint itself, so gateways that refuse 'compaction' still answer it,
-        // while its usage stays in the "Compaction and handoff" bucket through the tag.
-        purpose: 'steward',
-        signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+    const auxParsed = splitRef(state.prefs?.auxiliaryModel)
+    const auxAllowed = Boolean(auxParsed?.model)
+      && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
+      && (auxParsed.provider === own.provider || stewardAllowsCrossProvider(agent))
+    const askStewardOn = async (route, timeoutMs = STEWARD_TIMEOUT_MS) => {
+      const askOnce = async (plan) => {
+        const { effort, limit } = plan
+        const callOptions = {
+          provider: route.provider,
+          model: route.model,
+          ...(effort === undefined ? {} : { reasoningEffort: effort }),
+          system: STEWARD_SYSTEM,
+          messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
+          maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
+          sessionId: session.id,
+          // The steward decides whether and how room is made; it is no compaction
+          // checkpoint itself, so gateways that refuse 'compaction' still answer it,
+          // while its usage stays in the "Compaction and handoff" bucket through the tag.
+          purpose: 'steward',
+          signal: AbortSignal.timeout(timeoutMs),
+        }
+        const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+        const finish = assembler.finish
+        if (finish.kind === 'error' || finish.kind === 'aborted') {
+          throw finishFailureError(finish)
+        }
+        return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
       }
-      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
-      const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        throw finishFailureError(finish)
+      const firstPlan = await notePlan(route, { skipOff: false })
+      try {
+        return await askOnce(firstPlan)
+      } catch (error) {
+        if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
+        const retryPlan = await notePlan(route, { skipOff: true })
+        if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
+        rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
+        return askOnce(retryPlan)
       }
-      return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
     }
-    const firstPlan = await notePlan(route, { skipOff: false })
-    try {
-      return await askOnce(firstPlan)
-    } catch (error) {
-      // The retry is owed exactly when the ask that actually went out carried 'off' AND
-      // the refusal accuses the request-level thinking switch AND a positive-level
-      // retry would send something different. A first ask at any other level fails
-      // again byte-for-byte at the same or a missing level, and a bare 400 against
-      // 'off' is the ask's own shape — retrying either heals nothing (#4057 review).
-      if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
-      const retryPlan = await notePlan(route, { skipOff: true })
-      if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
-      rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
-      return askOnce(retryPlan)
+    if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
+      // Cap the optional auxiliary attempt to half the steward budget so a hung
+      // auxiliary provider never doubles total steward latency before fallback.
+      const auxTimeoutMs = Math.min(STEWARD_TIMEOUT_MS, Math.max(5_000, Math.floor(STEWARD_TIMEOUT_MS / 2)))
+      try {
+        const decision = await askStewardOn(auxParsed, auxTimeoutMs)
+        if (decision !== undefined) return decision
+        rt.warn('ds-bot: steward on auxiliary model %s/%s returned unparseable reply, falling back to session model', auxParsed.provider, auxParsed.model)
+      } catch (error) {
+        rt.warn('ds-bot: steward on auxiliary model %s/%s failed, falling back to session model: %s', auxParsed.provider, auxParsed.model, error?.message ?? error)
+      }
     }
+    return askStewardOn(own)
   }
 
   // Structured live signals proving work is still under way on this part. Checking
@@ -6939,6 +7020,7 @@ export function install(rt) {
   async function overflowed(agent, failure) {
     if (isContentModerationFailure(failure) || isImageUrlRejection(failure)) return false
     const message = String(failure?.message ?? '')
+    if (httpStatusOfError(failure, message) === 429 || RATE_OR_QUOTA_LIMIT.test(message)) return false
     if (isOutputConfigLimitMessage(message)) return false
     if (failure?.code === OVERFLOW || failure?.code === REQUEST_TOO_LARGE) return true
     const normalized = failure === undefined || failure === null ? undefined : normalizeFailureCode(failure)
@@ -8781,7 +8863,7 @@ export function install(rt) {
     // must never recreate the deleted Bot's plaintext preview file.
     deletingBots.add(botId)
     pendingTailSnapshots.delete(botId)
-    tailWriteSeq.set(botId, (tailWriteSeq.get(botId) ?? 0) + 1)
+    tailWriteSeq.delete(botId)
     const bot = rt.botOf?.(botId)
     const ids = new Set([
       botId,
@@ -8868,6 +8950,7 @@ export function install(rt) {
     return Promise.allSettled(inFlight).finally(() => {
       tailsDisposed = true
       deletingBots.clear()
+      tailWriteSeq.clear()
     })
   }
   const projectionLatestTurn = async (sessionId) => {

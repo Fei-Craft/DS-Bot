@@ -296,6 +296,14 @@ export function messageClock(time, now = Date.now()) {
   return daysBefore(new Date(time), now) === 0 ? clock(time) : clockLabel(time, now)
 }
 
+// Tooltip for a message stamp: omitted when the visible stamp already includes the full date,
+// so hovering an older timestamp does not spawn a redundant native browser tooltip.
+export function clockTitle(time, shown = messageClock(time), now = Date.now()) {
+  if (!Number.isFinite(time)) return undefined
+  const full = clockLabel(time, now)
+  return full && full !== shown ? full : undefined
+}
+
 // A short relative stamp for list rows: "just now", "5 min", "3 h", "2 d", then a date.
 export function relativeShort(ms) {
   const diff = Math.max(0, Date.now() - ms)
