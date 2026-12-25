@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HISTORY_PAGES_MAX } from '../src/host/constants.js'
 import { eventAttachmentBlocks, findReceivedAttachment, receivedAttachmentAtPath } from '../src/host/received-attachments.js'
-import { toolCallerBotId } from '../src/host/threads.js'
+import { resolveToolCaller, toolCallerBotId } from '../src/host/threads.js'
 
 function makeFixture(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-recv-att-')))
@@ -233,7 +233,7 @@ test('eventAttachmentBlocks reads cold user/message under event.data.message and
   assert.equal(blocks.length, 1)
   assert.equal(blocks[0].attachment.attachmentId, 'sha256:bb11')
 
-  // toolCallerBotId short-circuits when aborted.
+  // resolveToolCaller / toolCallerBotId short-circuits and fails closed when aborted.
   let reads = 0
   const abortedCtl = new AbortController()
   abortedCtl.abort()
@@ -241,20 +241,40 @@ test('eventAttachmentBlocks reads cold user/message under event.data.message and
     selfOf: () => undefined,
     readSessionHeader: async () => { reads += 1; return { parentSession: 'next' } },
   }
-  assert.equal(await toolCallerBotId(abortedRt, {
+  const abortedExec = {
     agent: { id: 'child', session: { id: 'child', header: { parentSession: 'p0' } } },
     signal: abortedCtl.signal,
-  }), undefined)
+  }
+  assert.deepEqual(await resolveToolCaller(abortedRt, abortedExec), {
+    status: 'unresolved',
+    reason: 'aborted',
+    botId: undefined,
+  })
+  await assert.rejects(
+    () => toolCallerBotId(abortedRt, abortedExec),
+    error => error.code === 'bot/refused' && error.reason === 'aborted',
+  )
   assert.equal(reads, 0)
 
-  // toolCallerBotId caps unbounded parent chains at 32 hops.
+  // resolveToolCaller / toolCallerBotId caps unbounded parent chains at 32 hops and fails closed.
   let hops = 0
   const deepRt = {
     selfOf: () => undefined,
     readSessionHeader: async (id) => { hops += 1; return { parentSession: `${id}-up` } },
   }
-  assert.equal(await toolCallerBotId(deepRt, {
+  const deepExec = {
     agent: { id: 'child', session: { id: 'child', header: { parentSession: 'p0' } } },
-  }), undefined)
+  }
+  assert.deepEqual(await resolveToolCaller(deepRt, deepExec), {
+    status: 'unresolved',
+    reason: 'depth',
+    botId: undefined,
+  })
+  assert.equal(hops, 32)
+  hops = 0
+  await assert.rejects(
+    () => toolCallerBotId(deepRt, deepExec),
+    error => error.code === 'bot/refused' && error.reason === 'depth',
+  )
   assert.equal(hops, 32)
 })

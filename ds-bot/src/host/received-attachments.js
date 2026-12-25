@@ -3,8 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { HISTORY_PAGES_MAX, HISTORY_TIMEOUT_MS } from './constants.js'
 import { within } from './folders.js'
 import { serviceOf } from './services.js'
-
-const MAX_PARENT_SESSION_DEPTH = 32
+import { MAX_PARENT_SESSION_DEPTH } from './threads.js'
 
 export function eventAttachmentBlocks(event, deriveSession) {
   if (event?.type !== 'user/message' && event?.type !== 'tool/result') return []

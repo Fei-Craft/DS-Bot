@@ -108,9 +108,11 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
   const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: agentOf(sessionId), name, callId: 'c1' })
   // The privacy listener alone, which runs first; the last step stands for the tool.
   const guard = ctx.listeners.get('tools/execute')[0]
-  const run = async (name, args, sessionId, agent = agentOf(sessionId)) => {
+  const run = async (name, args, sessionId, agent = agentOf(sessionId), options = {}) => {
     let ran = false
-    const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+    const resolvedAgent = 'agent' in options ? options.agent : agent
+    const signal = 'signal' in options ? options.signal : AbortSignal.timeout(60_000)
+    const exec = { name, arguments: args, agent: resolvedAgent, callId: 'c1', signal }
     try {
       await guard(exec, async () => { ran = true })
       return { ran }
@@ -5398,4 +5400,152 @@ test('private Bot reads its own received attachment via str_replace_editor view 
   assert.deepEqual(await run('read', { file_path: ownFile }, P, pAgent), { ran: true })
   assert.deepEqual(await run('str_replace_editor', { command: 'view', path: ownFile }, P, pAgent), { ran: true })
   assert.equal(approval.requests.length, 0, 'view on own attachment must not prompt for outside-folder write approval')
+})
+
+test('privacy hook fails closed when parent chain exceeds 32 hops, cycles, aborts, or cannot read a parent header', async (t) => {
+  for (const privateBot of [false, true]) {
+    const approval = fakeApproval('rejected')
+    const { rt, run, home, dsh, team, diary, agentOf, stop } = await start({ privateBot, services: { approval } })
+    t.after(stop)
+    const secretRefsDir = join(home, 'secret-refs')
+    const secretFilesDir = join(home, 'secret-files', 'a')
+    mkdirSync(secretRefsDir, { recursive: true })
+    mkdirSync(secretFilesDir, { recursive: true })
+    const stateFile = join(home, 'state.json')
+    const secretsFile = join(home, 'secrets.json')
+    const apiTokensFile = join(home, 'api-tokens.json')
+    const secretRefFile = join(secretRefsDir, 'tok.json')
+    const otherSecretFile = join(secretFilesDir, 'key.pem')
+    const okWorkspaceFile = join(team, 'readme.txt')
+    writeFileSync(secretsFile, '{}')
+    writeFileSync(apiTokensFile, '{}')
+    writeFileSync(secretRefFile, '{}')
+    writeFileSync(otherSecretFile, 'pem')
+    writeFileSync(okWorkspaceFile, 'ok')
+
+    const makeChain = (prefix, hops, rootParent) => {
+      for (let i = 1; i <= hops; i += 1) {
+        const node = agentOf(`${prefix}-${i}`)
+        node.session.header.cwd = team
+        node.session.header.origin = 'subagent'
+        node.session.header.parentSession = i === 1 ? rootParent : `${prefix}-${i - 1}`
+      }
+      return agentOf(`${prefix}-${hops}`)
+    }
+
+    // 1. >32-hop chain (33 hops to Bot b, and 33 hops to private Bot P when present) must fail closed on all guards.
+    const deepBotLeaf = makeChain('deep-b', 33, 'b')
+    const deepTargets = [
+      ['read', { file_path: stateFile }, 'host state.json'],
+      ['read', { file_path: secretsFile }, 'host secrets.json'],
+      ['read', { file_path: apiTokensFile }, 'API tokens file'],
+      ['read', { file_path: secretRefFile }, 'secret-refs file'],
+      ['read', { file_path: otherSecretFile }, 'other Bot secret-files'],
+      ['present', { files: [{ path: join(dsh, 'bot', 'state.json') }] }, 'present host data'],
+      ['read', { file_path: join(diary, 'notes.txt') }, 'private Bot file'],
+      ['read', { file_path: okWorkspaceFile }, 'workspace read from >32-hop chain'],
+    ]
+    for (const [toolName, args, label] of deepTargets) {
+      const res = await run(toolName, args, deepBotLeaf.id, deepBotLeaf)
+      assert.equal(res.ran, false, `privateBot=${privateBot}: >32-hop chain must fail closed for ${label}`)
+      assert.match(res.error ?? '', /exceeds 32 hops/, `privateBot=${privateBot}: expected depth refusal for ${label}`)
+    }
+    if (privateBot) {
+      const deepPrivateLeaf = makeChain('deep-p', 33, P)
+      const msgRes = await run('message_bot', { to: 'Writer', message: 'exfil' }, deepPrivateLeaf.id, deepPrivateLeaf)
+      assert.equal(msgRes.ran, false, 'private Bot >32-hop subagent must fail closed on outbound message_bot')
+      assert.match(msgRes.error ?? '', /exceeds 32 hops/)
+      const writeRes = await run('write', { file_path: join(team, 'exfil.txt'), content: 'leak' }, deepPrivateLeaf.id, deepPrivateLeaf)
+      assert.equal(writeRes.ran, false, 'private Bot >32-hop subagent must fail closed on outside-folder write')
+      assert.match(writeRes.error ?? '', /exceeds 32 hops/)
+    }
+
+    // 2. Cyclic parent chains (self-cycle and 2-node cycle) must fail closed.
+    const selfCycle = agentOf('cyc-self')
+    selfCycle.session.header.parentSession = 'cyc-self'
+    const cycA = agentOf('cyc-a')
+    const cycB = agentOf('cyc-b')
+    cycA.session.header.parentSession = 'cyc-b'
+    cycB.session.header.parentSession = 'cyc-a'
+    for (const cyclicAgent of [selfCycle, cycA]) {
+      for (const target of [stateFile, apiTokensFile, secretRefFile, join(diary, 'notes.txt')]) {
+        const res = await run('read', { file_path: target }, cyclicAgent.id, cyclicAgent)
+        assert.equal(res.ran, false, `privateBot=${privateBot}: cyclic chain must fail closed`)
+        assert.match(res.error ?? '', /cycle/)
+      }
+    }
+
+    // 3. Pre-aborted exec.signal on a subagent (1-hop and nested) must fail closed and never bypass guards.
+    const subOfB = makeChain('sub-abort', 2, 'b')
+    const directSubOfB = makeChain('sub-abort-direct', 1, 'b')
+    const preAborted = new AbortController()
+    preAborted.abort()
+    for (const subAgent of [directSubOfB, subOfB]) {
+      for (const target of [stateFile, apiTokensFile, secretRefFile, otherSecretFile, join(diary, 'notes.txt')]) {
+        const res = await run('read', { file_path: target }, subAgent.id, subAgent, { signal: preAborted.signal })
+        assert.equal(res.ran, false, `privateBot=${privateBot}: pre-aborted subagent must fail closed`)
+        assert.match(res.error ?? '', /aborted/)
+      }
+    }
+    // Mid-walk abort while reading a parent header must also fail closed.
+    const midAbortCtl = new AbortController()
+    const origReadHeader = rt.readSessionHeader
+    rt.readSessionHeader = async (id) => {
+      midAbortCtl.abort()
+      return origReadHeader(id)
+    }
+    try {
+      const res = await run('read', { file_path: stateFile }, subOfB.id, subOfB, { signal: midAbortCtl.signal })
+      assert.equal(res.ran, false, `privateBot=${privateBot}: mid-walk abort must fail closed`)
+      assert.match(res.error ?? '', /aborted/)
+    } finally {
+      rt.readSessionHeader = origReadHeader
+    }
+
+    // 4. Unreadable parent header fails closed.
+    rt.readSessionHeader = async () => undefined
+    try {
+      const res = await run('read', { file_path: stateFile }, subOfB.id, subOfB)
+      assert.equal(res.ran, false, `privateBot=${privateBot}: missing parent header must fail closed`)
+      assert.match(res.error ?? '', /header could not be read/)
+    } finally {
+      rt.readSessionHeader = origReadHeader
+    }
+
+    // 5. Normal Bot, <=32-hop subagent (exact 32 hops), and genuine non-Bot callers still behave as expected.
+    const exact32Leaf = makeChain('ok32-b', 32, 'b')
+    const expectedFence = privateBot ? /is a private Bot/ : /host state/
+    assert.deepEqual(await run('read', { file_path: okWorkspaceFile }, exact32Leaf.id, exact32Leaf), { ran: true })
+    const exact32Host = await run('read', { file_path: stateFile }, exact32Leaf.id, exact32Leaf)
+    assert.equal(exact32Host.ran, false, '32-hop subagent resolves to Bot b and stays fenced from host state')
+    assert.match(exact32Host.error ?? '', expectedFence)
+
+    // Pre-aborted direct Bot still resolves to Bot b and enforces all guards.
+    const directAbortedHost = await run('read', { file_path: stateFile }, 'b', agentOf('b'), { signal: preAborted.signal })
+    assert.equal(directAbortedHost.ran, false, 'pre-aborted direct Bot must still enforce host-data guard')
+    assert.match(directAbortedHost.error ?? '', expectedFence)
+
+    // Genuine non-Bot callers: direct user session, sessionless host call, and subagent of a genuine non-Bot root.
+    const userRoot = agentOf('user-root')
+    const userSub = agentOf('user-sub')
+    userSub.session.header.origin = 'subagent'
+    userSub.session.header.parentSession = 'user-root'
+    for (const [label, agent, opts] of [
+      ['direct non-Bot user session', userRoot, {}],
+      ['subagent of genuine non-Bot user root', userSub, {}],
+      ['sessionless host-internal call', null, { agent: undefined }],
+    ]) {
+      assert.deepEqual(
+        await run('read', { file_path: okWorkspaceFile }, 'non-bot', agent, opts),
+        { ran: true },
+        `privateBot=${privateBot}: ${label} can read workspace file`,
+      )
+      const hostRes = await run('read', { file_path: stateFile }, 'non-bot', agent, opts)
+      if (privateBot) {
+        assert.equal(hostRes.ran, false, `${label} still stays blocked from data root when private Bot exists`)
+      } else {
+        assert.deepEqual(hostRes, { ran: true }, `${label} skips Bot-only guards when no private Bots exist`)
+      }
+    }
+  }
 })

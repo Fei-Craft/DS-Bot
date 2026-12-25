@@ -7502,6 +7502,8 @@ export function install(rt) {
 
   // Before the tools' own hooks, so that a closed call never reaches a card they show.
   ctx.on('tools/execute', async (exec, next) => {
+    // Throws (failing closed before next()) if parent resolution stops early on depth cap,
+    // cycle, abort, or unreadable parent, so `self === undefined` is only a verified non-Bot.
     const self = await toolCallerBotId(rt, exec)
     const runExecution = async () => {
       const execCache = createExecCache()

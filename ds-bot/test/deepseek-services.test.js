@@ -1173,3 +1173,90 @@ test('read_document reads received attachments by path and attachment_id for roo
     error => error.code === 'bot/invalid' && /inside DeepSeek Harness or team data/.test(error.message),
   )
 })
+
+test('read_document fails closed on >32-hop, cyclic, and pre-aborted subagent chains while preserving <=32-hop and non-Bot behavior', async (t) => {
+  const { realpathSync, statSync, writeFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-ocr-caller-')))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const docPath = join(root, 'doc.pdf')
+  writeFileSync(docPath, 'pdf-body')
+
+  const fakeFs = {
+    resolve: async raw => ({ displayPath: resolve(raw) }),
+    processPath: target => target.displayPath,
+    stat: async (target) => {
+      try {
+        return { type: statSync(target.displayPath).isFile() ? 'file' : 'dir' }
+      } catch {
+        return undefined
+      }
+    },
+    readBytes: async () => new TextEncoder().encode('pdf-body'),
+  }
+  const { rt } = setup({
+    keys: { DEEPSEEK_API_KEY: 'sk-1' },
+    prefs: { deepseekServices: { ocr: true } },
+    sessions: { bot1: 'bot1' },
+    bots: { bot1: { id: 'bot1', name: 'Chief' } },
+    fs: fakeFs,
+  })
+  const headers = new Map()
+  const buildChain = (prefix, hops, rootParent) => {
+    for (let i = 1; i <= hops; i += 1) {
+      headers.set(`${prefix}-${i}`, {
+        id: `${prefix}-${i}`,
+        origin: 'subagent',
+        parentSession: i === 1 ? rootParent : `${prefix}-${i - 1}`,
+      })
+    }
+    const leafId = `${prefix}-${hops}`
+    return { id: leafId, session: { id: leafId, header: headers.get(leafId) } }
+  }
+  headers.set('cyc-a', { id: 'cyc-a', parentSession: 'cyc-b' })
+  headers.set('cyc-b', { id: 'cyc-b', parentSession: 'cyc-a' })
+  headers.set('user-root', { id: 'user-root', cwd: root })
+  headers.set('user-sub', { id: 'user-sub', origin: 'subagent', parentSession: 'user-root' })
+  rt.readSessionHeader = async id => headers.get(id)
+
+  const calls = stubFetch(t, () => json({ page_count: 1, pages: [{ index: 1, text: 'recognized text' }] }))
+
+  // >32-hop chain (33 hops) must reject (fail closed) with zero OCR calls.
+  const deepAgent = buildChain('deep', 33, 'bot1')
+  await assert.rejects(
+    () => readTool(rt).execute({ path: docPath }, { agent: deepAgent, callId: 'c-deep' }),
+    error => error.code === 'bot/refused' && error.reason === 'depth',
+  )
+
+  // Cyclic parent chain must reject (fail closed).
+  await assert.rejects(
+    () => readTool(rt).execute({ path: docPath }, { agent: { id: 'cyc-a', session: { id: 'cyc-a', header: headers.get('cyc-a') } }, callId: 'c-cyc' }),
+    error => error.code === 'bot/refused' && error.reason === 'cycle',
+  )
+
+  // Pre-aborted subagent must reject (fail closed).
+  const abortedCtl = new AbortController()
+  abortedCtl.abort()
+  const sub1 = buildChain('sub', 1, 'bot1')
+  await assert.rejects(
+    () => readTool(rt).execute({ path: docPath }, { agent: sub1, callId: 'c-abort', signal: abortedCtl.signal }),
+    error => error.code === 'bot/refused' && error.reason === 'aborted',
+  )
+
+  // Genuine non-Bot callers (direct and subagent of a genuine non-Bot root) keep the non-Bot reply.
+  assert.equal(
+    await readTool(rt).execute({ path: docPath }, { agent: { id: 'user-root', session: { id: 'user-root', header: headers.get('user-root') } }, callId: 'c-u1' }),
+    'Only Bots on the team can use read_document.',
+  )
+  assert.equal(
+    await readTool(rt).execute({ path: docPath }, { agent: { id: 'user-sub', session: { id: 'user-sub', header: headers.get('user-sub') } }, callId: 'c-u2' }),
+    'Only Bots on the team can use read_document.',
+  )
+  assert.equal(calls.length, 0)
+
+  // Exact 32-hop subagent of bot1 still resolves and succeeds.
+  const ok32Agent = buildChain('ok32', 32, 'bot1')
+  const okText = await readTool(rt).execute({ path: docPath }, { agent: ok32Agent, callId: 'c-ok32' })
+  assert.match(okText, /recognized text/)
+  assert.equal(calls.length, 1)
+})

@@ -10,29 +10,100 @@
 // decouple collaboration routing from mutable DSH Session containers: part rollovers
 // update the underlying Session mapping without changing logical addresses, and an
 // inactive/missing task or room address NEVER falls back to a Bot's foreground DM.
+import { serviceOf } from './services.js'
+
 export const currentSession = bot => (typeof bot?.sessionId === 'string' && bot.sessionId !== '' ? bot.sessionId : bot?.id)
 
-const MAX_PARENT_SESSION_DEPTH = 32
+export const MAX_PARENT_SESSION_DEPTH = 32
 
-// A tool called by a child session speaks for the Bot at the root of its parent chain.
-export async function toolCallerBotId(rt, exec) {
-  const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
-  if (own !== undefined) return own
-  let parent = exec.agent?.session?.header?.parentSession
-  const seen = new Set(typeof exec.agent?.session?.id === 'string' && exec.agent.session.id !== '' ? [exec.agent.session.id] : [])
+const CALLER_RESOLUTION_MESSAGES = {
+  aborted: 'Tool call was aborted before its caller could be verified.',
+  cycle: 'Cannot verify tool caller: parent session chain contains a cycle.',
+  depth: `Cannot verify tool caller: parent session chain exceeds ${MAX_PARENT_SESSION_DEPTH} hops.`,
+  invalid_parent: 'Cannot verify tool caller: parent session reference is invalid.',
+  parent_unavailable: 'Cannot verify tool caller: parent session header could not be read.',
+}
+
+export function callerResolutionError(reason) {
+  const message = CALLER_RESOLUTION_MESSAGES[reason] ?? 'Cannot verify tool caller.'
+  return Object.assign(new Error(message), { code: 'bot/refused', reason })
+}
+
+// Resolves who a tool call speaks for without conflating genuine non-Bot callers with
+// truncated, cyclic, unreadable, or aborted parent chains:
+// - `{ status: 'bot', botId }` — verified Bot caller (direct or via parentSession chain)
+// - `{ status: 'none', botId: undefined }` — verified non-Bot caller (no parent or reached root)
+// - `{ status: 'unresolved', reason, botId: undefined }` — resolution stopped early; callers must fail closed
+export async function resolveToolCaller(rt, exec) {
+  const selfOf = id => (typeof id === 'string' && id !== '' ? rt?.selfOf?.(id) : undefined)
+  const own = selfOf(exec?.agent?.id)
+    ?? selfOf(exec?.agent?.session?.id)
+    ?? selfOf(exec?.agent?.session?.header?.id)
+  if (own !== undefined) return { status: 'bot', botId: own }
+
+  const startHeader = exec?.agent?.session?.header
+  let parent = startHeader?.parentSession
+  if (parent === undefined || parent === null || parent === '') {
+    if (startHeader?.origin === 'subagent') {
+      return { status: 'unresolved', reason: 'invalid_parent', botId: undefined }
+    }
+    return { status: 'none', botId: undefined }
+  }
+
+  const seen = new Set()
+  for (const id of [exec?.agent?.id, exec?.agent?.session?.id, startHeader?.id]) {
+    if (typeof id === 'string' && id !== '') seen.add(id)
+  }
+
   let depth = 0
-  while (typeof parent === 'string' && parent !== '' && !seen.has(parent) && depth < MAX_PARENT_SESSION_DEPTH) {
-    if (exec.signal?.aborted) return undefined
+  while (parent !== undefined && parent !== null && parent !== '') {
+    if (exec?.signal?.aborted) return { status: 'unresolved', reason: 'aborted', botId: undefined }
+    if (typeof parent !== 'string') return { status: 'unresolved', reason: 'invalid_parent', botId: undefined }
+    if (seen.has(parent)) return { status: 'unresolved', reason: 'cycle', botId: undefined }
+    if (depth >= MAX_PARENT_SESSION_DEPTH) return { status: 'unresolved', reason: 'depth', botId: undefined }
     seen.add(parent)
     depth += 1
-    const owner = rt.selfOf(parent)
-    if (owner !== undefined) return owner
-    const header = rt.readSessionHeader !== undefined
-      ? await rt.readSessionHeader(parent).catch(() => undefined)
-      : (await rt.resolveAgent?.(parent).catch(() => undefined))?.session?.header
-    parent = header?.parentSession
+
+    const owner = selfOf(parent)
+    if (owner !== undefined) return { status: 'bot', botId: owner }
+
+    let header
+    try {
+      if (typeof rt?.readSessionHeader === 'function') {
+        header = await rt.readSessionHeader(parent)
+      } else {
+        header = (rt?.ctx !== undefined
+          ? (serviceOf(rt.ctx, 'sessions')?.get?.(parent)?.header
+            ?? serviceOf(rt.ctx, 'agents')?.get?.(parent)?.session?.header)
+          : undefined)
+          ?? (await rt?.resolveAgent?.(parent))?.session?.header
+      }
+    } catch {
+      return { status: 'unresolved', reason: exec?.signal?.aborted ? 'aborted' : 'parent_unavailable', botId: undefined }
+    }
+    if (exec?.signal?.aborted) return { status: 'unresolved', reason: 'aborted', botId: undefined }
+    if (header === null || typeof header !== 'object') {
+      return { status: 'unresolved', reason: 'parent_unavailable', botId: undefined }
+    }
+    if (header.id !== undefined && header.id !== parent) {
+      return { status: 'unresolved', reason: 'parent_unavailable', botId: undefined }
+    }
+    const nextParent = header.parentSession
+    if ((nextParent === undefined || nextParent === null || nextParent === '') && header.origin === 'subagent') {
+      return { status: 'unresolved', reason: 'invalid_parent', botId: undefined }
+    }
+    parent = nextParent
   }
-  return undefined
+  return { status: 'none', botId: undefined }
+}
+
+// A tool called by a child session speaks for the Bot at the root of its parent chain.
+// Returns the owning Bot id, `undefined` for a verified non-Bot caller, or throws when
+// parent resolution stops early so callers fail closed by default.
+export async function toolCallerBotId(rt, exec) {
+  const resolved = await resolveToolCaller(rt, exec)
+  if (resolved.status === 'unresolved') throw callerResolutionError(resolved.reason)
+  return resolved.botId
 }
 
 export const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting_work', 'waiting_approval'])
