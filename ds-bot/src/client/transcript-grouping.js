@@ -124,6 +124,7 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
         const entryKey = `${call.callId ?? item.key ?? idx}:${itemCalls}`
         switch (tool) {
           case 'tool_search': {
+            homogeneous = false
             const q = arg('query')
             preview = q ? t('Searched tools: {query}', { query: q }) : t('Searched tools')
             break
@@ -686,7 +687,6 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
           sessionId,
           roster,
           actions,
-          showTime: true,
         })
       }
       if (reply.kind === 'goal' || reply.kind !== undefined) {
