@@ -2019,6 +2019,9 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
       'scripts/check-desktop-selectors.mjs',
       'mobile/src/ui/architecture-guard.test.ts',
       '.github/workflows/pr-triage-labels.yml',
+      '.github/workflows/pr-fork-review-labels.yml',
+      'scripts/pr-review-labels.cjs',
+      'scripts/apply-fork-review-labels.cjs',
       '.github/CODEOWNERS',
     ]
 
