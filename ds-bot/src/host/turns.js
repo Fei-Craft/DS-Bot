@@ -729,6 +729,49 @@ export function install(rt) {
     }
   }
 
+  const parentHasQueuedDispatchedReceipt = (parentSessionId, childSessionId) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return false
+    const parentAgent = liveAgentInMemory(parentSessionId)
+    if (parentAgent?.inbox === undefined) return false
+    for (const list of [parentAgent.inbox.nextStep ?? [], parentAgent.inbox.nextTurn ?? []]) {
+      for (const msg of list) {
+        if (extractReceiptSenderId(msg?.source) === childSessionId) return true
+      }
+    }
+    return false
+  }
+
+  const armDispatchedGraceSettle = (record) => {
+    if (record.graceTimer) {
+      clearTimeout(record.graceTimer)
+      record.graceTimer = null
+    }
+    const isParentBusy = () => (
+      live.get(record.parentSessionId)?.turn !== undefined
+      || liveAgentInMemory(record.parentSessionId)?.status === 'running'
+      || parentHasQueuedDispatchedReceipt(record.parentSessionId, record.childSessionId)
+    )
+    const run = () => {
+      record.graceTimer = null
+      if (dispatchedSessionsByParent.get(record.parentSessionId)?.get(record.childKey) !== record) return
+      // Defer fallback settlement while the parent session is mid-turn or still holds a queued
+      // receipt from this child in its inbox (bounded by `record.deadlineAt` / `record.timer`).
+      if (isParentBusy() && Date.now() < record.deadlineAt) {
+        record.graceTimer = setTimeout(run, Math.max(10, dispatchedSessionSettleGraceMs))
+        record.graceTimer.unref?.()
+        return
+      }
+      suppressDispatchedChild(record.parentSessionId, record.childSessionId, { cancelLive: false })
+      settleDispatchedSession(record.parentSessionId, record.childKey, { outcome: 'completed', notify: true })
+    }
+    if (dispatchedSessionSettleGraceMs === 0 && !isParentBusy()) {
+      run()
+      return
+    }
+    record.graceTimer = setTimeout(run, Math.max(10, dispatchedSessionSettleGraceMs))
+    record.graceTimer.unref?.()
+  }
+
   const armDispatchedTimeout = (record, explicitDelayMs) => {
     if (record.timer) {
       clearTimeout(record.timer)
@@ -880,16 +923,7 @@ export function install(rt) {
     // If the local child already completed cleanly before `tool/result` fired, keep it registered
     // for the settle grace window so an already-queued receipt still matches cleanly.
     if (earlyOutcome === 'completed') {
-      if (dispatchedSessionSettleGraceMs === 0) {
-        settleDispatchedSession(parentSessionId, childKey, { outcome: 'completed', notify: true })
-      } else {
-        if (record.graceTimer) clearTimeout(record.graceTimer)
-        record.graceTimer = setTimeout(() => {
-          record.graceTimer = null
-          settleDispatchedSession(parentSessionId, childKey, { outcome: 'completed', notify: true })
-        }, dispatchedSessionSettleGraceMs)
-        record.graceTimer.unref?.()
-      }
+      armDispatchedGraceSettle(record)
     }
     return record
   }
@@ -941,6 +975,7 @@ export function install(rt) {
           const endedOutcome = detectEndedLocalChildOutcome(item.childSessionId, itemSince)
           if (endedOutcome !== undefined) {
             removeDispatchedRecord(parentSid, childKey, { persist: false })
+            suppressDispatchedChild(parentSid, item.childSessionId, { cancelLive: false })
             ended.push({
               parentSessionId: parentSid,
               workId: work.workId,
@@ -953,6 +988,7 @@ export function install(rt) {
           }
           if (deadlineAt <= nowMs) {
             removeDispatchedRecord(parentSid, childKey, { persist: false })
+            suppressDispatchedChild(parentSid, item.childSessionId, { cancelLive: true })
             ended.push({
               parentSessionId: parentSid,
               workId: work.workId,
@@ -1034,17 +1070,8 @@ export function install(rt) {
         return true
       }
       // Normal completion: allow a brief grace window for the child session's receipt message
-      // to land in the parent's inbox before waking the waiting work with a fallback notice.
-      if (dispatchedSessionSettleGraceMs === 0) {
-        settleDispatchedSession(parentSessionId, childSessionId, { outcome: 'completed', notify: true })
-        return true
-      }
-      if (record.graceTimer) clearTimeout(record.graceTimer)
-      record.graceTimer = setTimeout(() => {
-        record.graceTimer = null
-        settleDispatchedSession(parentSessionId, childSessionId, { outcome: 'completed', notify: true })
-      }, dispatchedSessionSettleGraceMs)
-      record.graceTimer.unref?.()
+      // to land in the parent's inbox (deferring while parent is mid-turn or inbox still holds it).
+      armDispatchedGraceSettle(record)
       return true
     }
     return false

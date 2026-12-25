@@ -1320,4 +1320,46 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   // Late child activity must not re-dirty terminal SQLite work metadata.
   emit('abort-orphan-1', 'tool/call', { callId: 'late-child-tool', name: 'read_file', arguments: '{}' })
   assert.equal(rt.coordDb.getWork(w4Id).meta?.dispatchedSessions, undefined)
+
+  // R12-P1: graceTimer must defer while parent session is mid-turn so queued receipt still matches #W instead of leaking visibly.
+  rt.configureDispatchedSessions({ timeoutMs: 60_000, settleGraceMs: 20 })
+  await tool('delegate_work', { to: 'Writer', goal: 'Grace deferred during parent turn', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 5)
+  const w5Msg = followupsOf('b')[4]
+  const w5Id = w5Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 8 })
+  emit('b', 'user/message', { content: w5Msg.content, source: w5Msg.source })
+  emit('b', 'tool/call', { callId: 'c-gr-def', name: 'create_session', arguments: '{"title":"gr-def"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-gr-def', content: [{ type: 'text', text: '{"session_id":"gr-def-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on gr-def-1.'))
+  emit('b', 'turn/end', { turn: 8, reason: { kind: 'completed' } })
+
+  // Parent is busy in a foreground user turn longer than settleGraceMs (20ms) when gr-def-1 finishes and queues its receipt.
+  emit('b', 'turn/start', { turn: 9 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Long user turn' }], source: { kind: 'user', rpcId: 'u-long' } })
+  agentOf('b').inbox.nextTurn.push({
+    id: 'queued-gr-def',
+    content: [{ type: 'text', text: 'gr-def-1 finished review' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'gr-def-1' },
+  })
+  emit('gr-def-1', 'turn/start', { turn: 1 })
+  emit('gr-def-1', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await delay(60)
+  assert.equal(rt.hasDispatchedSessions('b', w5Id), true, 'graceTimer must defer while parent turn is running and receipt is queued')
+  assert.equal(rt.coordDb.getWork(w5Id).status, 'waiting')
+  emit('b', 'assistant/message', assistantText('Finished user turn.'))
+  emit('b', 'turn/end', { turn: 9, reason: { kind: 'completed' } })
+
+  // Dequeue receipt on next turn -> adopts #W5 cleanly and settles done!
+  agentOf('b').inbox.nextTurn.length = 0
+  emit('b', 'turn/start', { turn: 10 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'gr-def-1 finished review' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'gr-def-1' },
+  })
+  assert.equal(rt.coordDb.getWork(w5Id).status, 'running')
+  assert.ok((rt.state.exchangeTurns?.b ?? []).includes(10), 'deferred receipt turn must stay hidden')
+  emit('b', 'assistant/message', assistantText('Settled W5 after deferred receipt.'))
+  emit('b', 'turn/end', { turn: 10, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w5Id).status === 'done')
 })
