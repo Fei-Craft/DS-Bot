@@ -440,13 +440,13 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
   const nativeMain = await promptFor('m1', 'deepseek', 'v4')
   assert.ok(nativeMain.sections.some(item => item.name === officeTool))
   assert.match(teamRulesOf(nativeMain), /\bdocument_render or office_render\b/)
-  // Recorded from origin/dev cd0756c79c98f0c74549cea86daf51f6c0af1cf8 native Main prompt
-  // (after upstream TEAM_RULES tightening for show_view, update_bot, request_secret, and
-  // read_own_chat). The existing manual path differs between checkouts, so normalize that one path.
+  // Recorded from origin/dev 3e75a5e0ebee42822d3ed7c3483ebcfc9f7edad2 native Main prompt
+  // (after PR #4639 / f45dc1d20 updated TEAM_RULES for explicit deliver_to in Bot chats).
+  // The existing manual path differs between checkouts, so normalize that one path.
   const manualPath = JSON.stringify(join(manualDirectory(), 'SKILL.md'))
   const nativeSections = [teamRulesOf(nativeMain), identityOf(nativeMain)].map(text => text.replace(manualPath, '"<manual-path>"'))
   assert.equal(createHash('sha256').update(JSON.stringify(nativeSections)).digest('hex'),
-    '4e189afcb2a4ceeb14ab976962c235656b8fffedaa1185f2b5718c1eca797428')
+    '6c5c98b440d108d8afc09b629dcc8f09ce1e5c8ae3505ee3a77afb4d07d828b9')
 
   const adminPaths = (await maintenanceProvider().list()).map(skill => JSON.stringify(skill.locator))
   const reportPath = JSON.stringify((await goalProvider().list()).find(skill => skill.name === 'report-ds-bot-issue').locator)
