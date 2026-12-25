@@ -103,25 +103,26 @@ test('the host refuses what it cannot plan, before any model call where it can',
   await assert.rejects(planSettings(host({ answer: 'Done!' }), body), /cannot read/)
 })
 
-test('short saved secrets matching static catalog options or bounds do not lock out planSettings, while user text and values stay blocked', async () => {
+test('short saved secrets matching static catalog options or bounds do not lock out planSettings, while user text, values, dynamic entities, and models stay blocked', async () => {
   const shortRedact = redactor([
     { name: 'MODE_PIN', value: 'dark' },
     { name: 'AUTO_KEY', value: 'auto' },
     { name: 'CODE_KEY', value: 'code' },
     { name: 'PIN_1000', value: '1000' },
-    { name: 'CHAT_KEY', value: 'chat' },
     { name: 'PASS', value: 'hunter2' },
   ])
   const richSpecs = [
     ...SPECS.map(spec => (spec.id === 'color-mode' ? { ...spec, value: 'dark' }
       : spec.id === 'default-model' ? { ...spec, value: 'deepseek/chat' }
         : spec)),
+    { id: 'theme-picker', kind: 'choice', name: 'Appearance: Theme', value: 'deepseek', options: [['deepseek', 'DeepSeek'], ['mono', 'Mono'], ['paper', 'Paper']] },
     { id: 'auto-update', kind: 'switch', name: 'Updates: Automatic updates', value: true },
     { id: 'code-font', kind: 'text', name: 'Appearance: Code font', value: null, nullable: true },
     { id: 'memory-limit-team', kind: 'number', name: 'Memory: Team memory size', value: 4000, min: 1000, max: 200000, step: 1000 },
     { id: 'network-proxy-address', kind: 'text', name: 'Network: Proxy address', value: 'http://127.0.0.1:7890', nullable: true },
     { id: 'bot:chief:name', kind: 'text', name: 'Chief: Name', value: 'Chief' },
     { id: 'go:bot:chief', kind: 'open', name: 'Bot: Chief, all settings' },
+    { id: 'go:app:mail', kind: 'open', name: 'Connector: Mailbox, connect or disconnect' },
   ]
   const rt = host({
     redactSecrets: shortRedact,
@@ -133,7 +134,9 @@ test('short saved secrets matching static catalog options or bounds do not lock 
   )
   assert.equal(rt.calls.length, 2)
 
-  // Saved secrets in user input, free-text setting values, or dynamic Bot/Group entity names are still refused.
+  const longBotName = `${'A'.repeat(150)} hunter2`
+  // Saved secrets in user input, free-text values, dynamic entity names (including clipped >160-char
+  // Bot/Group names, plugins, connectors, providers), custom theme options, or models are refused.
   for (const badBody of [
     { text: 'set password to hunter2', settings: richSpecs, models: MODELS },
     { text: 'switch to dark mode', settings: richSpecs, models: MODELS },
@@ -154,12 +157,69 @@ test('short saved secrets matching static catalog options or bounds do not lock 
     },
     {
       text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:bot:long', kind: 'open', name: `Bot: ${'x'.repeat(135)} hunter2, all settings` }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:long:model', kind: 'model', name: `${longBotName}: Model`, value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
       settings: [...richSpecs, { id: 'bot:b4:model', kind: 'model', name: 'hunter2: Model', value: 'deepseek/chat' }],
       models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:plugin:custom-1', kind: 'open', name: 'Plugin: https://corp.example/hunter2.git, install, turn on or off' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:app:mcp-1', kind: 'open', name: 'Connector: corp-hunter2-mcp, connect or disconnect' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:provider:p-1', kind: 'open', name: 'Model provider: corp-hunter2, API key and models' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [
+        ...richSpecs.filter(s => s.id !== 'theme-picker'),
+        { id: 'theme-picker', kind: 'choice', name: 'Appearance: Theme', value: 'my-custom', options: [['deepseek', 'DeepSeek'], ['my-custom', 'My hunter2 theme']] },
+      ],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: richSpecs,
+      models: [...MODELS, { ref: 'custom/hunter2-7b', name: 'Custom Model' }],
     },
   ]) {
     const blocked = host({ redactSecrets: shortRedact })
     await assert.rejects(planSettings(blocked, badBody), /saved secret/)
+    assert.equal(blocked.calls.length, 0)
+  }
+
+  // Structured credentials (e.g. credentialed git URL in a custom plugin name or token in a custom model)
+  // are still blocked across the entire serialized payload via detectSecrets(input).
+  for (const secretBody of [
+    {
+      text: 'open plugins',
+      settings: [...richSpecs, { id: 'go:plugin:priv', kind: 'open', name: 'Plugin: https://alice:ghp_1234567890abcdef1234567890abcdef1234@github.com/org/repo.git, install, turn on or off' }],
+      models: MODELS,
+    },
+    {
+      text: 'open providers',
+      settings: richSpecs,
+      models: [...MODELS, { ref: `custom/sk-${'a1B2'.repeat(10)}`, name: 'Leaked Key Model' }],
+    },
+  ]) {
+    const blocked = host()
+    await assert.rejects(planSettings(blocked, secretBody), /contains a secret/)
     assert.equal(blocked.calls.length, 0)
   }
 })

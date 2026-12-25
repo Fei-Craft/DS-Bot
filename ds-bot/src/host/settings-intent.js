@@ -5,6 +5,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { cleanSpecs, INTENT_TEXT_MAX, readPlan } from '../shared/settings-intent.js'
+import { BUILT_IN_THEMES } from '../shared/theme-palette.js'
 import { stableCacheKey } from './cache-key.js'
 import { splitRef } from './text.js'
 
@@ -43,21 +44,49 @@ const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
 const userValueOf = (spec, models) => {
   if (typeof spec.value !== 'string' || spec.value === '') return undefined
-  if (spec.kind === 'choice' && spec.options?.some(([id]) => id === spec.value)) return undefined
+  if (spec.kind === 'choice' && spec.options?.some(([id]) => id === spec.value)) {
+    if (spec.id === 'theme-picker' && !Object.hasOwn(BUILT_IN_THEMES, spec.value)) return spec.value
+    return undefined
+  }
   if (spec.kind === 'model' && models.some(model => model.ref === spec.value)) return undefined
   if (spec.kind === 'color' && HEX_COLOR.test(spec.value)) return undefined
   return spec.value
 }
 
-const dynamicEntityNameOf = (spec) => {
-  if (spec.kind === 'open' && (spec.id.startsWith('go:bot:') || spec.id.startsWith('go:room:'))) {
-    return /^(?:Bot|Group chat):\s*(.+),\s*all settings$/.exec(spec.name)?.[1]
+const DYNAMIC_OPEN_PATTERNS = [
+  ['go:bot:', /^Bot:\s*(.+?)(?:,\s*all settings)?$/],
+  ['go:room:', /^Group chat:\s*(.+?)(?:,\s*all settings)?$/],
+  ['go:plugin:', /^Plugin:\s*(.+?)(?:,\s*install, turn on or off)?$/],
+  ['go:app:', /^Connector:\s*(.+?)(?:,\s*connect or disconnect)?$/],
+  ['go:provider:', /^Model provider:\s*(.+?)(?:,\s*API key and models)?$/],
+]
+
+const dynamicEntityTextsOf = (spec) => {
+  if (spec.kind === 'open') {
+    if (spec.id === 'go:app:mail') return []
+    for (const [prefix, pattern] of DYNAMIC_OPEN_PATTERNS) {
+      if (spec.id.startsWith(prefix)) {
+        const extracted = pattern.exec(spec.name)?.[1]
+        return [extracted || spec.name]
+      }
+    }
+    return []
   }
   if (spec.id.startsWith('bot:') || spec.id.startsWith('room:')) {
     const sep = spec.name.lastIndexOf(': ')
-    return sep > 0 ? spec.name.slice(0, sep) : undefined
+    return [sep > 0 ? spec.name.slice(0, sep) : spec.name]
   }
-  return undefined
+  if (spec.id === 'theme-picker' && Array.isArray(spec.options)) {
+    const out = []
+    for (const [id, label] of spec.options) {
+      if (!Object.hasOwn(BUILT_IN_THEMES, id)) {
+        out.push(id)
+        if (label && label !== id) out.push(label)
+      }
+    }
+    return out
+  }
+  return []
 }
 
 /**
@@ -78,12 +107,14 @@ export async function planSettings(rt, body, signal) {
   const specList = [...specs.values()]
   const input = JSON.stringify({ settings: specList, models, request })
   // A saved secret in the request stays on this computer, and so does one nobody saved yet.
-  // Scan only user input and user-mutable fields so short saved secrets matching static
-  // schema keywords or option ids (e.g. "dark", "auto", "code", "1000") never lock out Settings.
+  // Structured credential detection scans the full outbound payload (never false-positiving
+  // on short static words like "dark"/"auto"/"code"/"1000"), while saved-secret redaction
+  // scans user input, free-text values, dynamic entity/theme names, and model refs/names.
   await rt.loadSecrets?.()
-  const entityNames = specList.map(dynamicEntityNameOf).filter(text => typeof text === 'string' && text !== '')
-  if ([request, ...specList.map(spec => spec.value), ...entityNames].some(text => typeof text === 'string' && detectSecrets(text).length > 0)) throw refused('The request contains a secret')
-  const userTexts = [request, ...specList.map(spec => userValueOf(spec, models)), ...entityNames]
+  if (detectSecrets(input).length > 0) throw refused('The request contains a secret')
+  const entityTexts = specList.flatMap(dynamicEntityTextsOf).filter(text => typeof text === 'string' && text !== '')
+  const modelTexts = models.flatMap(model => [model.ref, model.name]).filter(text => typeof text === 'string' && text !== '')
+  const userTexts = [request, ...specList.map(spec => userValueOf(spec, models)), ...entityTexts, ...modelTexts]
   if (rt.redactSecrets && userTexts.some(text => typeof text === 'string' && rt.redactSecrets(text) !== text)) throw refused('The request contains a saved secret')
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
   const messages = rt.tagUsage([createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } })], { sessionId: '', kind: 'settings' })
