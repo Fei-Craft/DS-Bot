@@ -268,4 +268,23 @@ test('web-search fails closed when the route switches to a gateway or its apiKey
   release2()
   await assert.rejects(() => pending2, error => error?.code === 'WEB_SEARCH_UNAVAILABLE' && /route changed/i.test(error.message))
   assert.equal(fetches.length, 0)
+
+  // The route can also change while the credential metadata lookup is pending.
+  const profile3 = { baseURL: OFFICIAL_BASE }
+  let release3
+  const gate3 = new Promise(resolve => { release3 = resolve })
+  let markStarted3
+  const started3 = new Promise(resolve => { markStarted3 = resolve })
+  const { provider: provider3 } = harness({
+    layers: gatewayEnv(),
+    profile: profile3,
+    describe: async () => { markStarted3(); await gate3; return { configured: true, source: 'file' } },
+    resolve: async () => ({ value: CREDENTIAL_VALUE, source: 'file' }),
+  })
+  const pending3 = provider3.search({ query: 'switch during describe' })
+  await started3
+  profile3.baseURL = GATEWAY_BASE
+  release3()
+  await assert.rejects(() => pending3, error => error?.code === 'WEB_SEARCH_UNAVAILABLE' && /route changed/i.test(error.message))
+  assert.equal(fetches.length, 0)
 })

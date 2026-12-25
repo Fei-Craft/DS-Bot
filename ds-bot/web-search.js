@@ -1028,6 +1028,7 @@ export function apply(ctx, config = {}) {
       if (resolved?.value === undefined) return undefined
       if (gated()) {
         const info = typeof credentials.describe === 'function' ? await credentials.describe(ref) : undefined
+        if (!sameRoute()) throw new Error('The model route changed while the search key was being read. Try again.')
         if (resolved.writable === false || info?.writable === false) throw blocked()
         const source = resolved.source ?? info?.source
         if (!credentialSourceAllowed(source, undefined)) throw blocked()
