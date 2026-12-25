@@ -23,6 +23,7 @@ const entryCode = `
   export { React }
   export { renderToStaticMarkup } from 'react-dom/server'
   export { createSlotRegistry, SlotComponent, SlotOutlet } from './ui/src/slots.js'
+  export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
   export { createDshSessionServices } from './ui/src/dsh-session-services.js'
   export { createDshClientLoader } from './ui/src/dsh-client-bridge.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback-state.js'
@@ -114,6 +115,7 @@ const {
   createSlotRegistry,
   SlotComponent,
   SlotOutlet,
+  useDshSettingsBridge,
   createDshSessionServices,
   createDshClientLoader,
   feedbackErrorMessage,
@@ -402,6 +404,12 @@ test('SlotComponent and SlotOutlet supply DSH 0.3.0 GlobalStandardProps', () => 
   registry.register({ name: 'settings.section', id: 'plain-sec', pluginId: 'pkg-plain' }, PlainSettingsSection)
   renderToStaticMarkup(h(SlotComponent, { entry: registry.list('settings.section').find(e => e.id === 'plain-sec'), owner: {}, registry }))
   assert.equal(settingsTheme, 'light', 'plain settings section receives useTheme via SlotComponent')
+  settingsTheme = null
+  function SettingsPage() {
+    return useDshSettingsBridge(registry).renderSlot('settings.section', {}, { only: 'plain-sec' })
+  }
+  renderToStaticMarkup(h(SettingsPage))
+  assert.equal(settingsTheme, 'light', 'plain settings section receives useTheme via the settings bridge')
 
   let paneMobile = null
   let paneTheme = null

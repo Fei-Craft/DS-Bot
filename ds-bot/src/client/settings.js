@@ -7,6 +7,7 @@ import { useGlide } from './motion.js'
 import { pageMove, pageTransition } from './page-transition.js'
 import { KeyIcon } from './secret-card.js'
 import { FeedbackIcon } from './feedback.js'
+import { ExtensionDetail, ExtensionSettings } from './extension-detail.js'
 import { SettingsTour, canAutoStartTour, hasSectionTour, markTourSeen, measureSpotlightElement } from './settings-tour.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { t } from './i18n.js'
@@ -14,8 +15,8 @@ import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
 import { FILLS } from './settings-look.js'
-import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
-export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
+import { dshPages, extensionSettingsRoute, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
+export { dshPages, GeneralPage, ModelDefaultsPage, settingsPageAvailable } from './settings-part.js'
 
 // The settings pages: a nav rail beside the page, under the window's one input
 // (settings-intent.js). A domain with several parts shows them as discrete tabs; every
@@ -29,7 +30,7 @@ const NAV_GROUPS = [
     id: 'models',
     label: 'Models',
     icon: 'models',
-    pages: [['models', 'Providers'], ['local-agents', 'Local agents'], ['bot-models', 'Bot models'], ['deepseek-services', 'DeepSeek services']],
+    pages: [['models', 'Providers'], ['model-defaults', 'Defaults and uses'], ['local-agents', 'Local agents'], ['bot-models', 'Bot models'], ['deepseek-services', 'DeepSeek services']],
     section: 'team',
   },
   {
@@ -297,7 +298,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     } else {
       pendingSettingRef.current = null
     }
-    if (hit.page === 'dsh') go('dsh', hit.dshId)
+    if (hit.destination) openExtensionSettings(hit.destination)
+    else if (hit.page === 'dsh') go('dsh', hit.dshId)
     else go(hit.page, hit.target)
   }
 
@@ -339,7 +341,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const route = `${shown}|${id ?? ''}|${jump}`
   if (requests.current.route !== route) {
     requests.current.route = route
-    if (shown === 'bot-models' || shown === 'schedules') {
+    if (shown === 'bot-models' || shown === 'schedules' || shown === 'connectors') {
       if (id) requests.current.parts[shown] = { key: `${shown}:${id}:${jump}`, id }
       else if (anchored.current !== shown) delete requests.current.parts[shown]
     }
@@ -751,6 +753,20 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     go(nextPage, nextId)
   }
 
+  const openExtensionSettings = destination => {
+    if (!destination?.page) return
+    if (tourRef.current) dismissTour()
+    clearSearchHighlight()
+    const { page: nextPage, id, anchor } = extensionSettingsRoute(destination)
+    if (nextPage !== 'dsh' && !pageAvailable(nextPage)) return
+    pendingSettingRef.current = anchor ? { page: nextPage, settingId: anchor, highlighted: false } : null
+    if (anchor) {
+      setSettingFocusToken(token => token + 1)
+      if (nextPage === 'general') setAdvancedToken(token => token + 1)
+    }
+    go(nextPage, id)
+  }
+
   const groupButton = (group) => {
     const active = !section && activeGroup.id === group.id
     return h('button', {
@@ -783,6 +799,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
+    openExtensionSettings, detailComponents: { ExtensionDetail, ExtensionSettings },
   }
   // Beside its siblings a part keeps what it was asked for; the plugin filter goes with the route.
   const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, requestKey: request(key)?.key })

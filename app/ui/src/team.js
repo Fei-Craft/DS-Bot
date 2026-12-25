@@ -1468,5 +1468,5 @@ export function createTeam({ onPluginsChange } = {}) {
     browserTabs: () => browserTabs.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, classic, start, attachDshSessionServices }
+  return { actions, hooks, snapshots, sessionHook, chat, classic, start, subscribeRoster: roster.subscribe, attachDshSessionServices }
 }

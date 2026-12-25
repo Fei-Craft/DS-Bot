@@ -254,3 +254,79 @@ test('W6 PR C: Settings General hides DS Bot Enter-while-running row when DSH ow
   assert.equal(pluginText.includes('Enter while running'), false, 'plugin mode must not render duplicate DS Bot Enter-while-running row')
   assert.equal(pluginText.includes('DSH:composer-enter'), true, 'plugin mode must keep DSH composer-enter control')
 })
+
+test('GeneralPage renders built-in and colliding grouped General item rows from their own item addresses', () => {
+  const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)))
+  return build({
+    stdin: { contents: `export { GeneralPage } from './src/client/settings.js'`, resolveDir: pluginDir, loader: 'js' },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  }).then(({ outputFiles }) => {
+    const react = {
+      Fragment: 'fragment', memo: fn => fn,
+      createContext: v => ({ _v: v, Provider: ({ children }) => children }), useContext: c => c?._v,
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+      useState: init => [typeof init === 'function' ? init() : init, () => {}], useRef: init => ({ current: init }),
+      useEffect() {}, useLayoutEffect() {}, useMemo: fn => fn(), useCallback: fn => fn, useId: () => 'id-1',
+      useSyncExternalStore: (_sub, get) => get(),
+    }
+    const mod = { exports: {} }
+    runInNewContext(outputFiles[0].text, {
+      module: mod, exports: mod.exports, Intl, Date, TextEncoder,
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+      document: { body: { dataset: {}, style: { setProperty() {} } }, documentElement: { dataset: {} } },
+      require: (name) => {
+        if (name === 'react') return react
+        if (name === 'react-dom') return { createPortal: n => n }
+        if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Button: ({ children }) => children, InlineNotice: ({ children }) => children }
+        throw new Error(`unexpected require ${name}`)
+      },
+    })
+    const { GeneralPage } = mod.exports
+    const expand = (node) => {
+      if (node === null || node === undefined || typeof node === 'boolean') return null
+      if (Array.isArray(node)) return node.map(expand)
+      if (typeof node !== 'object') return node
+      if (typeof node.type === 'function') return expand(node.type({ ...node.props, children: node.children }))
+      return { ...node, children: expand(node.children) }
+    }
+    const items = [
+      { id: 'language', slot: 'settings.general.item' },
+      { id: 'notifications', slot: 'settings.general.item' },
+      { id: 'notifications@settings.general.group.notifications.item', slot: 'settings.general.group.notifications.item' },
+      { id: 'shared', slot: 'settings.general.group.display.item' },
+      { id: 'shared@settings.general.group.interaction.item', slot: 'settings.general.group.interaction.item' },
+    ]
+    const tree = expand(GeneralPage({
+      roster: { ready: true, prefs: {}, models: [], bots: [], byId: {}, rooms: [], roomsById: {} },
+      actions: { setPrefs: async () => {}, openLocations: () => {} },
+      run: () => {},
+      openAdvanced: 1,
+      dsh: { items, renderSlot: (slot, _props, opts) => `${slot}:${opts?.only ?? ''}` },
+    }))
+    const rows = []
+    const visit = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (Array.isArray(node)) { node.forEach(visit); return }
+      if (node.props?.className === 'bt-dsh-item') {
+        const text = (child) => {
+          if (typeof child === 'string' || typeof child === 'number') return String(child)
+          if (Array.isArray(child)) return child.map(text).join('')
+          if (child && typeof child === 'object') return text(child.children)
+          return ''
+        }
+        rows.push([node.props['data-item'], text(node.children)])
+      }
+      visit(node.children)
+    }
+    visit(tree)
+    assert.equal(new Set(rows.map(([id]) => id)).size, rows.length, 'rendered data-item anchors stay unique')
+    const rendered = new Map(rows)
+    assert.equal(rendered.get('language'), 'settings.general.item:language')
+    assert.equal(rendered.get('notifications'), 'settings.general.item:notifications')
+    assert.equal(rendered.get('notifications@settings.general.group.notifications.item'), 'settings.general.group.notifications.item:notifications@settings.general.group.notifications.item')
+    assert.equal(rendered.get('shared'), 'settings.general.group.display.item:shared')
+    assert.equal(rendered.get('shared@settings.general.group.interaction.item'), 'settings.general.group.interaction.item:shared@settings.general.group.interaction.item')
+  })
+})

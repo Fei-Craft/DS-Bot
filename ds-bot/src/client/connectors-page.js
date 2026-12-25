@@ -1,10 +1,11 @@
+import { ExtensionDetail } from './extension-detail.js'
 // Settings → Connectors. The catalog is a two-column grid of apps grouped by
 // category, with category chips on top and the connected count at the right; the input
 // over the page finds an app by name. A tile connects in place when nothing more is needed, and shows the
 // sign-in it started; anything that needs a form or a choice opens the app's own
 // view, which reuses the rows in connectors.js. Connected apps and the mailbox
 // accounts have their own view.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cancelSignInEpoch, cliSetupText, ConnectorMark, ConnectorRow, MailAccount, MailCatalogRow, MailPending, MailRules, AddMenu, openSignIn, SignInPanel, useAutoOpenCliSignIn } from './connectors.js'
 import { isLocalAgentBot } from './bot-connectors.js'
 import { BotAvatar } from './mark.js'
@@ -252,12 +253,13 @@ function routeFromView(next) {
 }
 
 // `only`: one app by itself, for the Settings input; what it takes to connect opens in place.
-export function ConnectorsPage({ roster, actions, route = null, routeStateRef = null, only = null }) {
+// `start`: the app a deep link opens straight away.
+export function ConnectorsPage({ roster, actions, start, route = null, routeStateRef = null, only = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const useSettingsRoute = only === null && typeof actions?.openSettings === 'function'
   const routed = route !== null && route !== ''
   const [category, setCategory] = useState('')
-  const [localView, setLocalView] = useState(null)
+  const [localView, setLocalView] = useState(() => (typeof start === 'string' && start ? { app: start } : null))
   const [routeExtra, setRouteExtra] = useState(() => (routed ? peekRouteState(routeStateRef, route) : null))
   const [error, setError] = useState(null)
   const signInPlaces = useRef({})
@@ -359,7 +361,8 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
   if (view?.app === 'mail') return h(Subview, { title: t('Mailbox'), onBack: back, rootRef, bare: routed }, banner, mailCard())
   const shown = view?.app ? apps.find(app => app.id === view.app) : null
   if (shown) {
-    return h(Subview, { title: shown.name, onBack: back, rootRef, bare: routed }, banner,
+    const description = shown.about ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null
+    const settings = h(Fragment, null,
       h(ConnectorRow, {
         connector: shown,
         actions,
@@ -369,6 +372,17 @@ export function ConnectorsPage({ roster, actions, route = null, routeStateRef = 
         onUseLocal: ({ name, url }) => enterView({ kind: 'custom', name, url }),
       }),
       h(ConnectorBotsSection, { connector: shown, bots: roster?.bots, actions, run, readOnly }))
+    return h(Subview, { title: shown.name, onBack: back, rootRef, bare: routed }, banner,
+      shown.mcp === true ? h(ExtensionDetail, {
+        key: shown.id,
+        initialTab: shown.state === 'ready' && !view.initialError ? 'overview' : 'settings',
+        overview: h('div', { className: 'bt-plg-detail-overview' },
+          description,
+          h('span', { className: 'bt-plg-note' }, t(shown.state === 'ready' ? 'Connected' : shown.state === 'off' ? 'Not connected' : shown.state === 'connecting' ? 'Connecting…' : 'Unavailable'))),
+        settings,
+        review: shown.custom || shown.state !== 'off' ? { kind: 'mcp', id: shown.id } : null,
+        readOnly,
+      }) : settings)
   }
   if (view === 'connected') {
     const rows = connected.filter(app => app.id !== 'mail')

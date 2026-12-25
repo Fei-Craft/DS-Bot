@@ -168,11 +168,15 @@ void initialSystemLanguage.then(async () => {
   const targetTeam = initialTeam.team
   let dshServicesReady = null
   setExternalServicePreparer(pluginRuntime, () => {
-    dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
+    dshServicesReady ??= Promise.all([
+      import('./dsh-session-services.js'),
+      import('./dsh-font-preferences.js'),
+    ]).then(([{ createDshSessionServices }, { installDshFontPreferences }]) => {
       const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
       pluginRuntime.provide('uiSession', uiSession)
       pluginRuntime.provide('sessions', sessions)
       pluginRuntime.provide('workspaces', workspaces)
+      installDshFontPreferences(pluginRuntime, targetTeam)
     }).catch((err) => {
       dshServicesReady = null
       throw err

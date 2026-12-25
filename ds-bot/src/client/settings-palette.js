@@ -7,16 +7,18 @@ import { pluginText, shownPlugins } from './plugin-text.js'
 import { layoutOf } from './themes.js'
 import { IM_PLATFORMS } from '../shared/im-platforms.js'
 import { t } from './i18n.js'
+import { settingDestination, settingsPageInfo } from './settings-directory.js'
 
 // Every Settings page and real setting control, with English and Chinese keywords and
 // exact `settingId` anchors so picking a hit jumps straight to the control and highlights it.
-export const SEARCH_ENTRIES = [
+const SEARCH_ENTRIES_SOURCE = [
   // Overview & Account
   { id: 'overview', label: 'Overview', group: 'Overview', page: 'overview', icon: 'overview', isPage: true, keywords: 'home status summary 概览 首页 状态 总览' },
   { id: 'account', label: 'Account', group: 'Account', page: 'account', icon: 'account', isPage: true, keywords: 'account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值' },
   { id: 'cloud-sign-in', label: 'Sign in', group: 'Account', page: 'account', icon: 'account', settingId: 'cloud-sign-in', keywords: 'login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号' },
 
   // General
+  { id: 'model-defaults-page', label: 'Defaults and uses', group: 'Models', page: 'model-defaults', icon: 'models', isPage: true, keywords: 'default approval memory review model 默认与用途 模型 默认 审查 审批' },
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', isPage: true, keywords: 'basics language workspace 通用 基础 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-model', keywords: 'new bots model default 默认模型 新建 机器人 模型' },
   { id: 'default-agent-preset', label: 'Agent preset', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-agent-preset', keywords: 'new bots team default preset agent 新建 默认预设 预设 角色' },
@@ -148,6 +150,21 @@ export const SEARCH_ENTRIES = [
   { id: 'feedback-diagnostics', label: 'Diagnostics', group: 'About DS Bot', section: 'Feedback', page: 'feedback', icon: 'feedback', settingId: 'feedback-diagnostics', keywords: 'diagnostics copy report system info 诊断信息 复制诊断' },
   { id: 'feedback-error-log', label: 'Error log', group: 'About DS Bot', section: 'Feedback', page: 'feedback', icon: 'feedback', settingId: 'feedback-error-log', keywords: 'error log recent errors open log file 错误日志 最近错误 日志文件' },
 ]
+export const SEARCH_ENTRIES = SEARCH_ENTRIES_SOURCE.map(entry => {
+  const destination = settingDestination(entry.settingId)
+  if (!destination) return entry
+  const route = settingsPageInfo(destination.page)
+  return {
+    ...entry,
+    page: destination.page,
+    group: route.group,
+    section: entry.page === destination.page ? entry.section : route.section,
+    icon: route.icon,
+    scope: destination.scope,
+    expandAdvanced: entry.page === destination.page ? entry.expandAdvanced : false,
+  }
+})
+
 
 const DSH_KEYWORDS = {
   account: 'account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值',
@@ -296,7 +313,8 @@ function matchSetting(entry, plan) {
 }
 
 function settingMeta(entry) {
-  const groupText = entry.group ? t(entry.group) : ''
+  const group = entry.group
+  const groupText = group ? t(group) : ''
   const sectionText = entry.section ? t(entry.section) : ''
   const titleText = t(entry.label)
   if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText
@@ -448,7 +466,7 @@ export function settingEntries({ roster, extra = [], dsh = null, pageAvailable =
       && (!entry.requiresFlatLayout || flatLayout))
     .map((entry) => {
       const title = t(entry.label)
-      const meta = settingMeta(entry)
+      const meta = [settingMeta(entry), entry.scope && t(entry.scope)].filter(Boolean).join(' · ')
       return {
         ...entry,
         kind: 'setting',
@@ -457,7 +475,10 @@ export function settingEntries({ roster, extra = [], dsh = null, pageAvailable =
         ...buildHaystack(entry, title, meta),
       }
     })
+  const extensionDirectory = dsh?.settingsDirectory ?? []
+  const ownsSection = (entry, id) => entry.kind === 'section' && entry.destination?.page === id && !entry.destination.anchor
   const dshExtraEntries = extra.map((row) => {
+    const owner = extensionDirectory.find(entry => ownsSection(entry, row.id))
     const title = row.label
     const meta = t('Engine')
     return {
@@ -470,15 +491,29 @@ export function settingEntries({ roster, extra = [], dsh = null, pageAvailable =
       page: 'dsh',
       dshId: row.id,
       dshRow: row,
-      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t('Engine')} ${DSH_KEYWORDS[row.id] ?? ''}` }, title, meta),
+      ...buildHaystack({ label: row.label, keywords: `${row.id} ${owner?.packageName ?? ''} ${owner?.pluginId ?? ''} dsh engine ${t('Engine')} ${DSH_KEYWORDS[row.id] ?? ''}` }, title, meta),
     }
   })
   const dshGeneralEntries = pageAvailable('general') ? dynamicDshItemEntries(dsh) : []
+  const extensionEntries = extensionDirectory
+    .filter(entry => entry.kind !== 'general'
+      && entry.destination
+      && (!settingsPageInfo(entry.destination.page) || pageAvailable(entry.destination.page))
+      && !extra.some(row => ownsSection(entry, row.id)))
+    .map(entry => {
+      const label = entry.label || entry.id
+      const meta = [t('Extensions'), entry.parentLabel].filter(Boolean).join(' › ')
+      return {
+        id: `extension:${entry.pluginId}:${entry.kind}:${entry.id}`,
+        kind: 'setting', label, title: label, meta, page: 'dsh', destination: entry.destination,
+        ...buildHaystack({ label, keywords: `${entry.packageName ?? ''} ${entry.pluginId} 插件 扩展 设置` }, label, meta),
+      }
+    })
   const shortcutEntries = pageAvailable('shortcuts')
     ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster })
     : []
 
-  return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries]
+  return [...baseSettings, ...dshExtraEntries, ...extensionEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries]
 }
 
 /**

@@ -75,6 +75,12 @@ test('an appearance change keeps only the fields that differ from the defaults',
   assert.deepEqual(patchAppearance({}, { uiFont: '"LXGW WenKai", sans-serif' }), { uiFont: '"LXGW WenKai", sans-serif' })
 })
 
+test('terminal size can explicitly override inheritance with 13px', () => {
+  const appearance = patchAppearance({ fontSize: 20 }, { terminalFontSize: 13 })
+  assert.deepEqual(readAppearance(appearance), { fontSize: 20, terminalFontSize: 13 })
+  assert.deepEqual(patchAppearance(appearance, { terminalFontSize: null }), { fontSize: 20 })
+})
+
 test('a background keeps only the fields of its kind', () => {
   assert.deepEqual(patchAppearance({}, { background: { kind: 'gradient', from: '#FF0000', to: '#0000ff', image: 'x', blur: 0, dim: 20 } }).background,
     { kind: 'gradient', from: '#ff0000', to: '#0000ff', angle: 180, dim: 20 })
@@ -97,7 +103,7 @@ test('a theme file carries the theme, the appearance and its picture, but no sty
   assert.equal(read.image, PNG)
   // Read in, every field the file can carry is named: what it leaves out goes back to its
   // default instead of staying as the team had it.
-  assert.deepEqual(read.appearance, { radius: 40, background: { kind: 'image', image: 'a'.repeat(64), dim: 30 }, density: null, uiFont: null, codeFont: null, fontSize: null, lineHeight: null })
+  assert.deepEqual(read.appearance, { radius: 40, background: { kind: 'image', image: 'a'.repeat(64), dim: 30 }, density: null, uiFont: null, codeFont: null, terminalFont: null, codeFontSize: null, terminalFontSize: null, fontSize: null, lineHeight: null })
   assert.deepEqual(patchAppearance({ radius: 140, density: 'roomy', uiFont: 'Georgia', css: 'a{}', mode: 'dark' }, readThemeFile(JSON.stringify(themeFile(THEME, {}))).appearance), { css: 'a{}', mode: 'dark' })
   // Without its picture, an image background is not carried: the team has none then.
   assert.equal(readThemeFile(JSON.stringify({ ...file, image: undefined })).appearance.background, null)

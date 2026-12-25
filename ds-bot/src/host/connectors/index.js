@@ -1354,6 +1354,7 @@ export function install(rt) {
       category: entry.category,
       about: entry.about,
       auth: entry.auth,
+      mcp: entry.custom !== undefined || Boolean(entry.remote),
       state: state_,
       ...(error !== undefined ? { error } : {}),
       account: saved?.account ?? (id => id === 'github' ? saved?.login : undefined)(entry.id) ?? null,

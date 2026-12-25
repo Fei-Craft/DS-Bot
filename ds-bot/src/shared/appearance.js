@@ -10,7 +10,9 @@ export const MAX_USER_THEMES = 32
 export const USER_THEME = /^my-[a-z0-9-]{1,28}$/
 export const RADIUS = { min: 0, max: 200, initial: 100, step: 10 }
 export const DENSITIES = ['compact', 'standard', 'roomy']
-export const FONT_SIZE = { min: 12, max: 20, initial: 14 }
+export const FONT_SIZE = { min: 10, max: 22, initial: 14 }
+export const CODE_FONT_SIZE = { min: 10, max: 16, initial: 11 }
+export const TERMINAL_FONT_SIZE = { min: 10, max: 20, initial: 13 }
 export const LINE_HEIGHT = { min: 1.3, max: 2, initial: 1.6 }
 export const BLUR = { min: 0, max: 40 }
 export const DIM = { min: 0, max: 80 }
@@ -132,6 +134,11 @@ export function fontStack(value) {
     .join(',')
 }
 
+const fontSizeField = (label, range, keepInitial = false) => value => {
+  if (!whole(value, range)) refuse(`${label} is a whole number from ${range.min} to ${range.max}`)
+  return !keepInitial && value === range.initial ? undefined : value
+}
+
 // Each field of an appearance change and how it is kept. `null` removes a field, so it reads as
 // its default again; a default value is not stored either.
 const FIELDS = {
@@ -155,10 +162,10 @@ const FIELDS = {
   },
   uiFont: value => fontText(value, 'The interface font') || undefined,
   codeFont: value => fontText(value, 'The code font') || undefined,
-  fontSize: (value) => {
-    if (!whole(value, FONT_SIZE)) refuse(`Font size is a whole number from ${FONT_SIZE.min} to ${FONT_SIZE.max}`)
-    return value === FONT_SIZE.initial ? undefined : value
-  },
+  terminalFont: value => fontText(value, 'The terminal font') || undefined,
+  codeFontSize: fontSizeField('Code font size', CODE_FONT_SIZE),
+  terminalFontSize: fontSizeField('Terminal font size', TERMINAL_FONT_SIZE, true),
+  fontSize: fontSizeField('Font size', FONT_SIZE),
   lineHeight: (value) => {
     if (!inRange(value, LINE_HEIGHT)) refuse(`Line height is from ${LINE_HEIGHT.min} to ${LINE_HEIGHT.max}`)
     const rounded = Math.round(value * 20) / 20
@@ -173,7 +180,7 @@ export const APPEARANCE_FIELDS = Object.keys(FIELDS)
 // Window-level appearance: color mode, fonts, text metrics, material and CSS draw the
 // computer's own window rather than the shared team look. CSS can also fetch remote
 // resources. Paired devices keep the team-facing fields but may not change these.
-export const COMPUTER_APPEARANCE_FIELDS = new Set(['css', 'mode', 'uiFont', 'codeFont', 'fontSize', 'lineHeight', 'material'])
+export const COMPUTER_APPEARANCE_FIELDS = new Set(['css', 'mode', 'uiFont', 'codeFont', 'terminalFont', 'fontSize', 'codeFontSize', 'terminalFontSize', 'lineHeight', 'material'])
 
 /**
  * Apply a change to the saved appearance. Fields the change does not name stay as they are.

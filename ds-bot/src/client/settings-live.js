@@ -2,11 +2,12 @@
 // control of its own is not a link to a page but the page's own row, alive in the window.
 // One setting shows its row alone; a page, a Bot or a group opens in place, and whatever it
 // leads to opens there too.
-import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Activity, createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
-import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { extensionSettingsRoute, PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { ExtensionDetail, ExtensionSettings } from './extension-detail.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
 const STAND_INS = {
@@ -68,11 +69,18 @@ function useLive({ env, start }) {
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const at = trail.at(-1)
-  const go = useCallback((page, id = null) => setTrail((list) => {
+  const go = useCallback((page, id = null, anchor, retainSource = false) => setTrail((list) => {
     // Back to a place already on the way there, rather than the same place twice.
     const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }]
+    const next = { page, id, anchor }
+    if (back >= 0) return [...list.slice(0, back), next]
+    return [...list.slice(0, -1), { ...list.at(-1), retained: retainSource }, next]
   }), [])
+  const openExtensionSettings = destination => {
+    if (!destination?.page) return
+    const { page, id, anchor } = extensionSettingsRoute(destination)
+    go(page, id, anchor, true)
+  }
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
   }), [env.actions, go])
@@ -80,8 +88,10 @@ function useLive({ env, start }) {
     .then(() => { setError(''); return true })
     .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
   return {
-    at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
-    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
+    at, trail, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
+    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length,
+      openExtensionSettings, detailComponents: { ExtensionDetail, ExtensionSettings },
+      openAdvanced: at.page === 'general' && at.anchor ? trail.length : env.openAdvanced },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }
 }
@@ -90,11 +100,25 @@ function Trail({ live, title }) {
   return live.moved ? h('button', { type: 'button', className: 'bt-live-back', onClick: live.back }, h(ChevronLeftIcon), title) : null
 }
 
-function LivePage({ live, only = null }) {
-  const { roster, actions, dsh } = live.env
-  const { page, id = null } = live.at
-  if (only !== null && !live.moved) return settingsPage(page, id, { ...live.env, only })
-  return settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), live.env)
+function LivePages({ live, only }) {
+  return live.trail.map((route, index) => route !== live.at && !route.retained ? null : h(Activity, {
+    key: JSON.stringify([route.page, route.id ?? null]),
+    mode: route === live.at ? 'visible' : 'hidden',
+  }, h(PageBoundary, null, h(LivePage, { route, env: live.env, only: index === 0 ? only : null }))))
+}
+
+function LivePage({ route, env, only = null }) {
+  const { roster, actions, dsh } = env
+  const { page, id = null, anchor } = route
+  const box = useRef(null)
+  useLayoutEffect(() => {
+    if (!anchor || page === 'dsh') return
+    const selector = settingSelector(box.current, anchor)
+    if (selector) box.current.querySelector(selector).scrollIntoView?.({ block: 'nearest' })
+  }, [page, id, anchor])
+  if (only !== null) return settingsPage(page, id, { ...env, only })
+  const view = settingsRoutePage(settingsRoute({ page, id, roster, actions, dsh }), env)
+  return anchor && page !== 'dsh' ? h('div', { ref: box }, view) : view
 }
 
 // What a page says about what was just done there (an error, a new token shown once), as
@@ -127,7 +151,7 @@ export function LiveSettings({ hits, env }) {
     alone ? h('style', null, aloneStyle(scope, found)) : null,
     h(Trail, { live, title: first.title }),
     live.error,
-    h('div', { ref: box, className: 'bt-live-page', 'data-alone': alone ? '' : undefined }, h(PageBoundary, null, h(LivePage, { live }))),
+    h('div', { ref: box, className: 'bt-live-page', 'data-alone': alone ? '' : undefined }, h(LivePages, { live })),
     !live.moved && found === '' && !late ? h('div', { className: 'bt-live-wait' }, h('span', { className: 'bt-shimmer' }, hits.map(hit => hit.title).join(' · '))) : null)
 }
 
@@ -136,7 +160,7 @@ export function LiveThing({ hit, env }) {
   const start = useMemo(() => ({ page: hit.page, id: hit.target ?? null }), [hit.page, hit.target])
   const live = useLive({ env, start })
   return h('div', { className: 'bt-live' }, h(Trail, { live, title: hit.title }), live.error,
-    h('div', { className: 'bt-live-page' }, h(PageBoundary, null, h(LivePage, { live, only: hit.only }))))
+    h('div', { className: 'bt-live-page' }, h(LivePages, { live, only: hit.only })))
 }
 
 const face = (hit, roster) => (hit.kind === 'bot' ? h(BotAvatar, { bot: hit.bot, size: 22, badge: false, live: false })
@@ -145,13 +169,13 @@ const headText = hit => h('span', { className: 'bt-set-copy' }, h('span', null, 
 
 /** A whole page, a Bot or a group: one row that opens in place. */
 export function LiveFold({ hit, env, open, onToggle }) {
-  const start = useMemo(() => ({ page: hit.page, id: hit.target ?? hit.dshId ?? null }), [hit.page, hit.target, hit.dshId])
+  const start = hit.destination ? extensionSettingsRoute(hit.destination) : { page: hit.page, id: hit.target ?? hit.dshId ?? null }
   const live = useLive({ env, start })
   return h('div', { className: 'bt-live', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-intent-row bt-live-head', 'aria-expanded': open, onClick: onToggle },
       face(hit, env.roster), headText(hit), h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': open || undefined }, h(ChevronDownIcon))),
     open ? h('div', { className: 'bt-live-body' }, h(Trail, { live, title: t('Back') }), live.error,
-      h('div', { className: 'bt-live-page', 'data-page': live.at.page }, h(PageBoundary, { reset: `${live.at.page}:${live.at.id ?? ''}` }, h(LivePage, { live })))) : null)
+      h('div', { className: 'bt-live-page', 'data-page': live.at.page }, h(LivePages, { live }))) : null)
 }
 
 /** With the pages open below, a whole page is a place to go. */
