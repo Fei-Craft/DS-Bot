@@ -875,15 +875,16 @@ export function createDshClientLoader({
     const resolveService = (name) => {
       if (name === 'layout') return resolveLayout()
       if (localServices.has(name)) return localServices.get(name)
-      if (typeof name === 'string' && name.startsWith('remote.')) {
+      if (typeof name === 'string' && (name.startsWith('remote.') || name.startsWith('remote:'))) {
         const ns = name.slice('remote.'.length)
         if (ns === '' || ns === '__proto__' || Object.hasOwn(Object.prototype, ns)) return undefined
         return remote[ns]
       }
-      if (typeof name === 'string' && name.startsWith('uiSession.')) {
+      if (typeof name === 'string' && (name.startsWith('uiSession.') || name.startsWith('uiSession:'))) {
         const prop = name.slice('uiSession.'.length)
         if (prop === '' || prop === '__proto__' || Object.hasOwn(Object.prototype, prop)) return undefined
-        const direct = ctx.get?.(name) ?? runtime?.get?.(name)
+        const altName = name.includes(':') ? `uiSession.${prop}` : `uiSession:${prop}`
+        const direct = ctx.get?.(name) ?? runtime?.get?.(name) ?? ctx.get?.(altName) ?? runtime?.get?.(altName)
         if (direct !== undefined) return direct
         const sessionService = resolveService('uiSession')
         if (sessionService && typeof sessionService === 'object' && Object.hasOwn(sessionService, prop)) {
@@ -923,8 +924,11 @@ export function createDshClientLoader({
       get layout() { return resolveLayout() },
       get uiSession() { return resolveService('uiSession') },
       get 'uiSession.adapter'() { return resolveService('uiSession.adapter') },
+      get 'uiSession:adapter'() { return resolveService('uiSession:adapter') },
       get 'uiSession.sessionStatus'() { return resolveService('uiSession.sessionStatus') },
+      get 'uiSession:sessionStatus'() { return resolveService('uiSession:sessionStatus') },
       get 'uiSession.pendingInteractions'() { return resolveService('uiSession.pendingInteractions') },
+      get 'uiSession:pendingInteractions'() { return resolveService('uiSession:pendingInteractions') },
       get sessions() { return resolveService('sessions') },
       get workspaces() { return resolveService('workspaces') },
       logger,
