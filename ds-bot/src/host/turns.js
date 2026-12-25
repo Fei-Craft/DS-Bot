@@ -651,9 +651,66 @@ export function install(rt) {
   const settledCreateSessionCalls = new Map()
   // Bounded suppression set for stopped, cancelled, or timed-out dispatched child sessions
   // so queued or late receipts never escape into unowned user-visible DM turns (#4620).
+  // Mirrored to `state.stoppedDispatchedSessions` with bounded TTL so suppression survives restarts.
   const stoppedDispatchedSessions = new Set()
+  // Untracked foreground/user `create_session` helper IDs (and per-parent ID-less foreground timestamps)
+  // so foreground helper receipts never falsely satisfy tracked synthetic `call:*` waits.
+  const foregroundDispatchedSessions = new Set()
+  /** @type {Map<string, number>} */
+  const foregroundOpaqueDispatches = new Map()
   let dispatchedSessionTimeoutMs = DISPATCHED_SESSION_TIMEOUT_MS
   let dispatchedSessionSettleGraceMs = DISPATCHED_SESSION_SETTLE_GRACE_MS
+
+  const stoppedDispatchedTtlMs = () => Math.max(dispatchedSessionTimeoutMs * 4, 60_000)
+
+  const rememberStoppedDispatched = (childSessionId) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return
+    rememberStopped(stoppedDispatchedSessions, childSessionId)
+    const nowMs = Date.now()
+    const bag = (state.stoppedDispatchedSessions ??= {})
+    bag[childSessionId] = nowMs + stoppedDispatchedTtlMs()
+    for (const [key, exp] of Object.entries(bag)) {
+      if (!Number.isFinite(exp) || exp <= nowMs) delete bag[key]
+    }
+    const liveKeys = Object.keys(bag)
+    if (liveKeys.length > STOPPED_KEPT) {
+      liveKeys.sort((a, b) => (bag[a] ?? 0) - (bag[b] ?? 0))
+      for (const staleKey of liveKeys.slice(0, liveKeys.length - STOPPED_KEPT)) delete bag[staleKey]
+    }
+    if (rt.readOnly?.() === undefined) void rt.save().catch(() => {})
+  }
+
+  const isStoppedDispatchedSession = (childSessionId) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return false
+    if (stoppedDispatchedSessions.has(childSessionId)) return true
+    const bag = state.stoppedDispatchedSessions
+    if (!bag || typeof bag !== 'object') return false
+    const exp = bag[childSessionId]
+    if (!Number.isFinite(exp)) return false
+    if (exp <= Date.now()) {
+      delete bag[childSessionId]
+      return false
+    }
+    rememberStopped(stoppedDispatchedSessions, childSessionId)
+    return true
+  }
+
+  const hydrateStoppedDispatchedSessions = () => {
+    const bag = state.stoppedDispatchedSessions
+    if (!bag || typeof bag !== 'object') return
+    const nowMs = Date.now()
+    let pruned = false
+    for (const [childId, exp] of Object.entries(bag)) {
+      if (typeof childId === 'string' && childId !== '' && Number.isFinite(exp) && exp > nowMs) {
+        rememberStopped(stoppedDispatchedSessions, childId)
+      } else {
+        delete bag[childId]
+        pruned = true
+      }
+    }
+    if (Object.keys(bag).length === 0) delete state.stoppedDispatchedSessions
+    if (pruned && rt.readOnly?.() === undefined) void rt.save().catch(() => {})
+  }
 
   const configureDispatchedSessions = ({ timeoutMs, settleGraceMs } = {}) => {
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) dispatchedSessionTimeoutMs = Math.trunc(timeoutMs)
@@ -692,7 +749,7 @@ export function install(rt) {
     if (typeof parentEntry?.dispatchedWorkId === 'string' && parentEntry.dispatchedWorkId !== '') {
       return parentEntry.dispatchedWorkId
     }
-    if (parentEntry?.opened === true) return undefined
+    if (parentEntry?.opened === true || parentEntry?.hadUserMessage === true) return undefined
     const claimedWorkId = rt.activeWorkIdOf?.(parentSessionId)
     if (typeof claimedWorkId === 'string' && claimedWorkId !== '') return claimedWorkId
     const taskRecord = rt.taskBySession?.(parentSessionId)?.task
@@ -771,7 +828,7 @@ export function install(rt) {
 
   const suppressDispatchedChild = (parentSessionId, childSessionId, { cancelLive = true } = {}) => {
     if (typeof childSessionId !== 'string' || childSessionId === '') return
-    rememberStopped(stoppedDispatchedSessions, childSessionId)
+    rememberStoppedDispatched(childSessionId)
     if (cancelLive) {
       const childAgent = ctx.get?.('agents')?.get?.(childSessionId)
       if (childAgent?.status === 'running' && typeof childAgent.cancel === 'function') {
@@ -1019,6 +1076,7 @@ export function install(rt) {
   // Rebuilds in-memory dispatched-session waits and timers from durable SQLite `work.meta.dispatchedSessions`
   // on host startup or plugin hot-reload before `sweepStarvedWaitingWorks` runs (#4620).
   const hydrateDispatchedSessions = () => {
+    hydrateStoppedDispatchedSessions()
     const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!db || db.isClosed?.()) return 0
     let hydrated = 0
@@ -1193,6 +1251,14 @@ export function install(rt) {
       ? dispatchedSessionsByParent.get(parentSessionId)?.get(`call:${callId}`)
       : undefined
     const workId = pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry)
+    if (typeof workId !== 'string' || workId === '' || workId.startsWith('fg:')) {
+      if (typeof childSessionId === 'string' && childSessionId !== '') {
+        rememberStopped(foregroundDispatchedSessions, childSessionId)
+      } else {
+        foregroundOpaqueDispatches.set(parentSessionId, Date.now())
+      }
+      return
+    }
     const label = extractDispatchedSessionLabel(effectiveArgs)
     const started = noteDispatchedSessionStart(parentSessionId, {
       childSessionId,
@@ -1239,32 +1305,50 @@ export function install(rt) {
     if (source.progress === true || source.interim === true || source.final === false) return undefined
     const kind = source.kind
     if (typeof kind !== 'string' || DISPATCHED_RECEIPT_EXCLUDED_KINDS.has(kind)) return undefined
-    const senderSid = extractReceiptSenderId(source)
-    if (senderSid !== undefined) {
-      const direct = map.get(senderSid)
-      if (direct !== undefined) return direct
-      if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
-      // Never let a known team Bot, group room, or tracked DSH subagent match a synthetic wait,
-      // and never fall through to body-text matching against a DIFFERENT concrete childSessionId.
-      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid)) {
-        return undefined
+    const messageText = textOf(content)
+    const matchSyntheticRecord = () => {
+      const sourceCallId = typeof source.callId === 'string' && source.callId !== ''
+        ? source.callId
+        : (typeof source.toolCallId === 'string' && source.toolCallId !== '' ? source.toolCallId : undefined)
+      const sourceWorkId = typeof source.workId === 'string' && source.workId !== ''
+        ? source.workId
+        : (typeof source.coordWorkId === 'string' && source.coordWorkId !== '' ? source.coordWorkId : undefined)
+      for (const record of map.values()) {
+        if (record.childSessionId !== undefined) continue
+        const callId = record.callId ?? (record.childKey.startsWith('call:') ? record.childKey.slice(5) : undefined)
+        if ((sourceCallId !== undefined && callId === sourceCallId)
+          || (sourceWorkId !== undefined && record.workId === sourceWorkId)
+          || (callId !== undefined && messageText.includes(callId))) {
+          return record
+        }
       }
+      const opaqueAt = foregroundOpaqueDispatches.get(parentSessionId)
+      if (opaqueAt !== undefined && (Date.now() - opaqueAt) < dispatchedSessionTimeoutMs) return undefined
       for (const record of map.values()) {
         if (record.childSessionId === undefined) return record
       }
       return undefined
     }
+    const senderSid = extractReceiptSenderId(source)
+    if (senderSid !== undefined) {
+      const direct = map.get(senderSid)
+      if (direct !== undefined) return direct
+      if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
+      // Never let a known team Bot, group room, tracked DSH subagent, or untracked foreground
+      // helper session match a synthetic wait, and never fall through to body-text matching
+      // against a DIFFERENT concrete childSessionId.
+      if (rt.isBotSession(senderSid) || rt.roomOf(senderSid) !== undefined || subagentParent.has(senderSid) || foregroundDispatchedSessions.has(senderSid)) {
+        return undefined
+      }
+      return matchSyntheticRecord()
+    }
     if (!EXPLICIT_SESSION_RECEIPT_KINDS.has(kind)) return undefined
-    const messageText = textOf(content)
     for (const record of map.values()) {
       if (record.childSessionId !== undefined && messageText.includes(record.childSessionId)) {
         return record
       }
     }
-    for (const record of map.values()) {
-      if (record.childSessionId === undefined) return record
-    }
-    return undefined
+    return matchSyntheticRecord()
   }
 
   const hasDispatchedSessions = (sessionId, workId) => {
@@ -4287,7 +4371,7 @@ export function install(rt) {
             }
           }
           const stoppedSender = extractReceiptSenderId(source)
-          if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
+          if (stoppedSender !== undefined && isStoppedDispatchedSession(stoppedSender)) {
             suppressIdleDispatchedTurn()
             break
           }
@@ -4723,7 +4807,7 @@ export function install(rt) {
         }
         for (const inserted of insertedList) {
           const stoppedSender = extractReceiptSenderId(inserted?.source)
-          if (stoppedSender !== undefined && stoppedDispatchedSessions.has(stoppedSender)) {
+          if (stoppedSender !== undefined && isStoppedDispatchedSession(stoppedSender)) {
             const liveAgent = liveAgentInMemory(id)
             if (liveAgent !== undefined) liveAgent.inbox?.remove(inserted.id)
             else void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})

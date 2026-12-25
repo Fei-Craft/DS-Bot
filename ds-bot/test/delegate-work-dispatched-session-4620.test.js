@@ -2046,3 +2046,97 @@ test('#4620-R19: STEER_CUT on adopted dispatched turn releases claim without wed
   emit('b', 'turn/end', { turn: 7, reason: { kind: 'completed' } })
   await settled(() => rt.coordDb.getWork(w2Id).status === 'done')
 })
+
+test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppression survives restart, and foreground helpers never capture synthetic waits', async (t) => {
+  // 1) Devin P1 #1 + Devin P2:
+  //    a) Foreground user turn creates untracked helper `fg-helper-1`.
+  //    b) Tracked `#W1` creates synthetic ID-less `call:c-syn-fg` and yields to waiting.
+  //    c) `fg-helper-1` sends an `agent-message` receipt -> MUST NOT capture `call:c-syn-fg`.
+  //    d) While `#W2` claim is parked on session b, an unmatched `agent-message` turn calls `create_session` ->
+  //       MUST NOT attach its child to parked `#W2`.
+  const { rt, agents, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  // Foreground user turn spawns `fg-helper-1`.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Run foreground helper' }], source: { kind: 'user', rpcId: 'fg-u1' } })
+  emit('b', 'tool/call', { callId: 'c-fg-help', name: 'create_session', arguments: '{"title":"fg-helper"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-fg-help', content: [{ type: 'text', text: '{"session_id":"fg-helper-1"}' }] } })
+  emit('b', 'assistant/message', assistantText('Started foreground helper.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // Tracked #W1 creates synthetic ID-less wait `call:c-syn-fg`.
+  await tool('delegate_work', { to: 'Writer', goal: 'Synthetic wait vs foreground helper', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 1)
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-syn-fg', name: 'create_session', arguments: '{"title":"opaque-w1"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-syn-fg', content: [{ type: 'text', text: 'Started work session.' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on opaque-w1.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w1Id), ['call:c-syn-fg'])
+
+  // `fg-helper-1` sends an `agent-message` -> MUST NOT settle `call:c-syn-fg` or adopt `#W1`.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Foreground helper finished.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'fg-helper-1' },
+  })
+  assert.deepEqual(rt.dispatchedSessionsForWork('b', w1Id), ['call:c-syn-fg'], 'foreground helper receipt must NOT capture tracked synthetic wait')
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting')
+  emit('b', 'assistant/message', assistantText('Thanks foreground helper.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await tool('cancel_work', { target: 'W1', reason: 'cleanup' }, 'a')
+
+  // Unmatched `agent-message` turn calling `create_session` while `#W2` claim is parked on session b.
+  await tool('delegate_work', { to: 'Writer', goal: 'Parked claim vs unmatched agent-message', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').some(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id))
+  const w2Msg = followupsOf('b').findLast(m => m.source?.coordWorkId && m.source.coordWorkId !== w1Id)
+  const w2Id = w2Msg.source.coordWorkId
+  assert.equal(rt.activeWorkIdOf('b'), w2Id)
+
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Unrelated external helper message.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'fg-helper-1' },
+  })
+  emit('b', 'tool/call', { callId: 'c-unmatched', name: 'create_session', arguments: '{"title":"unmatched-child"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-unmatched', content: [{ type: 'text', text: '{"session_id":"unmatched-child-1"}' }] } })
+  assert.equal(rt.hasDispatchedSessions('b', w2Id), false, 'unmatched agent-message turn must NOT attach create_session to parked #W2')
+  emit('b', 'assistant/message', assistantText('Handled external helper message.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
+
+  // 2) Devin P1 #2: stopped/cancelled dispatched child suppression persists in state.json across host restart.
+  const host1 = await start(team(), { keepHome: true })
+  const home = host1.home
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  await host1.tool('delegate_work', { to: 'Writer', goal: 'Cancel then restart suppression', deliver_to: 'me' }, 'a')
+  const rMsg = host1.agents.get('b').calls[0][1]
+  host1.emit('b', 'turn/start', { turn: 1 })
+  host1.emit('b', 'user/message', { content: rMsg.content, source: rMsg.source })
+  host1.emit('b', 'tool/call', { callId: 'c-rst-sup', name: 'create_session', arguments: '{"title":"rst-sup"}' })
+  host1.emit('b', 'tool/result', { message: { toolCallId: 'c-rst-sup', content: [{ type: 'text', text: '{"session_id":"ext-late-restart-1"}' }] } })
+  host1.emit('b', 'assistant/message', assistantText('Waiting on ext-late-restart-1.'))
+  host1.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await host1.tool('cancel_work', { target: 'W1', reason: 'no longer needed' }, 'a')
+  await host1.rt.save()
+  await host1.stop({ removeHome: false })
+
+  // Host #2 restarts and hydrates suppression tombstones; late receipt from `ext-late-restart-1` must be hidden & cancelled.
+  const host2 = await start(null, { home, keepHome: true })
+  t.after(() => host2.stop({ removeHome: false }))
+  host2.rt.hydrateDispatchedSessions()
+  const cancelsBeforeLate = host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length
+  host2.emit('b', 'turn/start', { turn: 2 })
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Late receipt arriving after host restart.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'ext-late-restart-1' },
+  })
+  assert.ok((host2.rt.state.exchangeTurns?.b ?? []).includes(2), 'late receipt after restart must stay hidden')
+  assert.ok(host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBeforeLate, 'late receipt after restart must be cancelled')
+})
