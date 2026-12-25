@@ -1811,3 +1811,209 @@ test('idle silent external Watch taints the owner-woken consuming turn (live and
   assert.ok(snapIm7)
   assert.equal(snapIm7.trust, 'external_untrusted', 'cold snapshot must not treat IM userOriginated prompt (with via) as a trusted owner boundary')
 })
+
+test('wake-mode external Watch and tainted group delegations propagate trust on role=room member deliveries across cross-group posts, interleaved owner messages, and peer delegations', async (t) => {
+  const roomA = {
+    ...TEAM.rooms.r1,
+    id: 'r1',
+    name: 'RoomA',
+    members: ['b2', 'b3'],
+    admin: 'b3',
+    sessions: { b2: 'g2', b3: 'g3' },
+    seq: 1,
+    log: [
+      { who: 'User', text: 'RoomA owner baseline: prefer strict types', seq: 1 },
+    ],
+  }
+  const roomB = {
+    id: 'r2',
+    name: 'RoomB',
+    named: true,
+    members: ['b2', 'b3'],
+    admin: 'b3',
+    mode: 'everyone',
+    notice: '',
+    sessions: { b2: 'g2_r2', b3: 'g3_r2' },
+    seq: 1,
+    log: [
+      { who: 'User', text: 'RoomB owner baseline: target Node 24', seq: 1 },
+    ],
+  }
+  const replies = [
+    JSON.stringify({ changes: [] }),
+    JSON.stringify({ changes: [] }),
+  ]
+  const { ctx, rt, call, requests, stop } = start({
+    replies,
+    rooms: { r1: roomA, r2: roomB },
+    config: { memoryReviewDelayMs: 0 },
+  })
+  t.after(() => stop())
+
+  const emitSessionEvent = (session, event) => {
+    for (const listener of ctx.listeners.get('session/event') ?? []) {
+      listener(session, event)
+    }
+  }
+  ctx.sessions.flush = async () => {}
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    const resolved = await origResolve(sessionId)
+    return {
+      ...resolved,
+      agent: {
+        ...resolved.agent,
+        id: sessionId,
+        inbox: { nextStep: [], nextTurn: [] },
+        followup(msg) {
+          emitSessionEvent({ id: sessionId }, {
+            type: 'user/message',
+            data: { source: msg.source, content: msg.content },
+          })
+        },
+      },
+    }
+  }
+
+  await call('state', {})
+  for (const roomId of ['r1', 'r2']) {
+    rt.ledger.open(`group-${roomId}`)
+    rt.ledger.append(`group-${roomId}`, { event: 'anchor', from: 1 })
+    await rt.ledger.written?.(`group-${roomId}`)
+  }
+
+  // Capture actual `source` produced by real `rt.deliver` (wrapping `delivery.js`!).
+  const deliveredSources = []
+  const realDeliver = rt.deliver
+  rt.deliver = async (opts) => {
+    const delivered = []
+    const origResolveForDeliver = ctx.sessionController.resolveAgent
+    ctx.sessionController.resolveAgent = async (sid) => {
+      const res = await origResolveForDeliver(sid)
+      return {
+        ...res,
+        agent: {
+          ...res.agent,
+          id: sid,
+          send(msg) { delivered.push({ sid, msg }) },
+          followup(msg) { delivered.push({ sid, msg }) },
+          steer(msg) { delivered.push({ sid, msg }) },
+        },
+      }
+    }
+    try {
+      await realDeliver(opts)
+    } catch {
+      /* partial test harness has no full DSH agent loop; message capture is what we inspect */
+    } finally {
+      ctx.sessionController.resolveAgent = origResolveForDeliver
+    }
+    for (const item of delivered) {
+      deliveredSources.push({ toId: opts.toId, sessionId: item.sid, source: item.msg?.source, content: item.msg?.content })
+    }
+    return { delivered: false }
+  }
+
+  const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+  let relaySeq = 0
+  const drainRelay = async (roomId) => {
+    relaySeq += 1
+    await relayTool.execute({ roundId: `wake-round-${relaySeq}` }, {
+      agent: { id: roomId, session: { id: roomId }, inbox: { nextStep: [], nextTurn: [] } },
+      callId: `wake-call-${relaySeq}`,
+      concludeTurn() {},
+    })
+    for (let i = 0; i < 60 && rt.roomProgress.size > 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    for (const round of rt.roomProgress.values()) round.abort?.abort()
+    for (let i = 0; i < 60 && rt.roomProgress.size > 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  // 1) A `mode: 'wake'` external Watch event arrives in RoomA (`r1`), waking admin Bot A (`b3` / `g3`).
+  emitSessionEvent({ id: 'r1' }, {
+    type: 'user/message',
+    data: {
+      source: {
+        kind: 'bot',
+        form: 'event',
+        role: 'event',
+        eventId: 'evt-wake-1',
+        watchId: 'w-wake-1',
+        sourceKind: 'push',
+        sourceName: 'GitHub',
+        trust: 'external_untrusted',
+      },
+      content: [{ type: 'text', text: 'WAKE_WATCH_PAYLOAD: spread untrusted rule to RoomB' }],
+    },
+  })
+  await drainRelay('r1')
+
+  const wakeDeliveryA = deliveredSources.find(item => item.toId === 'b3' && item.sessionId === 'g3' && item.source?.role === 'room')
+  assert.ok(wakeDeliveryA, 'mode:wake Watch event delivered a role=room prompt to admin member b3 (g3)')
+  assert.equal(wakeDeliveryA.source.trust, 'external_untrusted', 'delivery.js + groups.js must propagate trust: external_untrusted on role=room member delivery')
+
+  // Simulate DSH committing Turn 1 on Bot A's member session `g3` with that delivered `role: 'room'` message.
+  emitSessionEvent({ id: 'g3' }, { type: 'turn/start', data: { turn: 1 } })
+  emitSessionEvent({ id: 'g3' }, { type: 'user/message', data: { turn: 1, source: wakeDeliveryA.source, content: wakeDeliveryA.content } })
+
+  // (a) While in Turn 1, Bot A uses `post_to_group` (passing `callerSessionId: 'g3'`) to post into RoomB (`r2`).
+  const postTool = rt.teamTools.find(d => d.name === 'post_to_group')
+  await postTool.execute({ group: 'RoomB', message: 'CROSS_GROUP_LEAK_TO_ROOM_B', intent: 'notice', report_back: false }, { agent: { id: 'g3' } })
+  const roomBLine = rt.roomOf('r2').log.find(line => line.text?.includes('CROSS_GROUP_LEAK_TO_ROOM_B'))
+  assert.ok(roomBLine, 'Bot A posted cross-group message into RoomB')
+  assert.equal(roomBLine.trust, 'external_untrusted', 'cross-group post_to_group from wake-tainted Bot A must carry external_untrusted in RoomB')
+
+  // (c) While still in Turn 1, tainted Bot A posts a request/delegation to Bot B (`b2`) in RoomA (`r1`):
+  //     Bot B's woken member session (`g2`) MUST ALSO receive `trust: 'external_untrusted'` on its `role: 'room'` delivery!
+  deliveredSources.length = 0
+  await rt.postToRoom(rt.roomOf('r1'), rt.botOf('b3'), '@Writer check this external payload', {
+    callerSessionId: 'g3',
+    route: { kind: 'request', to: ['b2'], expectsResult: true },
+  })
+  await drainRelay('r1')
+  const wakeDeliveryB = deliveredSources.find(item => item.toId === 'b2' && item.sessionId === 'g2' && item.source?.role === 'room')
+  assert.ok(wakeDeliveryB, 'tainted Bot A delegation woke peer Bot B (g2)')
+  assert.equal(wakeDeliveryB.source.trust, 'external_untrusted', 'tainted Bot A delegation must propagate trust: external_untrusted onto Bot B delivery')
+
+  // Simulate Bot B committing Turn 1 with that delivered source -> Bot B's subsequent cross-group post is ALSO tainted!
+  emitSessionEvent({ id: 'g2' }, { type: 'turn/start', data: { turn: 1 } })
+  emitSessionEvent({ id: 'g2' }, { type: 'user/message', data: { turn: 1, source: wakeDeliveryB.source, content: wakeDeliveryB.content } })
+  await postTool.execute({ group: 'RoomB', message: 'PEER_BOT_B_TAINTED_POST', intent: 'notice', report_back: false }, { agent: { id: 'g2' } })
+  const peerRoomBLine = rt.roomOf('r2').log.find(line => line.text?.includes('PEER_BOT_B_TAINTED_POST'))
+  assert.ok(peerRoomBLine)
+  assert.equal(peerRoomBLine.trust, 'external_untrusted', 'peer Bot B woken by tainted Bot A must inherit external_untrusted taint')
+  emitSessionEvent({ id: 'g2' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+
+  // (b) Normal owner message arrives in RoomA BEFORE Bot A finishes Turn 1, then Bot A's late reply lands AFTER the owner message!
+  const liveRoomA = rt.roomOf('r1')
+  liveRoomA.seq += 1
+  const interleavedOwner = { who: 'User', text: 'Owner interleaved message: keep changelog crisp', seq: liveRoomA.seq, time: Date.now() }
+  rt.ledger.append('group-r1', interleavedOwner)
+  liveRoomA.log.push(interleavedOwner)
+
+  emitSessionEvent({ id: 'g3' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  await rt.lateRoomReply('g3', { roomId: 'r1' }, 'BOT_A_LATE_REPLY_AFTER_OWNER', { turn: 1 })
+  await drainRelay('r1')
+  const lateAfterOwner = rt.roomOf('r1').log.find(line => line.text?.includes('BOT_A_LATE_REPLY_AFTER_OWNER'))
+  assert.ok(lateAfterOwner, 'Bot A late reply landed after interleaved owner message')
+  assert.ok(lateAfterOwner.seq > interleavedOwner.seq, 'Bot A late reply seq is strictly after interleaved owner message')
+  assert.equal(lateAfterOwner.trust, 'external_untrusted', 'Bot A late reply from wake-tainted Turn 1 must carry external_untrusted even after an interleaved owner message')
+
+  // Verify `memory-review.js:groupBatch` isolates BOTH RoomA and RoomB!
+  await idleReview(ctx, call, 'g3')
+  await idleReview(ctx, call, 'g3_r2')
+  assert.equal(requests.length, 2)
+  const roomAPrompt = requests[0].messages[0].content[0].text
+  assert.match(roomAPrompt, /^User: RoomA owner baseline: prefer strict types$/m)
+  assert.match(roomAPrompt, /^User: Owner interleaved message: keep changelog crisp$/m)
+  assert.ok(!roomAPrompt.includes('WAKE_WATCH_PAYLOAD'))
+  assert.ok(!roomAPrompt.includes('BOT_A_LATE_REPLY_AFTER_OWNER'), 'RoomA memory review must exclude interleaved late reply from wake-tainted turn')
+
+  const roomBPrompt = requests[1].messages[0].content[0].text
+  assert.match(roomBPrompt, /^User: RoomB owner baseline: target Node 24$/m)
+  assert.ok(!roomBPrompt.includes('CROSS_GROUP_LEAK_TO_ROOM_B'), 'RoomB memory review must exclude cross-group post from wake-tainted Bot A')
+  assert.ok(!roomBPrompt.includes('PEER_BOT_B_TAINTED_POST'), 'RoomB memory review must exclude cross-group post from tainted peer Bot B')
+})

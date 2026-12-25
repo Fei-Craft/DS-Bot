@@ -2576,3 +2576,49 @@ test('steady-state 2048 invalidation cap keeps pinned cold loads stable and 403/
     imageSizeCache.clear()
   }
 })
+
+test('releasing final deferred image refs prunes invalidation tombstones without requiring a subsequent invalidation', () => {
+  const revoked = []
+  const cache = createImageCache({
+    maxBytes: 64 * 1024 * 1024,
+    revokeObjectURL: url => revoked.push(url),
+  })
+  const total = 2120
+  const releases = []
+  let firstInvalidatedGen = 0
+
+  for (let i = 0; i < total; i += 1) {
+    const key = `deferred-key-${i}`
+    const url = `blob:deferred-${i}`
+    cache.set(key, { url, bytes: 16, isBlob: true, rev: 'r1' })
+    const release = cache.acquire(key, url)
+    assert.equal(typeof release, 'function')
+    releases.push(release)
+    // Invalidate while the entry is acquired -> retires into `deferred` / `deferredKeyCounts`
+    // so the tombstone is protected during active mount.
+    const gen = cache.invalidate(key)
+    if (i === 0) firstInvalidatedGen = gen
+  }
+
+  // While all 2120 deferred entries remain mounted, all 2120 tombstones are protected.
+  let mountedTombstones = 0
+  for (let i = 0; i < total; i += 1) {
+    if (cache.isInvalidated(`deferred-key-${i}`)) mountedTombstones += 1
+  }
+  assert.equal(mountedTombstones, total, 'all acquired deferred keys remain protected while mounted')
+  assert.equal(revoked.length, 0, 'deferred blob URLs stay alive until released')
+
+  // Release every deferred ref WITHOUT issuing any further `invalidate()` call.
+  for (const release of releases) release()
+  assert.equal(revoked.length, total, 'all deferred blob URLs are revoked upon final release')
+
+  // Tombstones must be pruned immediately down to <= 2048 with monotonic floor preserved.
+  let retainedAfterRelease = 0
+  for (let i = 0; i < total; i += 1) {
+    if (cache.isInvalidated(`deferred-key-${i}`)) retainedAfterRelease += 1
+  }
+  assert.ok(retainedAfterRelease <= 2048, `expected <= 2048 retained tombstones after final deferred release, got ${retainedAfterRelease}`)
+  assert.equal(cache.isInvalidated('deferred-key-0'), false, 'oldest released deferred tombstone was pruned immediately')
+  assert.equal(cache.isInvalidated(`deferred-key-${total - 1}`), true, 'newest tombstone stays tracked')
+  assert.ok(cache.getInvalidatedGen('deferred-key-0') >= firstInvalidatedGen, 'pruned tombstone keeps monotonic invalidation floor')
+})

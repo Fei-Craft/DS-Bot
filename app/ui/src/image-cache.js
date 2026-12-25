@@ -123,7 +123,7 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
     if (invalidationWatermarks.size > MAX_INVALIDATION_ENTRIES) {
       for (const [candidate, gen] of invalidationWatermarks) {
         if (invalidationWatermarks.size <= MAX_INVALIDATION_ENTRIES) break
-        if (candidate === protectedKey || invalidationListeners.has(candidate) || pinnedKeyCounts.has(candidate)) continue
+        if (candidate === protectedKey || invalidationListeners.has(candidate) || pinnedKeyCounts.has(candidate) || deferredKeyCounts.has(candidate)) continue
         invalidationWatermarks.delete(candidate)
         if (gen > invalidationFloorGen) invalidationFloorGen = gen
         const record = keyGenerations.get(candidate)
@@ -279,6 +279,8 @@ export function createImageCache({ maxBytes = computeImageCacheBudgetBytes(), re
       if (entry.evicted && entry.refs === 0) {
         removeDeferred(entry)
         revokeEntry(entry)
+        pruneInvalidations()
+        pruneKeyGenerations()
       }
     }
   }
