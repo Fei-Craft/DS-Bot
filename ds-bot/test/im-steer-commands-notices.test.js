@@ -190,7 +190,7 @@ async function startHarness({ platform = 'telegram', language = 'English', accou
       rmSync(root, { recursive: true, force: true })
     }
   }
-  return { rt, ctx, fake, prompts, agentOf, emitEvent, addPairedConn, dm, gm, imTurn, setPromptHandler, stop }
+  return { rt, ctx, fake, prompts, agentOf, emitEvent, addPairedConn, dm, gm, imTurn, setPromptHandler, home: dataHome, stop }
 }
 
 test('turn-notice pure helpers: slash command parsing, usage extraction, redaction, and classification', () => {
@@ -835,4 +835,202 @@ test('Weixin IM default steer recomputes after async rememberWeixinRequest save'
   assert.equal(racedSave, true)
   assert.equal(sendUserCalls.at(-1).mode, 'queue', 'Weixin ordinary message must fall back to queue when API turn starts during rememberWeixinRequest save')
   assert.equal(s.prompts.at(-1).mode, 'queue')
+})
+
+const stealDiskLock = (home, tag = 'host-b') => {
+  writeFileSync(join(home, 'state.lock'), JSON.stringify({
+    pid: process.pid + 100000,
+    host: tag,
+    token: `${tag}-token`,
+    at: Date.now(),
+  }))
+}
+
+test('IM slash commands (/status, /new, unbound /queue & /steer), sendUser steer, and turn notices honor write-lease gating after disk lock loss', async (t) => {
+  const s = await startHarness({ sessionConfig: { provider: 'openai', model: 'gpt-5', maxTokens: 6553 } })
+  t.after(s.stop)
+  const conn = await s.addPairedConn()
+  const liveConn = () => s.rt.state.im.connections[conn.id]
+
+  const releaseAndReclaim = async () => {
+    await s.rt.refresh()
+    await s.rt.imWhenIdle()
+    rmSync(join(s.home, 'state.lock'), { force: true })
+    await s.rt.refresh()
+    await s.rt.imWhenIdle()
+    s.fake.sent.length = 0
+  }
+
+  // 1. /status suspended across contextRuntime.resolveWindow rejects with ELOCKLOST after silent lock loss.
+  s.agentOf('a')
+  s.rt.sessionTokens = () => 10_000
+  let statusWindowHit = false
+  s.rt.contextRuntime = {
+    resolveWindow: async () => {
+      statusWindowHit = true
+      stealDiskLock(s.home, 'host-b-status')
+      return { window: 128_000 }
+    },
+  }
+  await assert.rejects(
+    s.dm('u1', '/status', { messageId: 'lease-status-1' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    '/status must reject with ELOCKLOST when write lease is lost during resolveWindow',
+  )
+  assert.equal(statusWindowHit, true, 'resolveWindow hook must execute during /status')
+  assert.equal(s.fake.sent.length, 0, '/status must not send a reply after write-lease loss')
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':dm-u1:lease-status-1')) ?? false, false, '/status must not persist seenInbound after write-lease loss')
+  s.rt.contextRuntime = { resolveWindow: async () => ({ window: 128_000 }) }
+  await releaseAndReclaim()
+
+  // 2a. /new (Bot DM) rejects with ELOCKLOST if write lease is lost during recoverNewPart (success path).
+  let newOkHit = false
+  s.rt.recoverNewPart = async () => {
+    newOkHit = true
+    stealDiskLock(s.home, 'host-b-new-ok')
+    return { sessionId: 'a-part-2' }
+  }
+  await assert.rejects(
+    s.dm('u1', '/new', { messageId: 'lease-new-ok' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    '/new must reject with ELOCKLOST when write lease is lost during recoverNewPart',
+  )
+  assert.equal(newOkHit, true)
+  assert.equal(s.fake.sent.length, 0, '/new must not send newPartStarted after write-lease loss')
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':dm-u1:lease-new-ok')) ?? false, false, '/new must not persist seenInbound after write-lease loss')
+  await releaseAndReclaim()
+
+  // 2b. /new (Bot DM) rejects with ELOCKLOST instead of swallowing lock-loss read-only errors into a reply.
+  let newErrHit = false
+  s.rt.recoverNewPart = async () => {
+    newErrHit = true
+    stealDiskLock(s.home, 'host-b-new-err')
+    throw new Error('Cannot save: read-only or lock lost')
+  }
+  await assert.rejects(
+    s.dm('u1', '/new', { messageId: 'lease-new-err' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    '/new catch block must reject with ELOCKLOST instead of sending newPartReadOnly on lock loss',
+  )
+  assert.equal(newErrHit, true)
+  assert.equal(s.fake.sent.length, 0, '/new must not send error reply after write-lease loss')
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':dm-u1:lease-new-err')) ?? false, false)
+  await releaseAndReclaim()
+
+  // 2c. /new (Group) rejects with ELOCKLOST if write lease is lost during recoverGroupNewPart.
+  await s.gm('u1', 'seed group for lease', { messageId: 'lease-g-seed' })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { roomId: 'r1' } })
+  s.fake.sent.length = 0
+  let groupNewHit = false
+  s.rt.recoverGroupNewPart = async () => {
+    groupNewHit = true
+    stealDiskLock(s.home, 'host-b-group-new')
+    throw new Error('Cannot save: read-only or lock lost')
+  }
+  await assert.rejects(
+    s.gm('u1', '/new', { messageId: 'lease-group-new' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    'group /new must reject with ELOCKLOST when write lease is lost during recoverGroupNewPart',
+  )
+  assert.equal(groupNewHit, true)
+  assert.equal(s.fake.sent.length, 0)
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':g1:lease-group-new')) ?? false, false)
+  await releaseAndReclaim()
+
+  // 3. Unbound /queue and /steer suspended across checkPriorImAdmission reject with ELOCKLOST on lock loss.
+  const unboundChat = { key: 'g-lease-unbound', kind: 'group', title: 'Unbound Lease' }
+  await s.gm('u1', 'register chat', { chat: unboundChat, messageId: 'lease-unb-seed' })
+  s.fake.sent.length = 0
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  let unbQueueHit = false
+  s.rt.findAdmittedForSend = async (args) => {
+    if (typeof args?.requestId === 'string' && args.requestId.endsWith(':lease-unb-q')) {
+      unbQueueHit = true
+      stealDiskLock(s.home, 'host-b-unb-q')
+    }
+    return origFindAdmitted(args)
+  }
+  await assert.rejects(
+    s.gm('u1', '/queue check later', { chat: unboundChat, messageId: 'lease-unb-q' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    'unbound /queue must reject with ELOCKLOST when write lease is lost during checkPriorImAdmission',
+  )
+  assert.equal(unbQueueHit, true)
+  assert.equal(s.fake.sent.length, 0)
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':g-lease-unbound:lease-unb-q')) ?? false, false)
+  s.rt.findAdmittedForSend = origFindAdmitted
+  await releaseAndReclaim()
+
+  let unbSteerHit = false
+  s.rt.findAdmittedForSend = async (args) => {
+    if (typeof args?.requestId === 'string' && args.requestId.endsWith(':lease-unb-s')) {
+      unbSteerHit = true
+      stealDiskLock(s.home, 'host-b-unb-s')
+    }
+    return origFindAdmitted(args)
+  }
+  await assert.rejects(
+    s.gm('u1', '/steer check now', { chat: unboundChat, messageId: 'lease-unb-s' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    'unbound /steer must reject with ELOCKLOST when write lease is lost during checkPriorImAdmission',
+  )
+  assert.equal(unbSteerHit, true)
+  assert.equal(s.fake.sent.length, 0)
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':g-lease-unbound:lease-unb-s')) ?? false, false)
+  s.rt.findAdmittedForSend = origFindAdmitted
+  await releaseAndReclaim()
+
+  // 4. Busy-turn default steer aborts via beforePrompt BEFORE sessionController.prompt if write lease is lost
+  //    during rt.sendUser's internal awaits.
+  await s.dm('u1', 'seed active turn', { messageId: 'lease-steer-seed' })
+  s.imTurn('a', 101)
+  const promptsBeforeLoss = s.prompts.length
+  const origDrainNotes = s.rt.drainPendingNotes
+  let drainNotesHit = false
+  s.rt.drainPendingNotes = async (...args) => {
+    drainNotesHit = true
+    stealDiskLock(s.home, 'host-b-senduser')
+    return origDrainNotes?.(...args)
+  }
+  await assert.rejects(
+    s.dm('u1', 'steer while lease drops', { messageId: 'lease-steer-drop' }),
+    err => err?.code === 'ELOCKLOST' && err?.staleRunner === true,
+    'ordinary busy-turn steer must abort before prompt() when write lease is lost inside sendUser',
+  )
+  s.rt.drainPendingNotes = origDrainNotes
+  assert.equal(drainNotesHit, true)
+  assert.equal(s.prompts.length, promptsBeforeLoss, 'sessionController.prompt must NOT be called after write-lease loss inside sendUser')
+  assert.equal(liveConn().seenInbound?.some(key => key.endsWith(':dm-u1:lease-steer-drop')) ?? false, false)
+
+  // 5. Turn error, truncation, and group failure notices drop silently via originStillValid (isRunnerEpochLive) after silent disk lock loss.
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'turn/end', {
+    turn: 101,
+    reason: { kind: 'error', error: { status: 500, message: 'boom after lock loss' } },
+  })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'turn error notice must not send after silent disk lock loss')
+
+  await releaseAndReclaim()
+  await s.dm('u1', 'seed trunc turn', { messageId: 'lease-trunc-seed' })
+  s.imTurn('a', 102)
+  s.fake.sent.length = 0
+  stealDiskLock(s.home, 'host-b-trunc')
+  s.emitEvent('a', 'assistant/message', {
+    turn: 102,
+    usage: { outputTokens: 6553 },
+    message: { content: [] },
+  })
+  s.emitEvent('a', 'turn/end', { turn: 102, reason: { kind: 'max-tokens' } })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'truncation notice must not send after silent disk lock loss')
+
+  await releaseAndReclaim()
+  await s.gm('u1', 'seed group notice lease', { messageId: 'lease-grp-notice-seed' })
+  s.imTurn('r1', 103)
+  s.fake.sent.length = 0
+  stealDiskLock(s.home, 'host-b-grp-notice')
+  s.rt.noteGroupFailure('r1', 'b', { code: 'RATE_LIMIT', status: 429, message: 'rate limited after lock loss' })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'group failure notice must not send after silent disk lock loss')
 })
