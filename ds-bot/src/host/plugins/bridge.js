@@ -568,11 +568,7 @@ export function installPluginManagerBridge(rt, api) {
         specPkg,
         ...specTargets,
       ].filter(Boolean)
-      if (
-        api.isReservedCuaPackage?.(rawTarget.replace(/^dsh:/, ''))
-        || api.isReservedCuaPackage?.(item?.packageName)
-        || api.isReservedCuaPackage?.(specPkg || installSpec)
-      ) {
+      if (candidatePkgs.some(pkg => api.isReservedCuaPackage?.(pkg)) || api.isReservedCuaPackage?.(installSpec)) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
       }
       if (candidatePkgs.some(pkg => api.isSystemPackage?.(pkg))) {

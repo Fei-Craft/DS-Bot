@@ -1182,6 +1182,19 @@ export function install(rt) {
           throw invalid('A valid plugin package spec is required')
         }
         await rt.plugins?.assertInstallAllowed?.({ spec, allowReservedCua: true })
+        let preInstallBundleNames = null
+        if (typeof pm.listBundles === 'function') {
+          try {
+            const preBundles = await pm.listBundles()
+            if (Array.isArray(preBundles)) {
+              preInstallBundleNames = new Set(
+                preBundles
+                  .filter(b => b && typeof b.name === 'string' && b.name && (b.installed || b.enabled))
+                  .map(b => b.name),
+              )
+            }
+          } catch { /* fail safe: leave null so rollback never removes potentially pre-existing system bundles */ }
+        }
         const enableAfterInstall = body.enabled !== false
         const usePreEnableGate = enableAfterInstall
           && typeof rt.plugins?.enableDshBundleGated === 'function'
@@ -1194,7 +1207,15 @@ export function install(rt) {
           if (installApp === 'failed' || installApp === 'cancelled') {
             return res
           }
-          const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+          const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames }).catch(() => '') || ''
+          try {
+            await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames })
+          } catch (policyError) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after rejected post-install bundle policy failed: %s', error)
+            })
+            throw policyError
+          }
           if (bundleName) {
             await rt.plugins?.syncExternalBundleInstall?.(bundleName, spec, res).catch((error) => {
               rt.warn?.('ds-bot: sync provenance after gated bundle install failed: %s', error)
@@ -1277,10 +1298,29 @@ export function install(rt) {
             ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
           }
         }
+        if (enableAfterInstall) {
+          const isOpaqueSpec = typeof rt.plugins?.isOpaqueInstallSpec === 'function'
+            ? await rt.plugins.isOpaqueInstallSpec(spec)
+            : (/^(?:git(?:\+https?|\+ssh)?:|github:|https?:|ssh:|file:|link:|workspace:|portal:)/i.test(spec)
+              || spec.startsWith('.') || spec.startsWith('/') || /^[a-z]:[\\/]/i.test(spec))
+          if (isOpaqueSpec) {
+            throw refused('Cannot enable an opaque plugin spec when gated installation is unavailable; install it disabled first.')
+          }
+        }
         const beforeTools = enableAfterInstall ? rt.plugins?.snapshotHostToolNames?.() : null
         const res = await pm.installBundle(spec, { enabled: enableAfterInstall })
         const app = res?.application ?? res?.outcome
-        const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+        const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames }).catch(() => '') || ''
+        if (app !== 'failed' && app !== 'cancelled') {
+          try {
+            await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames })
+          } catch (policyError) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after rejected post-install bundle policy failed: %s', error)
+            })
+            throw policyError
+          }
+        }
         if (bundleName && app !== 'failed' && app !== 'cancelled') {
           await rt.plugins?.syncExternalBundleInstall?.(bundleName, spec, res).catch((error) => {
             rt.warn?.('ds-bot: sync provenance after bundle install failed: %s', error)

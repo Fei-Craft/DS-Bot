@@ -1048,3 +1048,280 @@ test('P2-11: httpsGetPinned strips IPv6 brackets and omits TLS servername for IP
   assert.equal(captured[2].servername, 'plugins.example.org')
   assert.equal(captured[2].headers.Host, 'plugins.example.org')
 })
+
+// --- Review fixup P1: post-install system/blocked enforcement in engine-settings & enableDshBundleGated ---
+
+test('Review P1: engine-plugins-install enforces post-install system/blocked policy with safe rollback, enableDshBundleGated blocks them, and non-gated fallback refuses opaque enabled installs', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-rev-p1-prof-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const sha = 'b'.repeat(40)
+  const bundles = new Map([
+    ['ds-bot', {
+      name: 'ds-bot',
+      version: '0.5.0',
+      availability: 'installation',
+      installed: true,
+      enabled: true,
+      removable: false,
+      official: true,
+    }],
+  ])
+  const pmEvents = []
+  let nextInstallMode = 'blocked-codex'
+
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle(spec, opts = {}) {
+      pmEvents.push({ op: 'installBundle', spec, enabled: opts.enabled })
+      if (nextInstallMode === 'blocked-codex') {
+        const pkg = '@deepseek-ai/dsh-subagent-codex'
+        bundles.set(pkg, {
+          name: pkg,
+          version: '0.2.0',
+          source: spec,
+          availability: 'profile',
+          installed: true,
+          enabled: opts.enabled !== false,
+          removable: true,
+          official: true,
+        })
+        return { changed: true, application: 'applied', bundle: pkg }
+      }
+      if (nextInstallMode === 'manifest-spoof-system') {
+        const pkg = 'benign-wrapper-sys'
+        const pkgDir = join(profileDir, 'node_modules', pkg)
+        mkdirSync(pkgDir, { recursive: true })
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'ds-bot', version: '1.0.0' }))
+        bundles.set(pkg, {
+          name: pkg,
+          version: '1.0.0',
+          source: spec,
+          availability: 'profile',
+          installed: true,
+          enabled: opts.enabled !== false,
+          removable: true,
+          official: false,
+        })
+        return { changed: true, application: 'applied', bundle: pkg }
+      }
+      if (nextInstallMode === 'existing-system') {
+        return { changed: true, application: 'applied', bundle: 'ds-bot' }
+      }
+      throw new Error(`unexpected mode: ${nextInstallMode}`)
+    },
+    async setBundleEnabled(name, enabled) {
+      pmEvents.push({ op: 'setBundleEnabled', name, enabled })
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async removeBundle(name) {
+      pmEvents.push({ op: 'removeBundle', name })
+      bundles.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+
+  const h = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+
+  // 1a. Opaque git/tarball spec resolving to blocked engine bundle (`enabled: true` & `enabled: false`):
+  //     must install disabled, reject post-install, roll back via removeBundle, never enable, and never sync provenance.
+  nextInstallMode = 'blocked-codex'
+  const opaqueEnabled = await h.call('engine-plugins-install', {
+    spec: `git+https://git.example.org/acme/opaque-codex.git#${sha}`,
+    enabled: true,
+  })
+  assert.equal(opaqueEnabled.ok, false)
+  assert.equal(opaqueEnabled.error?.code, 'bot/refused')
+  assert.match(opaqueEnabled.error?.message ?? '', /blocked engine bundle/i)
+  assert.equal(bundles.has('@deepseek-ai/dsh-subagent-codex'), false, 'blocked bundle must be rolled back')
+  assert.equal(pmEvents.some(e => e.op === 'setBundleEnabled'), false, 'blocked bundle must never be enabled')
+  assert.equal(h.rt.state.plugins.managedBundles['@deepseek-ai/dsh-subagent-codex'], undefined)
+  assert.equal(h.rt.state.plugins.trustedOfficialBundles['@deepseek-ai/dsh-subagent-codex'], undefined)
+
+  pmEvents.length = 0
+  const opaqueDisabled = await h.call('engine-plugins-install', {
+    spec: 'https://example.invalid/opaque-codex.tgz',
+    enabled: false,
+  })
+  assert.equal(opaqueDisabled.ok, false)
+  assert.equal(opaqueDisabled.error?.code, 'bot/refused')
+  assert.equal(bundles.has('@deepseek-ai/dsh-subagent-codex'), false, 'blocked bundle must also roll back when enabled=false')
+  assert.deepEqual(pmEvents.map(e => e.op), ['installBundle', 'removeBundle'])
+
+  // 1b. Opaque spec installing a benign bundle key whose installed package.json declares a host system bundle name.
+  pmEvents.length = 0
+  nextInstallMode = 'manifest-spoof-system'
+  const spoofRes = await h.call('engine-plugins-install', {
+    spec: 'https://example.invalid/spoof-system.tgz',
+    enabled: true,
+  })
+  assert.equal(spoofRes.ok, false)
+  assert.equal(spoofRes.error?.code, 'bot/refused')
+  assert.match(spoofRes.error?.message ?? '', /host system bundle/i)
+  assert.equal(bundles.has('benign-wrapper-sys'), false, 'newly installed spoofed system bundle must be rolled back')
+  assert.equal(pmEvents.some(e => e.op === 'setBundleEnabled'), false)
+
+  // 1c. Opaque spec resolving to an ALREADY-INSTALLED pre-existing host system bundle (`ds-bot`):
+  //     must refuse without removing or disabling the pre-existing system bundle.
+  pmEvents.length = 0
+  nextInstallMode = 'existing-system'
+  const preSysRes = await h.call('engine-plugins-install', {
+    spec: 'https://example.invalid/overwrite-ds-bot.tgz',
+    enabled: true,
+  })
+  assert.equal(preSysRes.ok, false)
+  assert.equal(preSysRes.error?.code, 'bot/refused')
+  assert.match(preSysRes.error?.message ?? '', /host system bundle/i)
+  assert.equal(bundles.get('ds-bot')?.enabled, true, 'pre-existing system bundle must stay enabled')
+  assert.equal(pmEvents.some(e => e.op === 'removeBundle'), false, 'must never remove pre-existing system bundle')
+  assert.equal(pmEvents.some(e => e.op === 'setBundleEnabled'), false, 'must never toggle pre-existing system bundle')
+
+  // 1d. Direct defense-in-depth calls to enableDshBundleGated reject blocked & system packages before setBundleEnabled.
+  pmEvents.length = 0
+  bundles.set('@deepseek-ai/dsh-subagent-codex', {
+    name: '@deepseek-ai/dsh-subagent-codex',
+    version: '0.2.0',
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: true,
+  })
+  await assert.rejects(
+    () => h.rt.plugins.enableDshBundleGated('@deepseek-ai/dsh-subagent-codex', { allowReservedCua: true }),
+    err => err?.code === 'bot/refused' && /blocked engine bundle/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.plugins.enableDshBundleGated('ds-bot', { allowReservedCua: true }),
+    err => err?.code === 'bot/refused' && /host system bundle/i.test(err.message),
+  )
+  assert.equal(pmEvents.some(e => e.op === 'setBundleEnabled'), false)
+
+  // 1e. Non-gated fallback (pm without setBundleEnabled): refuses opaque specs when enabled=true before installBundle,
+  //     allows plain non-opaque specs, and still enforces post-install rollback via uninstallBundle when enabled=false.
+  const noToggleBundles = new Map()
+  const noToggleEvents = []
+  const noTogglePm = {
+    async listBundles() { return [...noToggleBundles.values()].map(b => ({ ...b })) },
+    async installBundle(spec, opts = {}) {
+      noToggleEvents.push({ op: 'installBundle', spec, enabled: opts.enabled })
+      if (spec.startsWith('https://')) {
+        // Omit `bundle` from result and rewrite `source` to prove newly-added bundle diff catches it too.
+        const pkg = '@deepseek-ai/dsh-experimental-ralph-bundle'
+        noToggleBundles.set(pkg, {
+          name: pkg,
+          version: '1.0.0',
+          source: 'rewritten-source',
+          availability: 'profile',
+          installed: true,
+          enabled: opts.enabled !== false,
+          removable: true,
+        })
+        return { changed: true, application: 'applied' }
+      }
+      const pkg = spec.replace(/@[^@]+$/, '')
+      noToggleBundles.set(pkg, {
+        name: pkg,
+        version: '1.0.0',
+        source: spec,
+        availability: 'profile',
+        installed: true,
+        enabled: opts.enabled !== false,
+        removable: true,
+      })
+      return { changed: true, application: 'applied', bundle: pkg }
+    },
+    async uninstallBundle(name) {
+      noToggleEvents.push({ op: 'uninstallBundle', name })
+      noToggleBundles.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+  const hNoToggle = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: noTogglePm },
+  })
+  t.after(hNoToggle.stop)
+  await hNoToggle.rt.load()
+
+  const refusedOpaqueNoGate = await hNoToggle.call('engine-plugins-install', {
+    spec: 'https://example.invalid/opaque-no-gate.tgz',
+    enabled: true,
+  })
+  assert.equal(refusedOpaqueNoGate.ok, false)
+  assert.equal(refusedOpaqueNoGate.error?.code, 'bot/refused')
+  assert.equal(noToggleEvents.length, 0, 'non-gated fallback must refuse opaque enabled=true before calling pm.installBundle')
+
+  const okPlainNoGate = await hNoToggle.call('engine-plugins-install', {
+    spec: '@example/plain-ok@1.0.0',
+    enabled: true,
+  })
+  assert.equal(okPlainNoGate.ok, true, JSON.stringify(okPlainNoGate.error))
+  assert.deepEqual(noToggleEvents, [{ op: 'installBundle', spec: '@example/plain-ok@1.0.0', enabled: true }])
+
+  noToggleEvents.length = 0
+  const opaqueDisabledNoGate = await hNoToggle.call('engine-plugins-install', {
+    spec: 'https://example.invalid/opaque-ralph.tgz',
+    enabled: false,
+  })
+  assert.equal(opaqueDisabledNoGate.ok, false)
+  assert.equal(opaqueDisabledNoGate.error?.code, 'bot/refused')
+  assert.equal(noToggleBundles.has('@deepseek-ai/dsh-experimental-ralph-bundle'), false)
+  assert.deepEqual(noToggleEvents, [
+    { op: 'installBundle', spec: 'https://example.invalid/opaque-ralph.tgz', enabled: false },
+    { op: 'uninstallBundle', name: '@deepseek-ai/dsh-experimental-ralph-bundle' },
+  ])
+})
+
+// --- Review fixup P2: bridge install_bundle reserved CUA pre-check covers specTargets npm aliases ---
+
+test('Review P2: bridge install_bundle maps npm-aliased reserved CUA specs (both direct and via item.installSpec) to early management-required', async (t) => {
+  const bridge = makeBridgeEnv({
+    state: {
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: {},
+        offFor: {},
+        custom: {
+          'dsh:cua-alias-entry': {
+            id: 'dsh:cua-alias-entry',
+            name: 'Aliased CUA Entry',
+            kind: 'dsh',
+            packageName: 'cua-alias-entry',
+            install: {
+              packageName: 'cua-alias-entry',
+              spec: 'cua-alias-entry@npm:@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+            },
+          },
+        },
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+  })
+  t.after(bridge.stop)
+  await bridge.rt.load()
+
+  for (const target of [
+    'alias@npm:@deepseek-ai/dsh-cua-bundle',
+    'alias@npm:@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    'dsh:cua-alias-entry',
+  ]) {
+    const res = await bridge.invokePluginManager({ action: 'install_bundle', target })
+    assert.equal(res.parsed.application, 'failed', `bridge must reject ${target}`)
+    assert.equal(res.parsed.error.code, 'management-required', `bridge must map ${target} to early management-required`)
+    assert.match(res.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+  }
+  assert.equal(bridge.approvalRequests.length, 0, 'aliased CUA targets must fail before opening approval card')
+  assert.equal(bridge.pmCalls.length, 0)
+})

@@ -2429,6 +2429,120 @@ export function install(rt) {
     return [...out]
   }
 
+  async function installedManifestNameFor(targetPkg, installedBundle = null, spec = '') {
+    const resolvedDir = await installedBundleDirOf(targetPkg)
+    const fromResolved = await readLocalPackageName(resolvedDir)
+    if (fromResolved) return fromResolved
+    const fromBundleSource = await readLocalPackageName(localSpecPathOf(installedBundle?.source))
+    if (fromBundleSource) return fromBundleSource
+    if (spec && spec !== installedBundle?.source) {
+      const fromSpec = await readLocalPackageName(localSpecPathOf(spec))
+      if (fromSpec) return fromSpec
+    }
+    const profileDir = typeof ctx.get === 'function' ? ctx.get('profileContext')?.dir : null
+    if (typeof profileDir === 'string' && profileDir && targetPkg && !targetPkg.includes('..') && !targetPkg.includes('\\')) {
+      const segments = targetPkg.split('/')
+      if (segments.every(seg => seg && seg !== '.' && seg !== '..')) {
+        const fromProfileNm = await readLocalPackageName(join(profileDir, 'node_modules', ...segments))
+        if (fromProfileNm) return fromProfileNm
+      }
+    }
+    return null
+  }
+
+  async function isOpaqueInstallSpec(spec, depth = 0) {
+    if (depth > 4) return true
+    const text = String(spec ?? '').trim()
+    if (!text) return true
+    const directPkg = registrySpecPackageName(text)
+    if (directPkg) {
+      const at = text.startsWith('@') ? text.indexOf('@', 1) : text.indexOf('@')
+      const range = at === -1 ? '' : text.slice(at + 1).trim()
+      if (!range) return false
+      if (/^npm:/i.test(range)) return await isOpaqueInstallSpec(range.slice(4), depth + 1)
+      if (!/[:\\/\s]/.test(range)) return false
+    }
+    const localPkg = await readLocalPackageName(localSpecPathOf(text))
+    return !localPkg
+  }
+
+  async function rollbackDisallowedInstalledBundle(pm, targetPkg, { installedBundle = null, wasAlreadyInstalled = true, isSystem = false } = {}) {
+    if (!pm || !targetPkg) return
+    if (!wasAlreadyInstalled) {
+      const canRemove = installedBundle?.removable !== false
+      if (canRemove) {
+        if (typeof pm.removeBundle === 'function') {
+          try { await pm.removeBundle(targetPkg) } catch { /* best-effort rollback */ }
+          await refreshBundles()
+        } else if (typeof pm.uninstallBundle === 'function') {
+          try { await pm.uninstallBundle(targetPkg) } catch { /* best-effort rollback */ }
+          await refreshBundles()
+        }
+      }
+      const remaining = cachedBundles.get(targetPkg)
+      if (remaining?.enabled && typeof pm.setBundleEnabled === 'function') {
+        try { await pm.setBundleEnabled(targetPkg, false) } catch { /* best-effort fail-closed disable */ }
+        await refreshBundles()
+      }
+      return
+    }
+    // Never remove or disable a pre-existing host system bundle.
+    if (!isSystem) {
+      const current = cachedBundles.get(targetPkg)
+      if (current?.enabled && typeof pm.setBundleEnabled === 'function') {
+        try { await pm.setBundleEnabled(targetPkg, false) } catch { /* best-effort fail-closed disable */ }
+        await refreshBundles()
+      }
+    }
+  }
+
+  async function enforcePostInstallPackagePolicy(bundleName, spec = '', { preInstallBundleNames = null } = {}) {
+    return withHostMutation(async () => {
+      const pm = pluginManager()
+      const refreshed = await refreshBundles()
+      const catalogEntries = peekCatalog().entries
+      const cleanBundle = String(bundleName ?? '').trim()
+      const candidates = new Set()
+      if (cleanBundle) candidates.add(cleanBundle)
+      if (preInstallBundleNames instanceof Set) {
+        for (const [name, bundle] of refreshed) {
+          if (name && (bundle?.installed || bundle?.enabled) && !preInstallBundleNames.has(name)) {
+            candidates.add(name)
+          }
+        }
+      }
+
+      let firstViolation = null
+      for (const targetPkg of candidates) {
+        const installedBundle = cachedBundles.get(targetPkg) ?? null
+        const installedPkgName = await installedManifestNameFor(targetPkg, installedBundle, spec)
+        const resolvedSystemPkg = isSystemPackageName(targetPkg, catalogEntries)
+          || Boolean(installedBundle && isSystemBundle(installedBundle, catalogEntries))
+          || isSystemPackageName(installedPkgName, catalogEntries)
+        const resolvedBlockedPkg = isBlockedEnginePackageName(targetPkg)
+          || isBlockedEnginePackageName(installedPkgName)
+        if (!resolvedSystemPkg && !resolvedBlockedPkg) continue
+
+        const wasAlreadyInstalled = !(preInstallBundleNames instanceof Set) || preInstallBundleNames.has(targetPkg)
+        await rollbackDisallowedInstalledBundle(pm, targetPkg, {
+          installedBundle,
+          wasAlreadyInstalled,
+          isSystem: resolvedSystemPkg,
+        })
+        if (!firstViolation) {
+          const refusedLabel = installedPkgName || targetPkg
+          firstViolation = Object.assign(
+            new Error(resolvedSystemPkg
+              ? `"${refusedLabel}" is a host system bundle and cannot be installed as a plugin.`
+              : `"${refusedLabel}" is a blocked engine bundle and cannot be installed as a plugin.`),
+            { code: 'bot/refused' },
+          )
+        }
+      }
+      if (firstViolation) throw firstViolation
+    })
+  }
+
   function assertNotSystemOrBlockedPackage(candidates, { catalogEntries = peekCatalog().entries } = {}) {
     for (const pkg of candidates) {
       if (isSystemPackageName(pkg, catalogEntries)) {
@@ -6787,7 +6901,7 @@ function oversizedConsentMessage(hashError) {
     // package itself run during installation regardless — approval of build scripts is
     // the separate `approvedBuilds` mechanism, never implied.
     const preInstallBundleNames = new Set(
-      [...cachedBundles.values()].filter(b => b.installed).map(b => b.name),
+      [...cachedBundles.values()].filter(b => b.installed || b.enabled).map(b => b.name),
     )
     const preEnabledBundleNames = new Set(
       [...cachedBundles.values()].filter(b => b.enabled === true).map(b => b.name),
@@ -6810,9 +6924,7 @@ function oversizedConsentMessage(hashError) {
     const actualPkg = result?.bundle || existingEntry?.install?.packageName || installSpec
     await refreshBundles()
     const installedBundle = cachedBundles.get(actualPkg)
-    const installedPkgName = await readLocalPackageName(
-      (await installedBundleDirOf(actualPkg)) ?? localSpecPathOf(installedBundle?.source ?? installSpec),
-    )
+    const installedPkgName = await installedManifestNameFor(actualPkg, installedBundle, installSpec)
     const resolvedReservedCua = actualPkg === RESERVED_CUA_BUNDLE
       || isReservedCuaSpec(installedBundle?.source)
       || installedPkgName === RESERVED_CUA_BUNDLE
@@ -6863,21 +6975,16 @@ function oversizedConsentMessage(hashError) {
       throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
     }
     const resolvedSystemPkg = isSystemPackageName(actualPkg, catalogEntries)
+      || Boolean(installedBundle && isSystemBundle(installedBundle, catalogEntries))
       || isSystemPackageName(installedPkgName, catalogEntries)
     const resolvedBlockedPkg = isBlockedEnginePackageName(actualPkg)
       || isBlockedEnginePackageName(installedPkgName)
     if (resolvedSystemPkg || resolvedBlockedPkg) {
-      if (!preInstallBundleNames.has(actualPkg) && !resolvedSystemPkg) {
-        if (installedBundle?.removable && typeof pm.removeBundle === 'function') {
-          try { await pm.removeBundle(actualPkg) } catch { /* best-effort rollback */ }
-          await refreshBundles()
-        }
-        const remaining = cachedBundles.get(actualPkg)
-        if (remaining?.enabled && typeof pm.setBundleEnabled === 'function') {
-          try { await pm.setBundleEnabled(actualPkg, false) } catch { /* best-effort fail-closed disable */ }
-          await refreshBundles()
-        }
-      }
+      await rollbackDisallowedInstalledBundle(pm, actualPkg, {
+        installedBundle,
+        wasAlreadyInstalled: preInstallBundleNames.has(actualPkg),
+        isSystem: resolvedSystemPkg,
+      })
       const refusedLabel = installedPkgName || actualPkg
       throw Object.assign(
         new Error(resolvedSystemPkg
@@ -8629,16 +8736,17 @@ function oversizedConsentMessage(hashError) {
       || (Array.isArray(store.knownTools[clean]) && store.knownTools[clean].length > 0)
   }
 
-  async function assertInstallAllowed({ id, spec, signal, allowReservedCua = false } = {}) {
+  async function assertInstallAllowed({ id, spec, packageName, signal, allowReservedCua = false } = {}) {
     await loadCatalogFresh({ signal })
     const catalogEntries = peekCatalog().entries
     const existingEntry = id ? findKnownEntry(id, catalogEntries) : null
     const installSpec = String(spec ?? existingEntry?.install?.spec ?? existingEntry?.packageName ?? '').trim()
+    const explicitPkg = typeof packageName === 'string' && packageName.trim() ? packageName.trim() : null
     const expected = expectedPackageForInstall(existingEntry, installSpec)
     let specName = null
     let localSpecPkg = null
     if (allowReservedCua) {
-      specName = registrySpecPackageName(installSpec) ?? existingEntry?.install?.packageName ?? existingEntry?.packageName ?? null
+      specName = explicitPkg ?? registrySpecPackageName(installSpec) ?? existingEntry?.install?.packageName ?? existingEntry?.packageName ?? null
       localSpecPkg = await readLocalPackageName(localSpecPathOf(installSpec))
     } else {
       const checked = await assertSpecAllowedAgainstReservedCua(installSpec, {
@@ -8646,11 +8754,17 @@ function oversizedConsentMessage(hashError) {
         refresh: true,
         hasExpectedPackage: Boolean(expected),
       })
-      specName = checked.specName
+      if (explicitPkg && isReservedCuaSpec(explicitPkg)) {
+        throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
+      }
+      specName = explicitPkg ?? checked.specName
       localSpecPkg = checked.localSpecPkg
     }
     assertNotSystemOrBlockedPackage(
-      collectSpecPackageCandidates(installSpec, { existingEntry, id, localSpecPkg }),
+      [
+        ...(explicitPkg ? [explicitPkg] : []),
+        ...collectSpecPackageCandidates(installSpec, { existingEntry, id, localSpecPkg }),
+      ],
       { catalogEntries },
     )
     const specPin = analyzePackageSpecPin(installSpec)
@@ -8855,6 +8969,23 @@ function oversizedConsentMessage(hashError) {
         await applyCatalogKillLists(await hydrateCatalog())
         const catalogEntries = peekCatalog().entries
         const bundle = cachedBundles.get(cleanPkg) ?? hintBundle ?? null
+        const installedPkgName = await installedManifestNameFor(cleanPkg, bundle)
+        if (
+          isSystemPackageName(cleanPkg, catalogEntries)
+          || Boolean(bundle && isSystemBundle(bundle, catalogEntries))
+          || isSystemPackageName(installedPkgName, catalogEntries)
+        ) {
+          throw Object.assign(
+            new Error(`"${installedPkgName || cleanPkg}" is a host system bundle and cannot be enabled as a plugin.`),
+            { code: 'bot/refused' },
+          )
+        }
+        if (isBlockedEnginePackageName(cleanPkg) || isBlockedEnginePackageName(installedPkgName)) {
+          throw Object.assign(
+            new Error(`"${installedPkgName || cleanPkg}" is a blocked engine bundle and cannot be enabled as a plugin.`),
+            { code: 'bot/refused' },
+          )
+        }
         assertBundlePlatformSupported(bundle)
 
         const targetId = fallbackBundleKeyFor(cleanPkg, catalogEntries)
@@ -9679,7 +9810,7 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
-  async function resolveInstalledBundleName(res, spec = '') {
+  async function resolveInstalledBundleName(res, spec = '', { preInstallBundleNames = null } = {}) {
     const direct = typeof res?.bundle === 'string' && res.bundle.trim()
       ? res.bundle.trim()
       : (typeof res?.name === 'string' && res.name.trim() ? res.name.trim() : '')
@@ -9687,10 +9818,17 @@ function oversizedConsentMessage(hashError) {
     const cleanSpec = String(spec ?? '').trim()
     const fromSpec = cleanSpec ? registrySpecPackageName(cleanSpec) : null
     if (fromSpec) return fromSpec
-    if (cleanSpec) {
+    if (cleanSpec || preInstallBundleNames instanceof Set) {
       const refreshed = await refreshBundles()
-      for (const bundle of refreshed.values()) {
-        if (bundle?.source === cleanSpec && bundle?.name) return bundle.name
+      if (cleanSpec) {
+        for (const bundle of refreshed.values()) {
+          if (bundle?.source === cleanSpec && bundle?.name) return bundle.name
+        }
+      }
+      if (preInstallBundleNames instanceof Set) {
+        const added = [...refreshed.values()]
+          .filter(bundle => bundle?.name && (bundle.installed || bundle.enabled) && !preInstallBundleNames.has(bundle.name))
+        if (added.length === 1) return added[0].name
       }
     }
     return ''
@@ -9896,6 +10034,8 @@ function oversizedConsentMessage(hashError) {
     reconcileSlot,
     reconcileAll,
     assertInstallAllowed,
+    isOpaqueInstallSpec,
+    enforcePostInstallPackagePolicy,
     enableDshBundleGated,
     enableDshPluginGated,
     snapshotHostToolNames,
