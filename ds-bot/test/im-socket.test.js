@@ -51,6 +51,14 @@ const firstOf = (promises, timeoutMs = 4000) => Promise.race([
   new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for the socket')), timeoutMs).unref()),
 ])
 
+// Deterministic ENOTFOUND lookup for direct-dial assertions so tests do not
+// depend on the host resolver refusing `.test` (e.g. under TUN fake-IP DNS).
+const makeEnotfoundLookup = (seen) => (host, options, cb) => {
+  const done = typeof options === 'function' ? options : cb
+  seen?.push(host)
+  queueMicrotask(() => done(Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND', hostname: host })))
+}
+
 // The shared socket helpers: closeOrTerminate is the bounded teardown every
 // stream platform relies on, cacheSettled backs the lazy `ws` import. The
 // doubles below record exactly what a real `ws` socket would do — a 'close'
@@ -309,11 +317,13 @@ test('a ws: socket reaches the gateway only through the CONNECT tunnel when the 
   proxy.connects.length = 0
   delete process.env.http_proxy
   delete process.env.https_proxy
-  const direct = new Ws(target)
+  const directLookups = []
+  const direct = new Ws(target, { lookup: makeEnotfoundLookup(directLookups) })
   t.after(() => direct.close())
   const directEvents = watchSocket(direct)
   const error = await firstOf([directEvents.error])
   assert.match(error.message, /ENOTFOUND|getaddrinfo/, 'without the proxy the same URL cannot connect at all')
+  assert.deepEqual(directLookups, ['gw-proxied.test'])
   assert.equal(proxy.connects.length, 0)
   assert.equal(wss.sockets.length, 1, 'no extra connection reached the server')
 })
@@ -393,11 +403,13 @@ test('no_proxy bypasses the proxy exactly where it matches and nowhere else', as
   const Ws = await loadWs()
   // The bypassed host dials direct — and fails fast, because the client
   // cannot resolve the .test name without the proxy.
-  const bypassed = new Ws(`ws://gw-bypassed.test:${targetPort}/socket`)
+  const bypassedLookups = []
+  const bypassed = new Ws(`ws://gw-bypassed.test:${targetPort}/socket`, { lookup: makeEnotfoundLookup(bypassedLookups) })
   t.after(() => bypassed.close())
   const bypassedEvents = watchSocket(bypassed)
   const error = await firstOf([bypassedEvents.error])
   assert.match(error.message, /ENOTFOUND|getaddrinfo/, 'the bypassed host dialed direct')
+  assert.deepEqual(bypassedLookups, ['gw-bypassed.test'])
   assert.equal(proxy.connects.length, 0, 'no CONNECT was attempted for the bypassed host')
   // A host the entry does NOT cover still tunnels: notexample-style suffix
   // confusion must not bypass.
