@@ -112813,7 +112813,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         (0, import_react112.createElement)(
           "div",
           { className: "bt-settings-head-end" },
-          dsh && shown === "general" ? (0, import_react112.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
+          typeof dsh?.renderSlot === "function" && shown === "general" ? (0, import_react112.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
           showSectionGuide ? (0, import_react112.createElement)("button", {
             type: "button",
             className: "bt-icon-btn bt-tour-trigger",
@@ -136216,6 +136216,13 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null
+  });
+  const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -136240,7 +136247,7 @@ ${rules.join("\n")}` : rules.join("\n");
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow("settings.launcher", { priority: BOT_PRIORITY, inject: face2 }, AccountLauncher),
-    () => shadow("shell.overlay", { id: "bot", order: 50, inject: face2 }, Overlays),
+    () => shadow("shell.overlay", { id: "bot", order: 50, inject: overlayFace }, Overlays),
     () => shadow("shell.overlay", { id: "bot-signin", order: 55, inject: face2 }, DeepSeekSignIn),
     () => shadow("shell.overlay", { id: "bot-toast", order: 60, inject: face2 }, ErrorToast)
   ];
