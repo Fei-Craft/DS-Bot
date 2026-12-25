@@ -1077,3 +1077,23 @@ test('a thinking-only reply from an older session never reverts newly discovered
     }
   }
 })
+
+test('ACP failure reuses the first reported activity description when input arrives later', async t => {
+  const { engine, worker, cwd } = sharedWorker()
+  t.after(() => engine.close())
+  const session = worker.createSession('desc-test')
+  session.acpSessionId = 'acp-desc'
+  engine.sessions.set('desc-test', session)
+  const events = []
+  session.push = event => events.push(event)
+  const send = update => engine.onNotice('session/update', { sessionId: 'acp-desc', update })
+
+  send({ sessionUpdate: 'tool_call', toolCallId: 'c1', kind: 'read', status: 'in_progress' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', locations: [{ path: 'src/a.js' }], status: 'in_progress' })
+  send({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'failed' })
+
+  const activityTexts = events.filter(e => e.type === 'activity').map(e => e.text)
+  assert.equal(activityTexts.length, 2)
+  assert.ok(activityTexts[0].startsWith('▸ '))
+  assert.equal(activityTexts[1], `${activityTexts[0]} — failed`)
+})

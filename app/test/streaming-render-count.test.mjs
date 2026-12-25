@@ -114,7 +114,7 @@ const stubs = {
     import { createElement as h } from 'react'
     export const Bubbles = ({ texts }) => h('div', { className: 'stub-bubbles' }, ...(Array.isArray(texts) ? texts : []))
     export const ThinkingRow = ({ text }) => h('div', { className: 'stub-thinking' }, text)
-    export const AgentActivityRow = ({ items }) => h('div', { className: 'stub-activity' }, ...(Array.isArray(items) ? items : []))
+    export const AgentActivityRow = ({ items, summary }) => h('div', { className: 'stub-activity' }, ...(Array.isArray(items) ? items : (summary?.items?.map(item => item.label) ?? [])))
     export const EarlierParts = () => null
     export const PartLine = () => null
     export const ReadAloudButton = () => null

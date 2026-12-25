@@ -1236,7 +1236,10 @@ const AssistantRow = memo(function AssistantRow({
   const classicBodyRef = useRef(null)
 
   const hasThinking = showThinking && row.reasoning !== ''
-  const hasActivity = showThinking && row.activity.length > 0
+  // Classic keeps the legacy lines row behind `showThinking`; single-Bot DM shows the
+  // unified tool summary (native calls + CLI actions) collapsed by default regardless.
+  const hasToolSummary = !classic && (row.toolSummary?.total ?? 0) > 0
+  const hasActivity = classic && showThinking && row.activity.length > 0
   const hasTexts = row.texts.length > 0
   const hasImages = Array.isArray(row.images) && row.images.length > 0
   // Only the primary (final) reasoning row in a multi-step turn displays the cumulative turn total;
@@ -1261,12 +1264,12 @@ const AssistantRow = memo(function AssistantRow({
     () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
     [lang],
   )
-  if (!hasThinking && !hasActivity && !hasTexts && !hasImages) return null
+  if (!hasThinking && !hasActivity && !hasToolSummary && !hasTexts && !hasImages) return null
   const rawLiveAt = row.thinkingLive ? thinkingAt?.[row.attemptId ?? 'live'] : undefined
   const liveAt = typeof rawLiveAt === 'number' ? rawLiveAt - (row.priorReasoningMs ?? 0) : undefined
   const settledThinkingMs = showCumulativeTurnMs ? (fetchedTurnMs ?? row.turnReasoningMs ?? row.reasoningMs) : row.reasoningMs
   const imageNodes = hasImages ? h(AssistantImages, { images: row.images, sessionId, parent, mode, ancestors, loadImage: loadAttachmentImage }) : null
-  const activityViewKey = `act:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'live'}`
+  const activityViewKey = row.toolSummaryKey ?? `act:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'live'}`
   if (classic) {
     const combinedText = row.texts.join('\n\n')
     const hasTime = Number.isFinite(row.time)
@@ -1321,7 +1324,7 @@ const AssistantRow = memo(function AssistantRow({
   }
   return h(Fragment, null,
     showSpeaker && flat && bot ? h(SpeakerHead, { bot, time: row.time }) : null,
-    hasActivity ? h(AgentActivityRow, { lines: row.activity, viewKey: activityViewKey }) : null,
+    hasToolSummary ? h(AgentActivityRow, { summary: row.toolSummary, viewKey: activityViewKey }) : null,
     hasThinking ? h(ThinkingRow, {
       text: row.reasoning,
       live: row.thinkingLive,
@@ -1683,7 +1686,9 @@ function renderTranscriptRows(props) {
     // Track whether a flat-layout turn still needs its opening Bot avatar+name line.
     let showSpeaker = false
     if (row.kind === 'assistant') {
-      const visible = row.texts.length > 0 || (row.images?.length ?? 0) > 0 || (showThinking && (row.activity.length > 0 || row.reasoning !== ''))
+      const visible = row.texts.length > 0 || (row.images?.length ?? 0) > 0
+        || (!classic && (row.toolSummary?.total ?? 0) > 0)
+        || (showThinking && ((classic && (row.activity?.length ?? 0) > 0) || row.reasoning !== ''))
       if (!visible) return []
       const turnKey = row.turn ?? row.key
       if (!seenTurnSpeaker.has(turnKey)) {
@@ -1845,7 +1850,9 @@ function scanRowMeta(rows, end, classic, showThinking) {
       silent = true
     }
     if (row.kind === 'assistant') {
-      if (row.texts.length === 0 && (row.images?.length ?? 0) === 0 && !(showThinking && (row.activity.length > 0 || row.reasoning !== ''))) continue
+      if (row.texts.length === 0 && (row.images?.length ?? 0) === 0
+        && !(!classic && (row.toolSummary?.total ?? 0) > 0)
+        && !(showThinking && ((classic && (row.activity?.length ?? 0) > 0) || row.reasoning !== ''))) continue
       speakers.add(row.turn ?? row.key)
     }
     const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
@@ -1894,8 +1901,9 @@ function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessio
     case 'assistant': {
       const texts = Array.isArray(row.texts) ? row.texts : []
       const imgCount = Array.isArray(row.images) ? row.images.length : 0
-      const hasThink = showThinking && ((row.activity?.length ?? 0) > 0 || Boolean(row.reasoning))
-      if (texts.length === 0 && imgCount === 0 && !hasThink) return 0
+      const hasThink = showThinking && ((classic && (row.activity?.length ?? 0) > 0) || Boolean(row.reasoning))
+      const hasSummary = !classic && (row.toolSummary?.total ?? 0) > 0
+      if (texts.length === 0 && imgCount === 0 && !hasThink && !hasSummary) return 0
       let chars = 0
       let extraLines = 0
       let mdImgs = 0
@@ -1907,7 +1915,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessio
         if (matches) mdImgs += matches.length
       }
       const textH = chars > 0 ? Math.min(6000, Math.max(extraLines * 22, Math.ceil(chars * 0.34))) : 0
-      base = 64 + textH + imgCount * 320 + mdImgs * 360 + (hasThink ? 40 : 0)
+      base = 64 + textH + imgCount * 320 + mdImgs * 360 + (hasThink ? 40 : 0) + (hasSummary ? 40 : 0)
       break
     }
     case 'tool': base = 64; break
@@ -2120,7 +2128,8 @@ function isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, ro
   if (row.kind === 'assistant') {
     return row.texts.length > 0
       || (row.images?.length ?? 0) > 0
-      || (showThinking && (row.activity.length > 0 || row.reasoning !== ''))
+      || (!classic && (row.toolSummary?.total ?? 0) > 0)
+      || (showThinking && ((classic && (row.activity?.length ?? 0) > 0) || row.reasoning !== ''))
   }
   return true
 }

@@ -19,7 +19,7 @@ const stubs = {
       'data-bt-message-session': sessionId, 'data-bt-message-turn': turn, 'data-bt-message-role': 'response', 'data-bt-message-id': messageId,
     } })
     export const ThinkingRow = ({ text, live, at, ms, viewKey }) => ({ type: 'thinking', props: { text, live, at, ms, viewKey, children: [text] } })
-    export const AgentActivityRow = ({ items, live, viewKey }) => ({ type: 'agent-activity', props: { items, live, viewKey, children: items ?? [] } })
+    export const AgentActivityRow = ({ items, summary, live, viewKey }) => ({ type: 'agent-activity', props: { items, summary, live, viewKey, children: summary?.items?.map(item => item.label) ?? items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: ['earlier-parts:' + sessionId] } })
     export const PartLine = ({ time }) => ({ type: 'part-line', props: { time, children: [] } })
     export const ReadAloudButton = () => null
