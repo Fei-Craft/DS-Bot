@@ -22,7 +22,6 @@
 // The OAuth client id DS Bot is registered as on GitHub. Filled in at release;
 // overridable for development. Empty keeps the pasted-token form only.
 export const GITHUB_CLIENT_ID = process.env.DS_BOT_GITHUB_OAUTH_CLIENT_ID ?? 'Ov23liin4waZGLSJJgn5'
-export const FIGMA_CLIENT_ID = process.env.DS_BOT_FIGMA_OAUTH_CLIENT_ID ?? ''
 
 const oauth = (url, clientSetup) => ({ remote: { url }, auth: { kind: 'oauth', ...(clientSetup ? { clientSetup } : {}) } })
 
@@ -35,8 +34,10 @@ export const CATALOG = [
     auth: { kind: 'oauth', scopes: ['repo', 'read:org'], client: { id: GITHUB_CLIENT_ID, deviceFlow: true }, token: true },
     whoami: { url: 'https://api.github.com/user', field: 'login' },
   },
+  { id: 'gitlab', name: 'GitLab', category: 'dev', about: 'Repositories, issues, and merge requests', ...oauth('https://gitlab.com/api/v4/mcp') },
   { id: 'notion', name: 'Notion', category: 'docs', about: 'Pages, databases, and wiki content', ...oauth('https://mcp.notion.com/mcp') },
   { id: 'linear', name: 'Linear', category: 'work', about: 'Issues, projects, and cycles', ...oauth('https://mcp.linear.app/mcp') },
+  { id: 'feishu', name: 'Feishu', category: 'work', about: 'Docs, messages, and calendars', ...oauth('https://mcp.feishu.cn/mcp') },
   { id: 'atlassian', name: 'Atlassian', category: 'work', about: 'Jira issues and Confluence pages', ...oauth('https://mcp.atlassian.com/v1/mcp') },
   { id: 'sentry', name: 'Sentry', category: 'dev', about: 'Errors, traces, and releases', ...oauth('https://mcp.sentry.dev/mcp') },
   { id: 'stripe', name: 'Stripe', category: 'commerce', about: 'Payments, invoices, and customers', ...oauth('https://mcp.stripe.com') },
@@ -46,21 +47,10 @@ export const CATALOG = [
   { id: 'vercel', name: 'Vercel', category: 'dev', about: 'Projects, deployments, and logs', ...oauth('https://mcp.vercel.com') },
   { id: 'supabase', name: 'Supabase', category: 'data', about: 'Databases, tables, and project settings', ...oauth('https://mcp.supabase.com/mcp') },
   { id: 'neon', name: 'Neon', category: 'data', about: 'Postgres databases and branches', ...oauth('https://mcp.neon.tech/mcp') },
-  {
-    id: 'figma', name: 'Figma', category: 'design',
-    about: 'Design files, components, and comments',
-    remote: { url: 'https://mcp.figma.com/mcp' },
-    auth: {
-      kind: 'oauth',
-      ...(FIGMA_CLIENT_ID ? { client: { id: FIGMA_CLIENT_ID } } : {
-        allowlist: {
-          localUrl: 'http://127.0.0.1:3845/mcp',
-          docsUrl: 'https://developers.figma.com/docs/figma-mcp-server/local-server-installation/',
-        },
-      }),
-    },
-  },
+  { id: 'prisma', name: 'Prisma', category: 'data', about: 'Postgres databases and schemas', ...oauth('https://mcp.prisma.io/mcp') },
+  { id: 'posthog', name: 'PostHog', category: 'data', about: 'Product analytics, flags, and errors', ...oauth('https://mcp.posthog.com/mcp') },
   { id: 'canva', name: 'Canva', category: 'design', about: 'Designs, folders, and exports', ...oauth('https://mcp.canva.com/mcp') },
+  { id: 'gamma', name: 'Gamma', category: 'design', about: 'Presentations, decks, and documents', ...oauth('https://mcp.gamma.app/mcp') },
   { id: 'intercom', name: 'Intercom', category: 'work', about: 'Conversations, contacts, and articles', ...oauth('https://mcp.intercom.com/mcp') },
   { id: 'monday', name: 'monday.com', category: 'work', about: 'Boards, items, and workflows', ...oauth('https://mcp.monday.com/mcp') },
   { id: 'webflow', name: 'Webflow', category: 'design', about: 'Sites, pages, and CMS content', ...oauth('https://mcp.webflow.com/mcp') },
@@ -68,20 +58,23 @@ export const CATALOG = [
   { id: 'netlify', name: 'Netlify', category: 'dev', about: 'Sites, deploys, and forms', ...oauth('https://netlify-mcp.netlify.app/mcp') },
   { id: 'airtable', name: 'Airtable', category: 'data', about: 'Bases, tables, and records', ...oauth('https://mcp.airtable.com/mcp') },
   { id: 'dropbox', name: 'Dropbox', category: 'docs', about: 'Files and folders', ...oauth('https://mcp.dropbox.com/mcp') },
+  { id: 'readwise', name: 'Readwise', category: 'docs', about: 'Saved articles, highlights, and notes', ...oauth('https://mcp2.readwise.io/mcp') },
   { id: 'zapier', name: 'Zapier', category: 'work', about: 'Zaps and app actions', ...oauth('https://mcp.zapier.com/api/mcp/mcp') },
   { id: 'clickup', name: 'ClickUp', category: 'work', about: 'Tasks, lists, and docs', ...oauth('https://mcp.clickup.com/mcp') },
   { id: 'todoist', name: 'Todoist', category: 'work', about: 'Tasks and projects', ...oauth('https://ai.todoist.net/mcp') },
+  { id: 'calcom', name: 'Cal.com', category: 'work', about: 'Availability, bookings, and event types', ...oauth('https://mcp.cal.com/mcp') },
+  { id: 'granola', name: 'Granola', category: 'work', about: 'Meeting notes and transcripts', ...oauth('https://mcp.granola.ai/mcp') },
   { id: 'miro', name: 'Miro', category: 'design', about: 'Boards and whiteboard items', ...oauth('https://mcp.miro.com/') },
   { id: 'attio', name: 'Attio', category: 'work', about: 'CRM records, lists, and notes', ...oauth('https://mcp.attio.com/mcp') },
   { id: 'postman', name: 'Postman', category: 'dev', about: 'Collections, requests, and workspaces', ...oauth('https://mcp.postman.com/mcp') },
-  { id: 'asana', name: 'Asana', category: 'work', about: 'Tasks, projects, and workspaces', ...oauth('https://mcp.asana.com/v2/mcp') },
-  { id: 'box', name: 'Box', category: 'docs', about: 'Files, folders, and metadata', ...oauth('https://mcp.box.com') },
-  { id: 'hubspot', name: 'HubSpot', category: 'work', about: 'Contacts, deals, and tickets', ...oauth('https://mcp.hubspot.com/') },
-  { id: 'slack', name: 'Slack', category: 'work', about: 'Channels and messages', ...oauth('https://mcp.slack.com/mcp', { kind: 'slack', appUrl: 'https://api.slack.com/apps' }) },
   { id: 'huggingface', name: 'Hugging Face', category: 'data', about: 'Models, datasets, and Spaces', remote: { url: 'https://huggingface.co/mcp' }, auth: { kind: 'none' } },
   { id: 'exa', name: 'Exa', category: 'search', about: 'Web search for agents', remote: { url: 'https://mcp.exa.ai/mcp' }, auth: { kind: 'none' } },
+  { id: 'tavily', name: 'Tavily', category: 'search', about: 'Web search and research for agents', ...oauth('https://mcp.tavily.com/mcp/') },
+  { id: 'firecrawl', name: 'Firecrawl', category: 'search', about: 'Web scraping, crawling, and parsing', remote: { url: 'https://mcp.firecrawl.dev/mcp' }, auth: { kind: 'none' } },
+  { id: 'jina', name: 'Jina AI', category: 'search', about: 'URL reading, web search, and academic papers', remote: { url: 'https://mcp.jina.ai/v1' }, auth: { kind: 'none' } },
   { id: 'deepwiki', name: 'DeepWiki', category: 'docs', about: 'Documentation for public code repositories', remote: { url: 'https://mcp.deepwiki.com/mcp' }, auth: { kind: 'none' } },
   { id: 'context7', name: 'Context7', category: 'docs', about: 'Library documentation and code examples', remote: { url: 'https://mcp.context7.com/mcp' }, auth: { kind: 'none' } },
+  { id: 'aws-knowledge', name: 'AWS Knowledge', category: 'docs', about: 'AWS documentation and regional availability', remote: { url: 'https://knowledge-mcp.global.api.aws' }, auth: { kind: 'none' } },
   { id: 'mslearn', name: 'Microsoft Learn', category: 'docs', about: 'Microsoft product documentation', remote: { url: 'https://learn.microsoft.com/api/mcp' }, auth: { kind: 'none' } },
   { id: 'cloudflare-docs', name: 'Cloudflare Docs', category: 'docs', about: 'Cloudflare product documentation', remote: { url: 'https://docs.mcp.cloudflare.com/mcp' }, auth: { kind: 'none' } },
   {
