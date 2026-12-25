@@ -56902,6 +56902,7 @@ var COMPAT_CSS = `
 .dv-menu.dv-view-menu{position:absolute;top:32px;right:0;z-index:20;min-width:180px}
 .dv-menu button{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;text-align:left;border:0;background:none;border-radius:6px;padding:6px 8px;font:inherit;font-size:13px;line-height:18px;color:var(--dv-ink);cursor:pointer;box-sizing:border-box}
 .dv-menu button:hover{background:var(--dv-hover)}
+.dv-menu button:focus-visible{outline:2px solid var(--dv-accent);outline-offset:-2px}
 .dv-menu button svg{flex:none;width:16px;height:16px;margin:0 1px}
 .dv-menu-sep{height:.5px;flex:none;background:var(--dv-line-2);margin:4px 8px}
 .dv-view-menu-label{padding:2px 8px;font-size:11px;line-height:14px;color:var(--dv-ink-3);white-space:nowrap}
