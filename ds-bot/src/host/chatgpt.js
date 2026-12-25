@@ -158,10 +158,14 @@ function computePiAiProvidersForContext(ctx) {
       }
     } else {
       // Without a readable settings section (startup/reload window or headless
-      // DSH without settings), only hand-declared pi-ai routes are guaranteed
-      // active; dormant catalog entries (`declared: false`) stay fail-closed.
+      // DSH without settings), dormant catalog entries (`declared: false`) stay
+      // fail-closed when `llm.imageRequestTarget` is unavailable to verify
+      // ownership; when `imageRequestTarget` is present, ownership probing
+      // affirmatively distinguishes active `PiAiAdapter` catalog routes from
+      // dormant or third-party-owned entries.
+      const canVerifyOwnership = typeof llm.imageRequestTarget === 'function'
       for (const entry of list) {
-        if (entry.declared !== true) continue
+        if (entry.declared !== true && !canVerifyOwnership) continue
         if (!matchesRegisteredProvider(entry, undefined)) continue
         active.add(entry.provider)
       }

@@ -6,7 +6,9 @@ import { Context } from '@deepseek-ai/cordis'
 import * as dshLlm from '@deepseek-ai/dsh-llm'
 import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { stableCacheKey } from '../src/host/cache-key.js'
+import { sessionComplete } from '../src/host/browser/session-model.js'
 import { install as installChatGPT, appChatGPTRequest, isPiAiProviderForContext } from '../src/host/chatgpt.js'
+import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
 import { install as installChannel } from '../src/host/channel.js'
@@ -1353,12 +1355,41 @@ test('isPiAiProvider enforces displayName and adapter-ownership conflict checks 
   assert.equal(rt.isPiAiProvider('default-gw'), true, 'sec === undefined accepts matching fallback entry.provider')
 
   // Headless real dsh-llm-pi-ai (no settings service mounted): legitimate declared
-  // route is recognized, while dormant catalog route stays fail-closed.
+  // AND active catalog routes owned by PiAiAdapter are recognized via
+  // imageRequestTarget ownership verification, while dormant catalog routes and
+  // third-party adapters claiming a catalog name stay fail-closed.
+  const headlessRequests = []
+  const headlessUpstream = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    headlessRequests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const messageItem = {
+      type: 'message', id: 'msg_hl_1', status: 'completed', role: 'assistant',
+      content: [{ type: 'output_text', text: 'ok', annotations: [] }],
+    }
+    res.end([
+      `data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_hl_1', status: 'in_progress', role: 'assistant', content: [] } })}`,
+      `data: ${JSON.stringify({ type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } })}`,
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'ok' })}`,
+      `data: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: messageItem })}`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_hl_1', status: 'completed', output: [messageItem], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } })}`,
+      '',
+    ].join('\n\n'))
+  })
+  await new Promise(resolve => headlessUpstream.listen(0, '127.0.0.1', resolve))
+  t.after(async () => { headlessUpstream.closeAllConnections(); await new Promise(resolve => headlessUpstream.close(resolve)) })
+
   const headlessRealCtx = new Context()
   t.after(() => headlessRealCtx.fiber.dispose())
   headlessRealCtx.plugin(dshLlm.LlmRuntime)
   headlessRealCtx.plugin(dshPiAi, {
     providers: {
+      openai: {
+        api: 'openai-responses',
+        baseURL: `http://127.0.0.1:${headlessUpstream.address().port}/v1`,
+        apiKeyEnv: 'OPENAI_API_KEY',
+      },
       'headless-gw': {
         displayName: 'Headless GW',
         api: 'openai-completions',
@@ -1368,7 +1399,172 @@ test('isPiAiProvider enforces displayName and adapter-ownership conflict checks 
       },
     },
   })
+  headlessRealCtx.provide('credentials', {
+    resolve: async ref => (ref === 'OPENAI_API_KEY' ? { value: 'synthetic-headless-key' } : undefined),
+  })
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'headless-gw'), true, 'real headless dsh-llm-pi-ai declared route is recognized')
-  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'openai'), false, 'real headless dormant catalog route stays fail-closed')
+
+  const thirdPartyHeadlessDelivered = []
+  class HeadlessThirdPartyCatalogAdapter extends dshLlm.LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      thirdPartyHeadlessDelivered.push({ provider: options.provider, sessionId: options.sessionId })
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  headlessRealCtx.llm.registerAdapter(['google'], new HeadlessThirdPartyCatalogAdapter())
+
+  const HEADLESS_ROOT = 'session-headless-root-1111'
+  const HEADLESS_FORK = 'session-headless-fork-2222'
+  const headlessRt = {
+    ctx: headlessRealCtx,
+    cacheAffinityOf: id => (id === HEADLESS_FORK ? HEADLESS_ROOT : undefined),
+    ownRequest: () => false,
+    isLocalAgentRoute: () => false,
+  }
+  installChatGPT(headlessRt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+
+  assert.equal(headlessRt.isPiAiProvider('headless-gw'), true, 'real headless dsh-llm-pi-ai declared route is recognized')
+  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'headless-gw'), true)
+  assert.equal(headlessRt.isPiAiProvider('openai'), true, 'real headless dsh-llm-pi-ai active catalog route is proven via imageRequestTarget')
+  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'openai'), true)
+  assert.equal(headlessRt.isPiAiProvider('anthropic'), false, 'real headless dormant catalog route stays fail-closed')
+  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'anthropic'), false)
+  assert.equal(headlessRt.isPiAiProvider('google'), false, 'real headless dormant catalog route claimed by third-party adapter stays fail-closed')
+  assert.equal(isPiAiProviderForContext(headlessRealCtx, 'google'), false)
+
+  // Active headless catalog route keeps prompt_cache_key aligned with
+  // x-session-affinity / x-session-id and folds forked children onto root.
+  for (const sid of [HEADLESS_ROOT, HEADLESS_FORK]) {
+    for await (const chunk of headlessRealCtx.llm.stream(Object.freeze({
+      provider: 'openai',
+      model: 'gpt-4o',
+      sessionId: sid,
+      messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    }))) {
+      if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+    }
+  }
+  assert.equal(headlessRequests.length, 2)
+  const expectedHeadlessKey = stableCacheKey('session', HEADLESS_ROOT)
+  for (const captured of headlessRequests) {
+    assert.equal(captured.body.prompt_cache_key, expectedHeadlessKey)
+    assert.equal(captured.headers['x-session-affinity'], expectedHeadlessKey)
+    assert.equal(captured.headers['x-session-id'], expectedHeadlessKey)
+    assert.ok(!JSON.stringify(captured).includes(HEADLESS_ROOT))
+    assert.ok(!JSON.stringify(captured).includes(HEADLESS_FORK))
+  }
+
+  // Third-party adapter claiming dormant catalog name `google` keeps raw sessionId.
+  for await (const chunk of headlessRealCtx.llm.stream(Object.freeze({
+    provider: 'google',
+    model: 'm1',
+    sessionId: HEADLESS_ROOT,
+    messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+  }))) {
+    if (chunk.type === 'finish') assert.equal(chunk.reason.kind, 'stop')
+  }
+  assert.deepEqual(thirdPartyHeadlessDelivered, [{ provider: 'google', sessionId: HEADLESS_ROOT }])
+
+  // End-to-end browser_task sessionComplete routing across real LlmRuntime:
+  // - local-acp-fake refuses before hitting LocalAgentAdapter.live.get(session.id)
+  // - direct ctx.llm.stream with purpose: 'browser-task' on local-acp-fake also fails closed
+  // - active pi-ai catalog route (`openai`) sends isolated browser-task cache key to both body and headers
+  // - third-party non-local API adapters (`neartoken`, `deepseek`) receive raw session.id + purpose
+  const localAdapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }],
+    findExecutable: path => path,
+    spawnEngine: () => assert.fail('browser_task must never spawn a local-agent CLI'),
+    record: () => undefined,
+    saveRecord: () => {},
+    presetFor: () => 'workspace-write',
+    reviewFor: () => false,
+    cwdFor: async () => process.cwd(),
+    probeCwd: () => process.cwd(),
+    toolsFor: () => [],
+  })
+  t.after(() => localAdapter.dispose())
+  const liveSentinel = {
+    sessionId: HEADLESS_ROOT,
+    route: 'local-acp-fake',
+    engine: { forget: () => {}, close: async () => {} },
+    dead: false,
+    state: 'suspended',
+    activeStreams: 1,
+    pending: new Map([['dsbot-browser-1', { name: 'browser_task' }]]),
+    queue: [],
+    events: [],
+    waiters: [],
+  }
+  localAdapter.live.set(HEADLESS_ROOT, liveSentinel)
+  headlessRealCtx.llm.registerAdapter(['local-acp-fake'], localAdapter)
+
+  const apiBrowserCalls = []
+  class ApiBrowserAdapter extends dshLlm.LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } }
+    }
+    async *stream(options) {
+      apiBrowserCalls.push({ provider: options.provider, sessionId: options.sessionId, purpose: options.purpose })
+      yield { type: 'text-delta', index: 0, text: 'api-ok' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  headlessRealCtx.llm.registerAdapter(['neartoken', 'deepseek'], new ApiBrowserAdapter())
+
+  const makeExec = (provider, model = 'm1') => ({
+    agent: { session: { id: HEADLESS_ROOT, requestHeader: () => ({ config: { provider, model } }) } },
+    callId: 'call-e2e-browser',
+    signal: new AbortController().signal,
+  })
+  await assert.rejects(
+    sessionComplete(headlessRealCtx, makeExec('local-acp-fake', 'default'), headlessRt)({
+      messages: [{ role: 'user', content: 'Open page.' }],
+      tools: [],
+    }),
+    /browser_task needs a model API; a local agent cannot drive browser_task on its live session/,
+  )
+  const directLocalChunks = []
+  for await (const chunk of headlessRealCtx.llm.stream({
+    provider: 'local-acp-fake',
+    model: 'default',
+    sessionId: HEADLESS_ROOT,
+    purpose: 'browser-task',
+    messages: [dshLlm.createUserMessage({ content: [{ type: 'text', text: 'Open page.' }], source: { kind: 'user' } })],
+  })) directLocalChunks.push(chunk)
+  const directLocalFinish = directLocalChunks.find(chunk => chunk.type === 'finish')
+  assert.equal(directLocalFinish?.reason?.kind, 'error')
+  assert.equal(directLocalFinish?.reason?.failure?.code, 'INVALID_REQUEST')
+  assert.match(directLocalFinish?.reason?.failure?.message ?? '', /cannot drive browser_task on its live session/)
+  assert.equal(localAdapter.live.get(HEADLESS_ROOT), liveSentinel)
+  assert.equal(liveSentinel.activeStreams, 1)
+  assert.equal(liveSentinel.queue.length, 0)
+  assert.equal(localAdapter.engines.size, 0)
+
+  const beforeBrowserOpenAI = headlessRequests.length
+  const openAiBrowserRes = await sessionComplete(headlessRealCtx, makeExec('openai', 'gpt-4o'), headlessRt)({
+    messages: [{ role: 'user', content: 'Open page.' }],
+    tools: [],
+  })
+  assert.equal(openAiBrowserRes.choices[0].message.content, 'ok')
+  assert.equal(headlessRequests.length, beforeBrowserOpenAI + 1)
+  const expectedBrowserKey = stableCacheKey('browser-task', 'call-e2e-browser')
+  assert.equal(headlessRequests.at(-1).body.prompt_cache_key, expectedBrowserKey)
+  assert.equal(headlessRequests.at(-1).headers['x-session-affinity'], expectedBrowserKey)
+  assert.equal(headlessRequests.at(-1).headers['x-session-id'], expectedBrowserKey)
+
+  for (const provider of ['neartoken', 'deepseek']) {
+    const res = await sessionComplete(headlessRealCtx, makeExec(provider, 'm1'), headlessRt)({
+      messages: [{ role: 'user', content: 'Open page.' }],
+      tools: [],
+    })
+    assert.equal(res.choices[0].message.content, 'api-ok')
+  }
+  assert.deepEqual(apiBrowserCalls, [
+    { provider: 'neartoken', sessionId: HEADLESS_ROOT, purpose: 'browser-task' },
+    { provider: 'deepseek', sessionId: HEADLESS_ROOT, purpose: 'browser-task' },
+  ])
 })

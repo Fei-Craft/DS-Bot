@@ -7,10 +7,12 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { stableCacheKey } from '../cache-key.js'
 import { isPiAiProviderForContext } from '../chatgpt.js'
+import { isLocalAgentRoute } from '../local-agents/engines.js'
 import { serviceOf } from '../services.js'
 import { assembleLlmStream } from '../models.js'
 
 const NO_SESSION_MODEL = 'browser_task needs a Bot session model'
+const LOCAL_AGENT_SESSION_MODEL = 'browser_task needs a model API; a local agent cannot drive browser_task on its live session'
 
 const OMITTED_IMAGE = '[Browser screenshot omitted.]'
 
@@ -166,6 +168,13 @@ export function sessionComplete(ctx, exec, rt) {
   const cacheSessionId = stableCacheKey('browser-task', typeof exec?.callId === 'string' && exec.callId !== '' ? exec.callId : randomUUID())
   return async ({ messages, tools }) => {
     const { header, sessionId } = routeOf(exec)
+    if (
+      rt?.isLocalAgentRoute?.(header.config.provider) === true
+      || rt?.isLocalAgentRef?.(`${header.config.provider}/${header.config.model}`) === true
+      || isLocalAgentRoute(header.config.provider)
+    ) {
+      throw new Error(LOCAL_AGENT_SESSION_MODEL)
+    }
     const hasImages = (messages ?? []).some(message => (
       Array.isArray(message.content) && message.content.some(part => part?.type === 'image_url')
     ))
@@ -183,6 +192,7 @@ export function sessionComplete(ctx, exec, rt) {
       messages: requestMessages,
       tools: driverTools(tools),
       ...(callSessionId === undefined ? {} : { sessionId: callSessionId }),
+      purpose: 'browser-task',
       signal: exec.signal,
     }
     const assembler = await (rt?.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt?.config?.llmRetryBackoff }))

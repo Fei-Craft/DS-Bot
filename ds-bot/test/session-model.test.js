@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sessionComplete } from '../src/host/browser/session-model.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
+import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 
 const header = {
   config: { provider: 'mock-provider', model: 'session-model', temperature: 0.25 },
@@ -270,13 +271,14 @@ test('standalone sessionComplete without rt isolates llm-pi-ai routes and preser
       ? { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: { api: 'openai-responses' } } } }] }
       : undefined),
     llm: {
-      listProviders: () => [{ id: 'openai' }, { id: 'neartoken' }],
+      listProviders: () => [{ id: 'openai' }, { id: 'neartoken' }, { id: 'deepseek' }],
       listConfigurableProviders: () => [
         { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
         { provider: 'neartoken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
+        { provider: 'deepseek', settingsNs: 'llm-deepseek-api-key', settingsPath: [] },
       ],
       async *stream(request) {
-        seen.push({ provider, sessionId: request.sessionId })
+        seen.push({ provider, sessionId: request.sessionId, purpose: request.purpose })
         yield { type: 'text-delta', index: 0, text: 'ok' }
         yield stop
       },
@@ -290,10 +292,104 @@ test('standalone sessionComplete without rt isolates llm-pi-ai routes and preser
 
   await sessionComplete(makeCtx('openai'), makeExec('openai'))({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
   await sessionComplete(makeCtx('neartoken'), makeExec('neartoken'))({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+  await sessionComplete(makeCtx('deepseek'), makeExec('deepseek'))({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
 
   assert.deepEqual(seen, [
-    { provider: 'openai', sessionId: stableCacheKey('browser-task', 'call-standalone') },
-    { provider: 'neartoken', sessionId: 'sess-standalone-1' },
+    { provider: 'openai', sessionId: stableCacheKey('browser-task', 'call-standalone'), purpose: 'browser-task' },
+    { provider: 'neartoken', sessionId: 'sess-standalone-1', purpose: 'browser-task' },
+    { provider: 'deepseek', sessionId: 'sess-standalone-1', purpose: 'browser-task' },
   ])
+})
+
+test('sessionComplete refuses local-agent routes and LocalAgentAdapter rejects browser-task without touching a live CLI session', async (t) => {
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }],
+    findExecutable: path => path,
+    spawnEngine: () => assert.fail('browser_task must never spawn or reuse a local-agent CLI'),
+    record: () => undefined,
+    saveRecord: () => {},
+    presetFor: () => 'workspace-write',
+    reviewFor: () => false,
+    cwdFor: async () => process.cwd(),
+    probeCwd: () => process.cwd(),
+    toolsFor: () => [],
+  })
+  t.after(() => adapter.dispose())
+
+  // Seed a live suspended CLI bridge under the Bot's session.id, mimicking an
+  // active local-agent turn currently waiting on the browser_task tool call.
+  const liveSessionId = 'sess-local-live-1'
+  const liveSentinel = {
+    sessionId: liveSessionId,
+    route: 'local-acp-fake',
+    engine: { forget: () => {}, close: async () => {} },
+    dead: false,
+    state: 'suspended',
+    activeStreams: 1,
+    pending: new Map([['dsbot-1', { name: 'browser_task' }]]),
+    queue: [],
+    events: [],
+    waiters: [],
+  }
+  adapter.live.set(liveSessionId, liveSentinel)
+
+  let streamCalls = 0
+  let saveImageCalls = 0
+  const ctx = {
+    get: name => (name === 'attachments' ? { async saveImages() { saveImageCalls += 1; return [] } } : undefined),
+    llm: {
+      stream(options) {
+        streamCalls += 1
+        return adapter.stream(options)
+      },
+    },
+  }
+
+  for (const [label, provider, rt] of [
+    ['built-in local route (standalone)', 'local-codex-cli', undefined],
+    ['profile local route (standalone)', 'local-codex-cli@work', undefined],
+    ['custom ACP local route (standalone)', 'local-acp-fake', undefined],
+    ['rt.isLocalAgentRoute override', 'custom-local-test', { isLocalAgentRoute: p => p === 'custom-local-test', isPiAiProvider: () => false }],
+    ['rt.isLocalAgentRef override', 'custom-local-ref', { isLocalAgentRef: ref => ref === 'custom-local-ref/default', isPiAiProvider: () => false }],
+  ]) {
+    const exec = {
+      agent: { session: { id: liveSessionId, requestHeader: () => ({ config: { provider, model: 'default' } }) } },
+      callId: 'call-local-browser',
+      signal: new AbortController().signal,
+    }
+    const complete = sessionComplete(ctx, exec, rt)
+    await assert.rejects(
+      complete({
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Open page.' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,/9j/4AA=' } }] }],
+        tools: [],
+      }),
+      /browser_task needs a model API; a local agent cannot drive browser_task on its live session/,
+      `${label} must refuse before calling llm.stream`,
+    )
+  }
+
+  assert.equal(streamCalls, 0, 'sessionComplete must refuse local-agent routes before invoking llm.stream')
+  assert.equal(saveImageCalls, 0, 'sessionComplete must not persist screenshots for refused local-agent routes')
+
+  // Defense-in-depth: even a direct LocalAgentAdapter.stream() call carrying
+  // purpose: 'browser-task' and the Bot's live sessionId must fail immediately
+  // with INVALID_REQUEST without touching adapter.live.get(session.id).
+  const directStream = adapter.stream({
+    provider: 'local-acp-fake',
+    model: 'default',
+    sessionId: liveSessionId,
+    purpose: 'browser-task',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Open page.' }] }],
+    signal: AbortSignal.timeout(5_000),
+  })
+  await assert.rejects(
+    directStream.next(),
+    error => error?.code === 'INVALID_REQUEST' && /cannot drive browser_task on its live session/.test(error.message),
+  )
+  assert.equal(adapter.live.get(liveSessionId), liveSentinel, 'live CLI bridge must remain untouched')
+  assert.equal(liveSentinel.activeStreams, 1, 'live CLI bridge activeStreams must not be mutated')
+  assert.equal(liveSentinel.queue.length, 0, 'nothing may be queued onto the suspended live CLI bridge')
+  assert.equal(adapter.engines.size, 0, 'no CLI engine may be spawned')
 })
 
