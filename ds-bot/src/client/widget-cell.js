@@ -8,8 +8,8 @@ import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
-import { asText, choiceValue, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { placedView } from '../shared/view-in-place.js'
+import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
 import { wrapCellBoundary } from './error-boundary.js'
 import { DeepView } from './ui/deep-view.js'
@@ -77,7 +77,7 @@ function collectInputRows(view, sentInputs) {
     } else if (node.type === 'math' && raw !== null && typeof raw === 'object') {
       value = Object.entries(raw).map(([key, pair]) => `${key}=(${Array.isArray(pair) ? pair.join(', ') : asText(pair)})`).join(', ')
     } else {
-      value = `${asText(raw)}${node.unit ? ` ${node.unit}` : ''}`
+      value = `${groupedText(raw)}${node.unit ? ` ${node.unit}` : ''}`
     }
     return { key: node.label || node.id, value }
   })

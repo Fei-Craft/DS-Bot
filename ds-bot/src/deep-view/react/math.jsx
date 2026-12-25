@@ -188,7 +188,7 @@ function MathView({ node, lookup, setInput, t = english, editable = true }) {
   const intervals = mathIntervals(node);
   const readouts = points.filter((item) => typeof item.spec.label === "string" && item.spec.label !== "");
   return <figure className="dvui-math">
-    <div className="dvui-math-plot">
+    <div className="dvui-math-plot" data-pan={node.panZoom === true ? "" : void 0}>
       <Mafs height={320} pan={node.panZoom === true} zoom={node.panZoom === true} viewBox={{ x: bounds.x, y: viewY, padding: 0 }}>
         <Axes />
         {intervals.map((interval, index) => <g key={`interval-${index}`}>

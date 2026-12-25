@@ -789,7 +789,7 @@ function decideCalls(body) {
     })]
   }
   // 视图组件 shows the components the other scenes leave out; 视图流程 the flow and math
-  // canvases; 视图内联 the same engine drawn from a fence inside the reply.
+  // canvases; 视图地图 the map; 视图内联 the same engine drawn from a fence inside the reply.
   if (/^\s*视图组件/.test(userText) && tools.has('show_view')) {
     return [tool('show_view', {
       title: 'Release plan',
@@ -818,6 +818,12 @@ function decideCalls(body) {
           { type: 'math', id: 'plane', mathPoints: [{ id: 'p', label: 'P', x: 1, y: 1 }], curves: [{ expression: 'x ^ 2 / 2', label: 'cost' }] },
         ],
       },
+    })]
+  }
+  if (/^\s*视图地图/.test(userText) && tools.has('show_view')) {
+    return [tool('show_view', {
+      title: 'Offices', await_reply: false,
+      view: { type: 'map', id: 'office', locations: [{ id: 'pvg', label: 'Shanghai', coordinates: [121.47, 31.23] }, { id: 'sin', label: 'Singapore', coordinates: [103.82, 1.35] }] },
     })]
   }
   if (/^\s*视图内联/.test(userText)) {

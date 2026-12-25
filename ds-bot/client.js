@@ -44798,9 +44798,10 @@ function useAutoHideScrollbar(delayMs = 900) {
     }, delayMs);
   }, [delayMs]);
 }
-function stepMenuFocus(menu, event, trigger) {
+var MENU_ITEMS = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)';
+function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
-  const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'));
+  const items = Array.from(menu.querySelectorAll(rows2));
   if (items.length === 0) return false;
   const target = document.activeElement;
   const current2 = items.indexOf(target);
@@ -49365,6 +49366,15 @@ function useOptionKeys(count, onPick, ownRef) {
   }, [count, ownRef]);
   return count > 0 && listening2 <= 1;
 }
+var stepOption = (event) => {
+  const { target } = event;
+  if (isImeComposing(event) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (isTypingTarget(target)) {
+    const atEdge = event.key === "ArrowUp" ? target.selectionEnd === 0 : event.key === "ArrowDown" && target.selectionStart === target.value.length;
+    if (!atEdge) return;
+  }
+  stepMenuFocus(event.currentTarget, event, null, "button.bt-q-opt:not(:disabled), .bt-q-ownrow .bt-q-input:not(:disabled)");
+};
 function DeepViewOptions({
   options = [],
   groups = null,
@@ -49386,15 +49396,15 @@ function DeepViewOptions({
 }) {
   const fallbackOwnRef = (0, import_react14.useRef)(null);
   const ownRef = ownAnswer?.ref ?? fallbackOwnRef;
-  const grouped3 = Array.isArray(groups);
+  const grouped2 = Array.isArray(groups);
   const flatOptions = (0, import_react14.useMemo)(() => {
-    if (!grouped3) return Array.isArray(options) ? options : [];
+    if (!grouped2) return Array.isArray(options) ? options : [];
     const out = [];
     for (const group of groups) {
       for (const opt of group?.options ?? []) out.push(opt);
     }
     return out;
-  }, [grouped3, groups, options]);
+  }, [grouped2, groups, options]);
   const keyCount = keys && !busy ? flatOptions.length : 0;
   const liveHints = useOptionKeys(
     keyCount,
@@ -49454,7 +49464,7 @@ function DeepViewOptions({
     );
   };
   let optionCursor = 0;
-  const listContent = grouped3 ? groups.map((group, groupIndex) => (0, import_react14.createElement)(
+  const listContent = grouped2 ? groups.map((group, groupIndex) => (0, import_react14.createElement)(
     "div",
     {
       key: group.key ?? `${group.label}:${groupIndex}`,
@@ -49507,7 +49517,8 @@ function DeepViewOptions({
     {
       className: ["bt-q-list", "bt-q-list-block", listClassName].filter(Boolean).join(" "),
       role,
-      "aria-label": ariaLabel
+      "aria-label": ariaLabel,
+      onKeyDown: stepOption
     },
     listContent,
     ownRowInsideList,
@@ -55845,6 +55856,15 @@ var viewStyles = `
 .dvui-root .dvui-range::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--dsw-alias-state-business-primary); }
 .dvui-root .dvui-range::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 50%; background: var(--bt-knob,var(--dv-knob,#fff)); box-shadow: 0 1px 3px rgba(0,0,0,.25),0 0 0 .5px rgba(0,0,0,.12); }
 .dvui-root .dvui-range::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--bt-knob,var(--dv-knob,#fff)); box-shadow: 0 1px 3px rgba(0,0,0,.25),0 0 0 .5px rgba(0,0,0,.12); }
+.dvui-root .dvui-range:active:not(:disabled)::-webkit-slider-thumb { box-shadow: 0 1px 3px rgba(0,0,0,.25),0 0 0 6px color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,transparent); }
+.dvui-root .dvui-range:active:not(:disabled)::-moz-range-thumb { box-shadow: 0 1px 3px rgba(0,0,0,.25),0 0 0 6px color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,transparent); }
+.dvui-root .dvui-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 calc(2px + var(--dsw-focus-ring-width)) var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); }
+.dvui-root .dvui-range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 calc(2px + var(--dsw-focus-ring-width)) var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); }
+@media (pointer: coarse) {
+  .dvui-root .dvui-range { height: 32px; }
+  .dvui-root .dvui-range::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -9px; }
+  .dvui-root .dvui-range::-moz-range-thumb { width: 24px; height: 24px; }
+}
 .dvui-root .dvui-number { display: flex; align-items: center; gap: 8px; max-width: 220px; }
 .dvui-root .dvui-unit { flex: none; font-size: 13px; color: var(--dsw-alias-label-secondary); }
 .dvui-root .dvui-seg { position: relative; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 10px; background: var(--bt-seg-track,var(--dsw-alias-bg-layer-2)); }
@@ -56002,6 +56022,7 @@ var viewStyles = `
 .dvui-root .dvui-canvas-errors-list li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .dvui-root .dvui-canvas-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .dvui-root button:focus-visible,.dvui-root a:focus-visible,.dvui-root input:focus-visible,.dvui-root textarea:focus-visible,.dvui-root summary:focus-visible,.dvui-root .dvui-chart-svg:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.dvui-root .dvui-range:focus-visible,.dvui-root .dv-q-input:focus-visible { outline: none; }
 @media (hover: hover) { .dvui-root .dvui-tools:not(:focus-within):not([data-open]) { opacity: 0; } .dvui-root .dvui-view:hover .dvui-tools { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .dvui-root,.dvui-root *,.dvui-root *::before,.dvui-root *::after { animation: none !important; transition: none !important; } }
 @keyframes dvui-in { from { opacity: 0; } }
@@ -56080,6 +56101,8 @@ var richStyles = `
 }
 .dvui-root .dvui-flow-canvas .react-flow__node { min-width: 124px; max-width: 216px; width: auto; font-family: inherit; box-shadow: var(--dsw-elevation-soft); }
 .dvui-root .dvui-flow-canvas .react-flow__node.selected { border-color: var(--dsw-alias-state-business-primary); box-shadow: var(--dsw-elevation-panel); }
+.dvui-root .dvui-flow-canvas .react-flow__pane { touch-action: pan-x pan-y; }
+.dvui-root .dvui-flow-canvas .react-flow__node.draggable { touch-action: none; }
 .dvui-root .dvui-flow-canvas .react-flow__handle { width: 1px; height: 1px; min-width: 0; min-height: 0; opacity: 0; pointer-events: none; }
 .dvui-root .dvui-flow-canvas .react-flow__node.dvui-flow-group { min-width: 0; max-width: none; width: auto; box-shadow: none; background: transparent; border: 0; padding: 0; }
 .dvui-root .dvui-flow-group-box { position: relative; width: 100%; height: 100%; box-sizing: border-box; border: .5px dashed var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); pointer-events: none; }
@@ -56090,11 +56113,11 @@ var richStyles = `
 .dvui-root .dvui-flow-ask { display: flex; margin-top: 2px; }
 @media (hover: hover) { .dvui-root .dvui-flow-node-body:not(:hover):not(:focus-within) .dvui-ask { opacity: 0; } }
 .dvui-root .dvui-flow-canvas .react-flow__edge-textbg { rx: 4; ry: 4; }
-.dvui-root .dvui-flow-selection { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-height: 22px; font-size: 12px; line-height: 18px; padding: 2px 2px 0; }
+.dvui-root .dvui-flow-selection { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-height: 22px; font-size: 12px; line-height: 18px; padding-top: 2px; }
 .dvui-root .dvui-flow-selection > span:first-child { flex: 1 1 auto; min-width: 0; }
 .dvui-root .dvui-flow-hint { color: var(--dsw-alias-label-tertiary); }
-.dvui-root .dvui-flow-detail { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); }
-.dvui-root .dvui-flow-detail-label { font-size: 13px; line-height: 20px; font-weight: 600; }
+.dvui-root .dvui-flow-detail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.dvui-root .dvui-flow-detail-label { font-weight: 600; }
 .dvui-root .dvui-flow-detail-text { color: var(--dsw-alias-label-secondary); }
 .dvui-root .dvui-flow-detail[data-tone=accent] .dvui-flow-detail-label { color: var(--dsw-alias-state-business-primary); }
 .dvui-root .dvui-flow-detail[data-tone=success] .dvui-flow-detail-label { color: var(--dvui-good-ink); }
@@ -56106,6 +56129,7 @@ var richStyles = `
 .dvui-root .dvui-map-frame { position: relative; height: 280px; min-height: 180px; overflow: hidden; border: .5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
 .dvui-root .dvui-map-host { position: absolute; inset: 0; }
 .dvui-root .dvui-map .maplibregl-map { font-family: inherit; }
+.dvui-root .dvui-map .maplibregl-cooperative-gesture-screen { display: none; }
 .dvui-root .dvui-map .maplibregl-ctrl-group { background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-stroke); }
 .dvui-root .dvui-map .maplibregl-ctrl-group button { color: var(--dsw-alias-label-primary); }
 .dvui-root .dvui-map .maplibregl-ctrl-group button + button { border-top-color: var(--dsw-alias-border-l2); }
@@ -56158,6 +56182,7 @@ var mathStyles = `
 .dvui-root .dvui-math { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .dvui-root .dvui-math-plot { min-width: 0; overflow: hidden; border: .5px solid var(--dsw-alias-border-l2); border-radius: var(--dvui-radius-ctl); background: var(--dsw-alias-bg-base); --mafs-bg: transparent; --mafs-fg: var(--dsw-alias-label-primary); --mafs-origin-color: var(--dsw-alias-border-l3); --mafs-line-color: var(--dsw-alias-border-l1); --mafs-axis-stroke-width: 1px; --grid-line-subdivision-color: var(--dsw-alias-border-l1); --mafs-line-stroke-dash-style: 4, 3; --mafs-pink: var(--dvui-chart-6); --mafs-blue: var(--dvui-chart-1); --mafs-green: var(--dvui-chart-2); --mafs-yellow: var(--dvui-chart-4); --mafs-red: var(--dvui-bad-fg); --mafs-violet: var(--dvui-chart-3); }
 .dvui-root .dvui-math-plot .MafsView { background: transparent; font-family: inherit; font-variant-numeric: tabular-nums; }
+.dvui-root .dvui-math-plot:not([data-pan]) .MafsView { touch-action: auto; }
 .dvui-root .dvui-math-plot .MafsView text { font-size: 11px; }
 .dvui-root .dvui-math-plot .mafs-axis text { fill: color-mix(in srgb, var(--dsw-alias-label-primary) 45%, var(--dsw-alias-bg-layer-1)) !important; }
 .dvui-root .dvui-math-plot .MafsView:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; border-radius: var(--dsw-radius-sm); }
@@ -56864,7 +56889,8 @@ var COMPAT_CSS = `
 .dv-widget-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dv-widget-field-label{font-size:12px;line-height:16px;color:var(--dv-ink-2)}
 .dv-widget-field .dv-q-field:has(.dv-q-input:disabled){cursor:default;opacity:.75}
-.dv-widget-field[data-inline]{flex-direction:row;align-items:center;gap:12px;padding:7px 0;border-bottom:.5px solid var(--dv-line)}
+.dv-widget-field[data-inline]{flex-direction:row;align-items:center;gap:12px;padding:7px 0;border-bottom:.5px solid var(--dv-line);transition:border-color .12s ease}
+.dv-widget-field[data-inline]:not([data-readonly]):focus-within{border-color:color-mix(in srgb,var(--dv-ink) 45%,transparent)}
 .dv-widget-field[data-inline] .dv-widget-field-label{flex:none;min-width:44px;font-size:13px;line-height:20px}
 .dv-widget-field[data-inline] .dv-q-field{border:0;border-radius:0;padding:0;min-height:20px;background:none}
 .dv-widget-field[data-inline][data-readonly] .dv-q-input{color:var(--dv-ink-2);cursor:default}
@@ -56899,6 +56925,30 @@ var DEEP_VIEW_CSS2 = [
   vendorCss,
   COMPAT_CSS
 ].join("\n");
+
+// src/shared/view-in-place.js
+var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
+var placeOf = (value) => Number.isInteger(value) ? value : 0;
+function placedView(saved, { turn, viewId, baseRevision, callId }) {
+  const id = typeof viewId === "string" ? viewId.trim() : "";
+  if (id === "" || !Number.isInteger(turn) || saved === null || typeof saved !== "object") return void 0;
+  const key = placedViewKey(turn, id);
+  const placed = Object.hasOwn(saved, key) ? saved[key] : void 0;
+  if (placed === void 0) return void 0;
+  const base = placeOf(baseRevision);
+  if (placed.base === base && placed.callId === callId) return placed;
+  return placed.apart?.includes(base) ? void 0 : null;
+}
+function placeView(saved, { turn, viewId, baseRevision, callId, title, view }) {
+  const key = placedViewKey(turn, viewId);
+  const { [key]: placed, ...rest } = saved ?? {};
+  return { ...rest, [key]: { callId, base: placeOf(baseRevision), ...placed, title, view, interactive: false } };
+}
+function keepViewApart(saved, { turn, viewId, baseRevision }) {
+  const key = placedViewKey(turn, viewId);
+  const placed = saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
+  return placed === void 0 ? saved : { ...saved, [key]: { ...placed, apart: [...placed.apart ?? [], placeOf(baseRevision)] } };
+}
 
 // node_modules/@dagrejs/dagre/dist/dagre.esm.js
 var dagre_esm_exports = {};
@@ -60837,6 +60887,7 @@ function resolve(value, lookup, fallback = void 0) {
   return result.error === void 0 ? result.value : fallback;
 }
 var asText = (value) => value === void 0 || value === null ? "" : show(value);
+var groupedText = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: 6 }) : asText(value);
 function clip2(text) {
   const flat = String(text).replace(/\s+/g, " ").trim();
   return flat.length <= SUMMARY_PART ? flat : flat.slice(0, SUMMARY_PART);
@@ -63566,30 +63617,6 @@ function legacyAnswer(card, text) {
 // src/deep-view/core.js
 setDagre(dagre_esm_exports);
 
-// src/shared/view-in-place.js
-var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
-var placeOf = (value) => Number.isInteger(value) ? value : 0;
-function placedView(saved, { turn, viewId, baseRevision, callId }) {
-  const id = typeof viewId === "string" ? viewId.trim() : "";
-  if (id === "" || !Number.isInteger(turn) || saved === null || typeof saved !== "object") return void 0;
-  const key = placedViewKey(turn, id);
-  const placed = Object.hasOwn(saved, key) ? saved[key] : void 0;
-  if (placed === void 0) return void 0;
-  const base = placeOf(baseRevision);
-  if (placed.base === base && placed.callId === callId) return placed;
-  return placed.apart?.includes(base) ? void 0 : null;
-}
-function placeView(saved, { turn, viewId, baseRevision, callId, title, view }) {
-  const key = placedViewKey(turn, viewId);
-  const { [key]: placed, ...rest } = saved ?? {};
-  return { ...rest, [key]: { callId, base: placeOf(baseRevision), ...placed, title, view, interactive: false } };
-}
-function keepViewApart(saved, { turn, viewId, baseRevision }) {
-  const key = placedViewKey(turn, viewId);
-  const placed = saved !== void 0 && Object.hasOwn(saved, key) ? saved[key] : void 0;
-  return placed === void 0 ? saved : { ...saved, [key]: { ...placed, apart: [...placed.apart ?? [], placeOf(baseRevision)] } };
-}
-
 // src/deep-view/workspace-image.js
 var WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 var IMAGE_TYPES2 = {
@@ -64007,6 +64034,22 @@ function serializeHostThemeDeclarations(doc, scopeElement) {
 var import_react32 = require("react");
 var keyLetter2 = (index) => String.fromCharCode(65 + index);
 var isTypingTarget2 = (node) => typeof HTMLInputElement !== "undefined" && node instanceof HTMLInputElement || typeof HTMLTextAreaElement !== "undefined" && node instanceof HTMLTextAreaElement || typeof HTMLSelectElement !== "undefined" && node instanceof HTMLSelectElement || typeof HTMLElement !== "undefined" && node instanceof HTMLElement && node.isContentEditable;
+function stepListFocus(event, selector) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  const { target } = event;
+  if (event.nativeEvent?.isComposing || event.isComposing) return false;
+  if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") {
+    const atEdge = event.key === "ArrowUp" ? target.selectionEnd === 0 : event.key === "ArrowDown" && target.selectionStart === target.value.length;
+    if (!atEdge) return false;
+  }
+  const rows2 = [...event.currentTarget.querySelectorAll(selector)];
+  const at3 = rows2.indexOf(target);
+  if (rows2.length < 2 || at3 === -1) return false;
+  event.preventDefault();
+  const next = event.key === "Home" ? 0 : event.key === "End" ? rows2.length - 1 : (at3 + (event.key === "ArrowDown" ? 1 : -1) + rows2.length) % rows2.length;
+  rows2[next].focus();
+  return true;
+}
 var keyCards2 = /* @__PURE__ */ (() => {
   let count = 0;
   const listeners6 = /* @__PURE__ */ new Set();
@@ -67212,7 +67255,6 @@ function hasType(node, types) {
 }
 var answerValues = (answer, node) => answer != null && answer.action === node.id ? answer.values : void 0;
 var withUnit2 = (value, unit) => `${asText(value)}${unit ? ` ${unit}` : ""}`;
-var grouped2 = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: 6 }) : asText(value);
 function ActionButton({ primary = false, className = "", children, host: Host, ...props }) {
   const classes = `${primary ? "dvui-submit dv-q-submit" : "dvui-button dv-q-btn"}${className ? ` ${className}` : ""}`;
   return Host ? /* @__PURE__ */ import_react40.default.createElement(Host, { variant: primary ? "primary" : "ghost", size: "sm", className: classes, ...props }, children) : /* @__PURE__ */ import_react40.default.createElement("button", { type: props.type ?? "button", className: classes, ...props }, children);
@@ -67286,7 +67328,7 @@ function OptionsInput({ node, ctx, t: t2 }) {
   const effectivePicked = multi ? [...picked, ...activeCustom.filter((item) => !picked.includes(item))] : activeCustom.length > 0 ? activeCustom : picked;
   const values = () => ({ selected: effectivePicked });
   const onKey = (event) => {
-    if (globalKeys) return;
+    if (stepListFocus(event, "button.dvui-option:not(:disabled), .dvui-custom-input") || globalKeys) return;
     const tag = event.target?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     if (event.key.length !== 1) return;
@@ -67634,7 +67676,7 @@ function WidgetMetric({ node, lookup, t: t2 = english, noMotion = false }) {
   const unit = node.unit === void 0 ? "" : asText(resolve(node.unit, lookup, ""));
   const numeric2 = typeof resolved === "number" && Number.isFinite(resolved);
   const counted = useMetricCountUp(numeric2 ? resolved : 0, numeric2 && !noMotion);
-  const display = `${numeric2 ? grouped2(counted) : asText(resolved)}${unit ? ` ${unit}` : ""}`;
+  const display = `${numeric2 ? groupedText(counted) : asText(resolved)}${unit ? ` ${unit}` : ""}`;
   const deltaValue = node.delta === void 0 ? void 0 : resolve(node.delta, lookup, void 0);
   const delta = typeof deltaValue === "number" && Number.isFinite(deltaValue) ? deltaValue : void 0;
   const deltaToneValue = resolve(node.deltaTone, lookup, void 0);
@@ -67699,7 +67741,7 @@ function SliderInput({ node, ctx }) {
   const max = numericBound(resolve(node.max, ctx.lookup, void 0));
   const rawPercent = min !== void 0 && max !== void 0 && max > min && Number.isFinite(value) ? (value - min) / (max - min) * 100 : 0;
   const percent3 = Math.max(0, Math.min(100, rawPercent));
-  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-input-row" }, /* @__PURE__ */ import_react40.default.createElement(InputHead, { id, label: node.label, value: withUnit2(grouped2(value), node.unit) }), /* @__PURE__ */ import_react40.default.createElement(
+  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dvui-input-row" }, /* @__PURE__ */ import_react40.default.createElement(InputHead, { id, label: node.label, value: withUnit2(groupedText(value), node.unit) }), /* @__PURE__ */ import_react40.default.createElement(
     "input",
     {
       id,
@@ -67710,6 +67752,7 @@ function SliderInput({ node, ctx }) {
       step: node.step ?? "any",
       value,
       disabled: ctx.locked,
+      "aria-valuetext": withUnit2(groupedText(value), node.unit),
       style: { "--_dvui-fill": `${percent3}%` },
       onChange: (event) => ctx.setInput(node.id, Number(event.target.value))
     }
@@ -68203,7 +68246,16 @@ function ViewMenuList({ charts, pick: pick2, t: tProp }) {
   const ui = useViewUi();
   const t2 = tProp ?? ui.t ?? english;
   const runPick = (fn2) => pick2 ? pick2(fn2) : fn2;
-  return /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-menu dv-view-menu", role: "menu" }, charts.map((chart, index) => /* @__PURE__ */ import_react40.default.createElement(import_react40.Fragment, { key: index }, charts.length > 1 ? /* @__PURE__ */ import_react40.default.createElement(import_react40.Fragment, null, index > 0 ? /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-menu-sep", role: "separator" }) : null, /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-view-menu-label" }, chart.label ?? t2("Chart {n}", { n: index + 1 }))) : null, /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.toggleTable) }, /* @__PURE__ */ import_react40.default.createElement(TableIcon, null), chart.asTable ? t2("View as chart") : t2("View as table")), /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.copy) }, /* @__PURE__ */ import_react40.default.createElement(CopyIcon2, null), t2("Copy data")), typeof chart.save === "function" ? /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.save) }, /* @__PURE__ */ import_react40.default.createElement(DownloadIcon2, null), t2("Download image")) : null)));
+  const menu = (0, import_react40.useRef)(null);
+  (0, import_react40.useLayoutEffect)(() => {
+    const node = menu.current;
+    const opener2 = document.activeElement;
+    node?.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+    return () => {
+      if (node?.contains(document.activeElement)) opener2?.focus?.({ preventScroll: true });
+    };
+  }, []);
+  return /* @__PURE__ */ import_react40.default.createElement("div", { ref: menu, className: "dv-menu dv-view-menu", role: "menu", onKeyDown: (event) => stepListFocus(event, "[role=menuitem]") }, charts.map((chart, index) => /* @__PURE__ */ import_react40.default.createElement(import_react40.Fragment, { key: index }, charts.length > 1 ? /* @__PURE__ */ import_react40.default.createElement(import_react40.Fragment, null, index > 0 ? /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-menu-sep", role: "separator" }) : null, /* @__PURE__ */ import_react40.default.createElement("div", { className: "dv-view-menu-label" }, chart.label ?? t2("Chart {n}", { n: index + 1 }))) : null, /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.toggleTable) }, /* @__PURE__ */ import_react40.default.createElement(TableIcon, null), chart.asTable ? t2("View as chart") : t2("View as table")), /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.copy) }, /* @__PURE__ */ import_react40.default.createElement(CopyIcon2, null), t2("Copy data")), typeof chart.save === "function" ? /* @__PURE__ */ import_react40.default.createElement("button", { type: "button", role: "menuitem", onClick: runPick(chart.save) }, /* @__PURE__ */ import_react40.default.createElement(DownloadIcon2, null), t2("Download image")) : null)));
 }
 function useChartHandles() {
   const [, bump] = (0, import_react40.useState)(0);
@@ -70229,7 +70281,7 @@ function collectInputRows(view, sentInputs) {
     } else if (node.type === "math" && raw !== null && typeof raw === "object") {
       value = Object.entries(raw).map(([key, pair2]) => `${key}=(${Array.isArray(pair2) ? pair2.join(", ") : asText(pair2)})`).join(", ");
     } else {
-      value = `${asText(raw)}${node.unit ? ` ${node.unit}` : ""}`;
+      value = `${groupedText(raw)}${node.unit ? ` ${node.unit}` : ""}`;
     }
     return { key: node.label || node.id, value };
   });
@@ -106780,7 +106832,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       return label.includes(wanted) || rawLabel.includes(wanted) || caps.includes(wanted) || localizedCaps.includes(wanted);
     });
   }, [hasSurface, hasBrowser, hasInbox, hasDetails, hasMemory, hasGroupSearch, classic, wanted, overrides, mac]);
-  const grouped3 = (0, import_react109.useMemo)(() => {
+  const grouped2 = (0, import_react109.useMemo)(() => {
     const byGroup = /* @__PURE__ */ new Map();
     for (const group of SHORTCUT_GROUPS) byGroup.set(group.id, []);
     for (const def of visibleDefs) {
@@ -106872,8 +106924,8 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         }
       }, t("Reset all")) : null
     ),
-    grouped3.length === 0 && fixedRows.length === 0 ? (0, import_react109.createElement)("div", { className: "bt-empty" }, t("No matching shortcuts")) : null,
-    grouped3.map((group) => (0, import_react109.createElement)(
+    grouped2.length === 0 && fixedRows.length === 0 ? (0, import_react109.createElement)("div", { className: "bt-empty" }, t("No matching shortcuts")) : null,
+    grouped2.map((group) => (0, import_react109.createElement)(
       Section2,
       { key: group.id, title: t(group.label) },
       group.items.map((def) => {
