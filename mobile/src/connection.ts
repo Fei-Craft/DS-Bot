@@ -3,7 +3,7 @@ import { phoneName } from './phone-name.ts'
 import { RelayTransport, RpcClient, SecureTransport, randomToken } from '../../link/src/index.ts'
 import type { PhoneIdentity, SavedComputer } from './store.ts'
 import { canSendCloudTokenToRelay, getCloudAccessToken, invalidateRelayAuthInfo, isAccountAuthError, loadCloudSession, resolveRelayTokenIssuer } from './team/cloud-auth.ts'
-import { loadLanCandidates, saveLanCandidates } from './team/lan-cache.ts'
+import { hasLanDirectOptIn, loadLanCandidates, saveLanCandidates } from './team/lan-cache.ts'
 import { LAN_DIRECT_BUDGET_MS, tryLanDirectConnect, type LanDirectDeps } from './team/lan-direct.ts'
 import { discoverLanServices, getLocalLanSubnets } from './team/lan-native.ts'
 import type { ConnectorsView } from './team/connectors.ts'
@@ -256,7 +256,7 @@ export interface OpenLinkOptions {
    * computer) may take. Omitted keeps the transports' 10 s default.
    */
   handshakeTimeoutMs?: number
-  /** Optional Trusted LAN Direct overrides (used by tests; Android enables LAN-first by default). */
+  /** Optional Trusted LAN Direct overrides (used by tests; Android probes LAN-first only after per-host opt-in). */
   lanDirect?: {
     enabled?: boolean
     budgetMs?: number
@@ -311,8 +311,14 @@ export async function openLink(
   // Tries validated same-private-subnet LAN candidates first with a short budget, using a
   // fresh ephemeral placeholder access token and NEVER sending the Relay accessToken, cloud
   // credentials, or pairingCode to unauthenticated LAN candidates.
+  // Avoid unconditional mDNS probes on Wi-Fi for hosts that never opted into LAN Direct
+  // (or switched to Tailscale/SSH): default Android probes only after an observed opt-in hint.
+  const lanOptedIn = options.lanDirect !== undefined
+    ? options.lanDirect.enabled !== false
+    : Platform.OS === 'android' && await hasLanDirectOptIn(computer.hostDeviceId, computer.hostKey).catch(() => false)
+  throwIfAborted()
   const tryLan = pairingCode === undefined
-    && options.lanDirect?.enabled !== false
+    && lanOptedIn
     && (Platform.OS === 'android' || options.lanDirect !== undefined)
   if (tryLan) {
     const lanBudgetMs = options.lanDirect?.budgetMs

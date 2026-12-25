@@ -503,4 +503,15 @@ test('switching from Relay + LAN Direct to SSH/Tailscale mode cleanly stops LAN 
   assert.equal(sshView.lanDirect.status, 'off')
   assert.deepEqual(sshView.lanDirect.listening, [])
   assert.equal(sshView.listening.host, '127.0.0.1')
+
+  // Phones fetching hello in SSH mode still receive an explicit disabled lanDirect hint so
+  // cached LAN candidates/opt-in from Relay+LAN do not survive the mode switch.
+  const pairRes = await rt.phoneEndpoint('phone-pair', {})
+  const offer = parsePairingUri(pairRes.pairing.uri)
+  const sshPhone = connectClient(offer.server, offer, { pairingCode: offer.code, name: 'Pixel-SSH' }, generateKeyPair(), randomToken(16), 'Relay')
+  t.after(() => sshPhone.client.close())
+  await sshPhone.client.connect()
+  const hello = await sshPhone.client.rpc('bot', { endpoint: 'hello', payload: {} })
+  assert.equal(hello.ok, true)
+  assert.deepEqual(hello.value.lanDirect, { enabled: false, candidates: [] })
 })

@@ -17,11 +17,13 @@ import type { PhoneIdentity, SavedComputer } from '../store.ts'
 import {
   clearAllLanCandidates,
   clearLanCandidates,
+  hasLanDirectOptIn,
   loadLanCandidates,
   saveLanCandidates,
   setLanCacheStorageForTest,
+  setLanDirectOptIn,
 } from './lan-cache.ts'
-import { selectLanCandidates } from './lan-direct.ts'
+import { LAN_MAX_CANDIDATES, selectLanCandidates, tryLanDirectConnect } from './lan-direct.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let openLinkFn: typeof import('../connection.ts').openLink
@@ -38,7 +40,7 @@ before(async () => {
     },
     load(url, context, nextLoad) {
       if (url === 'mock:lan:react-native') {
-        return { format: 'module', shortCircuit: true, source: `export const Platform = { OS: 'android', constants: {} }; export const NativeModules = {}` }
+        return { format: 'module', shortCircuit: true, source: `export const Platform = { OS: 'android', constants: {} }; export const NativeModules = (globalThis.__lanTestNativeModules ??= {})` }
       }
       if (url === 'mock:lan:./team/cloud-auth.ts') {
         return {
@@ -529,4 +531,130 @@ test('short budget aborts hanging LAN candidate, closes its socket, and falls ba
   const hello = await callBotFn<{ api: number; lanDirect?: unknown }>(client, 'hello', {})
   assert.equal(hello.api, 1)
   assert.equal(hello.lanDirect, undefined)
+})
+
+test('queued stale cached candidates never crowd out fresh mDNS discoveries within LAN_MAX_CANDIDATES', async () => {
+  const host = makeHost()
+  const tag = lanDiscoveryTag(host.publicKey)
+  const computer: SavedComputer = {
+    server: 'wss://relay.example.invalid/v1/link',
+    hostDeviceId: host.deviceId,
+    hostKey: host.publicKey,
+    name: 'Stale-Cache-PC',
+  }
+  const cached: LanCandidate[] = ['10', '11', '12', '13'].map(last => ({ host: `192.168.1.${last}`, port: 8791 }))
+  const dials: string[] = []
+  let closedWinner = 0
+  const fakeClient = { close: async () => { closedWinner += 1 } } as never
+
+  const result = await tryLanDirectConnect({
+    computer,
+    budgetMs: 1_500,
+    discoveryBudgetMs: 500,
+    staggerMs: 20,
+    dialCandidate: (url) => {
+      dials.push(url)
+      if (url.startsWith('ws://192.168.1.99:')) return Promise.resolve(fakeClient)
+      // Stale DHCP-lease cached entries hang far longer than mDNS resolution.
+      return new Promise<never>(() => {})
+    },
+    deps: {
+      getLocalLanSubnets: async () => [{ ip: '192.168.1.42', prefixLength: 24 }],
+      discoverLanServices: async () => {
+        await new Promise(resolve => setTimeout(resolve, 40))
+        return [{ host: '192.168.1.99', port: 8791, v: '1', tag }]
+      },
+      loadLanCandidates: async () => cached,
+    },
+  })
+
+  assert.ok(result !== null, 'live mDNS candidate must be dialed and win')
+  assert.equal(result.candidate.host, '192.168.1.99')
+  assert.equal(result.candidate.source, 'mdns')
+  assert.ok(dials.includes('ws://192.168.1.99:8791/v1/link'))
+  assert.ok(dials.length <= LAN_MAX_CANDIDATES, `must dial at most ${LAN_MAX_CANDIDATES} candidates, got ${dials.length}`)
+  assert.equal(closedWinner, 0, 'winning client must stay open')
+})
+
+test('aborting tryLanDirectConnect settles immediately while mDNS discovery is still pending', async () => {
+  const host = makeHost()
+  const computer: SavedComputer = {
+    server: 'wss://relay.example.invalid/v1/link',
+    hostDeviceId: host.deviceId,
+    hostKey: host.publicKey,
+    name: 'Abort-PC',
+  }
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 30)
+
+  const started = Date.now()
+  await assert.rejects(
+    tryLanDirectConnect({
+      computer,
+      signal: controller.signal,
+      budgetMs: 5_000,
+      discoveryBudgetMs: 3_000,
+      dialCandidate: () => new Promise<never>(() => {}),
+      deps: {
+        getLocalLanSubnets: async () => [{ ip: '192.168.1.42', prefixLength: 24 }],
+        discoverLanServices: () => new Promise<never>(() => {}),
+        loadLanCandidates: async () => [{ host: '192.168.1.10', port: 8791 }],
+      },
+    }),
+    (err: unknown) => (err as { code?: string })?.code === 'LINK_ABORTED',
+  )
+  assert.ok(Date.now() - started < 500, 'abort must settle without waiting for mDNS or budget timers')
+})
+
+test('per-host LAN Direct opt-in gates default Android openLink and clears on disable or hostKey change', async (t) => {
+  const { storage } = makeMemoryStorage()
+  setLanCacheStorageForTest(storage)
+  t.after(async () => { await clearAllLanCandidates(); setLanCacheStorageForTest(null) })
+
+  const host = makeHost()
+  const otherHost = makeHost()
+  const phone = makeIdentity()
+  const computer: SavedComputer = {
+    // Unreachable loopback Relay fails fast after LAN-first probing is decided.
+    server: 'ws://127.0.0.1:1/v1/link',
+    hostDeviceId: host.deviceId,
+    hostKey: host.publicKey,
+    name: 'OptIn-PC',
+  }
+
+  await setLanDirectOptIn(host.deviceId, host.publicKey, true)
+  assert.equal(await hasLanDirectOptIn(host.deviceId, host.publicKey), true)
+  assert.equal(await hasLanDirectOptIn(host.deviceId, otherHost.publicKey), false, 'opt-in is bound to pinned hostKey')
+
+  await setLanDirectOptIn(host.deviceId, host.publicKey, false)
+  assert.equal(await hasLanDirectOptIn(host.deviceId, host.publicKey), false)
+
+  const nativeCalls: string[] = []
+  const nativeModules = (globalThis as { __lanTestNativeModules?: Record<string, unknown> }).__lanTestNativeModules!
+  nativeModules.DsBotLanDiscovery = {
+    getLocalLanSubnets: async () => {
+      nativeCalls.push('subnets')
+      return [{ ip: '192.168.1.42', prefixLength: 24 }]
+    },
+    discoverLanServices: async () => {
+      nativeCalls.push('discover')
+      return []
+    },
+  }
+  t.after(() => { delete nativeModules.DsBotLanDiscovery })
+
+  // 1. Default Android connect without observed LAN Direct opt-in: zero mDNS / subnet probing.
+  await assert.rejects(openLinkFn(computer, phone, undefined, { handshakeTimeoutMs: 1_000 }))
+  assert.deepEqual(nativeCalls, [], 'never opted-in host must not trigger native LAN probing on default connect')
+
+  // 2. Host opted in (observed via hello/feed hint): default Android connect probes LAN.
+  await setLanDirectOptIn(host.deviceId, host.publicKey, true)
+  await assert.rejects(openLinkFn(computer, phone, undefined, { handshakeTimeoutMs: 1_000 }))
+  assert.deepEqual(nativeCalls, ['subnets', 'discover'])
+
+  // 3. Opt-in revoked (e.g. host disabled LAN Direct or switched mode): back to zero probing.
+  nativeCalls.length = 0
+  await setLanDirectOptIn(host.deviceId, host.publicKey, false)
+  await assert.rejects(openLinkFn(computer, phone, undefined, { handshakeTimeoutMs: 1_000 }))
+  assert.deepEqual(nativeCalls, [])
 })

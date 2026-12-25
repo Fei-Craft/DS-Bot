@@ -1,5 +1,5 @@
 import * as ReactNative from 'react-native'
-import { LAN_MDNS_SERVICE_TYPE, isPrivateLanIpv4, isValidLanPort, type LanSubnet } from '../../../link/src/index.ts'
+import { LAN_MDNS_SERVICE_TYPE, isPrivateLanIpv4, isValidLanPort, privateLanBlockMinPrefix, type LanSubnet } from '../../../link/src/index.ts'
 
 export interface DiscoveredLanService {
   host: string
@@ -31,8 +31,11 @@ export async function getLocalLanSubnets(): Promise<LanSubnet[]> {
     if (!Array.isArray(raw)) return []
     const out: LanSubnet[] = []
     for (const item of raw) {
-      if (!item || typeof item.ip !== 'string' || !isPrivateLanIpv4(item.ip)) continue
+      if (!item || typeof item.ip !== 'string') continue
+      const minPrefix = privateLanBlockMinPrefix(item.ip)
+      if (minPrefix === null) continue
       if (typeof item.prefixLength !== 'number' || !Number.isInteger(item.prefixLength)) continue
+      if (item.prefixLength < minPrefix || item.prefixLength > 30) continue
       out.push({ ip: item.ip, prefixLength: item.prefixLength })
     }
     return out

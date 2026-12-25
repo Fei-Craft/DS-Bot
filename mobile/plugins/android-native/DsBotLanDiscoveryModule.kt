@@ -36,7 +36,14 @@ class DsBotLanDiscoveryModule(reactContext: ReactApplicationContext) : ReactCont
     private const val DEFAULT_SERVICE_TYPE = "_dsbot-link._tcp."
     private const val MIN_TIMEOUT_MS = 100
     private const val MAX_TIMEOUT_MS = 3_000
-    private val EXCLUDED_IFACE = Regex("^(?:lo\\d*|tun\\d*|tap\\d*|wg\\d*|tailscale\\d*|rmnet.*|ccmni.*|pdp.*|docker\\d*|veth.*|br-.*|dummy\\d*)$", RegexOption.IGNORE_CASE)
+    internal const val MAX_RESOLVE_CALLBACKS = 16
+    private val EXCLUDED_IFACE = Regex("^(?:lo\\d*|tun\\d*|tap\\d*|wg\\d*|tailscale\\d*|(?:v4-)?rmnet.*|(?:v4-)?ccmni.*|wwan.*|seth_lte.*|pdp.*|epdg.*|ipsec.*|ppp.*|swlan.*|ap0|rndis.*|docker\\d*|veth.*|br-.*|dummy\\d*)$", RegexOption.IGNORE_CASE)
+
+    internal fun shouldUseInterfaceFallback(hasConnectivityManager: Boolean, connectivityManagerFailed: Boolean): Boolean {
+      return !hasConnectivityManager || connectivityManagerFailed
+    }
+
+    internal fun isExcludedInterface(name: String): Boolean = EXCLUDED_IFACE.matches(name)
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -83,35 +90,40 @@ class DsBotLanDiscoveryModule(reactContext: ReactApplicationContext) : ReactCont
     try {
       val seen = LinkedHashMap<String, Int>()
       val cm = reactApplicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      var connectivityManagerFailed = false
       if (cm != null) {
-        val networks = LinkedHashSet<android.net.Network>()
-        cm.activeNetwork?.let { networks.add(it) }
-        @Suppress("DEPRECATION")
-        cm.allNetworks?.forEach { networks.add(it) }
-        for (network in networks) {
-          val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: continue
-          val isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-          if (!isLan || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-          val props = runCatching { cm.getLinkProperties(network) }.getOrNull() ?: continue
-          for (linkAddr in props.linkAddresses) {
-            val addr = linkAddr.address as? Inet4Address ?: continue
-            if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
-            val ip = addr.hostAddress ?: continue
-            val prefix = linkAddr.prefixLength
-            if (isValidPrivateSubnet(ip, prefix) && !seen.containsKey(ip)) {
-              seen[ip] = prefix
+        try {
+          val networks = LinkedHashSet<android.net.Network>()
+          cm.activeNetwork?.let { networks.add(it) }
+          @Suppress("DEPRECATION")
+          cm.allNetworks?.forEach { networks.add(it) }
+          for (network in networks) {
+            val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: continue
+            val isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+              caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (!isLan || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val props = runCatching { cm.getLinkProperties(network) }.getOrNull() ?: continue
+            for (linkAddr in props.linkAddresses) {
+              val addr = linkAddr.address as? Inet4Address ?: continue
+              if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+              val ip = addr.hostAddress ?: continue
+              val prefix = linkAddr.prefixLength
+              if (isValidPrivateSubnet(ip, prefix) && !seen.containsKey(ip)) {
+                seen[ip] = prefix
+              }
             }
           }
+        } catch (_: Exception) {
+          connectivityManagerFailed = true
         }
       }
 
-      if (seen.isEmpty()) {
+      if (shouldUseInterfaceFallback(cm != null, connectivityManagerFailed)) {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
         while (interfaces != null && interfaces.hasMoreElements()) {
           val nif = interfaces.nextElement()
           val name = nif.name ?: ""
-          if (!nif.isUp || nif.isLoopback || nif.isVirtual || EXCLUDED_IFACE.matches(name)) continue
+          if (!nif.isUp || nif.isLoopback || nif.isVirtual || isExcludedInterface(name)) continue
           for (ifaceAddr in nif.interfaceAddresses) {
             val addr = ifaceAddr.address as? Inet4Address ?: continue
             if (addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
@@ -290,15 +302,19 @@ class DsBotLanDiscoveryModule(reactContext: ReactApplicationContext) : ReactCont
             override fun onServiceLost() {}
             override fun onServiceInfoCallbackUnregistered() {}
           }
+          // Register while holding `lock` so finish() cannot drain api34Callbacks in between
+          // registration and tracking; if finish() already ran, it unregisters after us.
           synchronized(lock) {
-            if (finished.get()) return
-            api34Callbacks.add(callback)
+            if (finished.get() || api34Callbacks.size >= MAX_RESOLVE_CALLBACKS) return
+            runCatching {
+              nsd.registerServiceInfoCallback(service, resolveExecutor, callback)
+              api34Callbacks.add(callback)
+            }
           }
-          runCatching { nsd.registerServiceInfoCallback(service, resolveExecutor, callback) }
         } else {
           synchronized(lock) {
             if (finished.get()) return
-            if (legacyQueue.size < 16) legacyQueue.addLast(service)
+            if (legacyQueue.size < MAX_RESOLVE_CALLBACKS) legacyQueue.addLast(service)
           }
           pumpLegacyResolve()
         }

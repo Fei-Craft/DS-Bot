@@ -1553,9 +1553,7 @@ export function install(rt, {
               ...answer,
               value: browser
                 ? sanitizeHelloForBrowser(answer.value)
-                : ((effectiveMode() === 'official' || effectiveMode() === 'custom-relay') && data?.lanDirect !== undefined
-                    ? { ...answer.value, lanDirect: lanDirectHintPayload() }
-                    : answer.value),
+                : { ...answer.value, lanDirect: lanDirectHintPayload() },
             }
           : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
             ? {

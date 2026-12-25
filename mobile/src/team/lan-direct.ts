@@ -128,12 +128,10 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
   const initialCandidates = selectLanCandidates({ computer, localSubnets, cached })
 
   const raceAbort = new AbortController()
-  const onOuterAbort = () => raceAbort.abort()
-  signal?.addEventListener('abort', onOuterAbort, { once: true })
 
   let settled = false
   let winner: { client: RpcClient; candidate: SelectedLanCandidate } | null = null
-  const triedUrls = new Set<string>()
+  const attemptedUrls = new Set<string>()
   const queue: SelectedLanCandidate[] = []
   let inFlight = 0
   let discoveryDone = false
@@ -165,6 +163,9 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
     resolveRace(result)
   }
 
+  const onOuterAbort = () => finish(null)
+  signal?.addEventListener('abort', onOuterAbort, { once: true })
+
   const maybeExhausted = () => {
     if (settled) return
     if (discoveryDone && inFlight === 0 && queue.length === 0) {
@@ -184,6 +185,7 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
       maybeExhausted()
       return
     }
+    attemptedUrls.add(next.url)
     inFlight += 1
     if (queue.length > 0 && staggerTimer === undefined) {
       staggerTimer = setTimeout(() => {
@@ -217,13 +219,24 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
 
   const enqueueCandidates = (list: readonly SelectedLanCandidate[], prioritizeFront = false) => {
     if (settled || raceAbort.signal.aborted) return
-    const fresh = list.filter(item => !triedUrls.has(item.url) && triedUrls.size < LAN_MAX_CANDIDATES)
+    // Queued-but-undialed entries must not count against LAN_MAX_CANDIDATES, otherwise stale
+    // cache entries would crowd out fresh mDNS discoveries arriving mid-race.
+    const fresh = list.filter(item =>
+      !attemptedUrls.has(item.url) && !queue.some(queued => queued.url === item.url))
     if (fresh.length === 0) return
-    for (const item of fresh) {
-      if (triedUrls.size >= LAN_MAX_CANDIDATES) break
-      triedUrls.add(item.url)
-      if (prioritizeFront) queue.unshift(item)
-      else queue.push(item)
+    const remainingSlots = Math.max(0, LAN_MAX_CANDIDATES - attemptedUrls.size)
+    if (prioritizeFront) {
+      queue.unshift(...fresh)
+      if (queue.length > remainingSlots) queue.length = remainingSlots
+    } else {
+      for (const item of fresh) {
+        if (queue.length >= remainingSlots) break
+        queue.push(item)
+      }
+    }
+    if (queue.length === 0) {
+      maybeExhausted()
+      return
     }
     if (inFlight === 0) {
       startNext()

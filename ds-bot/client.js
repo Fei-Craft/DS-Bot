@@ -97395,15 +97395,15 @@ function phoneErrorText(phone) {
   return hostText(raw);
 }
 function statusText3(phone, mode) {
+  if (phone.on && phone.status === "offline" && (mode === "official" || mode === "custom-relay") && phone.lanDirect?.enabled && phone.lanDirect?.status === "online") {
+    return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online (LAN)") : t("Relay offline · LAN direct ready");
+  }
   if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
   }
   if (phone.status === "offline") {
-    if ((mode === "official" || mode === "custom-relay") && phone.lanDirect?.enabled && phone.lanDirect?.status === "online") {
-      return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online (LAN)") : t("Relay offline · LAN direct ready");
-    }
     if (mode === "tailscale") return t("Tailscale is not ready");
     if (mode === "ssh") return phone.ssh?.managed ? t("SSH tunnel offline. Trying again…") : t("Local listener offline. Trying again…");
     return t("Cannot reach the Server. Trying again…");

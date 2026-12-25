@@ -12,7 +12,13 @@ interface StoredLanEntry {
   updatedAt: number
 }
 
+interface StoredLanOptIn {
+  hostKey: string
+  updatedAt: number
+}
+
 const KEY = 'dsbot.lan.candidates'
+const OPT_IN_KEY = 'dsbot.lan.optin'
 const MAX_HOSTS = 20
 const MAX_CANDIDATES_PER_HOST = 8
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -20,6 +26,7 @@ const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 let customStorage: LanCacheStorage | null = null
 let defaultStoragePromise: Promise<LanCacheStorage | null> | null = null
 let memoryCache: Record<string, StoredLanEntry> | null = null
+let memoryOptInCache: Record<string, StoredLanOptIn> | null = null
 let opQueue: Promise<unknown> = Promise.resolve()
 
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -49,6 +56,7 @@ export function setLanCacheStorageForTest(storage: LanCacheStorage | null): void
   customStorage = storage
   defaultStoragePromise = null
   memoryCache = null
+  memoryOptInCache = null
   opQueue = Promise.resolve()
 }
 
@@ -166,9 +174,78 @@ export async function clearLanCandidates(hostDeviceId: string): Promise<void> {
 export async function clearAllLanCandidates(): Promise<void> {
   return enqueue(async () => {
     memoryCache = {}
+    memoryOptInCache = {}
     const storage = await resolveStorage()
     if (storage !== null) {
       await storage.deleteItemAsync(KEY).catch(() => {})
+      await storage.deleteItemAsync(OPT_IN_KEY).catch(() => {})
     }
+  })
+}
+
+async function readOptIns(): Promise<Record<string, StoredLanOptIn>> {
+  if (memoryOptInCache !== null) return memoryOptInCache
+  const storage = await resolveStorage()
+  if (storage !== null) {
+    try {
+      const raw = await storage.getItemAsync(OPT_IN_KEY)
+      if (raw !== null) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          memoryOptInCache = parsed as Record<string, StoredLanOptIn>
+          return memoryOptInCache
+        }
+      }
+    } catch { /* ignore corrupted opt-in record */ }
+  }
+  memoryOptInCache = {}
+  return memoryOptInCache
+}
+
+async function writeOptIns(map: Record<string, StoredLanOptIn>): Promise<void> {
+  const entries = Object.entries(map)
+  if (entries.length > MAX_HOSTS) {
+    entries.sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
+    map = Object.fromEntries(entries.slice(0, MAX_HOSTS))
+  }
+  memoryOptInCache = map
+  const storage = await resolveStorage()
+  if (storage !== null) {
+    await storage.setItemAsync(OPT_IN_KEY, JSON.stringify(map)).catch(() => {})
+  }
+}
+
+/**
+ * Records whether a specific host (pinned by hostKey) has opted into Trusted LAN Direct.
+ * Only hosts that advertised LAN Direct are eligible for default Android LAN-first probing.
+ */
+export async function setLanDirectOptIn(hostDeviceId: string, hostKey: string, enabled: boolean, now = Date.now()): Promise<void> {
+  if (!hostDeviceId || !hostKey) return
+  return enqueue(async () => {
+    const all = await readOptIns()
+    if (!enabled) {
+      if (!Object.hasOwn(all, hostDeviceId)) return
+      const next = { ...all }
+      delete next[hostDeviceId]
+      await writeOptIns(next)
+      return
+    }
+    await writeOptIns({ ...all, [hostDeviceId]: { hostKey, updatedAt: now } })
+  })
+}
+
+export async function hasLanDirectOptIn(hostDeviceId: string, hostKey: string, now = Date.now()): Promise<boolean> {
+  if (!hostDeviceId || !hostKey) return false
+  return enqueue(async () => {
+    const all = await readOptIns()
+    const entry = all[hostDeviceId]
+    if (!entry || typeof entry !== 'object') return false
+    if (entry.hostKey !== hostKey) {
+      const next = { ...all }
+      delete next[hostDeviceId]
+      await writeOptIns(next)
+      return false
+    }
+    return typeof entry.updatedAt === 'number' && now - entry.updatedAt <= CACHE_TTL_MS
   })
 }
