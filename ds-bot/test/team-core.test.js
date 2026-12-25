@@ -27,6 +27,7 @@ import {
 import { sectionFoldWrites } from '../src/client/team-actions.js'
 import { readRescuedForChat } from '../src/client/question-draft.js'
 import { legacyKeys, STORAGE } from '../src/client/storage.js'
+import { selectTrayBots } from '../src/client/tray-status.js'
 
 function makeStorage(initial = {}) {
   const map = new Map(Object.entries(initial))
@@ -1187,4 +1188,38 @@ test('team-core send resolves on host confirmation without waiting on a slow bac
   failSend = true
   await assert.rejects(() => actions.send('bot-a', 'hello'), /offline/)
   assert.equal(pullCalls, 1)
+})
+
+test('a Bot part switch clears the previous part running flag so the tray does not stay stuck on working', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const sessionStore = createSessionStore({ store })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  try {
+    store.roster.set(indexRoster({
+      bots: [{ id: 'b1', name: 'Bot', sessionId: 'b1-p1', parts: ['b1', 'b1-p1'] }],
+      rooms: [],
+    }))
+    store.work.set({ bots: { b1: { since: 1000, tool: 'bash' } }, rooms: {}, approvals: [], activeRooms: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+
+    // A mid-turn switch moves the Bot to a fresh part while the old part still has its
+    // running flag; the tray looks at every part of the Bot and reads it as working.
+    store.roster.set(indexRoster({
+      bots: [{ id: 'b1', name: 'Bot', sessionId: 'b1-p2', parts: ['b1', 'b1-p1', 'b1-p2'] }],
+      rooms: [],
+    }))
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, true)
+
+    store.work.set({ bots: {}, rooms: {}, approvals: [], activeRooms: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, false)
+    assert.equal(
+      selectTrayBots({ roster: store.roster.getSnapshot(), statuses: sessionStore.status.getSnapshot() }).find(row => row.id === 'b1')?.state,
+      'idle',
+    )
+  } finally {
+    stopRoster()
+    stopWork()
+  }
 })
