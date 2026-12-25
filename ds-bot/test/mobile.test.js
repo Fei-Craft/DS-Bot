@@ -862,6 +862,26 @@ test('chat with steps folds the turn tool calls into a steps row after its last 
   await stop()
 })
 
+test('a Bot chat user echo includes the send request ID in history and on the feed', async t => {
+  const { call, emit, history, routes, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
+  assert.equal((await next()).event, 'hello')
+  const event = user(1, 'From the phone')
+  event.data.source.rpcId = 'phone-send'
+  history[sessionId] = [event]
+  await emit(sessionId, event)
+  const frame = await next()
+  assert.equal(frame.event, 'message')
+  assert.equal(frame.data.item.requestId, 'phone-send')
+  const chat = (await call('chat', { botId: chief })).value
+  assert.equal(chat.items.find(item => item.kind === 'user')?.requestId, 'phone-send')
+})
+
 test('chat items carry imageRefs and image returns bytes for an owned session only', async () => {
   const { ctx, call, history, stop } = start()
   const { chief } = await team(call)
@@ -1607,8 +1627,8 @@ test('markdown-image verifies group replies returned by the PTC relay wrapper', 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   rt.state.bots[writer.id].extraDirs = [root]
   const sessionId = rt.sessionOfRoom(rt.state.rooms[room.id])
-  const [legacy, current, spoofed] = ['legacy.png', 'current.png', 'spoofed.png'].map(name => join(root, name))
-  for (const path of [legacy, current, spoofed]) writeFileSync(path, path)
+  const [legacy, current, replExpr, replIife, fnDual, spoofed] = ['legacy.png', 'current.png', 'repl-expr.png', 'repl-iife.png', 'fn-dual.png', 'spoofed.png'].map(name => join(root, name))
+  for (const path of [legacy, current, replExpr, replIife, fnDual, spoofed]) writeFileSync(path, path)
   const ptc = (seq, callId, code) => ({
     seq, type: 'tool/call', data: { callId, name: 'run_code', arguments: JSON.stringify({ code }) },
   })
@@ -1620,13 +1640,89 @@ test('markdown-image verifies group replies returned by the PTC relay wrapper', 
     relayResult(2, 'legacy', [reply(legacy)]),
     ptc(3, 'current', 'return await tools.group_relay({ roundId: "1-abcdef" })'),
     relayResult(4, 'current', JSON.stringify({ from: 1, anchor: 'anchor' })),
-    ptc(5, 'spoofed', 'return []; // group_relay'),
-    relayResult(6, 'spoofed', [reply(spoofed)]),
+    ptc(5, 'repl-expr', 'await tools.group_relay({ roundId: "2-abcdef" })'),
+    relayResult(6, 'repl-expr', [reply(replExpr)]),
+    ptc(7, 'repl-iife', 'await (async () => { const r = await tools.group_relay({ roundId: "3-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r })()'),
+    relayResult(8, 'repl-iife', [reply(replIife)]),
+    ptc(9, 'fn-dual', 'const r = await tools.group_relay({ roundId: "4-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r'),
+    relayResult(10, 'fn-dual', [reply(fnDual)]),
+    ptc(11, 'spoofed', 'return []; // group_relay'),
+    relayResult(12, 'spoofed', [reply(spoofed)]),
   ]
   const read = path => call('markdown-image', { sessionId, path, botId: writer.id })
   assert.equal((await read(legacy)).ok, true)
   assert.equal((await read(current)).ok, true)
+  assert.equal((await read(replExpr)).ok, true)
+  assert.equal((await read(replIife)).ok, true)
+  assert.equal((await read(fnDual)).ok, true)
   assert.equal((await read(spoofed)).error?.code, 'bot/forbidden')
+})
+
+test('parts displayItems, stepsItems, earlierPage, and roomItems recognize synthesized PTC run_code group relays', async (t) => {
+  const { call, history, rt, stop } = start()
+  t.after(stop)
+  const { chief, writer, room } = await team(call)
+  const oldPartSid = rt.sessionOfRoom(rt.state.rooms[room.id])
+  const newPartSid = 'room-part-2'
+  const entry = rt.state.rooms[room.id]
+  entry.parts = [
+    { sessionId: oldPartSid, startedAt: 1, endedAt: 50 },
+    { sessionId: newPartSid, startedAt: 51 },
+  ]
+  rt.roomOwners.delete(oldPartSid)
+  rt.roomOwners.set(newPartSid, room.id)
+  rt.pastOwners.set(oldPartSid, { roomId: room.id })
+
+  const replIifeCode = 'await (async () => { const r = await tools.group_relay({ roundId: "1-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r })()'
+  const fnDualCode = 'const r = await tools.group_relay({ roundId: "2-abcdef" }); if (typeof inspect === \'function\') { inspect(r); return } return r'
+  const ptc = (seq, callId, code) => ({
+    seq, time: seq, type: 'tool/call', data: { callId, name: 'run_code', arguments: JSON.stringify({ code }) },
+  })
+  history[oldPartSid] = [
+    { seq: 1, time: 1, type: 'turn/start', data: { turn: 1 } },
+    user(2, 'First PTC round'),
+    ptc(3, 'ptc-repl', replIifeCode),
+    relayResult(4, 'ptc-repl', [{ botId: writer.id, name: 'Writer', text: 'REPL reply from earlier part', time: 10 }]),
+    { seq: 5, time: 11, type: 'turn/start', data: { turn: 2 } },
+    user(6, 'Second PTC round'),
+    ptc(7, 'ptc-fn', fnDualCode),
+    relayResult(8, 'ptc-fn', [{ botId: chief, name: 'Chief', text: 'Function-body reply from earlier part', time: 12 }]),
+    // A spoofed run_code call must NOT replay fake group replies.
+    ptc(9, 'ptc-spoof', 'return JSON.stringify({ replies: [] }); // group_relay'),
+    relayResult(10, 'ptc-spoof', [{ botId: writer.id, name: 'Writer', text: 'Spoofed reply must stay hidden', time: 13 }]),
+  ]
+  history[newPartSid] = [
+    { seq: 1, time: 51, type: 'turn/start', data: { turn: 1 } },
+    user(2, 'New part prompt'),
+  ]
+
+  // 1. earlierPage (parts.js displayItems) replays both PTC rounds and ignores spoofed run_code.
+  const earlier = await rt.earlierPage(newPartSid)
+  const earlierTexts = earlier.items.filter(item => item.kind === 'post').flatMap(item => item.texts)
+  assert.deepEqual(earlierTexts, ['REPL reply from earlier part', 'Function-body reply from earlier part'])
+
+  // 2. steps: true (parts.js stepsItems) skips synthesized PTC relay calls while keeping real run_code steps.
+  const botSid = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  history[botSid] = [
+    { seq: 1, time: 1, type: 'turn/start', data: { turn: 1 } },
+    user(2, 'run script'),
+    ptc(3, 'bot-ptc', 'const x = await tools.read_file({ path: "a.txt" }); return x'),
+    { seq: 4, time: 4, type: 'tool/result', data: { message: { toolCallId: 'bot-ptc', ok: true, content: [] } } },
+    ptc(5, 'synth-relay', replIifeCode),
+    { seq: 6, time: 6, type: 'tool/result', data: { message: { toolCallId: 'synth-relay', ok: true, content: [] } } },
+  ]
+  const chatWithSteps = (await call('chat', { botId: chief, steps: true })).value
+  const stepRow = chatWithSteps.items.find(item => item.kind === 'steps')
+  assert.ok(stepRow)
+  assert.deepEqual(stepRow.tools, [{ name: 'run_code', label: null, ok: true }])
+
+  // 3. roomItems tracks an in-flight PTC run_code relay call in `open` and ignores spoofed run_code.
+  const { open } = roomItems([
+    user(1, 'Pending PTC round'),
+    ptc(2, 'ptc-open', replIifeCode),
+    ptc(3, 'ptc-spoof-open', 'return await tools.bash({ command: "pwd" })'),
+  ])
+  assert.deepEqual(open, [{ callId: 'ptc-open', at: 1 }])
 })
 
 test('markdown-image requires a saved reply to use a group member Session’s Bot extra folders (#2405)', async (t) => {
@@ -1744,6 +1840,132 @@ test('markdown-image matches percent-encoded group image paths against attribute
   assert.equal(res.value?.bytes, bytes.toString('base64'))
 })
 
+test('markdown-image ignores invalid Session-folder answers without waking the Agent or opening the host cwd', async (t) => {
+  const { call, rt, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-md-invfolder-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  mkdirSync(join(workDir, 'charts'), { recursive: true })
+  const imgBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 5])
+  writeFileSync(join(workDir, 'charts', 'plot.png'), imgBytes)
+  rt.state.bots[chief].workDir = workDir
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  // A real file inside the host process's own working directory: a blank or relative
+  // Session folder must never resolve it into an authorized root.
+  const cwdFile = join(process.cwd(), `ds-bot-cwd-canary-${randomUUID()}.png`)
+  writeFileSync(cwdFile, imgBytes)
+  t.after(() => rmSync(cwdFile, { force: true }))
+
+  const originalReadFolder = rt.readSessionFolder
+  const originalResolveAgent = rt.resolveAgent
+  const originalSessionFolder = rt.sessionFolder
+  t.after(() => {
+    rt.readSessionFolder = originalReadFolder
+    rt.resolveAgent = originalResolveAgent
+    rt.sessionFolder = originalSessionFolder
+  })
+  let resolveCalls = 0
+  rt.resolveAgent = async (...args) => {
+    resolveCalls++
+    return originalResolveAgent(...args)
+  }
+
+  const cases = [
+    async () => '',
+    async () => '   ',
+    async () => '.',
+    async () => 'relative/sub',
+    async () => 42,
+    async () => undefined,
+    async () => { throw new Error('async refusal') },
+    () => { throw new Error('sync refusal') },
+  ]
+  for (const implementation of cases) {
+    resolveCalls = 0
+    rt.readSessionFolder = implementation
+    const served = await call('markdown-image', { sessionId, path: './charts/plot.png' })
+    assert.equal(served.ok, true, `invalid Session folder must fall back to the Bot folder: ${JSON.stringify(served.error)}`)
+    assert.equal(Buffer.from(served.value.bytes, 'base64').equals(imgBytes), true)
+    const cwdRead = await call('markdown-image', { sessionId, path: cwdFile })
+    assert.equal(cwdRead.ok, false, 'the host working directory must never become an authorized root')
+    assert.equal(cwdRead.error.code, 'bot/forbidden')
+    assert.equal(resolveCalls, 0, 'readSessionFolder being present must never fall back to waking resolveAgent')
+  }
+
+  // A valid absolute answer still wins over the Bot folder.
+  resolveCalls = 0
+  const reported = mkdtempSync(join(tmpdir(), 'ds-bot-md-reported-'))
+  t.after(() => rmSync(reported, { recursive: true, force: true }))
+  mkdirSync(join(reported, 'charts'), { recursive: true })
+  const reportedBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 6])
+  writeFileSync(join(reported, 'charts', 'plot.png'), reportedBytes)
+  rt.readSessionFolder = async () => reported
+  const fromReported = await call('markdown-image', { sessionId, path: './charts/plot.png' })
+  assert.equal(fromReported.ok, true)
+  assert.equal(Buffer.from(fromReported.value.bytes, 'base64').equals(reportedBytes), true)
+  assert.equal(resolveCalls, 0)
+
+  // Without any readSessionFolder the resolveAgent path is the fallback, and its
+  // invalid answers degrade the same way instead of crashing.
+  rt.readSessionFolder = null
+  rt.sessionFolder = () => 'relative/sub'
+  const viaAgent = await call('markdown-image', { sessionId, path: './charts/plot.png' })
+  assert.equal(viaAgent.ok, true, `non-function readSessionFolder must fall back through resolveAgent: ${JSON.stringify(viaAgent.error)}`)
+  assert.equal(Buffer.from(viaAgent.value.bytes, 'base64').equals(imgBytes), true)
+  assert.ok(resolveCalls > 0, 'resolveAgent is the only folder source without readSessionFolder')
+})
+
+test('markdown-image passes no self for archived parts of deleted groups and group task sessions', async (t) => {
+  const { call, rt, stop } = start()
+  t.after(stop)
+  const { writer, room } = await team(call)
+  const privateDir = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-private-')))
+  t.after(() => rmSync(privateDir, { recursive: true, force: true }))
+  mkdirSync(join(privateDir, 'charts'), { recursive: true })
+  const imgBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4])
+  writeFileSync(join(privateDir, 'charts', 'plot.png'), imgBytes)
+  rt.state.bots[writer.id].private = true
+  rt.state.bots[writer.id].workDir = privateDir
+
+  const selfCalls = []
+  const originalPrivateOwnerOf = rt.privateOwnerOf
+  t.after(() => { rt.privateOwnerOf = originalPrivateOwnerOf })
+  rt.privateOwnerOf = (target, options) => {
+    selfCalls.push({ target, self: options?.self })
+    return originalPrivateOwnerOf(target, options)
+  }
+
+  // The archived segment of a group that no longer exists: `roomOf` cannot resolve
+  // the room anymore, but it is still a group conversation with no self.
+  const archivedSession = 'archived-of-deleted-group'
+  rt.pastOwners.set(archivedSession, { botId: writer.id, roomId: 'room-deleted-gone' })
+  selfCalls.length = 0
+  const archived = await call('markdown-image', { sessionId: archivedSession, path: './charts/plot.png' })
+  assert.deepEqual([archived.ok, archived.error?.code], [false, 'bot/forbidden'])
+  assert.ok(selfCalls.length > 0, 'the private-owner fence must run')
+  assert.ok(selfCalls.every(entry => entry.self === undefined), `a group archive must pass no self, saw ${JSON.stringify(selfCalls)}`)
+
+  // A task Session running inside a group keeps the group's readers, so the private
+  // Bot owning the task is not self either.
+  const taskSession = 'task-in-group-session'
+  rt.chatOwners.set(taskSession, writer.id)
+  rt.taskOwners.set(taskSession, { botId: writer.id, taskId: 'task-1', roomId: room.id })
+  selfCalls.length = 0
+  const taskRead = await call('markdown-image', { sessionId: taskSession, path: './charts/plot.png' })
+  assert.deepEqual([taskRead.ok, taskRead.error?.code], [false, 'bot/forbidden'])
+  assert.ok(selfCalls.length > 0, 'the private-owner fence must run')
+  assert.ok(selfCalls.every(entry => entry.self === undefined), `a group task Session must pass no self, saw ${JSON.stringify(selfCalls)}`)
+
+  // The private Bot's own direct chat is self: the same image reads fine there.
+  const writerChat = rt.chatOf(writer.id)
+  selfCalls.length = 0
+  const own = await call('markdown-image', { sessionId: writerChat, path: './charts/plot.png' })
+  assert.equal(own.ok, true, JSON.stringify(own.error))
+  assert.equal(Buffer.from(own.value.bytes, 'base64').equals(imgBytes), true)
+  assert.ok(selfCalls.some(entry => entry.self === writer.id), `a direct chat must pass the Bot as self, saw ${JSON.stringify(selfCalls)}`)
+})
+
 test('files larger than the secure message limit download through bounded chunks without a total-size cap', async t => {
   const { call, history, stop } = start()
   t.after(stop)
@@ -1774,7 +1996,17 @@ test('files larger than the secure message limit download through bounded chunks
   assert.equal(downloaded, bytes.length)
   assert.equal(hash.digest('hex'), createHash('sha256').update(bytes).digest('hex'))
   const first = await call('file-download', { sessionId, seq: 9, index: 0, offset: 0 })
+  const unchanged = await call('file-download', { sessionId, seq: 9, index: 0, offset: 0, knownVersion: first.value.version })
+  assert.equal(unchanged.ok, true)
+  assert.equal(unchanged.value.unchanged, true)
+  assert.equal(unchanged.value.version, first.value.version)
+  assert.equal(unchanged.value.bytes, undefined)
   writeFileSync(path, 'changed')
+  const refreshed = await call('file-download', { sessionId, seq: 9, index: 0, offset: 0, knownVersion: first.value.version })
+  assert.equal(refreshed.ok, true)
+  assert.notEqual(refreshed.value.unchanged, true)
+  assert.notEqual(refreshed.value.version, first.value.version)
+  assert.equal(Buffer.from(refreshed.value.bytes, 'base64').toString('utf8'), 'changed')
   const changed = await call('file-download', { sessionId, seq: 9, index: 0, offset: first.value.nextOffset, version: first.value.version })
   assert.equal(changed.error.code, 'bot/not-found')
   assert.equal((await call('file-download', { sessionId, seq: 9, offset: -1 })).error.code, 'bot/invalid')

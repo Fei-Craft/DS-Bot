@@ -514,8 +514,15 @@ export function ModelsEditor({
   const list = useRef(null)
   const box = useRef(null)
   const mounted = useRef(true)
+  const askEpoch = useRef(0)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  useEffect(() => { setAskError(''); setAskSource(null); setPicker(null) }, [draft.baseURL, draft.api, draft.key])
+  useEffect(() => {
+    askEpoch.current += 1
+    setAsking(false)
+    setAskError('')
+    setAskSource(null)
+    setPicker(null)
+  }, [draft.baseURL, draft.api, draft.key])
   const order = view.rows.map(row => row.id).join('\u0000')
   useFlip(list, order, '[data-flip]:not([data-dragging])')
   useMorph(box, picker === null ? 'list' : 'picker')
@@ -600,13 +607,15 @@ export function ModelsEditor({
       onNeedEndpoint?.()
       return
     }
+    const epoch = ++askEpoch.current
+    const current = () => mounted.current && askEpoch.current === epoch
     setAsking(true)
     setAskError('')
     setAskSource(source)
     const runDiscover = source === 'catalog' && typeof discoverCatalog === 'function' ? discoverCatalog : discover
     void Promise.resolve(runDiscover())
       .then((candidates) => {
-        if (!mounted.current) return
+        if (!current()) return
         // Gateways can list an id twice; the first entry stands.
         const seen = new Set()
         const found = (Array.isArray(candidates) ? candidates : []).filter((model) => {
@@ -618,8 +627,8 @@ export function ModelsEditor({
         setAskSource(null)
         setPicker(found)
       })
-      .catch((error) => { if (mounted.current) setAskError(error?.message ?? String(error)) })
-      .finally(() => { if (mounted.current) setAsking(false) })
+      .catch((error) => { if (current()) setAskError(error?.message ?? String(error)) })
+      .finally(() => { if (current()) setAsking(false) })
   }
   // A catalog the user never edited is not a list of their choices: what the picker
   // checks becomes the list. An edited list keeps the ids the endpoint does not name.
@@ -947,7 +956,7 @@ function ModelForm({ row, detail, mode, disabled, canDelete, taken, focusContext
       const next = ['text', 'image'].filter(kind => nextSet.has(kind))
       if (next.length === 0) return
       const updated = { ...model, [key]: next }
-      if (family === 'deepseek' && !next.includes('image')) { delete updated.imagePixelBudget; delete updated.imageMaxBytes }
+      if (family === 'deepseek' && !next.includes('image')) { delete updated.imagePixelBudget; delete updated.imageMaxBytes; delete updated.imageTargetBytes }
       onChange(updated)
     },
   })

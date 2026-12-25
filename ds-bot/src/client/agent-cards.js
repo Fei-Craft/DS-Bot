@@ -1,7 +1,7 @@
 // Local agent discovery, CLI logos, CLI pickers and the engine-switch confirmation shared
 // by Create Bot, Bot details and Bot settings.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
+import { agentAvatar, isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { call } from './api.js'
 import { runModeNotes } from './bot-draft.js'
 import { CheckIcon } from './icons.js'
@@ -274,7 +274,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
 }
 
 export const RunModeSwitch = ({ mode, setMode }) => h(Segmented, { label: t('Engine'), value: mode },
-  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Built-in engine')),
+  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Model API')),
   h('button', { type: 'button', 'aria-pressed': mode === 'local', onClick: () => setMode('local') }, t('Local agent')))
 
 export const ReadingModels = () => h('span', { className: 'bt-loading' },

@@ -1,6 +1,5 @@
-// Official brand marks and clean domain metadata for DS Bot's Plugins panel.
-// - Playwright mark: official SVG paths from playwright.dev/img/playwright-logo.svg (Apache-2.0)
-// - Chrome mark: clean 4-color Chrome wheel for Chrome DevTools MCP
+// Brand marks and clean domain metadata for DS Bot's Plugins panel.
+// All built-in marks are original DS Bot artwork.
 // Marks render in calm grayscale when inactive and bloom into full color on
 // activation, matching Connectors (connectors-page.js).
 import { createElement as h } from 'react'
@@ -8,24 +7,19 @@ import { isExternalBrowserPlugin } from './browser-plugin-mode.js'
 
 const svg = (...kids) => h('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true }, ...kids)
 
-// Official Playwright logo (https://playwright.dev/img/playwright-logo.svg, viewBox 400x400).
-const PlaywrightOfficialMark = () => h('svg', { width: 22, height: 22, viewBox: '20 68 352 270', fill: 'none', 'aria-hidden': true },
-  h('path', { d: 'M136.444 221.556C123.558 225.213 115.104 231.625 109.535 238.032C114.869 233.364 122.014 229.08 131.652 226.348C141.51 223.554 149.92 223.574 156.869 224.915V219.481C150.941 218.939 144.145 219.371 136.444 221.556ZM108.946 175.876L61.0895 188.484C61.0895 188.484 61.9617 189.716 63.5767 191.36L104.153 180.668C104.153 180.668 103.578 188.077 98.5847 194.705C108.03 187.559 108.946 175.876 108.946 175.876ZM149.005 288.347C81.6582 306.486 46.0272 228.438 35.2396 187.928C30.2556 169.229 28.0799 155.067 27.5 145.928C27.4377 144.979 27.4665 144.179 27.5336 143.446C24.04 143.657 22.3674 145.473 22.7077 150.721C23.2876 159.855 25.4633 174.016 30.4473 192.721C41.2301 233.225 76.8659 311.273 144.213 293.134C158.872 289.185 169.885 281.992 178.152 272.81C170.532 279.692 160.995 285.112 149.005 288.347ZM161.661 128.11V132.903H188.077C187.535 131.206 186.989 129.677 186.447 128.11H161.661Z', fill: '#2D4552' }),
-  h('path', { d: 'M193.981 167.584C205.861 170.958 212.144 179.287 215.465 186.658L228.711 190.42C228.711 190.42 226.904 164.623 203.57 157.995C181.741 151.793 168.308 170.124 166.674 172.496C173.024 167.972 182.297 164.268 193.981 167.584ZM299.422 186.777C277.573 180.547 264.145 198.916 262.535 201.255C268.89 196.736 278.158 193.031 289.837 196.362C301.698 199.741 307.976 208.06 311.307 215.436L324.572 219.212C324.572 219.212 322.736 193.41 299.422 186.777ZM286.262 254.795L176.072 223.99C176.072 223.99 177.265 230.038 181.842 237.869L274.617 263.805C282.255 259.386 286.262 254.795 286.262 254.795ZM209.867 321.102C122.618 297.71 133.166 186.543 147.284 133.865C153.097 112.156 159.073 96.0203 164.029 85.204C161.072 84.5953 158.623 86.1529 156.203 91.0746C150.941 101.747 144.212 119.124 137.7 143.45C123.586 196.127 113.038 307.29 200.283 330.682C241.406 341.699 273.442 324.955 297.323 298.659C274.655 319.19 245.714 330.701 209.867 321.102Z', fill: '#2D4552' }),
-  h('path', { d: 'M161.661 262.296V239.863L99.3324 257.537C99.3324 257.537 103.938 230.777 136.444 221.556C146.302 218.762 154.713 218.781 161.661 220.123V128.11H192.869C189.471 117.61 186.184 109.526 183.423 103.909C178.856 94.612 174.174 100.775 163.545 109.665C156.059 115.919 137.139 129.261 108.668 136.933C80.1966 144.61 57.179 142.574 47.5752 140.911C33.9601 138.562 26.8387 135.572 27.5049 145.928C28.0847 155.062 30.2605 169.224 35.2445 187.928C46.0272 228.433 81.663 306.481 149.01 288.342C166.602 283.602 179.019 274.233 187.626 262.291H161.661V262.296ZM61.0848 188.484L108.946 175.876C108.946 175.876 107.551 194.288 89.6087 199.018C71.6614 203.743 61.0848 188.484 61.0848 188.484Z', fill: '#E2574C' }),
-  h('path', { d: 'M341.786 129.174C329.345 131.355 299.498 134.072 262.612 124.185C225.716 114.304 201.236 97.0224 191.537 88.8994C177.788 77.3834 171.74 69.3802 165.788 81.4857C160.526 92.163 153.797 109.54 147.284 133.866C133.171 186.543 122.623 297.706 209.867 321.098C297.093 344.47 343.53 242.92 357.644 190.238C364.157 165.917 367.013 147.5 367.799 135.625C368.695 122.173 359.455 126.078 341.786 129.174ZM166.497 172.756C166.497 172.756 180.246 151.372 203.565 158C226.899 164.628 228.706 190.425 228.706 190.425L166.497 172.756ZM223.42 268.713C182.403 256.698 176.077 223.99 176.077 223.99L286.262 254.796C286.262 254.791 264.021 280.578 223.42 268.713ZM262.377 201.495C262.377 201.495 276.107 180.126 299.422 186.773C322.736 193.411 324.572 219.208 324.572 219.208L262.377 201.495Z', fill: '#2EAD33' }),
-  h('path', { d: 'M139.88 246.04L99.3324 257.532C99.3324 257.532 103.737 232.44 133.607 222.496L110.647 136.33L108.663 136.933C80.1918 144.611 57.1742 142.574 47.5704 140.911C33.9554 138.563 26.834 135.572 27.5001 145.929C28.08 155.063 30.2557 169.224 35.2397 187.929C46.0225 228.433 81.6583 306.481 149.005 288.342L150.989 287.719L139.88 246.04ZM61.0848 188.485L108.946 175.876C108.946 175.876 107.551 194.288 89.6087 199.018C71.6615 203.743 61.0848 188.485 61.0848 188.485Z', fill: '#D65348' }),
-  h('path', { d: 'M225.27 269.163L223.415 268.712C182.398 256.698 176.072 223.99 176.072 223.99L232.89 239.872L262.971 124.281L262.607 124.185C225.711 114.304 201.232 97.0224 191.532 88.8994C177.783 77.3834 171.735 69.3802 165.783 81.4857C160.526 92.163 153.797 109.54 147.284 133.866C133.171 186.543 122.623 297.706 209.867 321.097L211.655 321.5L225.27 269.163ZM166.497 172.756C166.497 172.756 180.246 151.372 203.565 158C226.899 164.628 228.706 190.425 228.706 190.425L166.497 172.756Z', fill: '#1D8D22' }),
-  h('path', { d: 'M141.946 245.451L131.072 248.537C133.641 263.019 138.169 276.917 145.276 289.195C146.513 288.922 147.74 288.687 149 288.342C152.302 287.451 155.364 286.348 158.312 285.145C150.371 273.361 145.118 259.789 141.946 245.451ZM137.7 143.451C132.112 164.307 127.113 194.326 128.489 224.436C130.952 223.367 133.554 222.371 136.444 221.551L138.457 221.101C136.003 188.939 141.308 156.165 147.284 133.866C148.799 128.225 150.318 122.978 151.832 118.085C149.393 119.637 146.767 121.228 143.776 122.867C141.759 129.093 139.722 135.898 137.7 143.451Z', fill: '#C04B41' }),
-)
-
-// Official-geometry 4-color Chrome wheel for Chrome DevTools MCP (zero SVG IDs).
-const ChromeDevtoolsMark = () => svg(
-  h('path', { d: 'M3.51 7.1A9.8 9.8 0 0 1 20.49 7.1H12a4.9 4.9 0 0 0-4.24 7.35Z', fill: '#EA4335' }),
-  h('path', { d: 'M20.49 7.1A9.8 9.8 0 0 1 12 21.8l4.24-7.35A4.9 4.9 0 0 0 12 7.1Z', fill: '#FBBC04' }),
-  h('path', { d: 'M12 21.8A9.8 9.8 0 0 1 3.51 7.1l4.25 7.35a4.9 4.9 0 0 0 8.48 0Z', fill: '#34A853' }),
-  h('circle', { cx: 12, cy: 12, r: 5.05, fill: '#FFFFFF' }),
-  h('circle', { cx: 12, cy: 12, r: 3.85, fill: '#4285F4' }),
+// Bot Browser: clean browser frame with a crisp interactive pointer cursor.
+const BotBrowserMark = () => svg(
+  h('rect', { x: 2.5, y: 4, width: 19, height: 16, rx: 3.2, stroke: '#2563EB', strokeWidth: 1.6 }),
+  h('path', { d: 'M2.5 8.5h19', stroke: '#3B82F6', strokeWidth: 1.4 }),
+  h('circle', { cx: 5.4, cy: 6.3, r: 0.85, fill: '#3B82F6' }),
+  h('circle', { cx: 7.9, cy: 6.3, r: 0.85, fill: '#60A5FA' }),
+  h('path', {
+    d: 'M10.2 11.1 16.4 13.7l-2.6.8-.9 2.6-2.7-6Z',
+    fill: '#10B981',
+    stroke: '#059669',
+    strokeWidth: 1.15,
+    strokeLinejoin: 'round',
+  }),
 )
 
 // Read-only Browser: clean browser frame with a quiet cobalt viewing eye.
@@ -77,21 +71,149 @@ const ModularPluginMark = () => svg(
   h('path', { d: 'M12 12v7.4M5.6 8.3 12 12l6.4-3.7', stroke: '#6366F1', strokeWidth: 1.4, strokeLinejoin: 'round' }),
 )
 
-export const ExtensionsClusterMark = ModularPluginMark
+// Bespoke original marks for curated Bot & sidebar plugins.
+const StarboardMark = () => svg(
+  h('path', { d: 'M6.5 16.5 11.5 7.5l6 4.5-5 5.5-6-1Z', stroke: '#6366F1', strokeWidth: 1.45, strokeLinejoin: 'round' }),
+  h('path', { d: 'm12 4.2.9 2.3 2.4.9-2.4.9-.9 2.3-.9-2.3-2.4-.9 2.4-.9.9-2.3Z', fill: '#F59E0B' }),
+  h('circle', { cx: 6.5, cy: 16.5, r: 2, fill: '#10B981' }),
+  h('circle', { cx: 17.5, cy: 12, r: 1.9, fill: '#3B82F6' }),
+  h('circle', { cx: 12.5, cy: 17.5, r: 1.8, fill: '#8B5CF6' }),
+)
+
+const ThreadMapMark = () => svg(
+  h('path', { d: 'M6.5 5.5v13M6.5 9.5h4.5a3 3 0 0 1 3 3v3a3 3 0 0 0 3 3', stroke: '#0EA5E9', strokeWidth: 1.65, strokeLinecap: 'round' }),
+  h('circle', { cx: 6.5, cy: 5.5, r: 2.1, fill: '#2563EB' }),
+  h('circle', { cx: 6.5, cy: 18.5, r: 2.1, fill: '#10B981' }),
+  h('circle', { cx: 17, cy: 18.5, r: 2.1, fill: '#6366F1' }),
+  h('circle', { cx: 14, cy: 12.5, r: 1.7, fill: '#0EA5E9' }),
+)
+
+const HeadbotMark = () => svg(
+  h('rect', { x: 8.5, y: 4, width: 7, height: 5.5, rx: 1.8, stroke: '#4F46E5', strokeWidth: 1.55 }),
+  h('path', { d: 'M12 9.5v3.2M6.5 15.2v-2.5h11v2.5', stroke: '#6366F1', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+  h('rect', { x: 3.5, y: 15.2, width: 6, height: 4.8, rx: 1.6, fill: '#10B981' }),
+  h('rect', { x: 14.5, y: 15.2, width: 6, height: 4.8, rx: 1.6, fill: '#0EA5E9' }),
+)
+
+const EnhanceMark = () => svg(
+  h('rect', { x: 4, y: 4, width: 12.5, height: 16, rx: 2.5, stroke: '#2563EB', strokeWidth: 1.55 }),
+  h('path', { d: 'M7.2 8.8h6M7.2 12.2h4.5M7.2 15.6h3.5', stroke: '#3B82F6', strokeWidth: 1.5, strokeLinecap: 'round' }),
+  h('path', { d: 'm18 11.2.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z', fill: '#F59E0B' }),
+)
+
+const ReflexMark = () => svg(
+  h('path', { d: 'M5 12a7 7 0 0 1 12.2-4.7M19 12a7 7 0 0 1-12.2 4.7', stroke: '#0EA5E9', strokeWidth: 1.55, strokeLinecap: 'round' }),
+  h('path', { d: 'M13 6.5 8.8 12.5h3.4L11 17.5l4.2-6h-3.4L13 6.5Z', fill: '#F59E0B', stroke: '#D97706', strokeWidth: 0.9, strokeLinejoin: 'round' }),
+)
+
+const ChannelMark = () => svg(
+  h('path', { d: 'M4.5 6.8A2.8 2.8 0 0 1 7.3 4h9.4a2.8 2.8 0 0 1 2.8 2.8v6.4a2.8 2.8 0 0 1-2.8 2.8H11l-4 3.5V16h-.3a2.2 2.2 0 0 1-2.2-2.2V6.8Z', stroke: '#10B981', strokeWidth: 1.6, strokeLinejoin: 'round' }),
+  h('path', { d: 'M8.5 9.2h7M8.5 12.4h4.8', stroke: '#059669', strokeWidth: 1.6, strokeLinecap: 'round' }),
+)
+
+const ModelPanelMark = () => svg(
+  h('path', { d: 'M5 7h14M5 12h14M5 17h14', stroke: '#94A3B8', strokeWidth: 1.55, strokeLinecap: 'round' }),
+  h('circle', { cx: 9, cy: 7, r: 2.2, fill: '#4F46E5' }),
+  h('circle', { cx: 15, cy: 12, r: 2.2, fill: '#0EA5E9' }),
+  h('circle', { cx: 11, cy: 17, r: 2.2, fill: '#10B981' }),
+)
+
+const ChartsMark = () => svg(
+  h('path', { d: 'M4.5 19h15', stroke: '#64748B', strokeWidth: 1.5, strokeLinecap: 'round' }),
+  h('rect', { x: 6, y: 12, width: 2.8, height: 5.5, rx: 1, fill: '#3B82F6' }),
+  h('rect', { x: 10.6, y: 8.5, width: 2.8, height: 9, rx: 1, fill: '#6366F1' }),
+  h('rect', { x: 15.2, y: 5.5, width: 2.8, height: 12, rx: 1, fill: '#10B981' }),
+)
+
+const PomodoroMark = () => svg(
+  h('circle', { cx: 12, cy: 13, r: 7.2, stroke: '#EF4444', strokeWidth: 1.65 }),
+  h('path', { d: 'M9.5 3.5h5M12 13V9.2M12 13l2.6 1.8', stroke: '#F97316', strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+)
+
+const TimezoneMark = () => svg(
+  h('circle', { cx: 12, cy: 12, r: 8.2, stroke: '#0EA5E9', strokeWidth: 1.6 }),
+  h('path', { d: 'M12 3.8a12 12 0 0 1 0 16.4M4.2 12h15.6', stroke: '#38BDF8', strokeWidth: 1.35 }),
+  h('path', { d: 'M12 7.8V12l3 1.8', stroke: '#2563EB', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+)
+
+const TrajectoryMark = () => svg(
+  h('path', { d: 'M4 15.5 8.2 10l3.6 3.5 4.2-6.5 4 4', stroke: '#6366F1', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+  h('circle', { cx: 8.2, cy: 10, r: 1.8, fill: '#0EA5E9' }),
+  h('circle', { cx: 16, cy: 7, r: 1.8, fill: '#10B981' }),
+)
+
+const LensMark = () => svg(
+  h('circle', { cx: 10.8, cy: 10.8, r: 6.2, stroke: '#7C3AED', strokeWidth: 1.65 }),
+  h('path', { d: 'm15.5 15.5 4 4', stroke: '#7C3AED', strokeWidth: 1.85, strokeLinecap: 'round' }),
+  h('circle', { cx: 10.8, cy: 10.8, r: 2.1, fill: '#0EA5E9' }),
+)
+
+const GitTreeMark = () => svg(
+  h('path', { d: 'M7.5 6.5v11M16.5 8.5v2a3 3 0 0 1-3 3H7.5', stroke: '#F97316', strokeWidth: 1.7, strokeLinecap: 'round' }),
+  h('circle', { cx: 7.5, cy: 6.2, r: 2.1, fill: '#EA580C' }),
+  h('circle', { cx: 7.5, cy: 17.8, r: 2.1, fill: '#10B981' }),
+  h('circle', { cx: 16.5, cy: 7.5, r: 2.1, fill: '#3B82F6' }),
+)
+
+const RepoXrayMark = () => svg(
+  h('rect', { x: 4, y: 4.5, width: 7.2, height: 15, rx: 1.8, stroke: '#4F46E5', strokeWidth: 1.55 }),
+  h('rect', { x: 13.2, y: 4.5, width: 6.8, height: 6.5, rx: 1.8, fill: '#0EA5E9' }),
+  h('rect', { x: 13.2, y: 13, width: 6.8, height: 6.5, rx: 1.8, fill: '#10B981' }),
+)
+
+const VaultMark = () => svg(
+  h('path', { d: 'M12 3.8 18.8 6.5v5.3c0 4.2-2.8 7.5-6.8 8.7-4-1.2-6.8-4.5-6.8-8.7V6.5L12 3.8Z', stroke: '#2563EB', strokeWidth: 1.6, strokeLinejoin: 'round' }),
+  h('circle', { cx: 12, cy: 11, r: 1.8, fill: '#10B981' }),
+  h('path', { d: 'M12 12.8v2.6', stroke: '#10B981', strokeWidth: 1.7, strokeLinecap: 'round' }),
+)
+
+const DeckMark = () => svg(
+  h('rect', { x: 4.5, y: 6, width: 11.5, height: 13, rx: 2.2, stroke: '#6366F1', strokeWidth: 1.55 }),
+  h('path', { d: 'M9 4.2h8.2a2.2 2.2 0 0 1 2.2 2.2v10.5', stroke: '#0EA5E9', strokeWidth: 1.55, strokeLinecap: 'round' }),
+)
+
+const DivinationMark = () => svg(
+  h('path', { d: 'M5.5 7h13M5.5 12h4.8M13.7 12h4.8M5.5 17h13', stroke: '#D97706', strokeWidth: 2, strokeLinecap: 'round' }),
+)
 
 const PLUGIN_MARKS = {
+  'builtin:bot-browser': BotBrowserMark,
   'builtin:readonly': ReadonlyBrowserMark,
-  'builtin:refs': PlaywrightOfficialMark,
-  'builtin:script': PlaywrightOfficialMark,
-  'builtin:task': PlaywrightOfficialMark,
-  'mcp:playwright-mcp': PlaywrightOfficialMark,
-  'mcp:chrome-devtools-mcp': ChromeDevtoolsMark,
+  'dsh:dsbot-starboard': StarboardMark,
+  'dsh:dsbot-thread-map': ThreadMapMark,
+  'dsh:ds-headbot': HeadbotMark,
+  'dsh:dsh-enhance': EnhanceMark,
+  'dsh:dsh-reflex': ReflexMark,
+  'dsh:dsbot-channel': ChannelMark,
+  'dsh:ds-bot-plugin-model-panel': ModelPanelMark,
+  'dsh:ds-bot-plugin-rhp-charts': ChartsMark,
+  'dsh:ds-bot-plugin-pomodoro-timer': PomodoroMark,
+  'dsh:ds-bot-plugin-timezone-guard': TimezoneMark,
+  'dsh:ds-bot-plugin-session-trajectory': TrajectoryMark,
+  'dsh:ds-bot-plugin-mcp-call-lens': LensMark,
+  'dsh:ds-bot-plugin-git-commit-tree': GitTreeMark,
+  'dsh:ds-bot-plugin-repo-xray': RepoXrayMark,
+  'dsh:ds-bot-bitwarden-secrets': VaultMark,
+  'dsh:ds-bot-plugin-adeck': DeckMark,
+  'dsh:ds-bot-plugin-divination': DivinationMark,
+  'mcp:grok-bot-bridge': ProtocolMark,
 }
 
 const DOMAIN_HINT_RULES = [
+  [/(?:^|[-_:/\s])(git|commit|branch|diff)(?:$|[-_:/\s])/i, GitTreeMark],
+  [/(?:^|[-_:/\s])(chart|charts|graph|plot|metrics|usage)(?:$|[-_:/\s])/i, ChartsMark],
+  [/(?:^|[-_:/\s])(timer|pomodoro|focus|clock)(?:$|[-_:/\s])/i, PomodoroMark],
+  [/(?:^|[-_:/\s])(timezone|world[-_]?clock|tz)(?:$|[-_:/\s])/i, TimezoneMark],
+  [/(?:^|[-_:/\s])(secret|secrets|vault|bitwarden|password|key)(?:$|[-_:/\s])/i, VaultMark],
+  [/(?:^|[-_:/\s])(channel|im|gateway|qqbot|wechat|weixin|lark|feishu|dingtalk|telegram|slack)(?:$|[-_:/\s])/i, ChannelMark],
+  [/(?:^|[-_:/\s])(reflex|watchdog|wake|event|trigger)(?:$|[-_:/\s])/i, ReflexMark],
+  [/(?:^|[-_:/\s])(markdown|enhance|theme|annotation|editor)(?:$|[-_:/\s])/i, EnhanceMark],
+  [/(?:^|[-_:/\s])(trace|trajectory|timeline|thread[-_]?map)(?:$|[-_:/\s])/i, TrajectoryMark],
+  [/(?:^|[-_:/\s])(lens|xray|x-ray|search|inspect)(?:$|[-_:/\s])/i, LensMark],
+  [/(?:^|[-_:/\s])(model|models|provider|router)(?:$|[-_:/\s])/i, ModelPanelMark],
   [/(?:^|[-_:/\s])(acp|protocol|rpc|bridge)(?:$|[-_:/\s])/i, ProtocolMark],
-  [/(?:^|[-_:/\s])(team|swarm|multi[-_]?agent|agents?)(?:$|[-_:/\s])/i, TeamMark],
-  [/(?:^|[-_:/\s])(dev|debug|diag|devtools|developer|inspect)(?:$|[-_:/\s])/i, DevCodeMark],
+  [/(?:^|[-_:/\s])(team|swarm|multi[-_]?agent|agents?|headbot|starboard)(?:$|[-_:/\s])/i, TeamMark],
+  [/(?:^|[-_:/\s])(dev|debug|diag|devtools|developer)(?:$|[-_:/\s])/i, DevCodeMark],
   [/(?:^|[-_:/\s])(headless|cli|shell|daemon|runtime|terminal)(?:$|[-_:/\s])/i, TerminalMark],
 ]
 
@@ -104,7 +226,15 @@ function hashHue(id) {
 export function PluginMark({ plugin }) {
   if (!plugin) return null
   const Known = PLUGIN_MARKS[plugin.id]
-  if (Known) return h(Known)
+  const trustedKnown = Known && (
+    String(plugin.id ?? '').startsWith('builtin:')
+    || (!plugin.custom && (
+      plugin.verified === true
+      || plugin.sourceId === 'official'
+      || plugin.sourceId === 'bundled'
+    ))
+  )
+  if (trustedKnown) return h(Known)
   if (plugin.custom) {
     const letter = String(plugin.name || plugin.id || '?').trim().slice(0, 1).toUpperCase()
     return h('span', { className: 'bt-plg-mono', style: { '--bt-hue': hashHue(plugin.id) }, 'aria-hidden': true }, letter)
@@ -119,29 +249,13 @@ export function PluginMark({ plugin }) {
 }
 
 const BROWSER_META = {
+  'builtin:bot-browser': {
+    url: 'browser://bot-browser',
+    traits: ['Sidebar browser', 'Click & forms', 'Screenshots'],
+  },
   'builtin:readonly': {
     url: 'browser://readonly',
     traits: ['Sidebar browser', 'Read current page', 'Zero writes'],
-  },
-  'builtin:refs': {
-    url: 'browser://playwright/refs',
-    traits: ['Sidebar browser', 'Click & forms', 'Element refs'],
-  },
-  'builtin:script': {
-    url: 'browser://playwright/script',
-    traits: ['Sidebar browser', 'JS scripts', 'Batch steps'],
-  },
-  'builtin:task': {
-    url: 'browser://playwright/task',
-    traits: ['Sidebar browser', 'Multi-step', 'Autonomous'],
-  },
-  'mcp:playwright-mcp': {
-    url: 'browser://playwright-mcp',
-    traits: ['External window', 'Accessibility tree', 'Standard MCP'],
-  },
-  'mcp:chrome-devtools-mcp': {
-    url: 'browser://chrome-devtools',
-    traits: ['External window', 'DOM & console', 'CDP'],
   },
 }
 

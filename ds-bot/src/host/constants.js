@@ -44,7 +44,14 @@ export const SOURCE_KIND = 'bot'
 // for the first budget, then hard-cancels initialization after the second.
 export const DISPATCH_ACTIVATION_TIMEOUT_MS = 30_000
 export const DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS = 120_000
+export const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
+export const DELIVERY_SLOW_LOG_MS = 1_000
 export const VAULT_SHELL_TOOL = 'vault_shell'
+export const SECRET_FILE_ENV_PREFIX = 'DSH_SECRET_FILE_'
+export const GROUP_SECRET_REF_PREFIXES = Object.freeze({
+  env: Object.freeze(['DSH_SECRET_0REF_', 'BOT_VAULT_REF_']),
+  file: Object.freeze(['DSH_SECRET_0REF_FILE_', 'BOT_VAULT_FILE_REF_']),
+})
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
 // A result that arrives after the user gave up waiting for it: it settled once
@@ -81,12 +88,14 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // served to one session can be shorter.
 export const TEAM_TOOLS = [
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
-  'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
+  'create_group', 'update_group', 'delete_group', 'delete_section', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'open_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
+  'mcp_search', 'mcp_call',
   'open_canvas', 'open_reader',
+  'watch', 'unwatch', 'list_watches', 'read_event',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
 // when checking Bot-to-Bot or group ping-pong loops.
@@ -95,7 +104,7 @@ export const NON_WORK_TOOLS = new Set([
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
   'read_own_chat', 'read_group_chat',
-  'list_secrets', 'list_capabilities', 'list_connectors',
+  'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 
@@ -104,7 +113,7 @@ export const isWorkTool = name => typeof name === 'string' && name !== '' && !NO
 // Slow team work tools such as read_browser/open_browser and read_document stay out
 // of this set so they still yield to the 15s grace timer like any other work tool.
 export const INSTANT_WORK_TOOLS = new Set([
-  'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group',
+  'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
   'group_todo', 'group_goal', 'group_task', 'ask_user', 'show_view',
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
@@ -137,7 +146,7 @@ export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(t
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
-  'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
+  'mail_send', 'browser_handoff', 'computer_handoff', 'present', 'present_file',
   'open_canvas', 'open_reader', 'open_browser',
 ])
 
@@ -182,6 +191,7 @@ export const GROUP_ONLY_TOOLS = [
 // Catalog feature-pack tools: hidden when a Bot has no catalog packs attached and no
 // packs currently loaded in the session.
 export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
+export const LAZY_MCP_TOOLS = ['mcp_search', 'mcp_call']
 
 // Team tools unconditionally refused inside legacy background task sessions.
 export const TASK_HIDDEN_TEAM_TOOLS = [

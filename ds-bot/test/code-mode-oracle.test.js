@@ -91,6 +91,83 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     pool.dispose()
   })
 
+  it('ranks searchTools() like the real run, so it checks the tool the script will call', async () => {
+    const named = (name, namespace, description) => ({ name, path: name, namespace, description })
+    const catalog = [
+      named('add_reaction', 'chat', 'React to an issue or a message'),
+      named('create_page', 'notes', 'Create a page'),
+      named('issue_create', 'tracker', 'Open a ticket'),
+    ]
+    const bindings = catalog.map(({ name }) => ({ path: [name], toolName: name, dotPath: name }))
+    for (const query of ['create issue', 'issue', 'page', 'open a ticket', '']) {
+      const code = `const { matches } = searchTools(${JSON.stringify(query)})\nawait tools[matches[0].path]({})`
+      const called = []
+      const live = await pool.run({ code, bindings, catalog, onToolCall: async ({ toolName }) => { called.push(toolName); return { value: null } } }).result
+      assert.equal(live.status, 'completed', JSON.stringify(live.error))
+      const dry = await dryRunScript({ workerPool: pool, code, bindings, catalog, toolSchemas: new Map() })
+      assert.deepEqual(dry.calls.map(call => call.toolName), called, `query "${query}"`)
+    }
+  })
+
+  it('knows the saved store keys until the script changes the store itself', async () => {
+    const bindings = [{ path: ['read'], toolName: 'read', dotPath: 'read' }]
+    const toolSchemas = new Map([['read', { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] }]])
+    const dry = (code, storeKeysMeta) => dryRunScript({ workerPool: pool, code, bindings, toolSchemas, ...(storeKeysMeta ? { storeKeysMeta } : {}) })
+    const saved = [{ key: 'a', bytes: 1, desc: '' }]
+    const wrongWhenEmpty = 'if (storeKeys().length === 0) await tools.read({ file_path: 1 })'
+    assert.equal((await dry(wrongWhenEmpty, [])).ok, false, 'an empty store is known to be empty')
+    assert.equal((await dry(wrongWhenEmpty, saved)).ok, true)
+    // By the time the real run lists it the key exists, so the call must not be refused.
+    const listsItsOwn = 'store("b", 1); await tools.read({ file_path: storeKeys().find(item => item.key === "b")?.key })'
+    assert.equal((await dry(listsItsOwn, [])).ok, true)
+    assert.equal((await dry(listsItsOwn, saved)).ok, true)
+    assert.equal((await dry('await tools.read({ file_path: storeKeys()[0]?.key })')).ok, true, 'without the list nothing is claimed')
+  })
+
+  it('answers tool_search() inside a script, in the real run and the dry run alike', async () => {
+    const catalog = [
+      { name: 'mcp__github__get_issue', path: 'mcp.github.get_issue', namespace: 'mcp.github', description: 'Get an issue' },
+      { name: 'mcp__github__list_issues', path: 'mcp.github.list_issues', namespace: 'mcp.github', description: 'List issues' },
+      { name: 'read', path: 'read', namespace: 'core', description: 'Read a file' },
+    ]
+    const toolDocs = { mcp__github__get_issue: 'DOC get', mcp__github__list_issues: 'DOC list', read: 'DOC read' }
+    const bindings = [{ path: ['echo'], toolName: 'echo', dotPath: 'echo' }]
+    const ask = async (input) => {
+      const code = `await tools.echo({ doc: await tool_search(${JSON.stringify(input)}) })`
+      const real = []
+      const live = await pool.run({ code, bindings, catalog, toolDocs, onToolCall: async ({ input: sent }) => { real.push(sent); return null } }).result
+      assert.equal(live.status, 'completed', JSON.stringify(live.error))
+      const dry = await dryRunScript({ workerPool: pool, code, bindings, catalog, toolDocs, toolSchemas: new Map() })
+      assert.deepEqual(dry.calls.map(call => call.input.value), real)
+      return real[0].doc
+    }
+    const both = await ask({ query: 'issue', namespace: 'mcp.github' })
+    assert.match(both, /^Found 2 of 2 matching tool\(s\) \(ready to call in this script\):\n- mcp\.github\./)
+    assert.ok(both.includes('DOC get') && both.includes('DOC list') && !both.includes('DOC read'))
+    assert.match(await ask('list_issues'), /- mcp\.github\.list_issues \(mcp__github__list_issues\): List issues[\s\S]*DOC list/)
+    assert.doesNotMatch(await ask({ query: 'issue', unlock: false }), /DOC/)
+    assert.match(await ask({ query: 'issue', limit: 1 }), /^Found 1 of 2 /)
+    assert.match(await ask({ query: 'issue', limit: 0 }), /^Found 1 of 2 /, 'the same bounds as at top level')
+    assert.equal(await ask({ query: 'zebra' }), 'No tools matched "zebra". Available namespaces: core, mcp.github.')
+  })
+
+  it('describes tools by path, namespace and closest match like the real run', async () => {
+    const catalog = [
+      { name: 'mcp__github__list_issues', path: 'mcp.github.list_issues', namespace: 'mcp.github', description: 'List issues' },
+      { name: 'read', path: 'read', namespace: 'core', description: 'Read a file' },
+    ]
+    const toolDocs = { mcp__github__list_issues: 'DOC issues', read: 'DOC read' }
+    const bindings = [{ path: ['echo'], toolName: 'echo', dotPath: 'echo' }]
+    for (const selector of ['mcp.github.list_issues', 'MCP__github__list_issues', 'mcp.github', 'mcp', 'issues', ['read', 'nothing']]) {
+      const code = `await tools.echo({ doc: describeTool(${JSON.stringify(selector)}) })`
+      const real = []
+      await pool.run({ code, bindings, catalog, toolDocs, onToolCall: async ({ input }) => { real.push(input); return null } }).result
+      const dry = await dryRunScript({ workerPool: pool, code, bindings, catalog, toolDocs, toolSchemas: new Map() })
+      assert.equal(real.length, 1)
+      assert.deepEqual(dry.calls.map(call => call.input.value), real, `selector ${selector}`)
+    }
+  })
+
   it('exports TAINT_SENTINEL and catches computed untainted schema errors before execution', async () => {
     assert.equal(TAINT_SENTINEL, '\u0000__DS_TAINT__\u0000')
 
@@ -452,9 +529,88 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     assert.equal(lineNumBad.ok, false)
     assert.match(lineNumBad.message, /tools\.read property "lineNumbers" expects boolean, got integer/)
   })
+
+  it('terminates cleanly on cyclic allOf tool schemas', async () => {
+    const refCyclicSchema = {
+      $defs: {
+        Node: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            count: { type: 'integer' },
+          },
+          required: ['id'],
+          additionalProperties: false,
+          allOf: [{ $ref: '#/$defs/Node' }],
+        },
+      },
+      $ref: '#/$defs/Node',
+    }
+    const directCyclicSchema = {
+      type: 'object',
+      properties: { label: { type: 'string' } },
+      required: ['label'],
+      additionalProperties: false,
+      allOf: [],
+    }
+    directCyclicSchema.allOf.push(directCyclicSchema)
+
+    const cyclicBindings = [
+      { path: ['cyclic_ref'], toolName: 'cyclic_ref', dotPath: 'cyclic_ref' },
+      { path: ['cyclic_direct'], toolName: 'cyclic_direct', dotPath: 'cyclic_direct' },
+    ]
+    const cyclicSchemas = new Map([
+      ['cyclic_ref', refCyclicSchema],
+      ['cyclic_direct', directCyclicSchema],
+    ])
+
+    const okRes = await dryRunScript({
+      workerPool: pool,
+      code: `
+        const id = 'n' + '1'
+        await tools.cyclic_ref({ id, count: 2 + 1 })
+        await tools.cyclic_direct({ label: 'ok' })
+      `,
+      bindings: cyclicBindings,
+      toolSchemas: cyclicSchemas,
+    })
+    assert.equal(okRes.ok, true, okRes.message)
+    assert.equal(okRes.errors.length, 0)
+
+    const badRes = await dryRunScript({
+      workerPool: pool,
+      code: `
+        await tools.cyclic_ref({ count: 'three' })
+        await tools.cyclic_direct({ extra: 1 })
+      `,
+      bindings: cyclicBindings,
+      toolSchemas: cyclicSchemas,
+    })
+    assert.equal(badRes.ok, false)
+    assert.match(badRes.message, /missing required property "id"/)
+    assert.match(badRes.message, /property "count" expects integer, got string/)
+    assert.match(badRes.message, /missing required property "label"/)
+    assert.match(badRes.message, /unknown property "extra"/)
+  })
 })
 
 describe('code-mode cross-worker global memory accounting', () => {
+  it('lets a long script read more than the cap as long as it does not keep it', async () => {
+    const MiB = 1024 * 1024
+    const pool = new ScriptWorkerPool({ idleTtlMs: 30_000, graceMs: 400, maxGlobalHeldBytes: 24 * MiB })
+    try {
+      const res = await pool.run({
+        code: 'let read = 0; for (let i = 0; i < 40; i++) read += (await tools.load()).length; return read',
+        bindings: [{ path: ['load'], toolName: 'load' }],
+        limits: { heapBytes: 16 * MiB },
+        onToolCall: async () => 'A'.repeat(MiB),
+      }).result
+      assert.equal(res.returnValue, 40 * MiB, JSON.stringify(res.error))
+    } finally {
+      pool.dispose()
+    }
+  })
+
   it('exports 512 MiB default cap, rejects oversized concurrent payloads across workers, and recovers after worker finishes', async () => {
     assert.equal(DEFAULT_GLOBAL_HELD_BYTES, 512 * 1024 * 1024)
 

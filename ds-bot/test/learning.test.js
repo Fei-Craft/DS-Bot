@@ -597,6 +597,74 @@ test('a folder lookup failure does not repeat the skill proposal', async t => {
   assert.equal(Object.keys(runtime.learningState().proposals ?? {}).length, 1)
 })
 
+test('a cold DSH 0.3 session folder resolves AGENTS.md without a projection warning or wakeup (#3822)', async t => {
+  const folder = projectFolder(t)
+  const nonProject = mkdtempSync(join(tmpdir(), 'ds-bot-nonproject-'))
+  t.after(() => rmSync(nonProject, { recursive: true, force: true, maxRetries: 5 }))
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.workDir = nonProject
+  const runtime = await startRuntime({ seed, config: { learningTimes: { tickMs: 100_000 } } })
+  t.after(() => runtime.stop())
+  await finishTurn(runtime.ctx)
+  await until(() => runtime.learningState().pending?.b2?.includes('b2'))
+
+  const projectionCalls = []
+  const get = runtime.ctx.get.bind(runtime.ctx)
+  runtime.ctx.get = name => (name === 'workingDirectory'
+    ? {
+        get(session) {
+          projectionCalls.push(session)
+          if (typeof session?.snapshotEvents !== 'function') throw new TypeError('view.snapshotEvents is not a function')
+          return join(folder, 'moved')
+        },
+      }
+    : get(name))
+  const observations = []
+  runtime.ctx.sessionQuery = {
+    observeSession: async (id, options) => {
+      observations.push([id, options])
+      return {
+        source: 'prepared',
+        header: { id, version: 4, createdAt: 1, isSeeded: false, cwd: nonProject },
+        projections: { values: { workingDirectory: folder } },
+        [Symbol.dispose]() {},
+      }
+    },
+  }
+  const warnings = []
+  runtime.ctx.logger.warn = (...args) => { warnings.push(args) }
+  let wakeups = 0
+  const resolveAgent = runtime.rt.resolveAgent
+  runtime.rt.resolveAgent = async (...args) => {
+    wakeups += 1
+    return resolveAgent(...args)
+  }
+  runtime.rt.partLines = async function* () {
+    yield { seq: 10, time: 1, who: 'user', text: 'User: Please review this work' }
+    yield { seq: 11, time: 2, who: 'assistant', text: 'Bot: I finished the work.' }
+  }
+  const answers = [noneReply, agentsEdit]
+  const shots = []
+  runtime.rt.botShot = async (...args) => {
+    shots.push(args)
+    return answers.shift() ?? noneReply
+  }
+
+  const made = await runtime.rt.learningRun()
+
+  assert.equal(made, 1)
+  const proposal = (await runtime.call('state')).value.learning.b2[0]
+  assert.equal(proposal.kind, 'agents')
+  assert.equal(proposal.folder, await runtime.rt.real(folder))
+  assert.match(shots[0]?.[2] ?? '', /Project AGENTS\.md/)
+  assert.match(shots[0]?.[2] ?? '', /Existing rule/)
+  assert.ok(observations.some(([id]) => id === 'b2'), 'the cold folder read uses a DSH 0.3 observation')
+  assert.equal(observations.every(([, options]) => options?.projectionMode === 'all'), true)
+  assert.equal(projectionCalls.length, 0, 'the cold observation already carries the folded projection and needs no Session view')
+  assert.equal(wakeups, 0)
+  assert.equal(warnings.flat().some(value => String(value).includes('the AGENTS.md folder lookup')), false)
+})
+
 test('long turns ending during review remain pending for the next pass', async t => {
   const history = { b2: [...ownChat], b3: [...ownChat] }
   const runtime = await startRuntime({
@@ -1137,6 +1205,28 @@ test('a Main Bot can propose and approve an update to a skill other Bots use', a
   assert.deepEqual(runtime.learningState().learned.m1, ['release-checks'])
 })
 
+test('deleting a skill retires its pending update without recording a user decision', async t => {
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], createdAt: 3 }
+  seed.bots.b2.capabilities = ['release-checks']
+  seed.capabilities.items['release-checks'] = skillItem('release-checks')
+  const runtime = await startRuntime({ seed, replies: [updateReleaseChecksReply], learningSeed: { learned: { b2: ['release-checks'] } }, config: { learningTimes: { tickMs: 100_000 } } })
+  t.after(() => runtime.stop())
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+  const proposal = Object.values(runtime.learningState().proposals ?? {})[0]
+  assert.equal(proposal?.action, 'update')
+
+  assert.equal((await runtime.call('capability-delete', { name: proposal.name })).ok, true)
+  assert.equal((await runtime.call('state')).value.learning?.b2, undefined)
+  const store = runtime.learningState()
+  assert.equal(store.proposals[proposal.id], undefined)
+  assert.equal(store.settled[proposal.id], undefined)
+  assert.deepEqual(store.declined, [])
+  const stale = await runtime.call('learning-answer', { id: proposal.id, approve: true })
+  assert.equal(stale.error.code, 'bot/stale')
+})
+
 test('a skill shared after its update was proposed fails approval cleanly at write time', async t => {
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], createdAt: 3 }
@@ -1152,6 +1242,9 @@ test('a skill shared after its update was proposed fails approval cleanly at wri
   // Another Bot starts using the skill after the card was issued: the write-time check
   // in capabilitySave blocks the approval, and the card stays open without a faked outcome.
   await runtime.call('bot-capability', { botId: 'b3', name: 'release-checks', attached: true })
+  const pending = async () => (await runtime.call('state')).value.learning.b2[0]
+  assert.equal((await pending()).approvalBlocked, true)
+  assert.equal(runtime.learningState().proposals[proposal.id].approvalBlocked, undefined, 'permission is not persisted')
   const blocked = await runtime.call('learning-answer', { id: proposal.id, approve: true })
   assert.equal(blocked.ok, false)
   assert.match(JSON.stringify(blocked), /Another Bot uses release-checks, so only a Main Bot can change it/)
@@ -1161,6 +1254,7 @@ test('a skill shared after its update was proposed fails approval cleanly at wri
 
   // Once the skill is private to the Bot again the same card approves.
   await runtime.call('bot-capability', { botId: 'b3', name: 'release-checks', attached: false })
+  assert.equal((await pending()).approvalBlocked, undefined)
   assert.equal((await runtime.call('learning-answer', { id: proposal.id, approve: true })).value?.applied, true)
   assert.equal(runtime.teamState().capabilities.items['release-checks'].content, 'Run the new release checks.')
 })

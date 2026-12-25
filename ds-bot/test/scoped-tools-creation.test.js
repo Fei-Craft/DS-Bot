@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SystemPointerRequest as CuaSystemPointerRequest } from '@deepseek-ai/dsh-cua/protocol'
+import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
+const CuaSystemPointerRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -10,7 +11,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { z } from 'zod'
 import { createRuntime } from '../index.js'
-import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
@@ -153,7 +155,12 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
-  rt = createRuntime(ctx, { home })
+  rt = createRuntime(ctx, {
+    home,
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
+  })
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
@@ -212,7 +219,8 @@ test('a Bot assembly can omit sections and tools without per-Agent hooks', async
   const mainResult = await listener({}, { agent: host.agentOf('a') }, async () => sample())
   assert.deepEqual(mainResult, {
     sections: [{ name: 'tool:create_bot' }, { name: 'keep' }],
-    tools: [{ name: 'create_bot' }, { name: 'list_bots' }],
+    // Shared team tools (`list_bots`) are stability-ordered ahead of Main-only tools (`create_bot`).
+    tools: [{ name: 'list_bots' }, { name: 'create_bot' }],
   })
   const botResult = await listener({}, { agent: host.agentOf('b') }, async () => sample())
   assert.deepEqual(botResult, {
@@ -230,7 +238,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group'])
+  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)
@@ -481,7 +489,7 @@ test('a Bot Session gets its eligible team tools in its own scope', async (t) =>
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('a')
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
 })
 
@@ -617,7 +625,7 @@ test('a fresh part Session has the scoped tools before its first step', async (t
   const moved = await host.tool('update_bot', { work_dir: project }, 'b')
   assert.equal(String(moved).includes('From your next step on'), true)
   // The next step sees the folder change and switches to a fresh part.
-  const preStep = host.ctx.listeners.get('agent/pre-step').at(-1)
+  const preStep = host.ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
   const answer = await preStep(
     { agent: host.agentOf('b'), messages: [{ role: 'user', content: [{ type: 'text', text: 'go on' }], source: { kind: 'user' } }], step: 2, signal: AbortSignal.timeout(60_000) },
     async () => 'next',
@@ -731,7 +739,6 @@ test('a connector tool schema reaches the model without unions, and other tools 
     type: 'string',
     enum: ['ASC', 'DESC'],
     description: 'Sort Order',
-    title: 'Sort Order',
   })
   assert.equal(connector.parameters.type, 'object')
   // Another tool's schema is the same object: it was already plain.
@@ -776,9 +783,12 @@ test("a Bot's own Session the creation path missed gets the whole scope at the a
   await host.call('state', {})
   const agent = host.agentOf('a')
   const assembled = await assemble(host, agent, { tools: [{ name: 'read' }], sections: [] })
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
-  assert.deepEqual(assembled.tools.map(tool => tool.name).sort(), ['read', ...expected].sort())
+  // Lazy MCP tools are scoped onto Model Bots for instant toolSet admission,
+  // but omitted from assembled.tools when the Bot has no visible MCP tools.
+  const expectedAssembled = expected.filter(name => !LAZY_MCP_TOOLS.includes(name))
+  assert.deepEqual(assembled.tools.map(tool => tool.name).sort(), ['read', ...expectedAssembled].sort())
   // The hidden DSH tools are masked and filtered as on the creation path: none
   // of their names joined the list the assemble added.
   assert.ok(denied(host, 'a'), 'the blocking question tool is denied')
@@ -1103,7 +1113,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   // 1) Main Bot in a 0-group, 0-pack team keeps create_group + create_bot + stop_bot + update_bot,
   // while pruning group-only tools, delete_group, group_relay, and catalog pack tools.
   const mainZero = scopedNames(host, 'a')
-  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'update_bot', 'save_capability', 'delete_capability']) {
+  for (const keep of ['create_group', 'create_bot', 'stop_bot', 'delete_section', 'update_bot', 'save_capability', 'delete_capability']) {
     assert.equal(mainZero.includes(keep), true, `Main Bot must keep ${keep}`)
   }
   for (const drop of ['group_relay', 'delete_group', ...GROUP_ONLY_TOOLS, ...CATALOG_PACK_TOOLS]) {
@@ -1156,6 +1166,7 @@ test('role and context tool pruning adapts across groupless/group, Main/Worker, 
   for (const name of [...GROUP_ONLY_TOOLS, 'delete_group']) {
     assert.equal(scopedNames(host, 'a').includes(name), false, `Main Bot must prune ${name} when zero groups remain`)
   }
+  assert.equal(scopedNames(host, 'a').includes('delete_section'), true, 'Main Bot keeps delete_section even with zero groups (it is not group-only)')
 
   // 6) Attaching a catalog pack unlocks use_pack/drop_pack; detaching prunes them again.
   await rt.capabilitySave({ name: 'guide', kind: 'skill', content: 'Docs' }, { ui: true })
@@ -1428,7 +1439,10 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
     execute: async () => 'ok',
   })
   let schemaReads = 0
-  host.ctx.tools.schemas = (agent) => { schemaReads += 1; return root.tools.schemas(agent) }
+  host.ctx.tools.schemas = (agent) => {
+    schemaReads += 1
+    return typeof root.tools.schemas === 'function' ? root.tools.schemas(agent) : root.tools.getAll(agent)
+  }
   let localCliNotifications = 0
   rt.notifyLocalAgentToolsChanged = () => { localCliNotifications += 1 }
   root.on('tools/change', () => {
@@ -1466,7 +1480,7 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
   await created({ agent: agentA })
   await created({ agent: agentB })
 
-  const namesOf = (agent) => root.tools.schemas(agent).map(s => s.name)
+  const namesOf = (agent) => (typeof root.tools.schemas === 'function' ? root.tools.schemas(agent) : root.tools.getAll(agent)).map(s => s.name)
   assert.equal(namesOf(agentA).includes('mail_search'), true)
   assert.equal(namesOf(agentA).includes('mail_send'), true)
   assert.equal(namesOf(agentA).includes('mcp__notion__search'), true)
@@ -1537,11 +1551,17 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
   await host.call('state', {})
   await mountAgentLoopTestDependencies(root)
   const readsBy = new Map()
+  const readSchemas = scope => (typeof root.tools.schemas === 'function' ? root.tools.schemas(scope) : root.tools.getAll(scope))
+  const readDefs = (scope, toolSet) => (typeof root.tools.definitions === 'function' ? root.tools.definitions(scope, toolSet) : root.tools.getAll(scope))
   host.ctx.tools.schemas = (agent) => {
     if (agent) readsBy.set(agent.session.id, (readsBy.get(agent.session.id) ?? 0) + 1)
-    return root.tools.schemas(agent)
+    return readSchemas(agent)
   }
-  host.ctx.tools.definitions = scope => root.tools.definitions(scope)
+  host.ctx.tools.definitions = (scope, toolSet) => readDefs(scope, toolSet)
+  host.ctx.tools.getAll = (agent) => {
+    if (agent) readsBy.set(agent.session.id, (readsBy.get(agent.session.id) ?? 0) + 1)
+    return readDefs(agent)
+  }
   let localCliNotifications = 0
   rt.notifyLocalAgentToolsChanged = () => { localCliNotifications += 1 }
   let shellShadowRefreshes = 0
@@ -1596,7 +1616,7 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
       execute: async () => 'ok',
     }))
     assert.deepEqual(
-      root.tools.schemas(agentA).filter(schema => notion(schema.name)),
+      readSchemas(agentA).filter(schema => notion(schema.name)),
       [],
       `Bot a never sees a tool of its off connector, not even inside the burst (tool ${i})`,
     )
@@ -1614,13 +1634,13 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
   assert.ok(changes >= 20)
   assert.equal(shellShadowRefreshes, 2, 'one full re-mask for the burst: once per Bot, not once per tools/change')
   assert.equal(localCliNotifications, 1, `local agents hear about the burst once (${localCliNotifications})`)
-  assert.equal(root.tools.schemas(agentA).some(schema => notion(schema.name)), false, 'every new tool of the off connector is masked for Bot a')
-  assert.equal(root.tools.schemas(agentB).filter(schema => notion(schema.name)).length, 20, 'Bot b keeps every new tool')
+  assert.equal(readSchemas(agentA).some(schema => notion(schema.name)), false, 'every new tool of the off connector is masked for Bot a')
+  assert.equal(readSchemas(agentB).filter(schema => notion(schema.name)).length, 20, 'Bot b keeps every new tool')
 
   // Turning the connector back on lifts the denials made inside the burst too.
   rt.connectorOffFor = () => []
   rt.reapplyToolMasks()
-  assert.equal(root.tools.schemas(agentA).filter(schema => notion(schema.name)).length, 20, 'Bot a gets every tool back')
+  assert.equal(readSchemas(agentA).filter(schema => notion(schema.name)).length, 20, 'Bot a gets every tool back')
 })
 
 test('a prompt assembled during nested tools/change excludes the second Bot’s disabled connector', async (t) => {
@@ -1632,8 +1652,10 @@ test('a prompt assembled during nested tools/change excludes the second Bot’s 
     await host.stop()
   })
   await host.call('state', {})
-  host.ctx.tools.schemas = scope => root.tools.schemas(scope)
-  host.ctx.tools.definitions = scope => root.tools.definitions(scope)
+  const readNestedDefs = scope => (typeof root.tools.definitions === 'function' ? root.tools.definitions(scope) : root.tools.getAll(scope))
+  host.ctx.tools.schemas = scope => (typeof root.tools.schemas === 'function' ? root.tools.schemas(scope) : root.tools.getAll(scope))
+  host.ctx.tools.definitions = readNestedDefs
+  host.ctx.tools.getAll = readNestedDefs
   rt.connectorOffFor = () => ['mcp__notion__']
   root.on('tools/change', () => {
     for (const fn of host.ctx.listeners.get('tools/change') ?? []) fn()
@@ -1652,7 +1674,7 @@ test('a prompt assembled during nested tools/change excludes the second Bot’s 
   await new Promise(resolve => setImmediate(resolve))
 
   const name = 'mcp__notion__search'
-  const seesConnector = agent => root.tools.definitions(agent).some(tool => tool.name === name)
+  const seesConnector = agent => readNestedDefs(agent).some(tool => tool.name === name)
   let pending
   const stopListening = root.on('tools/change', () => {
     // The first Bot's restrict() emits synchronously before the second is masked.
@@ -1703,8 +1725,10 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
     await host.stop()
   })
   await host.call('state', {})
-  host.ctx.tools.schemas = scope => root.tools.schemas(scope)
-  host.ctx.tools.definitions = (scope, toolSet) => root.tools.definitions(scope, toolSet)
+  const readCollisionDefs = (scope, toolSet) => (typeof root.tools.definitions === 'function' ? root.tools.definitions(scope, toolSet) : root.tools.getAll(scope))
+  host.ctx.tools.schemas = scope => (typeof root.tools.schemas === 'function' ? root.tools.schemas(scope) : root.tools.getAll(scope))
+  host.ctx.tools.definitions = readCollisionDefs
+  host.ctx.tools.getAll = scope => readCollisionDefs(scope)
   let offered
   class Adapter extends LlmAdapter {
     async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } } }
@@ -1719,19 +1743,27 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   root.on('llm/stream', host.ctx.listeners.get('llm/stream').find(listener => listener.name === 'plainConnectorSchemas'))
   const agent = await root.agentLoop.create(SessionId('b'), { provider: 'connector-collision-test', model: 'test' })
   await host.ctx.listeners.get('agent/created').find(listener => listener.name === 'prepareCapabilities')({ agent })
-  assert.ok(root.tools.definitions(agent).some(tool => tool.name === name))
+  assert.ok(readCollisionDefs(agent).some(tool => tool.name === name))
   await host.call('connector-add', { name: 'Shared', url: 'https://example.invalid/mcp' })
   await host.call('connector-set', { id: 'shared', offFor: ['b'] })
   assert.deepEqual(rt.connectorOffFor('b'), ['mcp__shared__'])
 
-  assert.ok(root.tools.definitions(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
+  assert.ok(readCollisionDefs(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
   const context = { agent, scope: agent }
   const assemble = () => root.systemPrompt.assemble(context)
-  assert.equal((await assemble()).tools.some(tool => tool.name === name), false)
+  const whileOff = await assemble()
+  assert.equal(whileOff.tools.some(tool => tool.name === name), false)
+  assert.equal(whileOff.sections.some(s => String(s.text ?? '').includes(name)), false, 'denied capability stays out of lazy MCP catalog')
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] }))
   await agent.whenIdle()
   assert.ok(offered?.includes('list_bots'), 'the turn reaches the model with its usual tools')
   assert.equal(offered.includes(name), false, 'the model does not receive the denied schema')
   await host.call('connector-set', { id: 'shared', offFor: [] })
-  assert.ok((await assemble()).tools.some(tool => tool.name === name), 'switching on restores the capability tool')
+  const restored = await assemble()
+  assert.ok(restored.tools.some(tool => tool.name === 'mcp_search') && restored.tools.some(tool => tool.name === 'mcp_call'), 'switching on exposes lazy MCP tools')
+  assert.ok(
+    restored.sections.some(s => String(s.text ?? '').includes(name))
+      || restored.contexts?.some(c => String(c.text ?? '').includes(name)),
+    'switching on restores the capability tool to the lazy MCP catalog',
+  )
 })
