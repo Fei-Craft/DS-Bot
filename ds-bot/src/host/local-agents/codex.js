@@ -424,10 +424,51 @@ export class CodexEngine {
     }
     // Codex asks before every MCP tool call under `on-request`. A refusal reads as
     // "user rejected MCP tool call", so DS Bot's own loopback server is approved
-    // here: toolsFor() already narrowed what the Bot may call. Other servers and
-    // real form elicitations keep the refusal; they are not DS Bot's to approve.
-    if (method === 'mcpServer/elicitation/request' && params?.serverName === MCP_SERVER && params?._meta?.codex_approval_kind === 'mcp_tool_call') {
-      return Promise.resolve({ action: 'accept', content: null, _meta: null })
+    // here: toolsFor() already narrowed what the Bot may call. Other servers'
+    // tool-call approvals bridge to the approval card. Non-tool-call and URL-mode
+    // elicitations keep the refusal; they are not tool-call approvals.
+    if (method === 'mcpServer/elicitation/request' && params?._meta?.codex_approval_kind === 'mcp_tool_call' && params?.mode !== 'url') {
+      if (params?.serverName === MCP_SERVER) {
+        return Promise.resolve({ action: 'accept', content: null, _meta: null })
+      }
+      const thread = typeof params?.threadId === 'string' && params.threadId !== ''
+        ? [...this.threads.values()].find(entry => !entry.dead && entry.threadId === params.threadId)
+        : undefined
+      if (thread === undefined) return Promise.reject({ code: -32603, message: 'unknown thread' })
+      if (params?.turnId !== undefined && params?.turnId !== null && thread.cancelledTurns?.has(params.turnId)) {
+        return Promise.resolve({ action: 'cancel', content: null, _meta: null })
+      }
+      const serverName = typeof params?.serverName === 'string' && params.serverName.trim() !== '' ? params.serverName.trim() : 'external'
+      const toolName = typeof params?._meta?.tool_name === 'string' && params._meta.tool_name.trim() !== '' ? params._meta.tool_name.trim() : undefined
+      const rawMessage = typeof params?.message === 'string' ? params.message.trim() : ''
+      const fallbackAction = toolName
+        ? `Allow MCP server "${serverName}" to run tool "${toolName}"`
+        : `Allow MCP server "${serverName}" to run a tool`
+      const action = rawMessage === ''
+        ? fallbackAction
+        : rawMessage.toLowerCase().includes(serverName.toLowerCase())
+          ? rawMessage
+          : `[${serverName}] ${rawMessage}`
+      const options = [
+        { optionId: 'accept', kind: 'allow_once', name: 'accept' },
+        { optionId: 'decline', kind: 'reject_once', name: 'decline' },
+      ]
+      return new Promise((resolve) => {
+        const reply = (decision) => {
+          const actionResult = decision === 'accept' ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline'
+          resolve({ action: actionResult, content: null, _meta: null })
+        }
+        thread.push({
+          type: 'permission',
+          id: `perm-${Math.random().toString(36).slice(2)}`,
+          reply,
+          action,
+          changes: true,
+          detail: detailText(params),
+          cwd: thread.cwd,
+          options,
+        })
+      })
     }
     return Promise.reject({ code: -32601, message: `method not found: ${method}` })
   }

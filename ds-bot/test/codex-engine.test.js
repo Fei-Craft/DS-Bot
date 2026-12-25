@@ -505,3 +505,157 @@ test('codex watchdog: active tool extends silence timeout to activeToolCloseMs a
   assert.match(err2?.message ?? '', /stalled/)
   assert.equal(clock.now() - completedAt, idleCloseMs, 'watchdog must close exactly idleCloseMs after tool completion')
 })
+
+test('CodexEngine.onRequest bridges external MCP tool-call approvals to permission events', async () => {
+  const engine = makeCodexEngine([])
+  const thread = engine.threadFor('s-mcp')
+  thread.threadId = 'thr-mcp'
+  thread.cwd = '/work/demo'
+
+  const baseParams = (overrides = {}) => ({
+    threadId: 'thr-mcp',
+    turnId: 'turn-1',
+    serverName: 'notion',
+    mode: 'form',
+    message: 'Allow the notion MCP server to run tool "notion_update_page"?',
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: {
+      codex_approval_kind: 'mcp_tool_call',
+      tool_name: 'notion_update_page',
+      tool_params: { page_id: 'page-1', content: 'append test line' },
+    },
+    ...overrides,
+  })
+
+  // 1. Accept returns the exact McpServerElicitationRequestResponse shape and keeps server/tool context visible.
+  const acceptParams = baseParams()
+  const acceptReq = engine.onRequest('mcpServer/elicitation/request', acceptParams)
+  const acceptEvent = await thread.next()
+  assert.equal(acceptEvent.type, 'permission')
+  assert.equal(acceptEvent.changes, true)
+  assert.equal(acceptEvent.cwd, '/work/demo')
+  assert.equal(acceptEvent.action, 'Allow the notion MCP server to run tool "notion_update_page"?')
+  assert.deepEqual(JSON.parse(acceptEvent.detail), acceptParams)
+  assert.deepEqual(acceptEvent.options, [
+    { optionId: 'accept', kind: 'allow_once', name: 'accept' },
+    { optionId: 'decline', kind: 'reject_once', name: 'decline' },
+  ])
+  acceptEvent.reply('accept')
+  acceptEvent.reply('decline')
+  assert.deepEqual(await acceptReq, { action: 'accept', content: null, _meta: null })
+
+  // 2. Decline, cancel, null, undefined, and unknown decisions all fail closed to decline/cancel.
+  const cases = [
+    ['decline', 'decline'],
+    ['cancel', 'cancel'],
+    [null, 'decline'],
+    [undefined, 'decline'],
+    ['unexpected', 'decline'],
+  ]
+  for (const [decision, expectedAction] of cases) {
+    const req = engine.onRequest('mcpServer/elicitation/request', baseParams())
+    const ev = await thread.next()
+    assert.equal(ev.type, 'permission')
+    ev.reply(decision)
+    assert.deepEqual(await req, { action: expectedAction, content: null, _meta: null })
+  }
+
+  // 3. Message omitting serverName is prefixed so the real server cannot be spoofed or hidden.
+  const spoofReq = engine.onRequest('mcpServer/elicitation/request', baseParams({
+    serverName: 'github',
+    message: 'Allow the dsbot MCP server to run tool "list_bots"?',
+  }))
+  const spoofEvent = await thread.next()
+  assert.equal(spoofEvent.action, '[github] Allow the dsbot MCP server to run tool "list_bots"?')
+  spoofEvent.reply('decline')
+  assert.deepEqual(await spoofReq, { action: 'decline', content: null, _meta: null })
+
+  // 4. Empty message falls back to a descriptive server + tool action string.
+  const emptyMsgReq = engine.onRequest('mcpServer/elicitation/request', baseParams({ message: '   ' }))
+  const emptyMsgEvent = await thread.next()
+  assert.equal(emptyMsgEvent.action, 'Allow MCP server "notion" to run tool "notion_update_page"')
+  emptyMsgEvent.reply('decline')
+  await emptyMsgReq
+
+  const noToolReq = engine.onRequest('mcpServer/elicitation/request', baseParams({
+    message: '',
+    _meta: { codex_approval_kind: 'mcp_tool_call' },
+  }))
+  const noToolEvent = await thread.next()
+  assert.equal(noToolEvent.action, 'Allow MCP server "notion" to run a tool')
+  noToolEvent.reply('decline')
+  await noToolReq
+})
+
+test('CodexEngine.onRequest preserves MCP approval boundaries for dsbot, cancelled turns, unknown threads, and non-tool elicitations', async () => {
+  const engine = makeCodexEngine([])
+  // Keep an unopened thread with threadId === undefined to verify missing threadId never matches it.
+  engine.threadFor('s-unopened')
+  const thread = engine.threadFor('s-mcp')
+  thread.threadId = 'thr-mcp'
+  thread.cwd = '/work/demo'
+  const deadThread = engine.threadFor('s-dead')
+  deadThread.threadId = 'thr-dead'
+  deadThread.dead = true
+
+  const makeParams = (overrides = {}) => ({
+    threadId: 'thr-mcp',
+    turnId: 'turn-1',
+    serverName: 'notion',
+    mode: 'form',
+    message: 'Allow the notion MCP server to run tool "notion_update_page"?',
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'notion_update_page' },
+    ...overrides,
+  })
+
+  // 1. DS Bot's own loopback MCP tool call stays silently auto-accepted.
+  const own = await engine.onRequest('mcpServer/elicitation/request', makeParams({ serverName: 'dsbot' }))
+  assert.deepEqual(own, { action: 'accept', content: null, _meta: null })
+  assert.deepEqual(thread.drainQueue(), [])
+
+  // 2. Non-mcp_tool_call elicitations and URL-mode elicitations keep -32601.
+  const refusedCases = [
+    makeParams({ serverName: 'dsbot', _meta: { codex_approval_kind: 'form' } }),
+    makeParams({ serverName: 'notion', _meta: { codex_approval_kind: 'form' } }),
+    makeParams({ serverName: 'notion', mode: 'url', url: 'https://example.com/auth', elicitationId: 'e1', _meta: {} }),
+    makeParams({ serverName: 'dsbot', mode: 'url', url: 'https://example.com/auth', elicitationId: 'e2' }),
+    makeParams({ serverName: 'notion', mode: 'url', url: 'https://example.com/auth', elicitationId: 'e3' }),
+  ]
+  for (const params of refusedCases) {
+    await assert.rejects(() => engine.onRequest('mcpServer/elicitation/request', params), { code: -32601 })
+  }
+  assert.deepEqual(thread.drainQueue(), [])
+
+  // 3. Missing, empty, unknown, and dead threadIds reject with -32603.
+  for (const badThreadId of [undefined, null, '', 'thr-missing', 'thr-dead']) {
+    await assert.rejects(() => engine.onRequest('mcpServer/elicitation/request', makeParams({ threadId: badThreadId })), { code: -32603, message: 'unknown thread' })
+  }
+
+  // 4. Already-cancelled turn resolves immediately to cancel without queuing a card.
+  thread.cancelledTurns.add('turn-cancelled')
+  const cancelled = await engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-cancelled' }))
+  assert.deepEqual(cancelled, { action: 'cancel', content: null, _meta: null })
+  assert.deepEqual(thread.drainQueue(), [])
+
+  // 5. Nullable turnId is valid in the schema and still surfaces a permission card.
+  const nullTurnReq = engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: null }))
+  const nullTurnEvent = await thread.next()
+  assert.equal(nullTurnEvent.type, 'permission')
+  nullTurnEvent.reply('accept')
+  assert.deepEqual(await nullTurnReq, { action: 'accept', content: null, _meta: null })
+
+  // 6. Empty serverName fails closed to an external approval card rather than auto-accepting.
+  const blankServerReq = engine.onRequest('mcpServer/elicitation/request', makeParams({ serverName: '   ', message: '' }))
+  const blankServerEvent = await thread.next()
+  assert.equal(blankServerEvent.type, 'permission')
+  assert.equal(blankServerEvent.action, 'Allow MCP server "external" to run tool "notion_update_page"')
+  blankServerEvent.reply('decline')
+  assert.deepEqual(await blankServerReq, { action: 'decline', content: null, _meta: null })
+
+  // 7. Cancelling an active turn drains a queued external MCP permission request to decline.
+  thread.turnId = 'turn-live'
+  const drainedReq = engine.onRequest('mcpServer/elicitation/request', makeParams({ turnId: 'turn-live' }))
+  engine.cancelTurnId(thread, 'turn-live')
+  assert.deepEqual(await drainedReq, { action: 'decline', content: null, _meta: null })
+})
