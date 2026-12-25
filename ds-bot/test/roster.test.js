@@ -2535,7 +2535,7 @@ test('a Session gone from the library is marked once, and recover-session replac
   assert.deepEqual(chief.parts, ['earlier-ok'])
   assert.equal(rt.chatOwners.has('gone-session'), false)
   assert.equal(rt.pastOwners.has('gone-session'), false)
-  assert.deepEqual(movedSchedules, [{ id: 'sch-1', action: 'update', patch: { target: { kind: 'session', sessionId: chief.sessionId } } }])
+  assert.deepEqual(movedSchedules, [{ id: 'sch-1', action: 'update', expectedUpdatedAt: null, patch: { target: { kind: 'session', sessionId: chief.sessionId } } }])
   const fresh = selected.filter(entry => entry.sessionId === chief.sessionId)
   assert.equal(fresh.length, 1)
   assert.equal(fresh[0].model, 'deepseek-v4-flash')

@@ -1508,6 +1508,95 @@ for (const status of ['running', 'done']) {
   })
 }
 
+async function groupReminder(t) {
+  const team = structuredClone(TEAM)
+  team.bots.b2 = { id: 'b2', sessionId: 'b2', name: 'Editor', role: '', instructions: '', createdAt: 3 }
+  team.rooms.g1.members.push('b2')
+  team.rooms.g1.sessions = { w1: 'member-current' }
+  const schedule = hostSchedule()
+  const { ctx, home, call, rt } = setup({ schedule }, team, undefined, (context) => {
+    context.workspaceRegistry = { archiveSession: async () => {} }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call('schedules', {})
+  const sessionId = 'member-job'
+  rt.state.bots.w1.tasks = [{ id: 'job', sessionId, roomId: 'g1', status: 'running', title: 'Group job', from: 'member-current', createdAt: 6 }]
+  await rt.save()
+  const task = { id: 'p', sessionId }
+  schedule.tasks.set(task.id, { record: { id: task.id, kind: 'daily', title: 'Reminder', prompt: 'x', scheduledAt: '2030-01-01T09:00:00.000Z' }, target: { kind: 'session', sessionId }, status: 'paused' })
+  schedule.touch(task.id)
+  return { ctx, schedule, call, rt, task }
+}
+
+test('a stale part move cannot overwrite a concurrent group reminder resume', async (t) => {
+  const { schedule, call, rt, task } = await groupReminder(t)
+  const edit = schedule.edit
+  schedule.edit = async (request) => {
+    if (request.patch?.target?.sessionId === 'job-next') {
+      schedule.edit = edit
+      const resumed = await call('schedule-pause', { ...task, active: true })
+      assert.equal(resumed.ok, true, JSON.stringify(resumed))
+    }
+    return edit(request)
+  }
+  await rt.moveSchedules(task.sessionId, 'job-next')
+  assert.equal(schedule.tasks.get(task.id).status, 'active')
+  assert.equal(schedule.tasks.get(task.id).target.sessionId, 'member-current')
+})
+
+test('a part move retries only while the reminder is still on the source', async (t) => {
+  const { schedule, rt, task } = await groupReminder(t)
+  const edit = schedule.edit
+  schedule.edit = async (request) => {
+    schedule.edit = edit
+    schedule.touch(task.id)
+    return edit(request)
+  }
+  await rt.moveSchedules(task.sessionId, 'job-next')
+  assert.equal(schedule.edits.length, 2)
+  assert.notEqual(schedule.edits[0].expectedUpdatedAt, schedule.edits[1].expectedUpdatedAt)
+  assert.equal(schedule.tasks.get(task.id).target.sessionId, 'job-next')
+})
+
+test('a pending group archive keeps only past ownership until a retry succeeds', async (t) => {
+  const { ctx, call, rt, task } = await groupReminder(t)
+  assert.equal((await call('schedule-pause', { ...task, active: true })).ok, true)
+  const archive = Promise.withResolvers()
+  let attempts = 0
+  ctx.workspaceRegistry.archiveSession = async (id) => {
+    if (id !== 'member-current') return
+    if (++attempts === 1) throw new Error('EIO')
+    await archive.promise
+  }
+  const removed = await call('update-room', { id: 'g1', members: ['m1', 'b2'] })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  assert.equal(attempts, 2)
+  assert.equal(rt.isBotSession('member-current'), false)
+  assert.deepEqual(rt.pastOwners.get('member-current'), { roomId: 'g1', botId: 'w1' })
+  archive.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rt.pastOwners.has('member-current'), false)
+})
+
+test('a failed group archive does not strand an active reminder', async (t) => {
+  const { ctx, schedule, call, task } = await groupReminder(t)
+  const resumed = await call('schedule-pause', { ...task, active: true })
+  assert.equal(resumed.ok, true, JSON.stringify(resumed))
+  const attempts = []
+  ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    attempts.push([id, opts])
+    throw Object.assign(new Error('archive failed'), { code: 'EIO' })
+  }
+  const removed = await call('update-room', { id: 'g1', members: ['m1', 'b2'] })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  assert.ok(attempts.some(([id, opts]) => id === 'member-current' && opts.stopActivity))
+  const view = await call('schedules', {})
+  const handle = { id: task.id, sessionId: 'member-current' }
+  const paused = await call('schedule-pause', { ...handle, active: false })
+  const deleted = await call('schedule-delete', handle)
+  assert.deepEqual([view.value.tasks.map(item => item.id), paused.ok, deleted.ok, schedule.tasks.has(task.id)], [['p'], true, true, false])
+})
+
 test('resuming a group job reminder returns it to the member chat and keeps the old handle valid', async (t) => {
   const team = structuredClone(TEAM)
   team.rooms.g1.sessions = { w1: 'member-current' }

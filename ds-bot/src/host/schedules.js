@@ -980,11 +980,18 @@ export function install(rt) {
       if (!hostWide(schedule)) return moveLegacySchedules(schedule, fromId, targetId, stopActivity)
       // Moving in place keeps the next firing and carries paused tasks forward too.
       for (const entry of await schedule.catalog()) {
-        // A task already delivering to the destination never shows up here: with
-        // `fromId !== targetId` its `sessionOf` is the target, not `fromId`, so the
-        // filter above already keeps it out — no separate skip is needed or reachable.
-        if (entry.status === 'ended' || sessionOf(entry) !== fromId) continue
-        await schedule.edit({ id: entry.id, action: 'update', patch: { target: { kind: 'session', sessionId: targetId } } })
+        // A resume or timing edit may have already moved the task since catalog().
+        // Only retry a concurrent change while it still belongs to this source.
+        let current = entry
+        for (let attempt = 0; current && current.status !== 'ended' && sessionOf(current) === fromId; attempt += 1) {
+          if (attempt === 2) throw editConflict()
+          const result = await schedule.edit({
+            id: entry.id, action: 'update', expectedUpdatedAt: current.updatedAt ?? null,
+            patch: { target: { kind: 'session', sessionId: targetId } },
+          })
+          if (result?.code !== 'schedule_conflict') break
+          current = (await schedule.catalog()).find(task => task.id === entry.id)
+        }
       }
     })
     scheduleMoves = move.catch(() => {})

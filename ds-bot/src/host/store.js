@@ -592,6 +592,7 @@ export function install(rt) {
   // groups whose Session titles still need the new name.
   const adopt = (parsed) => {
     lockEpoch += 1
+    archivingMembers.clear()
     noteCache.clear()
     for (const [sid, until] of noteMissing) {
       if (until !== Infinity) noteMissing.delete(sid)
@@ -1754,6 +1755,34 @@ export function install(rt) {
   const roomOwners = new Map()
   /** @type {Map<string, {botId?:string, roomId?:string}>} */
   const pastOwners = new Map()
+  // The roster drops live ownership before the asynchronous archive stops reminders.
+  // Keep their original group scope (including vault masking) across index rebuilds.
+  const archivingMembers = new Map()
+  const archiveMember = async (sessionId, botId, roomId) => {
+    const owner = { botId, roomId }
+    const epoch = lockEpoch
+    archivingMembers.set(sessionId, owner)
+    pastOwners.set(sessionId, owner)
+    bumpOwnershipRevision()
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+      } catch (error) {
+        if (error?.name !== 'WorkspaceUnknownSessionError') {
+          warn('ds-bot: group Session archive failed: %s', error?.code ?? error?.name)
+          if (attempt === 0 && !stopped && epoch === lockEpoch && readOnly() === undefined
+            && archivingMembers.get(sessionId) === owner && !isBotSession(sessionId) && !roomOwners.has(sessionId)) continue
+          return
+        }
+      }
+      if (archivingMembers.get(sessionId) === owner) archivingMembers.delete(sessionId)
+      if (pastOwners.get(sessionId) === owner) {
+        pastOwners.delete(sessionId)
+        bumpOwnershipRevision()
+      }
+      return
+    }
+  }
   const chatOf = botId => sessionIdOf(botOf(botId)?.sessionId) ?? botId
   const sessionOfRoom = room => (room === undefined ? undefined : sessionIdOf(room.sessionId) ?? room.id)
   // DSH turns away every step of an archived Session and every task aimed at it, so a
@@ -1897,6 +1926,10 @@ export function install(rt) {
         if (sid !== undefined) groupOwners.set(sid, { botId, roomId })
       }
     }
+    for (const [id, owner] of archivingMembers) {
+      if (isBotSession(id) || roomOwners.has(id) || pastOwners.has(id) || !botOf(owner.botId) || !roomOf(owner.roomId)) archivingMembers.delete(id)
+      else pastOwners.set(id, owner)
+    }
     if (!sameScalarMap(prevChatOwners, chatOwners)
       || !sameOwnerPairMap(prevGroupOwners, groupOwners)
       || !sameScalarMap(prevRoomOwners, roomOwners)
@@ -1985,7 +2018,7 @@ export function install(rt) {
     rt.forgetSessionModel?.(sessionId)
     // A plain archive refuses a running Session, which would go on working for a group
     // that no longer has it.
-    void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+    void archiveMember(sessionId, botId, room.id)
     return cleanup()
   }
   // A group Session DSH can no longer open is set aside; the member's earlier parts in
@@ -2001,7 +2034,7 @@ export function install(rt) {
     groupOwners.delete(sessionId)
     bumpOwnershipRevision()
     rt.cancelApprovals?.(sessionId)
-    void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+    void archiveMember(sessionId, botId, room.id)
   }
   const findBot = (ref) => {
     if (ref === undefined) return undefined
