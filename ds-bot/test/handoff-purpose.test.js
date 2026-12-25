@@ -11,7 +11,7 @@ import { install as installUsage } from '../src/host/usage.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from '../src/host/cache-prefix.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 
 // #2884: a part-switch handoff note is no compaction checkpoint, and neither is the
 // steward's decision. Third-party gateways that reserve `purpose: 'compaction'` for
@@ -104,6 +104,7 @@ async function switchPart(t, { decision = 'switch', noteReplies = [], tokens = 1
   }
   ctx.llm = {
     listConfigurableProviders: () => [{ provider: 'deepseek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
+    imageRequestTarget: fakePiAiImageRequestTarget(['deepseek']),
     resolveModelInfo: async () => ({
       inputModalities: ['text'],
       context: { contextWindow: 128_000 },
@@ -320,6 +321,7 @@ test('cache affinity maps prefix-reusable handoff onto the session key and stewa
     on(name, listener) { if (name === 'llm/stream') listeners.push(listener) },
     llm: {
       listConfigurableProviders: () => [{ provider: 'mock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'], declared: true }],
+      imageRequestTarget: fakePiAiImageRequestTarget(['mock']),
     },
   }
   const rt = {
@@ -491,6 +493,7 @@ test('handoff note with live image in history still passes through images.js for
   }
   ctx.llm = {
     listConfigurableProviders: () => [{ provider: 'deepseek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
+    imageRequestTarget: fakePiAiImageRequestTarget(['deepseek']),
     resolveModelInfo: async () => ({
       inputModalities: ['text'],
       context: { contextWindow: 128_000 },

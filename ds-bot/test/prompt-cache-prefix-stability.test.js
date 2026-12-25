@@ -27,7 +27,7 @@ import {
 import { install as installImages } from '../src/host/images.js'
 import { install as installParts } from '../src/host/parts.js'
 import { install as installUsage } from '../src/host/usage.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 import { inspect, review, setupV2 } from './approval-v2-helpers.js'
 
 function chatGPTCacheHook() {
@@ -37,6 +37,7 @@ function chatGPTCacheHook() {
     on(name, listener) { if (name === 'llm/stream') listeners.push(listener) },
     llm: {
       listConfigurableProviders: () => [{ provider: 'mock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'], declared: true }],
+      imageRequestTarget: fakePiAiImageRequestTarget(['mock']),
     },
   }
   const rt = {
@@ -324,6 +325,7 @@ test('/btw on a forked child inherits the clamped parent affinity key while usag
     ...ctx.llm,
     listProviders: () => [{ id: 'mock', name: 'Mock' }],
     listConfigurableProviders: () => [{ provider: 'mock', displayName: 'Mock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'], declared: true }],
+    imageRequestTarget: fakePiAiImageRequestTarget(['mock']),
     stream(options) {
       const chain = ctx.listeners.get('llm/stream') ?? []
       const terminal = async function* () {

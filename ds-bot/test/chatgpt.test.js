@@ -13,7 +13,7 @@ import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
 import { install as installChannel } from '../src/host/channel.js'
 import { createRuntime } from '../index.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -50,9 +50,12 @@ async function fixture(t, { app = true, previous, status = { state: 'connected',
     get: name => ({ settings, credentials })[name],
     on: () => () => {}, effect: execute => { effects.push(execute) }, logger: { warn() {}, info() {} },
     connection: { fetch: { register: () => () => {} } },
-    llm: { listConfigurableProviders: () => Object.entries(routes).map(([provider, profile]) => ({
-      provider, displayName: profile.displayName ?? provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true,
-    })) },
+    llm: {
+      listConfigurableProviders: () => Object.entries(routes).map(([provider, profile]) => ({
+        provider, displayName: profile.displayName ?? provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], declared: true,
+      })),
+      imageRequestTarget: fakePiAiImageRequestTarget(() => Object.keys(routes)),
+    },
   }
   const rt = { ctx, state: { bots: {}, rooms: {}, prefs: {} }, dropCatalog() {}, cachedCatalog: () => [], cachedDefault: () => undefined,
     catalog: async () => Object.entries(routes).flatMap(([provider, profile]) => profile.models.map(model => ({ ...model, provider, ref: `${provider}/${model.id}` }))),
@@ -513,6 +516,7 @@ test('full llm/stream middleware chain skips pre-chatgpt hooks on cache affinity
   const llmService = {
     listProviders: () => [{ id: 'openai-chatgpt', name: 'ChatGPT Plan' }],
     listConfigurableProviders: () => [{ provider: 'openai-chatgpt', displayName: 'ChatGPT Plan', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-chatgpt'], declared: true }],
+    imageRequestTarget: fakePiAiImageRequestTarget(['openai-chatgpt']),
     stream: options => {
       const chain = ctx.listeners.get('llm/stream') ?? []
       const run = (index) => {
@@ -732,6 +736,7 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
         { provider: 'custom-openai', settingsNs: 'llm-custom', settingsPath: ['providers', 'custom-openai'], declared: true },
         { provider: 'third-party', settingsNs: 'ui-third-party', settingsPath: [] },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['custom-openai']),
     },
   }
   const rt = { ctx, isLocalAgentRoute: () => false }
@@ -768,6 +773,7 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
       listConfigurableProviders: () => [
         { provider: 'custom-openai', displayName: 'custom-openai', settingsNs: 'llm-custom', settingsPath: ['providers', 'custom-openai'], declared: true },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['custom-openai']),
     },
   }
   const transientRt = { ctx: transientCtx, isLocalAgentRoute: () => false }
@@ -784,12 +790,13 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
       if (throwOnce) { throwOnce = false; throw new Error('transient') }
       return [{ provider: 'custom-openai', settingsNs: 'llm-custom', settingsPath: ['providers', 'custom-openai'], declared: true }]
     },
+    imageRequestTarget: fakePiAiImageRequestTarget(['custom-openai']),
   }
   assert.equal(rt.isPiAiProvider('custom-openai'), false, 'transient throw fails closed')
   assert.equal(rt.isPiAiProvider('custom-openai'), true, 'recovers immediately once discovery succeeds')
   ctx.llm = {}
   assert.equal(rt.isPiAiProvider('custom-openai'), false)
-  ctx.llm = { listConfigurableProviders: () => [] }
+  ctx.llm = { listConfigurableProviders: () => [], imageRequestTarget: fakePiAiImageRequestTarget(['custom-openai']) }
   assert.equal(rt.isPiAiProvider('custom-openai'), false)
 })
 
@@ -807,6 +814,7 @@ test('isPiAiProvider memoizes across fresh Cordis service proxy wrappers', () =>
     listConfigurableProviders: () => [
       { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
     ],
+    imageRequestTarget: fakePiAiImageRequestTarget(['openai']),
   }
   const wrap = target => new Proxy(target, {
     get(obj, prop, receiver) {
@@ -841,6 +849,7 @@ test('isPiAiProvider stays fail-closed for dormant catalog entries without setti
         { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
         { provider: 'custom-gw', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'custom-gw'], declared: true },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['custom-gw']),
     },
   }
   const rt = { ctx: headlessCtx, isLocalAgentRoute: () => false }
@@ -871,6 +880,7 @@ test('isPiAiProvider stays fail-closed for dormant catalog entries without setti
       listConfigurableProviders: () => [
         { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['openai']),
     },
   }
   const conflictRt = { ctx: conflictCtx, isLocalAgentRoute: () => false }
@@ -894,6 +904,7 @@ test('isPiAiProvider stays fail-closed for dormant catalog entries without setti
       listConfigurableProviders: () => [
         { provider: 'openai', displayName: 'OpenAI', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['openai']),
       stream(options) {
         const chain = catalogListeners.get('llm/stream') ?? []
         const run = index => (index >= chain.length
@@ -932,6 +943,7 @@ test('isPiAiProvider stays fail-closed for dormant catalog entries without setti
       listConfigurableProviders: () => [
         { provider: 'openai', displayName: 'OpenAI', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['openai']),
     },
   }
   const catalogConflictRt = { ctx: catalogConflictCtx, isLocalAgentRoute: () => false }
@@ -1266,9 +1278,18 @@ test('real dsh-llm-pi-ai rejects third-party DUPLICATE_ADAPTER preemption even w
   assert.deepEqual(ctx.llm.listProviders().find(item => item.id === 'deepseek'), { id: 'deepseek', name: 'deepseek' })
 
   // Legitimate dsh-llm-pi-ai routes (both custom and built-in catalog without displayName) stay active.
-  assert.equal(rt.isPiAiProvider('my-gw'), true)
-  assert.equal(rt.isPiAiProvider('anthropic'), true)
-  assert.equal(isPiAiProviderForContext(ctx, 'anthropic'), true)
+  // Also assert the pinned-harness `imageRequestTarget` diagnostic contract directly so any upstream
+  // `@deepseek-ai/dsh-llm-pi-ai` upgrade that rewords these errors fails CI immediately.
+  const probeImage = { attachmentId: `sha256:${'0'.repeat(64)}`, mediaType: 'image/png', bytes: 1, width: 1, height: 1 }
+  for (const activePiAi of ['my-gw', 'anthropic']) {
+    assert.throws(
+      () => ctx.llm.imageRequestTarget(activePiAi, '', probeImage),
+      error => error?.code === 'UNKNOWN_MODEL' && error?.message === `pi-ai provider "${activePiAi}" has no configured model ""`,
+      `real dsh-llm-pi-ai imageRequestTarget diagnostic contract changed for ${activePiAi}`,
+    )
+    assert.equal(rt.isPiAiProvider(activePiAi), true, `real dsh-llm-pi-ai route ${activePiAi} must be classified as active`)
+    assert.equal(isPiAiProviderForContext(ctx, activePiAi), true, `standalone check for real dsh-llm-pi-ai route ${activePiAi} must return true`)
+  }
 
   // All four preempted routes MUST fail closed despite matching displayName / settings entries.
   for (const preempted of ['openai', 'foo', 'google', 'deepseek']) {
@@ -1343,6 +1364,7 @@ test('isPiAiProvider enforces displayName and adapter-ownership conflict checks 
         { provider: 'ok-gw', displayName: 'OK GW', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'ok-gw'], declared: true },
         { provider: 'default-gw', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'default-gw'], declared: true },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['custom-gw', 'bare-gw', 'ok-gw', 'default-gw']),
     },
   }
   const rt = { ctx: explicitMismatchCtx, isLocalAgentRoute: () => false }
@@ -1725,4 +1747,70 @@ test('testProvider with real LlmRuntime + dsh-llm-pi-ai sends synthetic probe se
     { provider: 'deepseek-official', model: 'deepseek-chat', purpose: 'provider-test', hasSessionId: false, sessionId: undefined },
     { provider: 'openai', model: 's1', purpose: 'provider-test', hasSessionId: false, sessionId: undefined },
   ])
+})
+
+test('isPiAiProvider and isPiAiProviderForContext fail closed when llm.imageRequestTarget is unavailable', async () => {
+  const delivered = []
+  const listeners = new Map()
+  const makeCtx = ({ withSettings }) => ({
+    on(name, listener) {
+      if (!listeners.has(name)) listeners.set(name, [])
+      listeners.get(name).push(listener)
+    },
+    get: name => (withSettings && name === 'settings'
+      ? {
+        describe: () => [{
+          ns: 'llm-pi-ai',
+          value: {
+            providers: {
+              openai: { displayName: 'OpenAI', api: 'openai-responses' },
+              'custom-gw': { displayName: 'Custom GW', api: 'openai-completions' },
+            },
+          },
+        }],
+      }
+      : undefined),
+    llm: {
+      // Matching listProviders + listConfigurableProviders + settings, but NO imageRequestTarget:
+      // a conflicting third-party adapter that won DUPLICATE_ADAPTER with the same displayName
+      // cannot be ruled out, so classification MUST fail closed.
+      listProviders: () => [
+        { id: 'openai', name: 'OpenAI' },
+        { id: 'custom-gw', name: 'Custom GW' },
+      ],
+      listConfigurableProviders: () => [
+        { provider: 'openai', displayName: 'OpenAI', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+        { provider: 'custom-gw', displayName: 'Custom GW', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'custom-gw'], declared: true },
+      ],
+      stream(options) {
+        const chain = listeners.get('llm/stream') ?? []
+        const run = index => (index >= chain.length
+          ? (delivered.push(options), (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })())
+          : chain[index](options, () => run(index + 1)))
+        return run(0)
+      },
+    },
+  })
+
+  for (const withSettings of [true, false]) {
+    listeners.clear()
+    delivered.length = 0
+    const ctx = makeCtx({ withSettings })
+    const rt = {
+      ctx,
+      cacheAffinityOf: id => (id === 'sess-fork' ? 'sess-root' : undefined),
+      ownRequest: () => false,
+      isLocalAgentRoute: () => false,
+    }
+    installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+    for (const provider of ['openai', 'custom-gw']) {
+      assert.equal(rt.isPiAiProvider(provider), false, `withSettings=${withSettings}: ${provider} must fail closed without imageRequestTarget`)
+      assert.equal(isPiAiProviderForContext(ctx, provider), false, `withSettings=${withSettings}: standalone ${provider} must fail closed without imageRequestTarget`)
+    }
+    const rawReq = Object.freeze({ provider: 'custom-gw', model: 'm1', sessionId: 'sess-fork', messages: [] })
+    for await (const chunk of ctx.llm.stream(rawReq)) assert.equal(chunk.type, 'finish')
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0].sessionId, 'sess-fork', `withSettings=${withSettings}: cacheAffinitySession must preserve raw sessionId when imageRequestTarget is missing`)
+    assert.equal(rt.isCacheAffinityRewritten(delivered[0]), false)
+  }
 })

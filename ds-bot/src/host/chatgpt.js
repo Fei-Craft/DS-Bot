@@ -27,9 +27,10 @@ const PROBE_IMAGE = Object.freeze({
 // throws its `UNKNOWN_MODEL` (or route-level `INVALID_CONFIG`) diagnostic with
 // no I/O, credential lookup, or logging, whereas base `LlmAdapter` returns the
 // target unchanged and other adapters (such as `dsh-llm-deepseek`) raise their
-// own adapter-specific error.
+// own adapter-specific error. Fails closed when `imageRequestTarget` is
+// unavailable so conflicting third-party adapters are never misclassified.
 function verifyPiAiAdapterOwnership(llm, provider) {
-  if (typeof llm.imageRequestTarget !== 'function') return true
+  if (typeof llm?.imageRequestTarget !== 'function') return false
   try {
     llm.imageRequestTarget(provider, '', PROBE_IMAGE)
     return false
@@ -73,7 +74,9 @@ function resolvePiAiNamespaces(ctx) {
 
 function computePiAiProvidersForContext(ctx) {
   const llm = serviceOf(ctx, 'llm')
-  if (typeof llm?.listConfigurableProviders !== 'function') return { providers: new Set(), cacheable: true }
+  if (typeof llm?.listConfigurableProviders !== 'function' || typeof llm?.imageRequestTarget !== 'function') {
+    return { providers: new Set(), cacheable: true }
+  }
   let entries
   try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
   if (!Array.isArray(entries) || entries.length === 0) return { providers: new Set(), cacheable: true }
@@ -158,14 +161,11 @@ function computePiAiProvidersForContext(ctx) {
       }
     } else {
       // Without a readable settings section (startup/reload window or headless
-      // DSH without settings), dormant catalog entries (`declared: false`) stay
-      // fail-closed when `llm.imageRequestTarget` is unavailable to verify
-      // ownership; when `imageRequestTarget` is present, ownership probing
-      // affirmatively distinguishes active `PiAiAdapter` catalog routes from
-      // dormant or third-party-owned entries.
-      const canVerifyOwnership = typeof llm.imageRequestTarget === 'function'
+      // DSH without settings), `matchesRegisteredProvider` enforces fail-closed
+      // `imageRequestTarget` ownership verification, which affirmatively
+      // distinguishes active `PiAiAdapter` declared and catalog routes from
+      // dormant catalog entries or third-party adapters.
       for (const entry of list) {
-        if (entry.declared !== true && !canVerifyOwnership) continue
         if (!matchesRegisteredProvider(entry, undefined)) continue
         active.add(entry.provider)
       }

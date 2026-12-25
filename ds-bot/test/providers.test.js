@@ -13,6 +13,7 @@ import { probeStreamModel } from '../src/host/provider-probe.js'
 import { builtinPresets } from '../src/host/provider-presets.js'
 import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
+import { fakePiAiImageRequestTarget } from './fake-ctx.js'
 
 // A DSH with the official DeepSeek route, an account route, and the pi-ai adapter: its
 // directory offers catalog providers, and its settings take path writes the way DSH's
@@ -97,6 +98,7 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, deepseekUser = {}
         ...Object.keys(catalog).map(id => ({ provider: id, displayName: id, settingsNs: 'llm-pi-ai', settingsPath: ['providers', id], declared: false })),
         ...routes().filter(id => !(id in catalog)).map(id => ({ provider: id, displayName: piValue().providers[id].displayName ?? id, settingsNs: 'llm-pi-ai', settingsPath: ['providers', id], declared: true })),
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(() => routes()),
       discoverModels: async (ns, request) => { discovered.push([ns, request]); return request?.provider && catalog[request.provider] ? catalog[request.provider].map(id => ({ id, name: id, contextWindow: 200000, inputModalities: ['text', 'image'] })) : [{ id: 'relay-1', name: 'Relay One', contextWindow: 128000, inputModalities: ['text'] }, { id: 'relay-2' }] },
       ...(resolveModelInfo ? { resolveModelInfo } : {}),
     },

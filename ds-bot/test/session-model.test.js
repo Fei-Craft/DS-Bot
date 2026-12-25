@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { sessionComplete } from '../src/host/browser/session-model.js'
 import { stableCacheKey } from '../src/host/cache-key.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { fakePiAiImageRequestTarget } from './fake-ctx.js'
 
 const header = {
   config: { provider: 'mock-provider', model: 'session-model', temperature: 0.25 },
@@ -277,6 +278,7 @@ test('standalone sessionComplete without rt isolates llm-pi-ai routes and preser
         { provider: 'neartoken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
         { provider: 'deepseek', settingsNs: 'llm-deepseek-api-key', settingsPath: [] },
       ],
+      imageRequestTarget: fakePiAiImageRequestTarget(['openai']),
       async *stream(request) {
         seen.push({ provider, sessionId: request.sessionId, purpose: request.purpose })
         yield { type: 'text-delta', index: 0, text: 'ok' }

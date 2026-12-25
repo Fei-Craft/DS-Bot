@@ -16,7 +16,7 @@ import { fitWindow, promptEntry, searchWordsOf, wordsOf } from '../src/host/memo
 import { entryWords, rankEntries } from '../src/host/memory-search.js'
 import { estimateTokens } from '../src/host/text.js'
 import { latestMemoryChange, summaryBlocks } from '../src/client/text.js'
-import { fakeContext } from './fake-ctx.js'
+import { fakeContext, fakePiAiImageRequestTarget } from './fake-ctx.js'
 
 test('entries carry their metadata at the end of the line, as Agent Memory Repo writes it', () => {
   assert.deepEqual(splitMeta('Prefers tea [source: part 2 #14; by: Chief; added: 2026-10-09]'), {
@@ -142,10 +142,13 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies =
   const warnings = []
   ctx.logger.warn = (...args) => warnings.push(format(...args))
   const requests = []
+  const configuredProviders = configurableProviders ?? [{ provider: 'deepseek', displayName: 'DeepSeek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }]
+  const piAiProviders = configuredProviders.filter(entry => entry.settingsNs === 'llm-pi-ai').map(entry => entry.provider)
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
-      listConfigurableProviders: () => configurableProviders ?? [{ provider: 'deepseek', displayName: 'DeepSeek', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'deepseek'], declared: true }],
+      listConfigurableProviders: () => configuredProviders,
+      imageRequestTarget: fakePiAiImageRequestTarget(piAiProviders),
       listModels: async () => models.map(id => ({ id })),
       resolveModelInfo: async () => ({ reasoning, ...(modelMaxTokens === undefined ? {} : { defaultMaxTokens: modelMaxTokens }) }),
       async* stream(request) {
