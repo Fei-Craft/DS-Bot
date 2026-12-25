@@ -2472,3 +2472,120 @@ test('#3876: custom-namespace adapter providers keep API keys writable, save wit
   assert.equal(roDetail.writable, false)
   assert.equal(roDetail.key.writable, false)
 })
+
+test('#4683: read-only settings rejects removing a page-derived nativeAuth key before touching credentials, while preserving rotation and credential-only removal', async () => {
+  const withFileCreds = (env) => {
+    env.rt.ctx.get('credentials').describe = async ref => (ref in env.store
+      ? { configured: true, writable: true, source: 'file', masked: 'sk-a••••aved' }
+      : { configured: false, writable: true })
+    return env
+  }
+  const withNativeAuth = (env, id = 'anthropic') => {
+    const orig = env.rt.ctx.llm.listConfigurableProviders
+    env.rt.ctx.llm.listConfigurableProviders = () => orig().map(entry => (entry.provider === id
+      ? { ...entry, nativeAuth: { env: [keyRefFor(id)], oauth: false } }
+      : entry))
+    return env
+  }
+
+  // 1) Read-only settings on a catalog pi-ai provider with nativeAuth and a page-derived apiKeyEnv:
+  //    removing the key would require unsetting apiKeyEnv, so reject before touching credentials.
+  const derived = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-saved' },
+  })))
+  derived.rt.ctx.get('settings').writable = false
+
+  const detail = await derived.rt.providerDetail('anthropic')
+  assert.equal(detail.writable, false)
+  assert.equal(detail.key.writable, true)
+  assert.equal(detail.key.removable, false)
+
+  derived.writes.length = 0
+  await assert.rejects(
+    derived.rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: {}, key: null }),
+    err => err?.code === 'bot/invalid' && /cannot be removed while settings are read-only/.test(err.message),
+  )
+  assert.equal(derived.store.ANTHROPIC_API_KEY, 'sk-ant-saved')
+  assert.deepEqual(derived.writes, [])
+
+  // Rotating the key still writes directly to credentials without mutating settings.
+  const rotated = await derived.rt.saveProvider({ provider: 'anthropic', revision: detail.revision, patch: {}, key: 'sk-ant-rotated' })
+  assert.equal(derived.store.ANTHROPIC_API_KEY, 'sk-ant-rotated')
+  assert.deepEqual(derived.writes, [['set', 'ANTHROPIC_API_KEY']])
+  assert.equal(rotated.key.writable, true)
+  assert.equal(rotated.key.removable, false)
+
+  // 2) Even when settings reports writable, a failed settings.mutate must abort before credentials.unset.
+  const atomic = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-saved' },
+  })))
+  atomic.rt.ctx.get('settings').mutate = async () => { throw new Error('settings file locked') }
+  atomic.writes.length = 0
+  await assert.rejects(
+    atomic.rt.saveProvider({ provider: 'anthropic', revision: 0, patch: {}, key: null }),
+    /settings file locked/,
+  )
+  assert.equal(atomic.store.ANTHROPIC_API_KEY, 'sk-ant-saved')
+  assert.deepEqual(atomic.writes, [])
+
+  // 3) Read-only settings still allows credential-only removal when no apiKeyEnv cleanup is needed:
+  //    (a) custom-namespace adapter (ModelGo)
+  const customNs = withFileCreds(dsh({ keys: { MODELGO_API_KEY: 'mgk_saved_ro' } }))
+  const origDescribe = customNs.rt.ctx.get('settings').describe
+  customNs.rt.ctx.get('settings').describe = opts => [
+    ...origDescribe(opts),
+    {
+      ns: 'modelgo',
+      revision: 3,
+      value: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      base: { sites: { modelgo: { apiKeyEnv: 'MODELGO_API_KEY' } } },
+      user: {},
+    },
+  ]
+  const origList = customNs.rt.ctx.llm.listConfigurableProviders
+  customNs.rt.ctx.llm.listConfigurableProviders = () => [
+    ...origList(),
+    { provider: 'modelgo', displayName: 'ModelGo', settingsNs: 'modelgo', settingsPath: ['sites', 'modelgo'], declared: false },
+  ]
+  customNs.rt.ctx.get('settings').writable = false
+  const modelgoDetail = await customNs.rt.providerDetail('modelgo')
+  assert.equal(modelgoDetail.key.writable, true)
+  assert.equal(modelgoDetail.key.removable, undefined)
+  customNs.writes.length = 0
+  const afterModelgoRemove = await customNs.rt.saveProvider({ provider: 'modelgo', revision: 3, patch: {}, key: null })
+  assert.equal('MODELGO_API_KEY' in customNs.store, false)
+  assert.deepEqual(customNs.writes, [['unset', 'MODELGO_API_KEY']])
+  assert.equal(afterModelgoRemove.key.configured, false)
+
+  //    (b) nativeAuth catalog provider whose apiKeyEnv comes from base (unsetting user layer would not drop it)
+  const baseNamed = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    base: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } },
+    keys: { ANTHROPIC_API_KEY: 'sk-ant-base' },
+  })))
+  baseNamed.rt.ctx.get('settings').writable = false
+  const baseDetail = await baseNamed.rt.providerDetail('anthropic')
+  assert.equal(baseDetail.key.removable, undefined)
+  baseNamed.writes.length = 0
+  await baseNamed.rt.saveProvider({ provider: 'anthropic', revision: baseDetail.revision, patch: {}, key: null })
+  assert.equal('ANTHROPIC_API_KEY' in baseNamed.store, false)
+  assert.deepEqual(baseNamed.writes, [['unset', 'ANTHROPIC_API_KEY']])
+
+  // 4) Read-only settings also rejects attaching a new derived apiKeyEnv on a pi-ai route without one.
+  const unnamed = withNativeAuth(withFileCreds(dsh({
+    catalog: { anthropic: ['claude-sonnet-4-5'] },
+    user: { providers: { anthropic: {} } },
+  })))
+  unnamed.rt.ctx.get('settings').writable = false
+  unnamed.writes.length = 0
+  await assert.rejects(
+    unnamed.rt.saveProvider({ provider: 'anthropic', revision: 0, patch: {}, key: 'sk-ant-new' }),
+    err => err?.code === 'bot/invalid' && /cannot be set while settings are read-only/.test(err.message),
+  )
+  assert.equal('ANTHROPIC_API_KEY' in unnamed.store, false)
+  assert.deepEqual(unnamed.writes, [])
+})

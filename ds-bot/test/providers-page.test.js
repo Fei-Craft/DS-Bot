@@ -1763,3 +1763,59 @@ test('#3876: custom-namespace provider keeps API key input editable, savable, an
   assert.equal(byClass('bt-pv-key')[0].props['data-disabled'], '')
   assert.doesNotMatch(textOf(all()[0]), /outside DS Bot/)
 })
+
+test('#4683: non-removable stored key hides Remove and blocks Backspace/Delete while keeping rotation and save errors working', async () => {
+  const lockedRemoveDetail = () => ({
+    ...catalogDetail(),
+    id: 'anthropic',
+    name: 'Anthropic',
+    writable: false,
+    removable: false,
+    key: { ref: 'ANTHROPIC_API_KEY', configured: true, writable: true, removable: false, source: 'file', masked: 'sk-a••••1234' },
+  })
+  const calls = await open('provider:anthropic', {
+    detail: lockedRemoveDetail(),
+    roster: teamRoster([]),
+    acts: {
+      saveProvider: async (body) => {
+        calls.save.push(structuredClone(body))
+        return lockedRemoveDetail()
+      },
+    },
+  })
+
+  // Input stays enabled for key rotation, Saved tag shows, but Remove is hidden.
+  assert.equal(input('API key').props.disabled, false)
+  assert.equal(byClass('bt-pv-key')[0].props['data-disabled'], undefined)
+  assert.match(textOf(byClass('bt-pv-key-tag')[0]), /Saved/)
+  assert.equal(button('Remove'), undefined)
+
+  // Backspace/Delete on the empty input must not stage key removal.
+  for (const key of ['Backspace', 'Delete']) {
+    input('API key').props.onKeyDown({ key, preventDefault() {} })
+    render()
+  }
+  assert.equal(input('API key').props.placeholder, 'sk-a••••1234')
+  assert.equal(byClass('bt-pv-savebar').length, 0)
+
+  // Rotating the key still saves normally.
+  type(input('API key'), 'sk-ant-rotated')
+  click('Save')
+  await settle()
+  assert.deepEqual(plain(calls.save[0]), { provider: 'anthropic', revision: calls.revision, patch: {}, key: 'sk-ant-rotated' })
+
+  // If settings turn read-only after the page opened, SaveBar surfaces the host rejection cleanly.
+  await open('provider:anthropic', {
+    detail: { ...lockedRemoveDetail(), writable: true, key: { ref: 'ANTHROPIC_API_KEY', configured: true, writable: true, source: 'file', masked: 'sk-a••••1234' } },
+    roster: teamRoster([]),
+    acts: {
+      saveProvider: async () => {
+        throw new Error('The API key for anthropic cannot be removed while settings are read-only')
+      },
+    },
+  })
+  click('Remove')
+  click('Save')
+  await settle()
+  assert.match(saveBar(), /cannot be removed while settings are read-only/)
+})

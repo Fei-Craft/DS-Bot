@@ -4019,6 +4019,8 @@ export const HOST_ERRORS_KO = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, '메일 서버 $1에 연결할 수 없습니다. 서버 주소를 확인하세요.'],
   [/^Model (.+) is not available\. Available: (.*)$/, '모델 $1을(를) 사용할 수 없습니다. 사용 가능: $2'],
   [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, '$1의 API 키는 DS Bot 외부에서 설정되어 여기서 변경할 수 없습니다'],
+  [/^The API key for (.+) cannot be removed while settings are read-only$/, '설정이 읽기 전용이므로 $1의 API 키를 제거할 수 없습니다'],
+  [/^The API key for (.+) cannot be set while settings are read-only$/, '설정이 읽기 전용이므로 $1의 API 키를 설정할 수 없습니다'],
   [/^(.+) takes no API key here$/, '$1에는 여기서 API 키를 입력할 수 없습니다'],
   [/^(.+) is already set up$/, '$1은(는) 이미 설정되어 있습니다'],
   [/^DSH offers no provider (.+)$/, 'DSH에 $1 제공자가 없습니다'],

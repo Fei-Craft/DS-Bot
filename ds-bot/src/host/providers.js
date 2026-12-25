@@ -1505,6 +1505,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
   }
   const sectionPath = (entry, field) => [...entry.settingsPath, field]
+  // Removing a page-derived key on a catalog pi-ai route with native auth also needs
+  // to unset `apiKeyEnv` in user settings so the route falls back to native auth instead
+  // of failing with `MISSING_CREDENTIAL` on a dangling reference.
+  const unsetsDerivedKeyRef = (entry, map) => familyOf(entry) === 'pi-ai'
+    && entry.nativeAuth !== undefined
+    && profileOf(entry, map, 'user')?.apiKeyEnv === keyRefFor(entry.provider)
+    && refOf(profileOf(entry, map, 'base')) === undefined
   const credentialHints = (entry) => {
     const endpointEnv = new Set(entry.baseURLEnv ?? [])
     return (entry.nativeAuth?.env ?? []).filter(name => !endpointEnv.has(name))
@@ -1660,10 +1667,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     let key = null
     if (!isPlanAuth && ref !== undefined) {
       const info = await credentials.describe(ref).catch(() => undefined)
+      const removable = !(unsetsDerivedKeyRef(entry, map) && settings.writable === false)
       key = {
         ref,
         configured: info?.configured === true,
         writable: info?.writable !== false,
+        ...(!removable ? { removable: false } : {}),
         ...(typeof info?.source === 'string' ? { source: info.source } : {}),
         ...(typeof info?.masked === 'string' && info.masked !== '' ? { masked: info.masked } : {}),
       }
@@ -2035,12 +2044,17 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         const info = await credentials.describe(named)
         // Only a key DS Bot stored can be removed here; one from the environment stays.
         if (info.writable === false || (info.source !== undefined && info.source !== 'file')) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
-        dropRef = named
         // A catalog route that authenticates natively goes back to it once the key this
         // page derived is gone; any other reference stays for its environment fallback.
-        if (settings.writable !== false && family === 'pi-ai' && entry.nativeAuth !== undefined && user.apiKeyEnv === keyRefFor(provider) && profileOf(entry, map, 'base')?.apiKeyEnv === undefined) {
+        // Reject before touching credentials when settings are read-only so we never
+        // drop a secret while leaving a dangling `apiKeyEnv` ref.
+        if (unsetsDerivedKeyRef(entry, map)) {
+          if (settings.writable === false) {
+            throw invalid(`The API key for ${provider} cannot be removed while settings are read-only`)
+          }
           ops.push({ op: 'unset', path: sectionPath(entry, 'apiKeyEnv') })
         }
+        dropRef = named
       } else {
         const value = checkKey(body.key)
         const ref = named ?? keyRefFor(provider)
@@ -2048,6 +2062,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         if (info.writable === false) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
         if (named === undefined) {
           if (family !== 'pi-ai') throw invalid(`${provider} takes no API key here`)
+          if (settings.writable === false) {
+            throw invalid(`The API key for ${provider} cannot be set while settings are read-only`)
+          }
           ops.push({ op: 'set', path: sectionPath(entry, 'apiKeyEnv'), value: ref })
         }
         newKey = { ref, value }

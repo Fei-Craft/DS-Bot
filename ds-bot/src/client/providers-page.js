@@ -804,7 +804,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const keyField = !isPlan && (detail.key !== null || customFields) ? h(KeyField, {
     key: 'key',
     info: detail.key, env: detail.env ?? [], value: draft.key, disabled: !keyWritable, autoFocus: kind === 'new',
-    removable: kind === 'provider',
+    removable: kind === 'provider' && detail.key?.removable !== false,
     required: needsKey,
     onChange: value => setDraft({ key: value }),
     onEnter: () => { if (dirty) void save() },
