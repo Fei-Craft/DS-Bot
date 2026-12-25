@@ -397,6 +397,88 @@ test('a lost session falls back to a fresh one unless resumeOnly', async () => {
   }
 })
 
+test('fork calls session/fork into an independent session and never resumes the source session', async () => {
+  const logFile = join(tempDir('dsb-wb-rec-'), 'wire.jsonl')
+  const engine = makeEngine({ fixtureArgs: ['--record', logFile] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const source = await engine.open('src', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    await engine.prompt(source, [{ type: 'text', text: 'hello from source' }], {})
+    const sourceCliId = source.acpSessionId
+
+    const forked = await engine.open('dst', { cwd, resumeId: sourceCliId, forkSession: true, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.ok(forked.acpSessionId !== sourceCliId, 'fork must attach a distinct WorkBuddy session id')
+    assert.equal(forked.resumed, false)
+    assert.equal(forked.usageBaselineUnknown, true, 'inherited conversation usage starts from a baseline')
+    assert.equal(source.acpSessionId, sourceCliId, 'source session keeps its own remote conversation')
+    assert.notEqual(source.dead, true, 'forking must not kill or detach the live source session')
+
+    await engine.prompt(forked, [{ type: 'text', text: 'hello from fork' }], {})
+    await engine.prompt(source, [{ type: 'text', text: 'second source turn' }], {})
+
+    const frames = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const forks = frames.filter(frame => frame.method === 'session/fork')
+    assert.equal(forks.length, 1)
+    assert.equal(forks[0].params.sessionId, sourceCliId)
+    assert.equal(frames.some(frame => frame.method === 'session/resume'), false, 'fork must never issue session/resume on the source id')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('fork falls back to a fresh session and never session/resume when session/fork is unsupported', async (t) => {
+  await t.test('capability not advertised', async () => {
+    const logFile = join(tempDir('dsb-wb-rec-'), 'wire.jsonl')
+    const engine = makeEngine({ fixtureArgs: ['--no-fork', '--record', logFile] })
+    try {
+      const cwd = tempDir('dsb-wb-cwd-')
+      const source = await engine.open('src', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+      const sourceCliId = source.acpSessionId
+      assert.equal(engine.caps.forkSession, false)
+
+      const forked = await engine.open('dst', { cwd, resumeId: sourceCliId, forkSession: true, preset: 'workspace-write', requiredPreset: () => undefined })
+      assert.notEqual(forked.acpSessionId, sourceCliId, 'unsupported fork must open a fresh branch, never resume the source')
+      assert.equal(forked.resumed, false)
+      assert.equal(engine.forkSupported, false, 'engine advertises forkSupported=false so the adapter takes its fallback next time')
+
+      const frames = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      assert.equal(frames.some(frame => frame.method === 'session/fork'), false, 'no fork RPC sent when capability is absent')
+      assert.equal(frames.some(frame => frame.method === 'session/resume'), false, 'fallback must never resume the source session')
+    } finally {
+      await closeEngine(engine)
+    }
+  })
+
+  await t.test('session/fork rejected at runtime despite advertised capability', async () => {
+    const engine = makeEngine()
+    try {
+      const cwd = tempDir('dsb-wb-cwd-')
+      const source = await engine.open('src', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+      const sourceCliId = source.acpSessionId
+      assert.equal(engine.caps.forkSession, true)
+
+      const peer = await engine.ensure()
+      const realRequest = peer.request.bind(peer)
+      const methods = []
+      peer.request = (method, params, opts) => {
+        methods.push({ method, params })
+        if (method === 'session/fork') return Promise.reject(Object.assign(new Error('method not found: session/fork'), { code: -32601 }))
+        return realRequest(method, params, opts)
+      }
+
+      const forked = await engine.open('dst', { cwd, resumeId: sourceCliId, forkSession: true, preset: 'workspace-write', requiredPreset: () => undefined })
+      assert.notEqual(forked.acpSessionId, sourceCliId)
+      assert.equal(forked.resumed, false)
+      assert.equal(engine.forkSupported, false)
+      assert.ok(methods.some(entry => entry.method === 'session/fork' && entry.params.sessionId === sourceCliId))
+      assert.ok(methods.some(entry => entry.method === 'session/new'))
+      assert.equal(methods.some(entry => entry.method === 'session/resume'), false, 'rejected session/fork must fall back to session/new, never session/resume')
+    } finally {
+      await closeEngine(engine)
+    }
+  })
+})
+
 test('the loopback MCP is offered as http mcpServers in session/new', async () => {
   const engine = makeEngine()
   try {

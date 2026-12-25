@@ -140,6 +140,41 @@ test('the adapter drives the harness with the wire contract the route promises',
   assert.ok(answer.length > 0, 'the turn still settles through the loop')
 })
 
+test('forkFrom open passes forkSession through to engine fork and persists a distinct cliSessionId', async (t) => {
+  const recordFile = join(tempDir('dsb-wba-fork-'), 'wire.jsonl')
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  const records = {}
+  const adapter = makeAdapter(ctx, records, { fixtureArgs: ['--record', recordFile] })
+  t.after(() => finish(ctx, adapter))
+
+  const sourceLive = await adapter.liveFor({ sessionId: 'source', provider: 'local-workbuddy-desktop', model: 'default' })
+  await adapter.openLiveSession(sourceLive, 'source', { provider: 'local-workbuddy-desktop', model: 'default', messages: [] }, { allowFork: true })
+  const sourceCliId = sourceLive.cliSessionId
+  assert.ok(sourceCliId)
+  const sourceRecord = { ...records.source }
+
+  // Stage a fork on a child session the way a deferred fork record does.
+  records.child = { ...sourceRecord, cliSessionId: sourceCliId, forkFrom: true, compactions: 0 }
+  const childLive = await adapter.liveFor({ sessionId: 'child', provider: 'local-workbuddy-desktop', model: 'default' })
+  assert.equal(childLive.forkFrom, true)
+  await adapter.openLiveSession(childLive, 'child', { provider: 'local-workbuddy-desktop', model: 'default', messages: [] }, { allowFork: true })
+
+  assert.notEqual(childLive.engineSession.acpSessionId, sourceCliId, 'child must attach an independent forked session')
+  assert.equal(childLive.cliSessionId, childLive.engineSession.acpSessionId)
+  assert.equal(childLive.forkFrom, false)
+  assert.equal(records.child.cliSessionId, childLive.engineSession.acpSessionId)
+  assert.equal(records.child.forkFrom, undefined)
+  assert.equal(records.source.cliSessionId, sourceCliId, 'source session record must not be polluted by the fork')
+  assert.equal(sourceLive.cliSessionId, sourceCliId)
+  assert.notEqual(sourceLive.engineSession.acpSessionId, childLive.engineSession.acpSessionId)
+
+  const frames = recorded(recordFile)
+  assert.ok(frames.some(frame => frame.method === 'session/fork' && frame.params.sessionId === sourceCliId), 'wire must carry session/fork for the source id')
+  assert.equal(frames.some(frame => frame.method === 'session/resume'), false, 'fork open must never resume the source session')
+  await adapter.dispose()
+})
+
 test('the harness catalog entry is exactly what the adapter must spawn', async () => {
   const spec = harnessSpec()
   assert.equal(spec.kind, 'acp', 'the adapter treats it as an ACP family route')

@@ -28,6 +28,7 @@
 //   --no-model-config                  sessions advertise no model config option
 //   --reject-http-mcp / --reject-mcp   session/new refuses (http) mcpServers
 //   --fail-resume / --crash-resume / --busy-resume-once
+//   --no-fork                          no session/fork capability; session/fork answers -32601
 //   --no-session-close / --fail-session-close / --delay-session-close=<ms>
 //   --crash-after-ack-once=<file>      exit(1) after ACKing the next prompt once
 //   --exit-after-turn                  exit(0) after a turn settles idle
@@ -77,6 +78,7 @@ const noModelConfig = has('--no-model-config')
 const rejectHttpMcp = has('--reject-http-mcp')
 const rejectMcp = has('--reject-mcp')
 const failResume = has('--fail-resume')
+const noFork = has('--no-fork')
 const crashResume = has('--crash-resume')
 let busyResumeOnce = has('--busy-resume-once')
 const noSessionClose = has('--no-session-close')
@@ -134,7 +136,7 @@ const harnessCapabilities = () => ({
     session: {
       additionalDirectories: {},
       delete: {},
-      fork: {},
+      ...(noFork ? {} : { fork: {} }),
       mcp: { acp: {}, http: {}, stdio: {} },
       prompt: { image: {}, embeddedContext: {}, _meta: { 'codebuddy.ai/prompt': { modes: ['steer'] } } },
     },
@@ -526,6 +528,7 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'session/fork': {
+        if (noFork) { fail(id, 'method not found: session/fork', -32601); break }
         const source = sessions.get(params.sessionId)
         if (source === undefined) { fail(id, 'session not found', -32000); break }
         const forked = { ...source, id: `wb-${++nextId}`, mcp: source.mcp }

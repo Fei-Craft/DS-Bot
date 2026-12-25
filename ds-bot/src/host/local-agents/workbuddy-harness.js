@@ -464,6 +464,9 @@ export class WorkbuddyHarnessEngine {
     const imgCap = initialize?.capabilities?.agent?.session?.prompt?.image
     this.caps.image = imgCap !== undefined && imgCap !== null && imgCap !== false
     this.caps.deleteSession = initialize?.capabilities?.agent?.session?.delete != null
+    const forkCap = initialize?.capabilities?.agent?.session?.fork
+    this.caps.forkSession = forkCap !== undefined && forkCap !== null && forkCap !== false
+    this.forkSupported = this.caps.forkSession
     this.caps.mcp = initialize?.capabilities?.agent?.session?.mcp ?? {}
     const hasHttp = this.caps.mcp.http != null && this.caps.mcp.http !== false
     const hasStdio = this.caps.mcp.stdio != null && this.caps.mcp.stdio !== false
@@ -870,7 +873,7 @@ export class WorkbuddyHarnessEngine {
   // -------------------------------------------------------------------------
   // open/prompt: the adapter-facing lifecycle.
   async open(dshSessionId, openArgs) {
-    const { cwd, mcp, resumeId, resumeOnly = false, preset, model, signal, onAttach } = openArgs
+    const { cwd, mcp, resumeId, forkSession = false, resumeOnly = false, preset, model, signal, onAttach } = openArgs
     signal?.throwIfAborted()
     const peer = await this.ensure()
     signal?.throwIfAborted()
@@ -882,9 +885,27 @@ export class WorkbuddyHarnessEngine {
     let mcpAttached = false
     let reply
     let loaded = false
+    let forked = false
     const mcpModes = this.mcpModes(mcp)
     try {
-      if (resumeId !== undefined) {
+      if (resumeId !== undefined && forkSession) {
+        // A fork branches into an independent durable session. It must never
+        // resume the source id, which would attach both branches to one remote
+        // conversation.
+        const forkResult = await this.forkConversation(peer, { cwd, mcp, resumeId, mcpModes, signal })
+        if (forkResult.supported) {
+          reply = forkResult.reply
+          forked = true
+          mcpAttached = forkResult.mcpAttached
+          session.acpSessionId = reply?.sessionId
+        } else {
+          if (this.caps.forkSession === false || forkResult.error?.code === -32601) this.forkSupported = false
+          const fresh = await this.newSession(peer, { cwd, mcp, mcpModes, signal })
+          reply = fresh.reply
+          mcpAttached = fresh.mcpAttached
+          session.acpSessionId = reply?.sessionId
+        }
+      } else if (resumeId !== undefined) {
         const result = await this.resumeSession(peer, { cwd, mcp, resumeId, resumeOnly, mcpModes, signal })
         reply = result.reply
         loaded = result.loaded
@@ -916,8 +937,9 @@ export class WorkbuddyHarnessEngine {
     session.cwd = cwd
     session.resumed = loaded
     // Turns ran before this process held the conversation; its cumulative usage
-    // is not a turn of ours until a later frame shows a delta.
-    session.usageBaselineUnknown = loaded
+    // is not a turn of ours until a later frame shows a delta. A fork inherits
+    // the source conversation's history and likewise starts from a baseline.
+    session.usageBaselineUnknown = loaded || forked
     if (Array.isArray(reply?.configOptions)) {
       session.configOptions = reply.configOptions
       this.rememberConfig(reply.configOptions)
@@ -1017,6 +1039,34 @@ export class WorkbuddyHarnessEngine {
       }
     }
     throw lastError
+  }
+
+  async forkConversation(peer, { cwd, mcp, resumeId, mcpModes, signal }) {
+    if (this.caps.forkSession === false) return { supported: false }
+    for (let i = 0; i < mcpModes.length; i++) {
+      const mode = mcpModes[i]
+      try {
+        const reply = await peer.request('session/fork', {
+          sessionId: resumeId,
+          cwd,
+          mcpServers: this.mcpServers(mcp, mode),
+        }, { timeout: RESUME_TIMEOUT_MS, signal })
+        // The forked branch must live under its own session id; an answer that
+        // hands back the source id is not a fork and must not be attached.
+        if (reply?.sessionId === undefined || reply?.sessionId === null || reply.sessionId === resumeId) {
+          return { supported: false }
+        }
+        if (mcp !== undefined && mode !== 'none') this.caps.mcpMode = mode
+        return { supported: true, reply, mcpAttached: mcp !== undefined && mode !== 'none' }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        const text = String(error?.message ?? error)
+        if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
+        if (error?.code === -32601) return { supported: false, error }
+        if (i === mcpModes.length - 1) return { supported: false, error }
+      }
+    }
+    return { supported: false }
   }
 
   async resumeSession(peer, { cwd, mcp, resumeId, resumeOnly, mcpModes, signal }) {
