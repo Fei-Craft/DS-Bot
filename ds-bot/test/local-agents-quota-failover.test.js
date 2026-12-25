@@ -3097,3 +3097,734 @@ test('queued explicit-to-default switch replays full history on fresh default CL
     }
   }
 })
+
+async function waitUntil(predicate, label, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
+    await sleep(5)
+  }
+}
+
+test('true concurrent post-switch streaming isolates Turn 1 output from queued Stream B across done, LOCAL_AGENT_QUOTA, non-quota errors, consecutive M0->M1->M2 switches, aborts, multi-queue FIFO, and steerable CLIs', async () => {
+  // (a) Turn 1 ends normally (`done`) while Stream B is concurrently queued on M2:
+  //     100% of Turn 1 text/thought/usage goes ONLY to Stream A; 100% of Turn 2 (M2)
+  //     text/usage goes ONLY to Stream B; zero waiter stealing or cross-contamination.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-done-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'gemini-4-neon') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'turn1-part1-' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `turn2-only-${model}` })
+          session.push({ type: 'done', usage: { inputTokens: 50, outputTokens: 10 } })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: 'conc-done-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 prompt' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get('conc-done-sess')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A actively draining live1')
+
+      // Start Stream B concurrently on M2 without aborting Stream A.
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: 'conc-done-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 prompt' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 prompt on claude' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream B queued on live1')
+      // Give Stream B multiple microtask ticks to confirm it NEVER enters live1.waiters.
+      await sleep(15)
+      assert.equal(live1.waiters.length, 1, 'queued post-switch Stream B must NEVER register a waiter in live.waiters')
+
+      // Emit Turn 1 thought, text deltas, usage, and done while Stream B is parked.
+      turn1Session.push({ type: 'thought', text: 'turn1-reasoning' })
+      turn1Session.push({ type: 'text', text: 'turn1-part2-' })
+      turn1Session.push({ type: 'usage', usage: { inputTokens: 111, outputTokens: 22 } })
+      turn1Session.push({ type: 'text', text: 'turn1-part3' })
+      turn1Session.push({ type: 'done' })
+
+      const [chunksA, chunksB] = await Promise.all([streamAPromise, streamBPromise])
+      const textA = chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      const thoughtA = chunksA.filter(c => c.type === 'reasoning-delta').map(c => c.text).join('')
+      const usageA = chunksA.filter(c => c.type === 'usage').at(-1)?.usage
+      const textB = chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      const thoughtB = chunksB.filter(c => c.type === 'reasoning-delta').map(c => c.text).join('')
+      const usageB = chunksB.filter(c => c.type === 'usage').at(-1)?.usage
+
+      assert.equal(textA, 'turn1-part1-turn1-part2-turn1-part3', 'Stream A must receive 100% of Turn 1 text')
+      assert.equal(thoughtA, 'turn1-reasoning', 'Stream A must receive 100% of Turn 1 reasoning')
+      assert.equal(usageA?.inputTokens, 111)
+      assert.equal(usageA?.outputTokens, 22)
+
+      assert.equal(textB, 'turn2-only-claude-opus-4-6-thinking', 'Stream B must receive ONLY Turn 2 output with zero Turn 1 contamination')
+      assert.equal(thoughtB, '', 'Stream B must receive zero Turn 1 reasoning')
+      assert.equal(usageB?.inputTokens, 50, 'Stream B usage must not absorb Turn 1 tokens')
+      assert.equal(usageB?.outputTokens, 10)
+
+      assert.equal(promptsByModel.some(p => p.model === 'gemini-4-neon' && /turn 2 prompt on claude/.test(p.text)), false)
+      assert.ok(promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /turn 2 prompt on claude/.test(p.text)))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (b) Turn 1 fails with LOCAL_AGENT_QUOTA while Stream B is concurrently queued on M2:
+  //     Stream A rejects with LOCAL_AGENT_QUOTA (receiving only Turn 1 chunks, no M1 failover),
+  //     Stream B wakes immediately, runs cleanly on M2 with zero Turn 1 leak, and cooldown is
+  //     recorded ONLY for M1 (never M2).
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-quota-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const failovers = []
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gemini-4-neon') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'turn1-before-quota-' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `turn2-clean-${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity', 'local-antigravity@backup'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: (info) => { failovers.push(info) },
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const chunksA = []
+      const streamAPromise = (async () => {
+        for await (const chunk of adapter.stream({
+          sessionId: 'conc-quota-sess',
+          provider: 'local-antigravity',
+          model: 'gemini-4-neon',
+          messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+        })) chunksA.push(chunk)
+      })()
+      await turn1Started.promise
+      const live1 = adapter.live.get('conc-quota-sess')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining before quota')
+
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: 'conc-quota-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on claude' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream B queued before quota')
+      await sleep(15)
+      assert.equal(live1.waiters.length, 1)
+
+      turn1Session.push({ type: 'text', text: 'turn1-last-gasp' })
+      turn1Session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+
+      const [resA, chunksB] = await Promise.all([
+        streamAPromise.then(() => ({ ok: true }), error => ({ ok: false, error })),
+        streamBPromise,
+      ])
+      assert.equal(resA.ok, false)
+      assert.equal(resA.error?.code, 'LOCAL_AGENT_QUOTA')
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'turn1-before-quota-turn1-last-gasp')
+      assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'turn2-clean-local-antigravity:claude-opus-4-6-thinking')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'M1 must be cooled down')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'M2 must NOT be cooled down')
+      assert.equal(failovers.length, 0, 'handed-off old-model quota error must not trigger or arm M1 failover')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (c) Turn 1 fails with a non-quota error (LOCAL_AGENT_ERROR) on a still-alive CLI:
+  //     Stream B wakes immediately (NEVER hangs until idleSessionCloseMs) and runs on M2.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-non-quota-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gemini-4-neon') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'turn1-partial' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `recovered-after-error-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: 'conc-non-quota-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get('conc-non-quota-sess')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining before non-quota error')
+
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: 'conc-non-quota-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on claude' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream B queued before non-quota error')
+
+      // Still-alive CLI emits a non-quota error (`!live1.dead`).
+      turn1Session.push({ type: 'error', error: { message: 'Model refused request due to transient backend failure' } })
+
+      const [resA, chunksB] = await Promise.race([
+        Promise.all([
+          streamAPromise.then(() => ({ ok: true }), error => ({ ok: false, error })),
+          streamBPromise,
+        ]),
+        sleep(2_000).then(() => { throw new Error('Stream B hung instead of waking on non-quota error') }),
+      ])
+      assert.equal(resA.ok, false)
+      assert.equal(resA.error?.code, 'LOCAL_AGENT_ERROR')
+      assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'recovered-after-error-claude-opus-4-6-thinking')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), false)
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false)
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (d) Consecutive model switch M0 -> M1 (carrying MODEL_MISMATCH_RETRIED) -> M2:
+  //     Covers both normal completion (`done`) AND `LOCAL_AGENT_QUOTA` on M1.
+  for (const m1Outcome of ['done', 'quota']) {
+    const home = mkdtempSync(join(tmpdir(), `dsb-consecutive-switch-${m1Outcome}-`))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let m0Session
+    let m1Session
+    const m0Started = Promise.withResolvers()
+    const m1Started = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      idleCloseMs: 60_000,
+      idleSessionCloseMs: 60_000,
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'gemini-4-flash') {
+            m0Session = session
+            session.push({ type: 'text', text: 'm0-output' })
+            m0Started.resolve()
+            return
+          }
+          if (model === 'gemini-4-neon') {
+            m1Session = session
+            session.push({ type: 'text', text: 'm1-output' })
+            m1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `m2-output-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const sid = `consecutive-${m1Outcome}-sess`
+      // Step 1: Turn 0 starts on M0 and pauses mid-turn.
+      const stream0Promise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-flash',
+        messages: [{ id: 'm0', role: 'user', content: [{ type: 'text', text: 'prompt on M0' }] }],
+      }))
+      await m0Started.promise
+      const live0 = adapter.live.get(sid)
+      await waitUntil(() => live0.waiters.length === 1, 'Stream 0 draining M0')
+
+      // Step 2: Switch M0 -> M1 while M0 is busy; Stream A queues, then M0 finishes, so
+      // Stream A re-enters stream() on M1 carrying MODEL_MISMATCH_RETRIED === true!
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'm0', role: 'user', content: [{ type: 'text', text: 'prompt on M0' }] },
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'prompt on M1' }] },
+        ],
+      }))
+      await waitUntil(() => live0.queue.length === 1, 'Stream A queued behind M0')
+      m0Session.push({ type: 'done' })
+      const chunks0 = await stream0Promise
+      assert.equal(chunks0.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'm0-output')
+
+      // Wait until Stream A (carrying MODEL_MISMATCH_RETRIED === true) is actively draining M1.
+      await m1Started.promise
+      const live1 = adapter.live.get(sid)
+      assert.equal(live1?.model, 'gemini-4-neon')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A actively draining M1')
+
+      // Step 3: Switch M1 -> M2 while Stream A (M1) is actively busy.
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: sid,
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm0', role: 'user', content: [{ type: 'text', text: 'prompt on M0' }] },
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'prompt on M1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'prompt on M2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream B queued behind M1')
+      assert.equal(live1.waiters.length, 1)
+
+      if (m1Outcome === 'done') {
+        m1Session.push({ type: 'done' })
+        const [chunksA, chunksB] = await Promise.all([streamAPromise, streamBPromise])
+        assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'm1-output')
+        assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'm2-output-claude-opus-4-6-thinking')
+      } else {
+        m1Session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+        const [resA, chunksB] = await Promise.all([
+          streamAPromise.then(() => ({ ok: true }), error => ({ ok: false, error })),
+          streamBPromise,
+        ])
+        assert.equal(resA.ok, false)
+        assert.equal(resA.error?.code, 'LOCAL_AGENT_QUOTA')
+        assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'm2-output-claude-opus-4-6-thinking')
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
+        assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false)
+      }
+      assert.equal(promptsByModel.some(p => p.model === 'gemini-4-neon' && /prompt on M2/.test(p.text)), false, 'M2 prompt must NEVER run on M1 CLI')
+      assert.ok(promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /prompt on M2/.test(p.text)))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (e) Stream B aborts while queued behind active Stream A:
+  //     Stream B rejects with AbortError, removes its queued entry from live.queue,
+  //     and Stream A completes Turn 1 completely undisturbed without opening M2.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-abort-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const openedModels = []
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          openedModels.push(model)
+          if (model === 'gemini-4-neon') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'turn1-start-' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `unexpected-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: 'conc-abort-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get('conc-abort-sess')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining before B abort')
+
+      const acB = new AbortController()
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: 'conc-abort-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        signal: acB.signal,
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'aborted turn 2' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream B queued before abort')
+      assert.equal(live1.waiters.length, 1)
+
+      acB.abort()
+      await assert.rejects(streamBPromise, err => err?.name === 'AbortError')
+      assert.equal(live1.queue.length, 0, 'aborted Stream B must remove its queued entry from live.queue')
+      assert.equal(live1.dead, false, 'aborting queued Stream B must NOT close Stream A live')
+      assert.equal(live1.state, 'running', 'aborting queued Stream B must NOT disturb Stream A running state')
+
+      turn1Session.push({ type: 'text', text: 'turn1-finish' })
+      turn1Session.push({ type: 'done' })
+      const chunksA = await streamAPromise
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'turn1-start-turn1-finish')
+      assert.deepEqual(openedModels, ['gemini-4-neon'], 'aborted Stream B must never open M2')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (f) Two switch requests (Stream B on M2, Stream C on M3) queued behind active Stream A (M1):
+  //     Wakes strictly in FIFO order (A -> B -> C) with zero races, lost prompts, or cross-leaks.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-switch-fifo-bc-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const executionOrder = []
+    const sessionsByModel = new Map()
+    const startedByModel = {
+      'gemini-4-flash': Promise.withResolvers(),
+      'gemini-4-neon': Promise.withResolvers(),
+      'claude-opus-4-6-thinking': Promise.withResolvers(),
+    }
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          executionOrder.push(model)
+          sessionsByModel.set(model, session)
+          session.push({ type: 'text', text: `only-${model}` })
+          startedByModel[model]?.resolve()
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: 'conc-fifo-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-flash',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      await startedByModel['gemini-4-flash'].promise
+      const live1 = adapter.live.get('conc-fifo-sess')
+      await waitUntil(() => live1.waiters.length === 1, 'Stream A draining M1')
+
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: 'conc-fifo-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'second' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Stream B queued')
+
+      const streamCPromise = collectStream(adapter.stream({
+        sessionId: 'conc-fifo-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'second' }] },
+          { id: 'm3', role: 'user', content: [{ type: 'text', text: 'third' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 2, 'Stream C queued behind Stream B')
+      assert.equal(live1.waiters.length, 1)
+
+      // Finish Turn 1 (M1) -> ONLY Stream B (M2) must start next; Stream C must wait.
+      sessionsByModel.get('gemini-4-flash').push({ type: 'done' })
+      await startedByModel['gemini-4-neon'].promise
+      await sleep(15)
+      assert.deepEqual(executionOrder, ['gemini-4-flash', 'gemini-4-neon'], 'Stream C must wait until Stream B finishes')
+
+      // Finish Turn 2 (M2) -> Stream C (M3) now starts cleanly.
+      sessionsByModel.get('gemini-4-neon').push({ type: 'done' })
+      await startedByModel['claude-opus-4-6-thinking'].promise
+      sessionsByModel.get('claude-opus-4-6-thinking').push({ type: 'done' })
+
+      const [chunksA, chunksB, chunksC] = await Promise.all([streamAPromise, streamBPromise, streamCPromise])
+      assert.deepEqual(executionOrder, ['gemini-4-flash', 'gemini-4-neon', 'claude-opus-4-6-thinking'])
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'only-gemini-4-flash')
+      assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'only-gemini-4-neon')
+      assert.equal(chunksC.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'only-claude-opus-4-6-thinking')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // (g) True concurrent steerable Codex CLI: queued post-switch Stream B never steers
+  //     onto M1, never steals M1 events, and runs cleanly on M2 after M1 finishes.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-concurrent-codex-switch-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    let steered = 0
+    let turn1Session
+    const turn1Started = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/codex',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          if (model === 'gpt-5.3-codex') {
+            turn1Session = session
+            session.push({ type: 'text', text: 'codex-t1-a-' })
+            turn1Started.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `codex-t2-${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.canSteer = () => true
+        eng.steer = async () => { steered += 1 }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-codex-cli'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const streamAPromise = collectStream(adapter.stream({
+        sessionId: 'conc-codex-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.3-codex',
+        messages: [{ id: 'c1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+      }))
+      await turn1Started.promise
+      const live1 = adapter.live.get('conc-codex-sess')
+      await waitUntil(() => live1.waiters.length === 1, 'Codex Stream A draining')
+
+      const streamBPromise = collectStream(adapter.stream({
+        sessionId: 'conc-codex-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.4',
+        messages: [
+          { id: 'c1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+          { id: 'c2', role: 'user', content: [{ type: 'text', text: 'turn 2 on 5.4' }] },
+        ],
+      }))
+      await waitUntil(() => live1.queue.length === 1, 'Codex Stream B queued')
+      assert.equal(steered, 0)
+      assert.equal(live1.waiters.length, 1)
+
+      turn1Session.push({ type: 'text', text: 'codex-t1-b' })
+      turn1Session.push({ type: 'done' })
+
+      const [chunksA, chunksB] = await Promise.all([streamAPromise, streamBPromise])
+      assert.equal(steered, 0, 'post-switch prompt must never steer busy old-model Codex CLI')
+      assert.equal(chunksA.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'codex-t1-a-codex-t1-b')
+      assert.equal(chunksB.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'codex-t2-gpt-5.4')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
