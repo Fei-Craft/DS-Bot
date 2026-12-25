@@ -521,13 +521,11 @@ function useDisclosureBox(viewKey, contentDep) {
 export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text)
   const title = live ? t('Thinking') : t('Thought it through')
-  const preview = useMemo(() => (open ? '' : thinkingPreviewLine(text)), [open, text])
   const safeText = typeof text === 'string' ? text : ''
   return h('details', { className: 'bt-think', open, onToggle: toggle },
     h('summary', null, title,
       live && at !== undefined ? h(Elapsed, { at, className: 'bt-think-time' }) : null,
-      !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null,
-      !open && preview !== '' ? h('span', { className: 'bt-think-preview', title: preview }, preview) : null),
+      !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null),
     h('div', { ref: box, className: 'bt-think-text', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, 'data-text-interaction-source': textInteractionSource && !live ? '' : undefined, onScroll: measure },
       open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
 }
@@ -869,6 +867,8 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs,
+    // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
+    compactQuotes: customRender !== null ? 'column0' : false,
   })
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
   useEffect(() => {

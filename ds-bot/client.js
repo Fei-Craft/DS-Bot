@@ -3557,6 +3557,8 @@ var init_zh = __esm({
       [/^Only the user can choose the agent preset of (.+)$/, "只有你能选择 $1 的 Agent 预设"],
       [/^Model (.+) is not available\. Available: (.*)$/, "模型 $1 不可用。可用的：$2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 的 API key 是在 DS Bot 之外设置的，这里改不了"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "设置为只读，无法移除 $1 的 API key"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "设置为只读，无法设置 $1 的 API key"],
       [/^(.+) takes no API key here$/, "$1 不能在这里填 API key"],
       [/^(.+) is already set up$/, "$1 已经设置过了"],
       [/^DSH offers no provider (.+)$/, "DSH 没有服务商 $1"],
@@ -3951,6 +3953,7 @@ var init_zh = __esm({
       "Open config file": "打开配置文件",
       "Open folder": "打开文件夹",
       "Enter while running": "运行中按 Enter",
+      "Always open full settings": "默认展开完整设置页",
       "Queue": "排队",
       "Steer": "插话",
       "Open a side chat": "打开侧边对话",
@@ -4505,6 +4508,7 @@ var init_ja = __esm({
       "Session statistics": "セッション統計",
       "System prompt": "システムプロンプト",
       "Enter while running": "実行中の Enter",
+      "Always open full settings": "常にフル設定を開く",
       "Queue": "キュー",
       "Steer": "割り込み",
       "Open a side chat": "サイドチャットを開く",
@@ -8363,6 +8367,8 @@ var init_ja = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "メールサーバー $1 に接続できませんでした。サーバーアドレスを確認してください。"],
       [/^Model (.+) is not available\. Available: (.*)$/, "モデル $1 は利用できません。利用可能: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1 の API キーは DS Bot の外部で設定されているため、ここでは変更できません"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを削除できません"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "設定が読み取り専用のため、$1 の API キーを設定できません"],
       [/^(.+) takes no API key here$/, "$1 にはここで API キーを設定できません"],
       [/^(.+) is already set up$/, "$1 はすでに設定されています"],
       [/^DSH offers no provider (.+)$/, "DSH にはプロバイダー $1 がありません"],
@@ -9229,6 +9235,7 @@ var init_ko = __esm({
       "Session statistics": "세션 통계",
       "System prompt": "시스템 프롬프트",
       "Enter while running": "실행 중 Enter",
+      "Always open full settings": "항상 전체 설정 열기",
       "Queue": "대기열",
       "Steer": "즉시 개입",
       "Open a side chat": "사이드 채팅 열기",
@@ -13131,6 +13138,8 @@ var init_ko = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "메일 서버 $1에 연결할 수 없습니다. 서버 주소를 확인하세요."],
       [/^Model (.+) is not available\. Available: (.*)$/, "모델 $1을(를) 사용할 수 없습니다. 사용 가능: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "$1의 API 키는 DS Bot 외부에서 설정되어 여기서 변경할 수 없습니다"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "설정이 읽기 전용이므로 $1의 API 키를 제거할 수 없습니다"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "설정이 읽기 전용이므로 $1의 API 키를 설정할 수 없습니다"],
       [/^(.+) takes no API key here$/, "$1에는 여기서 API 키를 입력할 수 없습니다"],
       [/^(.+) is already set up$/, "$1은(는) 이미 설정되어 있습니다"],
       [/^DSH offers no provider (.+)$/, "DSH에 $1 제공자가 없습니다"],
@@ -13998,6 +14007,7 @@ var init_es = __esm({
       "Session statistics": "Estadísticas de sesión",
       "System prompt": "Prompt del sistema",
       "Enter while running": "Enter al ejecutar",
+      "Always open full settings": "Abrir siempre la configuración completa",
       "Queue": "En cola",
       "Steer": "Intervenir",
       "Open a side chat": "Abrir chat lateral",
@@ -17900,6 +17910,8 @@ var init_es = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "No se pudo conectar con el servidor de correo en $1. Comprueba la dirección del servidor."],
       [/^Model (.+) is not available\. Available: (.*)$/, "El modelo $1 no está disponible. Disponibles: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clave API de $1 está configurada fuera de DS Bot y no se puede cambiar aquí"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "No se puede eliminar la clave API de $1 mientras la configuración es de solo lectura"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "No se puede establecer la clave API de $1 mientras la configuración es de solo lectura"],
       [/^(.+) takes no API key here$/, "$1 no admite clave API aquí"],
       [/^(.+) is already set up$/, "$1 ya está configurado"],
       [/^DSH offers no provider (.+)$/, "DSH no ofrece el proveedor $1"],
@@ -18767,6 +18779,7 @@ var init_fr = __esm({
       "Session statistics": "Statistiques de session",
       "System prompt": "Prompt système",
       "Enter while running": "Entrée en cours d’exécution",
+      "Always open full settings": "Toujours ouvrir les paramètres complets",
       "Queue": "File d’attente",
       "Steer": "Intervenir",
       "Open a side chat": "Ouvrir une discussion annexe",
@@ -22625,6 +22638,8 @@ var init_fr = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Impossible de joindre le serveur de messagerie à l’adresse $1. Vérifiez l’adresse du serveur."],
       [/^Model (.+) is not available\. Available: (.*)$/, "Le modèle $1 n’est pas disponible. Disponibles : $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "La clé API de $1 est définie hors de DS Bot et ne peut pas être modifiée ici"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "Impossible de supprimer la clé API de $1 tant que les paramètres sont en lecture seule"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "Impossible de définir la clé API de $1 tant que les paramètres sont en lecture seule"],
       [/^(.+) takes no API key here$/, "$1 n’utilise pas de clé API ici"],
       [/^(.+) is already set up$/, "$1 est déjà configuré"],
       [/^DSH offers no provider (.+)$/, "DSH ne propose pas le fournisseur $1"],
@@ -23491,6 +23506,7 @@ var init_de = __esm({
       "Session statistics": "Sitzungsstatistik",
       "System prompt": "Systemprompt",
       "Enter while running": "Enter während der Ausführung",
+      "Always open full settings": "Immer vollständige Einstellungen öffnen",
       "Queue": "Warteschlange",
       "Steer": "Eingreifen",
       "Open a side chat": "Nebenchat öffnen",
@@ -27393,6 +27409,8 @@ var init_de = __esm({
       [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Mailserver unter $1 nicht erreichbar. Bitte prüfe die Serveradresse."],
       [/^Model (.+) is not available\. Available: (.*)$/, "Modell $1 ist nicht verfügbar. Verfügbar: $2"],
       [/^The API key for (.+) is set outside DS Bot and cannot be changed here$/, "Der API-Schlüssel für $1 wurde außerhalb von DS Bot gesetzt und kann hier nicht geändert werden"],
+      [/^The API key for (.+) cannot be removed while settings are read-only$/, "Der API-Schlüssel für $1 kann nicht entfernt werden, solange die Einstellungen schreibgeschützt sind"],
+      [/^The API key for (.+) cannot be set while settings are read-only$/, "Der API-Schlüssel für $1 kann nicht gesetzt werden, solange die Einstellungen schreibgeschützt sind"],
       [/^(.+) takes no API key here$/, "Für $1 kann hier kein API-Schlüssel hinterlegt werden"],
       [/^(.+) is already set up$/, "$1 ist bereits eingerichtet"],
       [/^DSH offers no provider (.+)$/, "DSH bietet keinen Anbieter $1 an"],
@@ -29220,6 +29238,11 @@ function clockLabel(time, now3 = Date.now()) {
 function messageClock(time, now3 = Date.now()) {
   return daysBefore(new Date(time), now3) === 0 ? clock(time) : clockLabel(time, now3);
 }
+function clockTitle(time, shown = messageClock(time), now3 = Date.now()) {
+  if (!Number.isFinite(time)) return void 0;
+  const full2 = clockLabel(time, now3);
+  return full2 && full2 !== shown ? full2 : void 0;
+}
 function relativeShort(ms) {
   const diff = Math.max(0, Date.now() - ms);
   if (diff < 6e4) return t("just now");
@@ -30826,7 +30849,7 @@ function bodyOf(def, paint, flat = false) {
     return "";
   }
 }
-var eyeMarkup = ([cx, cy, w, h133, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h133 / 2}" width="${w}" height="${h133}" rx="${w / 2}"/></g>`;
+var eyeMarkup = ([cx, cy, w, h134, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h134 / 2}" width="${w}" height="${h134}" rx="${w / 2}"/></g>`;
 var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
 var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
 var MASK_ID = "%MASK%";
@@ -33845,7 +33868,8 @@ var CACHED_PREF_KEYS = [
   "defaultBotModel",
   "defaultBotPreset",
   "enterToSend",
-  "runningEnter"
+  "runningEnter",
+  "settingsExpanded"
 ];
 function readSavedPrefs(storage = globalThis.localStorage) {
   try {
@@ -34502,9 +34526,9 @@ var mirror = (made, s) => {
 };
 var at = (keys, k) => keys.map(([t2, v, e]) => [t2 * k, v, e]);
 var HOP = 0.84;
-function hopTracks(h133, pace = 1) {
+function hopTracks(h134, pace = 1) {
   return {
-    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h133, "out"], [0.36, -h133, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
+    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h134, "out"], [0.36, -h134, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
     sq: at([[0, 0], [0.1, 0.09, "out"], [0.2, -0.09, "out"], [0.36, 0, "inOut"], [0.54, 0, "linear"], [0.6, 0.12, "out"], [0.72, -0.035, "inOut"], [0.84, 0, "inOut"]], pace),
     pitch: at([[0, 0], [0.1, 3], [0.3, -4], [0.56, 2.5], [0.76, 0]], pace)
   };
@@ -34897,13 +34921,13 @@ function capsule(W2, H2) {
 }
 var LID_ROUND = 0.6;
 var EYE_POINTS = 56;
-function liddedEye(w, h133, top, bottom) {
+function liddedEye(w, h134, top, bottom) {
   const r = w / 2;
-  const a = Math.max(0, h133 / 2 - r);
-  const ry2 = Math.min(r, h133 / 2);
+  const a = Math.max(0, h134 / 2 - r);
+  const ry2 = Math.min(r, h134 / 2);
   const deepest = (lid) => [-r, 0, r].map((x) => lid.at(x));
-  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h133 / 2)) : 0;
-  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h133 / 2 - Math.min(...deepest(bottom)))) : 0;
+  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h134 / 2)) : 0;
+  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h134 / 2 - Math.min(...deepest(bottom)))) : 0;
   const body = (x, y) => a > 0 ? Math.hypot(x, Math.max(Math.abs(y) - a, 0)) - r : (Math.hypot(x / r, y / ry2) - 1) * ry2;
   const inside = (x, y) => {
     let d = body(x, y);
@@ -34911,10 +34935,10 @@ function liddedEye(w, h133, top, bottom) {
     if (bottom) d = smoothMax(d, bottom.distance(x, y, -1), kBottom);
     return d;
   };
-  const upper = top ? Math.max(-h133 / 2, top.at(0)) : -h133 / 2;
-  const lower = bottom ? Math.min(h133 / 2, bottom.at(0)) : h133 / 2;
+  const upper = top ? Math.max(-h134 / 2, top.at(0)) : -h134 / 2;
+  const lower = bottom ? Math.min(h134 / 2, bottom.at(0)) : h134 / 2;
   const cy = (upper + lower) / 2;
-  const reach = Math.hypot(w, h133);
+  const reach = Math.hypot(w, h134);
   const points = [];
   for (let i = 0; i < EYE_POINTS; i += 1) {
     const angle = Math.PI + 2 * Math.PI * i / EYE_POINTS;
@@ -34962,8 +34986,8 @@ function lidOf(y0, slope, bow, width) {
 }
 function smoothMax(a, b2, k) {
   if (k <= 0) return Math.max(a, b2);
-  const h133 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.max(a, b2) + h133 * h133 * k / 4;
+  const h134 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.max(a, b2) + h134 * h134 * k / 4;
 }
 function stroke(centerline, width, out) {
   const n = centerline.length / 2;
@@ -35010,11 +35034,11 @@ function eyePolygons(shape, W2, H2, side2, closed = 0) {
   const out = [];
   if (shape.kind === "capsule") {
     const w = W2 * shape.w;
-    const h133 = H2 * shape.h;
+    const h134 = H2 * shape.h;
     const inner = -side2;
-    const top = shape.top > 0 ? lidOf(-h133 / 2 + shape.top * h133, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
-    const bottom = shape.bottom > 0 ? lidOf(h133 / 2 - shape.bottom * h133, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h133, w) : null;
-    const points = top || bottom ? liddedEye(w, h133, top, bottom) : capsule(w, h133);
+    const top = shape.top > 0 ? lidOf(-h134 / 2 + shape.top * h134, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
+    const bottom = shape.bottom > 0 ? lidOf(h134 / 2 - shape.bottom * h134, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h134, w) : null;
+    const points = top || bottom ? liddedEye(w, h134, top, bottom) : capsule(w, h134);
     for (let i = 0; i < points.length; i += 2) {
       points[i] += shape.dx * W2;
       points[i + 1] += shape.dy * H2;
@@ -35373,11 +35397,11 @@ var Avatar = class {
       const w = w0 * settle;
       let rest = dt2;
       while (rest > 0) {
-        const h133 = Math.min(rest, 1 / 240);
+        const h134 = Math.min(rest, 1 / 240);
         const a = w * w * (spring2.target - spring2.x) - 2 * zeta * w * spring2.v;
-        spring2.v += a * h133;
-        spring2.x += spring2.v * h133;
-        rest -= h133;
+        spring2.v += a * h134;
+        spring2.x += spring2.v * h134;
+        rest -= h134;
       }
       if (Math.abs(spring2.target - spring2.x) > 1e-3 || Math.abs(spring2.v) > 1e-3) moving = true;
       else {
@@ -35715,8 +35739,8 @@ function capsule2(a, b2, r) {
   const ba = sub(b2, a);
   return (p) => {
     const pa = sub(p, a);
-    const h133 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
-    return len(sub(pa, ba.map((v) => v * h133))) - r;
+    const h134 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
+    return len(sub(pa, ba.map((v) => v * h134))) - r;
   };
 }
 function roundCone(a, b2, r1, r2) {
@@ -35756,8 +35780,8 @@ var box2 = (cx, cy, hx, hy) => (x, y) => {
 };
 var circle2 = (cx, cy, r) => (x, y) => Math.hypot(x - cx, y - cy) - r;
 var smin = (k, ...parts) => (p) => parts.map((f) => f(p)).reduce((a, b2) => {
-  const h133 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.min(a, b2) - h133 * h133 * k / 4;
+  const h134 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.min(a, b2) - h134 * h134 * k / 4;
 });
 var clipBelow = (f, y) => (p) => Math.max(f(p), y - p[1]);
 function flatten(d) {
@@ -35898,8 +35922,8 @@ function polygonDistance(loops, x, y) {
       const [x2, y2] = loop2[a];
       const dx = x2 - x1;
       const dy = y2 - y1;
-      const h133 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
-      best = Math.min(best, Math.hypot(x - x1 - dx * h133, y - y1 - dy * h133));
+      const h134 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
+      best = Math.min(best, Math.hypot(x - x1 - dx * h134, y - y1 - dy * h134));
       if (y1 > y !== y2 > y && x < x1 + (y - y1) * dx / dy) inside = !inside;
     }
   }
@@ -36024,8 +36048,8 @@ function createModels({ grid = 260 } = {}) {
         const outer = circle2(0.06, 0, 0.88)(x, y);
         const inner = circle2(-0.52, 0.24, 0.69)(x, y);
         const k = 0.14;
-        const h133 = Math.max(k - Math.abs(outer + inner), 0) / k;
-        return Math.max(outer, -inner) + h133 * h133 * k / 4;
+        const h134 = Math.max(k - Math.abs(outer + inner), 0) / k;
+        return Math.max(outer, -inner) + h134 * h134 * k / 4;
       }, 0.14, 0.22),
       eyes: [[0.14, -0.1], [0.48, -0.1]],
       eye: 0.82
@@ -42962,14 +42986,14 @@ var hslOf = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h133 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h133 < 0 ? h133 + 360 : h133, s, l];
+  const h134 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h134 < 0 ? h134 + 360 : h134, s, l];
 };
-var hexOfHsl = (h133, s, l) => {
+var hexOfHsl = (h134, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h133 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h134 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h133 < 60 ? [c, x, 0] : h133 < 120 ? [x, c, 0] : h133 < 180 ? [0, c, x] : h133 < 240 ? [0, x, c] : h133 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h134 < 60 ? [c, x, 0] : h134 < 120 ? [x, c, 0] : h134 < 180 ? [0, c, x] : h134 < 240 ? [0, x, c] : h134 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex(rgb.map((value) => (value + m) * 255));
 };
 var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
@@ -44220,6 +44244,231 @@ function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
   return "load";
 }
 
+// src/client/css-scale.js
+var RADIUS2 = /(border(?:-[a-z]+)*-radius\s*:\s*)([^;}]+)/g;
+var TEXT = /((?:^|[;{\s])(?:font-size|line-height)\s*:\s*)(\d+(?:\.\d+)?)px/g;
+var PX = /(?<![\w.-])(\d+(?:\.\d+)?)px/g;
+var PILL_PX = 100;
+var corners = (value) => value.replace(PX, (whole2, size) => {
+  const px = Number(size);
+  return px > 0 && px < PILL_PX ? `calc(${size}px*var(--bt-r,1))` : whole2;
+});
+function scaleCss(css) {
+  return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
+}
+
+// src/client/style-install.js
+var PLUGIN_ID = "ds-bot";
+var lastSheet = null;
+var tailSheets = /* @__PURE__ */ new Set();
+function syncTailOrder() {
+  for (const sheet of tailSheets) {
+    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
+  }
+  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
+}
+function installStyles(text, tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  style.textContent = scaleCss(text);
+  document.head.appendChild(style);
+  syncTailOrder();
+  return style;
+}
+function installLastStyles(tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  document.head.appendChild(style);
+  lastSheet = style;
+  return style;
+}
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
+}
+
+// src/client/managed-style.js
+var PLUGIN_ID2 = "ds-bot";
+var managedDocs = /* @__PURE__ */ new WeakMap();
+function ensureManagedStyle(text, tag, { afterLazy = false } = {}) {
+  if (typeof document === "undefined" || !document.head) return null;
+  let map = managedDocs.get(document);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    managedDocs.set(document, map);
+  }
+  let entry = map.get(tag);
+  if (entry && entry.raw === text && entry.afterLazy === afterLazy && entry.style.isConnected) {
+    return entry.style;
+  }
+  const scaled = entry && entry.raw === text ? entry.scaled : scaleCss(text);
+  const isNew = !entry;
+  const wasAfterLazy = Boolean(entry?.afterLazy);
+  if (!entry) {
+    let style = null;
+    for (const node of document.head.querySelectorAll(`style[data-plugin="${PLUGIN_ID2}"]`)) {
+      if (node.dataset?.dshBot === tag) {
+        style = node;
+        break;
+      }
+    }
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dshBot = tag;
+      style.dataset.plugin = PLUGIN_ID2;
+    }
+    entry = { style, raw: text, scaled, afterLazy };
+    map.set(tag, entry);
+  } else {
+    entry.raw = text;
+    entry.scaled = scaled;
+    entry.afterLazy = afterLazy;
+  }
+  if (afterLazy) tailSheets.add(entry.style);
+  else tailSheets.delete(entry.style);
+  if (entry.style.textContent !== scaled) entry.style.textContent = scaled;
+  if (!entry.style.isConnected) {
+    document.head.appendChild(entry.style);
+    syncTailOrder();
+  } else if (afterLazy && (isNew || !wasAfterLazy)) {
+    syncTailOrder();
+  }
+  return entry.style;
+}
+function disposeManagedStyles(doc = typeof document !== "undefined" ? document : void 0) {
+  if (!doc) return;
+  const map = managedDocs.get(doc);
+  if (!map) return;
+  for (const entry of map.values()) {
+    tailSheets.delete(entry.style);
+    entry.style.remove();
+  }
+  map.clear();
+}
+
 // src/shared/motion-springs.js
 var SPRINGS2 = {
   shape: { stiffness: 400, damping: 31.2 },
@@ -44284,12 +44533,12 @@ function liveSprings(apply2) {
     fresh = false;
     last = stamp;
     const steps = Math.ceil(dt2 * 240);
-    const h133 = dt2 / steps;
+    const h134 = dt2 / steps;
     let moving = false;
     for (const [key, value] of values) {
       for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h133;
-        value.x += value.v * h133;
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h134;
+        value.x += value.v * h134;
       }
       if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
         value.x = value.to;
@@ -44715,7 +44964,7 @@ function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
     if (entry) entry.top = scroller.scrollTop ?? next;
   }
 }
-function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE } = {}) {
+function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
   const last = (0, import_react3.useRef)({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null });
   (0, import_react3.useLayoutEffect)(() => {
     const node = box.current;
@@ -44723,7 +44972,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     if (node !== state.node) {
       state.observer?.disconnect();
       state.releaseScroll?.();
-      const scroller2 = node && !morphWidth ? findScrollParent(node) : null;
+      const scroller2 = node && preserveScroll ? findScrollParent(node) : null;
       Object.assign(state, {
         key,
         height: node ? node.offsetHeight : null,
@@ -44731,7 +44980,7 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
         node,
         observer: null,
         scroller: scroller2,
-        scrollerChecked: Boolean(node),
+        scrollerChecked: Boolean(node?.isConnected),
         releaseScroll: scroller2 ? retainScrollTracker(scroller2) : null
       });
       if (!node || typeof ResizeObserver !== "function") return;
@@ -44745,26 +44994,27 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
       return;
     }
     if (!node || key === state.key) return;
-    if (!morphWidth && (!state.scrollerChecked || state.scroller !== null && !state.scroller.isConnected)) {
+    if (preserveScroll && (!state.scrollerChecked || state.scroller !== null && !state.scroller.isConnected)) {
       state.releaseScroll?.();
       state.scroller = findScrollParent(node);
       state.scrollerChecked = true;
       state.releaseScroll = state.scroller ? retainScrollTracker(state.scroller) : null;
     }
-    const scroller = morphWidth ? null : state.scroller;
-    const running = node.getAnimations().filter((animation2) => animation2.id === "bt-morph");
+    const scroller = preserveScroll ? state.scroller : null;
+    const running = typeof node.getAnimations === "function" ? node.getAnimations().filter((animation2) => animation2.id === "bt-morph") : [];
     const savedTop = scroller ? running.length > 0 ? scroller.scrollTop ?? 0 : scrollTrackers.get(scroller)?.top ?? null : null;
     const fromH = running.length ? node.offsetHeight : state.height;
     const fromW = running.length ? node.offsetWidth : state.width;
     for (const animation2 of running) animation2.cancel();
     delete node.dataset.morph;
+    if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
     const toH = node.offsetHeight;
     const toW = node.offsetWidth;
     const dh = fromH !== null && Math.abs(fromH - toH) >= 1;
     const dw = morphWidth && fromW !== null && Math.abs(fromW - toW) >= 1;
     const shrunkMax = dh && toH < fromH && scroller ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0)) : null;
     Object.assign(state, { key, height: toH, width: toW });
-    if (!dh && !dw || reducedEffects()) return;
+    if (!dh && !dw || reducedEffects() || typeof node.animate !== "function") return;
     const start = {};
     const end = {};
     if (dh) {
@@ -44774,15 +45024,18 @@ function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SP
     if (dw) {
       start.width = `${fromW}px`;
       end.width = `${toW}px`;
+      node.style?.setProperty?.("--bt-morph-w", `${toW}px`);
     }
     node.dataset.morph = "";
+    const clearMorph = () => {
+      delete node.dataset.morph;
+      if (morphWidth) node.style?.removeProperty?.("--bt-morph-w");
+    };
     const animation = node.animate([start, end], { duration: curve.duration, easing: curve.easing, id: "bt-morph" });
     if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax);
-    animation.onfinish = () => {
-      delete node.dataset.morph;
-    };
+    animation.onfinish = clearMorph;
     animation.oncancel = () => {
-      if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) delete node.dataset.morph;
+      if (!node.getAnimations().some((other) => other.id === "bt-morph" && other !== animation)) clearMorph();
     };
   });
   (0, import_react3.useEffect)(() => () => {
@@ -44846,6 +45099,46 @@ function useAutoHideScrollbar(delayMs = 900) {
     }, delayMs);
   }, [delayMs]);
 }
+function Collapse({ open, className = "", innerClassName = "", children }) {
+  const [shown] = useLinger(open, SPRING_SLIDE.duration);
+  const [expanded, setExpanded] = (0, import_react3.useState)(open);
+  const [settled, setSettled] = (0, import_react3.useState)(open);
+  const box = (0, import_react3.useRef)(null);
+  const last = (0, import_react3.useRef)(children);
+  if (open) last.current = children;
+  (0, import_react3.useLayoutEffect)(() => {
+    if (open) void box.current?.offsetHeight;
+    setExpanded(open);
+    if (!open) setSettled(false);
+  }, [open]);
+  (0, import_react3.useEffect)(() => {
+    if (!open) return void 0;
+    const ms = reducedMotion() ? 0 : SPRING_SLIDE.duration;
+    if (ms === 0) {
+      setSettled(true);
+      return void 0;
+    }
+    const timer3 = setTimeout(() => setSettled(true), ms);
+    return () => clearTimeout(timer3);
+  }, [open]);
+  if (!shown) {
+    last.current = null;
+    return null;
+  }
+  const closing = !open;
+  return (0, import_react3.createElement)("div", {
+    ref: (node) => {
+      box.current = node;
+      if (node && "inert" in node) node.inert = closing;
+    },
+    className: className ? `bt-collapse ${className}` : "bt-collapse",
+    "data-open": expanded || void 0,
+    "data-settled": settled && open ? "" : void 0,
+    "aria-hidden": closing || void 0
+  }, (0, import_react3.createElement)("div", {
+    className: innerClassName ? `bt-collapse-in ${innerClassName}` : "bt-collapse-in"
+  }, open ? children : last.current));
+}
 function stepMenuFocus(menu, event, trigger) {
   if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
   const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'));
@@ -44858,165 +45151,6 @@ function stepMenuFocus(menu, event, trigger) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
-}
-
-// src/client/css-scale.js
-var RADIUS2 = /(border(?:-[a-z]+)*-radius\s*:\s*)([^;}]+)/g;
-var TEXT = /((?:^|[;{\s])(?:font-size|line-height)\s*:\s*)(\d+(?:\.\d+)?)px/g;
-var PX = /(?<![\w.-])(\d+(?:\.\d+)?)px/g;
-var PILL_PX = 100;
-var corners = (value) => value.replace(PX, (whole2, size) => {
-  const px = Number(size);
-  return px > 0 && px < PILL_PX ? `calc(${size}px*var(--bt-r,1))` : whole2;
-});
-function scaleCss(css) {
-  return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
-}
-
-// src/client/style-install.js
-var PLUGIN_ID = "ds-bot";
-var lastSheet = null;
-function installStyles(text, tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
-  document.head.appendChild(style);
-  if (lastSheet?.isConnected) document.head.appendChild(lastSheet);
-  return style;
-}
-function installLastStyles(tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  document.head.appendChild(style);
-  lastSheet = style;
-  return style;
-}
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
 }
 
 // src/client/styles.js
@@ -45361,7 +45495,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-fold-code>.bt-fold-pre{margin:0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,currentColor 6%,transparent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:20px;overflow-x:auto}
 .bt-fold-code>*+.bt-fold-pre{margin-top:6px}
 .bt-fold-note{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 40px),transparent)}
+.bt-fold-body{max-width:100%;min-width:0;box-sizing:border-box}
+[data-folded] .bt-fold-body{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - min(40px,35%)),transparent)}
 .bt-ubody .bt-fold .bt-more,.bt-ububble .bt-fold .bt-more,.bt-ubody .bt-fold-note,.bt-ububble .bt-fold-note{color:inherit;opacity:.7}
 .bt-ubody .bt-fold .bt-more:hover,.bt-ububble .bt-fold .bt-more:hover{opacity:1}
 .bt-ubody .bt-fold-code>.bt-tool,.bt-ububble .bt-fold-code>.bt-tool{color:inherit;opacity:.7}
@@ -45585,8 +45720,6 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-section>h3,.bt-la-sec-head>h3{font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
 .bt-set-collapse-title{font-weight:500}
-.bt-collapse-chevron{transition:transform .18s ease,color .14s ease}
-.bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 /* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
 .bt-settings-gap{flex:none;height:14px}
 .bt-settings-fill{flex:1 0 12px}
@@ -45783,8 +45916,10 @@ body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-set-row{display:flex;align-items:center;gap:16px;min-height:48px;padding:12px 16px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;width:100%;box-sizing:border-box;border-radius:0;transition:background-color .14s ease}
 button.bt-set-row{cursor:pointer}
 button.bt-set-row:hover{background:var(--bt-hover)}
-button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink-2)}
+button.bt-set-row:hover .bt-chevron:not(.bt-collapse-chevron){transform:translateX(2px);color:var(--bt-ink-2)}
+button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-card>*+*{border-top:.5px solid var(--bt-line)}
+.bt-set-card .bt-collapse-in>*+*{border-top:.5px solid var(--bt-line)}
 .bt-set-card>.bt-set-row:first-child,.bt-set-card>:first-child>.bt-set-row:first-child{border-top-left-radius:12px;border-top-right-radius:12px}
 .bt-set-card>.bt-set-row:last-child,.bt-set-card>:last-child>.bt-set-row:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
 .bt-set-copy{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:break-word}
@@ -45977,6 +46112,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 @media(max-width:700px){.bt-browser-grant{flex-wrap:wrap}.bt-browser-grant-who{flex:1}.bt-browser-grant-meta{order:3;flex:1 0 100%}}
 .bt-set-paste{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px}
 .bt-chevron{color:var(--bt-ink-3);display:inline-flex;flex:none;transition:transform .16s ease,color .16s ease}
+.bt-collapse-chevron{transition:${spring(SPRING_SLIDE, "transform")},color .14s ease}
+.bt-collapse-chevron[data-open]{transform:rotate(180deg)}
 .bt-la-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
 .bt-la-sec-head>h3{margin:0}
 .bt-la-sec-actions{display:inline-flex;align-items:center;gap:6px}
@@ -46810,7 +46947,6 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-think summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;max-width:100%;min-width:0}
 .bt-think summary::-webkit-details-marker{display:none}
 .bt-think-time{flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
-.bt-think-preview{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
 /* Expanded reasoning scrolls inside a compact bordered panel rendered as Markdown. */
 .bt-think-text{overflow-wrap:anywhere;margin-top:6px;padding-left:10px;border-left:2px solid var(--bt-line-2);max-height:140px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;outline:none}
 .bt-think-text .md_markdown{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
@@ -46821,6 +46957,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-think-text[data-fade=top]{mask-image:linear-gradient(to bottom,transparent,#000 18px)}
 .bt-think-text[data-fade=bottom]{mask-image:linear-gradient(to top,transparent,#000 18px)}
 .bt-think-text[data-fade=both]{mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+@keyframes bt-disclosure-in{from{opacity:0;translate:0 -4px}}
 .bt-event:not(.dsb-tool){display:flex;justify-content:center;align-items:center;gap:2px;min-height:24px;margin:2px 0;font-size:12px;line-height:16px;color:var(--bt-ink-2);flex-wrap:wrap}
 .bt-event:not(.dsb-tool)>span{padding:0 2px}
 .bt-event:not(.dsb-tool) button:not(.bt-soft){border:0;background:none;color:inherit;font:inherit;display:inline-flex;align-items:center;gap:4px;cursor:pointer;height:24px;padding:4px 6px 4px 4px;border-radius:999px;box-sizing:border-box;transition:background-color .12s ease}
@@ -46832,12 +46969,13 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-whole>span:first-child{margin-right:2px}
 /* One button cannot wrap like separate parts, so a long name is cut to fit the chat. */
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-event-group{display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
+.bt-event-group{position:relative;display:flex;flex-direction:column;align-self:center;width:fit-content;max-width:min(520px,100%);margin:4px auto;min-width:0;--bt-morph-w:100%;--bt-eg-head:28px;--bt-eg-close-w:100%;border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box;overflow:hidden;transition:background-color .14s ease,box-shadow .14s ease}
 .bt-event-group[data-align=start]{align-self:flex-start;margin:4px 0}
 .bt-event-group:not([data-open]):hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
-.bt-event-group[data-open]{background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+.bt-event-group[data-open]{background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 1px 3px color-mix(in srgb,var(--bt-ink) 4%,transparent)}
 .bt-event-group[data-open][data-mode=chips]{width:min(520px,100%)}
-.bt-event-group[data-open][data-mode=list]{min-width:min(280px,100%)}
+.bt-event-group[data-open][data-mode=list]:not([data-morph]){min-width:min(280px,100%)}
+.bt-event-group[data-morph]{min-width:0}
 .bt-event-group-toggle{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:4px 10px 4px 9px;border:0;border-radius:12px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
 .bt-event-group[data-open]>.bt-event-group-toggle{border-radius:12px 12px 0 0;color:var(--bt-ink)}
 .bt-event-group-toggle:hover{color:var(--bt-ink)}
@@ -46850,13 +46988,13 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-group-label{flex:none;font-weight:500;color:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-event-group-sep{flex:none;color:var(--bt-ink-3);opacity:.7}
 .bt-event-group-preview{flex:0 1 auto;min-width:0;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-event-group-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease,color .14s ease}
+.bt-event-group-chev{flex:none;margin-left:auto;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:${spring(SPRING_SLIDE, "transform")},color .14s ease}
 .bt-event-group-chev svg{width:12px;height:12px}
-.bt-event-group[data-open] .bt-event-group-chev{margin-left:auto;transform:rotate(180deg);color:var(--bt-ink-2)}
-.bt-event-group-collapse{display:grid;grid-template-rows:0fr;opacity:0;transition:${spring(SPRING_SHAPE, "grid-template-rows")},opacity .16s ease}
-.bt-event-group-collapse[data-open]{grid-template-rows:1fr;opacity:1}
-.bt-event-group-collapse:not([data-open]){pointer-events:none}
-.bt-event-group-collapse-in{min-height:0;overflow:hidden}
+.bt-event-group[data-open] .bt-event-group-chev{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-event-group-panel{min-width:0;box-sizing:border-box;animation:bt-disclosure-in .18s ease-out backwards}
+.bt-event-group[data-morph][data-open]>.bt-event-group-panel{width:var(--bt-morph-w,100%)}
+.bt-event-group-panel[data-leaving]{position:absolute;top:var(--bt-eg-head,28px);left:0;width:var(--bt-eg-close-w,100%);pointer-events:none;animation:bt-eg-out .12s ease-out forwards}
+@keyframes bt-eg-out{to{opacity:0}}
 .bt-event-group-list{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:6px 8px 8px;border-top:.5px solid var(--bt-line);max-height:min(240px,38vh);overflow-y:auto;overscroll-behavior-y:auto;scrollbar-width:thin;box-sizing:border-box}
 .bt-event-group-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
 .bt-event-group-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
@@ -47046,7 +47184,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-news-x::after{content:"";position:absolute;inset:-4px}
 .bt-news-x svg{width:12px;height:12px}
 .bt-news-x:hover{opacity:1;background:color-mix(in srgb,currentColor 18%,transparent)}
-@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom{animation:none}.bt-event-group-collapse,.bt-event-group-chev{transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-news,.bt-to-bottom,.bt-event-group-panel{animation:none}.bt-event-group-chev,.bt-collapse-chevron{transition:none}}
 /* The pill over a long reply whose start has scrolled away (reading.js). */
 .bt-reading{position:fixed;z-index:24;display:inline-flex;align-items:center;--bt-reading-max-w:min(360px,calc(100vw - 32px));max-width:var(--bt-reading-max-w);height:28px;padding:0 2px;box-sizing:border-box;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 0 0 .5px var(--bt-glass-rim),var(--bt-glass-shadow);font-family:var(--bt-font);transform-origin:top left;animation:bt-pop-drop ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
 .bt-reading[data-leaving]{pointer-events:none;animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards}
@@ -47098,11 +47236,11 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-btw-answer{font-size:14px;line-height:20px}
 .bt-btw-answer p{margin:0}
 .bt-btw-fail{margin:0 0 6px;color:var(--bt-danger);font-size:13px;line-height:18px}
-body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-collapse,.bt-event-group-chev){transition:none!important}
+body[data-bt-effects=off] :is([data-bt-composer],.bt-to-bottom,.bt-news,.bt-typing-bg-wrap,.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-task,.bt-event-group-chev,.bt-collapse-chevron){transition:none!important}
 body[data-bt-effects=off] :is(.bt-typing-bg,.bt-typing-bg-ico,.bt-typing-bg:hover:not(:disabled) .bt-typing-bg-ico){transform:none!important}
 body[data-bt-effects=off] .bt-typing-bg:active:not(:disabled){scale:none!important}
 body[data-bt-effects=off] .bt-typing-task:active:not(:disabled){scale:none!important}
-body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label){animation:none!important}
+body[data-bt-effects=off] :is([data-bt-enter="new"],[data-bt-enter="after-collapse"],.bt-to-bottom,.bt-news,.bt-typing,.bt-typing-text,.bt-typing-label,.bt-event-group-panel){animation:none!important}
 `;
 var ROOT_SELECTOR = /^(?:html\s+)?(?:body|:root)(?:\[[^\]]*\])*$/;
 var ownSelector = (selector) => selector.includes(".bt-") && !/\[class[*^$]?=/.test(selector);
@@ -47453,7 +47591,7 @@ function DeepViewRow({
       headButton,
       (0, import_react7.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
     ) : headButton,
-    expanded && hasBody ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null
+    hasBody ? collapsible ? (0, import_react7.createElement)(Collapse, { open: expanded }, expanded ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null) : expanded ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null : null
   );
 }
 var DEFAULT_COLUMN_SELECTORS = Object.freeze({
@@ -48123,7 +48261,8 @@ body[data-ds-dark-theme] .bt-q.bt-q-settled[data-expandable]:not([data-open]):ho
 @keyframes bt-dock-out{to{opacity:0;transform:translateY(6px) scale(.98)}}
 .bt-card-error-boundary{width:100%}
 .bt-card-error-min{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:13px;color:var(--bt-ink-2)}
-.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box}
+.dsb-tool{max-width:calc(var(--bt-msg-w,.86) * 100%);margin:2px 0;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);overflow:hidden;box-sizing:border-box;transition:box-shadow .14s ease,background-color .14s ease}
+.dsb-tool[data-open]:not([data-error]){box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool[data-error]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent)}
 .dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
@@ -48148,10 +48287,10 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-state,.dsb-tool-time{flex:none;margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dsb-tool-summary+.dsb-tool-state,.dsb-tool-summary+.dsb-tool-time{margin-left:0}
 .dsb-tool[data-error] .dsb-tool-state{color:var(--bt-danger)}
-.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:transform .16s ease}
+.dsb-tool-chev{flex:none;display:inline-flex;align-items:center;color:var(--bt-ink-3);transition:${spring(SPRING_SLIDE, "transform")},color .12s ease}
 .dsb-tool-name+.dsb-tool-chev{margin-left:auto}
 .dsb-tool-chev svg{width:13px;height:13px}
-.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg)}
+.dsb-tool[data-open] .dsb-tool-chev{transform:rotate(90deg);color:var(--bt-ink-2)}
 .dsb-tool-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 10px 10px;border-top:1px solid var(--bt-line)}
 .dsb-tool-sec{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dsb-tool-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -48176,7 +48315,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .bt-fail-row .dsb-tool-summary{order:2;flex:1 0 100%;box-sizing:border-box;white-space:normal;overflow:visible;text-overflow:clip;padding-left:15px}
 .bt-fail-row-reason{display:block;font-family:var(--bt-mono);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 @media (max-width:640px){.bt-q{--bt-q-py:12px;--bt-q-px:14px;width:100%;max-width:none}.bt-q-inline>.bt-q,.bt-q-hold>.bt-q{width:100%;max-width:100%}}
-@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,:where(.bt-q-foot>button){transition:none}}
+@media (prefers-reduced-motion:reduce){.bt-q{animation:bt-fade .12s ease-out backwards}.bt-q-settled,.bt-q-submit,.bt-q-expand,.bt-q.bt-q-settled[data-folding]>.bt-q-summary,.bt-tail [data-leaving]{animation:none}.bt-q-chevron,.dsb-tool-chev,:where(.bt-q-foot>button){transition:none}}
 `;
 
 // src/client/enter-key.js
@@ -49347,6 +49486,7 @@ function SearchInput({ value, onChange, placeholder = "", label = "", className 
   );
 }
 var CONTROLS_CSS = `
+:root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
 :where(.bt-ui-search:focus-within){border-color:var(--bt-accent)}
 :where(.bt-ui-search-ico){flex:none;display:inline-flex;color:var(--bt-ink-3)}
@@ -49357,6 +49497,13 @@ var CONTROLS_CSS = `
 :where(.bt-ui-search-clear){flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;corner-shape:round;background:none;color:var(--bt-ink-3);cursor:pointer}
 :where(.bt-ui-search-clear:hover){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-ui-search-clear svg){width:12px;height:12px}
+.bt-collapse{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax(0,1fr);transition:${spring(SPRING_SLIDE, "grid-template-rows")},opacity .15s ease}
+.bt-collapse[data-open]{grid-template-rows:1fr;opacity:1}
+.bt-collapse:not([data-open]){pointer-events:none}
+.bt-collapse-in{min-width:0;min-height:0;overflow:hidden}
+.bt-collapse[data-settled]>.bt-collapse-in{min-width:0;overflow:visible}
+body[data-bt-effects=off] .bt-collapse{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
 `;
 
 // src/client/ui/deep-view-blocks.js
@@ -50896,13 +51043,7 @@ var SLIDER_CSS = `
 // src/client/ui/liquid.js
 var import_react18 = require("react");
 var RIM = 22;
-var BEND = 46;
 var MAP_SCALE = 0.5;
-var canRefract = () => {
-  if (typeof document === "undefined" || typeof navigator === "undefined") return false;
-  if (document.body?.dataset?.btOs === "windows" || reducedEffects()) return false;
-  return (navigator.userAgentData?.brands ?? []).some((brand) => brand.brand === "Chromium");
-};
 function drawRimMap(width, height, radius, rim = RIM) {
   const w = Math.max(2, Math.round(width * MAP_SCALE));
   const h210 = Math.max(2, Math.round(height * MAP_SCALE));
@@ -50935,62 +51076,69 @@ function drawRimMap(width, height, radius, rim = RIM) {
   }
   return { width: w, height: h210, data };
 }
-function mapUrl(width, height, radius) {
-  const map = drawRimMap(width, height, radius);
-  const canvas = document.createElement("canvas");
-  canvas.width = map.width;
-  canvas.height = map.height;
-  const context = canvas.getContext("2d");
-  if (!context) return void 0;
-  context.putImageData(new ImageData(map.data, map.width, map.height), 0, 0);
-  return canvas.toDataURL("image/png");
-}
-function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, className = "", children, ...rest }) {
-  const id = `bt-liquid-${(0, import_react18.useId)().replace(/[^\w-]/g, "")}`;
+function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, snap = false, className = "", children, ...rest }) {
   const pane = (0, import_react18.useRef)(null);
   const inner = (0, import_react18.useRef)(null);
-  const image = (0, import_react18.useRef)(null);
-  const [refract] = (0, import_react18.useState)(canRefract);
   const aim2 = (0, import_react18.useRef)({ width, height, radius, y });
   aim2.current = { width, height, radius, y };
-  const bends = refract && !plain2;
-  const bending = (0, import_react18.useRef)(bends);
-  bending.current = bends;
   const wide = (0, import_react18.useRef)(0);
+  const lastLead = (0, import_react18.useRef)({ node: null, width: "" });
   const springs = (0, import_react18.useRef)(null);
   const lead = () => {
     const node = follow?.current;
     if (!node || wide.current === 0) return;
-    node.style.width = `${wide.current}px`;
+    const nextW = `${wide.current}px`;
+    if (lastLead.current.node === node && lastLead.current.width === nextW) return;
+    lastLead.current = { node, width: nextW };
+    node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
   };
   if (springs.current === null) {
-    let drawn = "";
-    const redraw = ({ w, h: tall, r }) => {
-      const key = `${Math.round(w)}x${Math.round(tall)}/${Math.round(r)}`;
-      if (key === drawn || !image.current) return;
-      drawn = key;
-      const url = mapUrl(w, tall, r);
-      if (url) image.current.setAttribute("href", url);
-    };
+    let lastW = "";
+    let lastH = "";
+    let lastR = "";
+    let lastTranslate = "";
+    let lastLeft = "";
+    let lastTop = "";
     springs.current = liveSprings((now3, moving) => {
       const node = pane.current;
       if (!node) return;
-      const w = Math.max(1, now3.w);
-      const tall = Math.max(1, now3.h);
-      node.style.width = `${w}px`;
-      node.style.height = `${tall}px`;
-      node.style.setProperty("--bt-liquid-corner", `${Math.min(now3.r, w / 2, tall / 2)}px`);
+      const w = Math.max(1, Math.round(now3.w * 2) / 2);
+      const tall = Math.max(1, Math.round(now3.h * 2) / 2);
+      const corner = Math.round(Math.min(now3.r, w / 2, tall / 2) * 2) / 2;
+      const topY = Math.round(now3.y * 2) / 2;
+      const wCss = `${w}px`;
+      const hCss = `${tall}px`;
+      const rCss = `${corner}px`;
+      if (wCss !== lastW) {
+        lastW = wCss;
+        node.style.width = wCss;
+      }
+      if (hCss !== lastH) {
+        lastH = hCss;
+        node.style.height = hCss;
+      }
+      if (rCss !== lastR) {
+        lastR = rCss;
+        node.style.setProperty("--bt-liquid-corner", rCss);
+      }
       wide.current = w;
       lead();
       if (node.hasAttribute("data-moving") !== moving) node.toggleAttribute("data-moving", moving);
-      node.style.translate = moving ? `-50% ${now3.y}px` : "none";
-      node.style.left = moving ? "50%" : `calc(50% - ${w / 2}px)`;
-      node.style.top = moving ? "0" : `${now3.y}px`;
-      if (image.current && bending.current) {
-        image.current.setAttribute("width", String(w));
-        image.current.setAttribute("height", String(tall));
-        if (!moving) redraw({ w, h: tall, r: now3.r });
+      const nextTranslate = moving ? `-50% ${topY}px` : "none";
+      const nextLeft = moving ? "50%" : `calc(50% - ${w / 2}px)`;
+      const nextTop = moving ? "0" : `${topY}px`;
+      if (nextTranslate !== lastTranslate) {
+        lastTranslate = nextTranslate;
+        node.style.translate = nextTranslate;
+      }
+      if (nextLeft !== lastLeft) {
+        lastLeft = nextLeft;
+        node.style.left = nextLeft;
+      }
+      if (nextTop !== lastTop) {
+        lastTop = nextTop;
+        node.style.top = nextTop;
       }
     });
   }
@@ -51002,19 +51150,21 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     if (tall === 0 && fixed === void 0) return;
     const before = springs.current.target();
     if (before && before.w === w && before.h === tall && before.r === r && before.y === top) return;
-    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_STRETCH, h: SPRING_SHAPE, r: SPRING_SHAPE, y: SPRING_SHAPE }, jump || before === null || reducedMotion() || reducedEffects());
+    springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_SLIDE, h: SPRING_SLIDE, r: SPRING_SLIDE, y: SPRING_SLIDE }, jump || before === null || reducedMotion() || reducedEffects());
   };
   (0, import_react18.useLayoutEffect)(() => {
-    pour();
-  }, [width, height, radius, y]);
+    pour(snap);
+  }, [width, height, radius, y, snap]);
   (0, import_react18.useLayoutEffect)(lead);
+  const fixedHeight = height !== void 0;
   (0, import_react18.useEffect)(() => {
+    if (fixedHeight) return void 0;
     const content = inner.current;
     if (!content || typeof ResizeObserver !== "function") return void 0;
     const observer2 = new ResizeObserver(() => pour());
     observer2.observe(content);
     return () => observer2.disconnect();
-  }, []);
+  }, [fixedHeight]);
   (0, import_react18.useEffect)(() => () => springs.current.stop(), []);
   return (0, import_react18.createElement)(
     "div",
@@ -51022,19 +51172,8 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
       ...rest,
       ref: pane,
       className: className ? `bt-liquid ${className}` : "bt-liquid",
-      "data-refract": bends ? "" : void 0,
-      style: bends ? { "--bt-liquid-bend": `url(#${id})` } : void 0
+      "data-plain": plain2 ? "" : void 0
     },
-    refract ? (0, import_react18.createElement)(
-      "svg",
-      { className: "bt-liquid-defs", width: 0, height: 0, "aria-hidden": true },
-      (0, import_react18.createElement)(
-        "filter",
-        { id, x: 0, y: 0, width: "100%", height: "100%", colorInterpolationFilters: "sRGB", primitiveUnits: "userSpaceOnUse" },
-        (0, import_react18.createElement)("feImage", { ref: image, x: 0, y: 0, width, height: height ?? 64, preserveAspectRatio: "none", result: "rim" }),
-        (0, import_react18.createElement)("feDisplacementMap", { in: "SourceGraphic", in2: "rim", scale: BEND, xChannelSelector: "R", yChannelSelector: "G" })
-      )
-    ) : null,
     (0, import_react18.createElement)("span", { className: "bt-liquid-glass", "aria-hidden": true }),
     (0, import_react18.createElement)(
       "div",
@@ -51044,24 +51183,25 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     (0, import_react18.createElement)("span", { className: "bt-liquid-rim", "aria-hidden": true })
   );
 }
-var LIQUID_CSS = `
-@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}
-.bt-liquid{--bt-liquid-bend:opacity(1);--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
-.bt-liquid[data-moving]{contain:layout;will-change:width,height,translate}
-.bt-liquid[data-moving] .bt-liquid-in{will-change:transform}
-.bt-liquid-defs{position:absolute}
+var LIQUID_PROPERTY_CSS = `@property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}`;
+var LIQUID_RULES_CSS = `
+.bt-liquid{--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
+.bt-liquid[data-moving]{contain:layout style}
 .bt-liquid-glass,.bt-liquid-rim,.bt-liquid-clip{position:absolute;inset:0;border-radius:inherit}
-.bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 72%,transparent);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
-.bt-liquid[data-refract] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 56%,transparent);-webkit-backdrop-filter:blur(5px) var(--bt-liquid-bend) saturate(190%);backdrop-filter:blur(5px) var(--bt-liquid-bend) saturate(190%)}
+.bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 78%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%)}
+.bt-liquid[data-plain] .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
 /* Not hidden: while the pane is smaller than its content, bringing something into view
    would scroll the content off its place. */
 .bt-liquid-clip{overflow:clip}
 .bt-liquid-in{position:absolute;left:50%;top:0}
 .bt-liquid-rim{pointer-events:none;border:.5px solid var(--bt-island-rim);box-shadow:inset 0 1px 1px var(--bt-island-rim),inset 0 -1px 1px var(--bt-island-rim),inset 0 0 14px color-mix(in srgb,var(--bt-island-rim) 40%,transparent)}
-/* As strong as the bent rim's rule: the effects can be turned down while the pane is open. */
+.bt-liquid[data-plain] .bt-liquid-rim{border-color:var(--bt-glass-rim);box-shadow:inset 0 1px 0 var(--bt-island-rim)}
+/* Effects can be turned down while the pane is open. */
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);opacity:1}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `;
+var LIQUID_CSS = `${LIQUID_PROPERTY_CSS}
+${LIQUID_RULES_CSS}`;
 
 // src/client/ui/hover.js
 var import_react19 = require("react");
@@ -51432,23 +51572,6 @@ function useInlineMenu() {
   }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
   return { isOpen, root, button, menu, open: () => setOpen(true), close };
 }
-function Collapse({ open, children }) {
-  const [shown] = useLinger(open, SPRING_SLIDE.duration);
-  const [expanded, setExpanded] = (0, import_react20.useState)(open);
-  const box = (0, import_react20.useRef)(null);
-  const last = (0, import_react20.useRef)(children);
-  if (open) last.current = children;
-  (0, import_react20.useLayoutEffect)(() => {
-    if (open) void box.current?.offsetHeight;
-    setExpanded(open);
-  }, [open]);
-  if (!shown) return null;
-  return (0, import_react20.createElement)(
-    "div",
-    { ref: box, className: "bt-collapse", "data-open": expanded || void 0 },
-    (0, import_react20.createElement)("div", { className: "bt-collapse-in" }, open ? children : last.current)
-  );
-}
 function PopoverMenu({
   menuRef,
   place,
@@ -51649,7 +51772,14 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
 body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 div:has(> nav [class*="_marks"]){display:none!important}
 .bt-uhost [class*="_userStack"]{max-width:100%}
-[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+[class*="_userRow"] [class*="_bubble"],.bt-uhost [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{box-sizing:border-box;background:var(--bt-user)!important;background-image:linear-gradient(var(--bt-user),var(--bt-user))!important;color:var(--bt-user-ink)!important;border-radius:12px!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,14px)!important;line-height:calc(var(--dsh-content-font-size,14px) + 8px)!important}
+/* DSH's QuotePreview uses max-width:min(80%,300px) with white-space:nowrap text. Inside a
+   shrink-to-fit user bubble, a percentage inside min() is unresolved during intrinsic sizing
+   (stretching the bubble wide) and then clamps standalone quotes to 80% of the bubble. Cap the
+   quote text at its definite 280px interior width (300 - 16 marker - 4 gap) and let the quote
+   itself reach 100% of the bubble up to 300px. */
+.bt-uhost [data-quote-preview],[class*="_userRow"] [data-quote-preview]{max-width:min(100%,300px);color:color-mix(in srgb,currentColor 82%,transparent)}
+.bt-uhost [data-quote-preview-text],[class*="_userRow"] [data-quote-preview-text]{max-width:280px}
 [class*="_userRow"] [class*="_bubble"] [class*="_markdown"],[class*="_userRow"] [class*="_bubble"] a,.bt-uhost [class*="_bubble"] a{color:inherit}
 [class*="_userRow"] [class*="_actions"]{display:none!important}
 [data-chat-flow-kind=user] [class*="_userRow"]{flex-direction:row-reverse;align-items:center;justify-content:flex-start}
@@ -57325,15 +57455,15 @@ function Me(e, n, t2, r) {
 }
 function Xn(e, n, t2, r) {
   let o = {}, i, s = 0, a = e.nodes(), l = function(c) {
-    let f = o[c.v], h133 = o[c.w];
-    if (!f || !h133) return;
+    let f = o[c.v], h134 = o[c.w];
+    if (!f || !h134) return;
     let g = t2(c);
-    f.distance + g < h133.distance && (o[c.w] = { distance: f.distance + g, predecessor: c.v }, i = true);
+    f.distance + g < h134.distance && (o[c.w] = { distance: f.distance + g, predecessor: c.v }, i = true);
   }, u = function() {
     a.forEach(function(c) {
       r(c).forEach(function(f) {
-        let h133 = f.v === c ? f.v : f.w, g = h133 === f.v ? f.w : f.v;
-        l({ v: h133, w: g });
+        let h134 = f.v === c ? f.v : f.w, g = h134 === f.v ? f.w : f.v;
+        l({ v: h134, w: g });
       });
     });
   };
@@ -57422,9 +57552,9 @@ function qn(e, n, t2, r) {
   let o = {}, i = new Pe(), s, a, l = function(u) {
     let d = u.v !== s ? u.v : u.w, c = o[d];
     if (!c) return;
-    let f = t2(u), h133 = a.distance + f;
+    let f = t2(u), h134 = a.distance + f;
     if (f < 0) throw new Error("dijkstra does not allow negative edge weights. Bad edge: " + u + " Weight: " + f);
-    h133 < c.distance && (c.distance = h133, c.predecessor = s, i.decrease(d, h133));
+    h134 < c.distance && (c.distance = h134, c.predecessor = s, i.decrease(d, h134));
   };
   for (e.nodes().forEach(function(u) {
     let d = u === n ? 0 : Number.POSITIVE_INFINITY;
@@ -57501,8 +57631,8 @@ function Qn(e, n, t2) {
       l && o.forEach(function(u) {
         let d = l[i], c = s[u], f = l[u];
         if (d && c && f) {
-          let h133 = d.distance + c.distance;
-          h133 < f.distance && (f.distance = h133, f.predecessor = c.predecessor);
+          let h134 = d.distance + c.distance;
+          h134 < f.distance && (f.distance = h134, f.predecessor = c.predecessor);
         }
       });
     });
@@ -57565,8 +57695,8 @@ function rt(e, n) {
   function a(d) {
     let c = d.v === s ? d.w : d.v, f = i.priority(c);
     if (f !== void 0) {
-      let h133 = n(d);
-      h133 < f && (o[c] = s, i.decrease(c, h133));
+      let h134 = n(d);
+      h134 < f && (o[c] = s, i.decrease(c, h134));
     }
   }
   if (e.nodeCount() === 0) return r;
@@ -57734,7 +57864,7 @@ function He(e, n) {
 }
 var V = "\0";
 function ee(e, n, t2) {
-  var u, d, c, f, h133, g;
+  var u, d, c, f, h134, g;
   if (!(e && n && t2 && n.dummy === "edge" && t2.dummy === "edge" && n.edgeObj && t2.edgeObj && e[n.edgeObj.v] && e[t2.edgeObj.v] && e[n.edgeObj.w] && e[t2.edgeObj.w])) return 0;
   let r = true;
   n.edgeObj.w === t2.edgeObj.w && (r = false);
@@ -57746,7 +57876,7 @@ function ee(e, n, t2) {
     return ((L = m[1].edgeObj) == null ? void 0 : L.v) === t2.edgeObj.v && ((y = m[1].edgeObj) == null ? void 0 : y.w) === t2.edgeObj.w && m[1].rank === o;
   });
   if (!i || !s) return 0;
-  let a = (h133 = i[1].order) != null ? h133 : NaN, l = (g = s[1].order) != null ? g : NaN;
+  let a = (h134 = i[1].order) != null ? h134 : NaN, l = (g = s[1].order) != null ? g : NaN;
   return isNaN(a - l) ? 0 : a - l;
 }
 var ue = "3.1.4";
@@ -57966,11 +58096,11 @@ function nn(e, n, t2) {
   s || (i = false, s = n.edge(o, t2)), a = s.weight;
   let l = n.inEdges(t2) || [], u = n.outEdges(t2) || [], d = l.length, c = d + u.length;
   for (let f = 0; f < c; f++) {
-    let h133 = f < d ? l[f] : u[f - d], g = h133.v === t2;
-    if (f >= d && h133.w === t2) continue;
-    let m = g ? h133.w : h133.v;
+    let h134 = f < d ? l[f] : u[f - d], g = h134.v === t2;
+    if (f >= d && h134.w === t2) continue;
+    let m = g ? h134.w : h134.v;
     if (m !== o) {
-      let L = g === i, y = n.edge(h133).weight;
+      let L = g === i, y = n.edge(h134).weight;
       a += L ? y : -y;
       let b2 = e.edge(t2, m);
       if (b2) {
@@ -58100,7 +58230,7 @@ function cn(e, n, t2, r, o, i, s) {
   e.setParent(l, s), d.borderTop = l, e.setParent(u, s), d.borderBottom = u, a.forEach((f) => {
     var b2;
     cn(e, n, t2, r, o, i, f);
-    let h133 = e.node(f), g = h133.borderTop ? h133.borderTop : f, m = h133.borderBottom ? h133.borderBottom : f, L = h133.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
+    let h134 = e.node(f), g = h134.borderTop ? h134.borderTop : f, m = h134.borderBottom ? h134.borderBottom : f, L = h134.borderTop ? r : 2 * r, y = g !== m ? 1 : o - ((b2 = i[s]) != null ? b2 : 0) + 1;
     e.setEdge(l, g, { weight: L, minlen: y, nestingEdge: true }), e.setEdge(m, u, { weight: L, minlen: y, nestingEdge: true });
   }), e.parent(s) || e.setEdge(n, l, { weight: 0, minlen: o + ((c = i[s]) != null ? c : 0) });
 }
@@ -58186,8 +58316,8 @@ function Le(e, n = null) {
   }
   r.sort((d, c) => e.node(d).rank - e.node(c).rank).forEach(a);
   function u(d, c) {
-    let f = e.node(d), h133 = e.node(c);
-    return ee(n, f, h133);
+    let f = e.node(d), h134 = e.node(c);
+    return ee(n, f, h134);
   }
   return s;
 }
@@ -58263,17 +58393,17 @@ function Yt(e, n) {
 function Ge(e, n, t2, r, o) {
   let i = {}, s = null, a = null, l = o;
   typeof n == "boolean" ? (l = n, i = {}) : n && (i = n, s = t2 != null ? t2 : null, a = r != null ? r : null);
-  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h133 = 0, g = 0, m = 0;
+  let u = ze(e, (y) => Object.hasOwn(y, "barycenter")), d = u.lhs, c = u.rhs.sort((y, b2) => b2.i - y.i), f = [], h134 = 0, g = 0, m = 0;
   d.sort(Bt(a, s, !!l));
   for (let [y, b2] of Object.entries(i)) {
     let p = d.findIndex((E) => E.vs[0] === y);
     d.splice(p + 1, 0, b2);
   }
   m = Ln(f, c, m), d.forEach((y) => {
-    m += y.vs.length, f.push(y.vs), h133 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
+    m += y.vs.length, f.push(y.vs), h134 += y.barycenter * y.weight, g += y.weight, m = Ln(f, c, m);
   });
   let L = { vs: f.flat(1) };
-  return g && (L.barycenter = h133 / g, L.weight = g), L;
+  return g && (L.barycenter = h134 / g, L.weight = g), L;
 }
 function Ln(e, n, t2) {
   let r;
@@ -58304,18 +58434,18 @@ function te(e, n, t2, r, o) {
       c[v.v] = x, Object.hasOwn(x, "barycenter") && Xt(v, x);
     }
   });
-  let h133 = Ne(f, t2);
-  Wt(h133, c);
+  let h134 = Ne(f, t2);
+  Wt(h134, c);
   let g = {}, m = false;
-  for (let v = 0; v < h133.length; v++) for (let x = v + 1; x < h133.length; x++) if (!(!h133[v] || !h133[x] || !((y = h133[v]) != null && y.barycenter) || !((b2 = h133[x]) != null && b2.barycenter)) && ((p = h133[v]) == null ? void 0 : p.barycenter) === h133[x].barycenter) {
-    let G = (w = (E = h133[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h133[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
+  for (let v = 0; v < h134.length; v++) for (let x = v + 1; x < h134.length; x++) if (!(!h134[v] || !h134[x] || !((y = h134[v]) != null && y.barycenter) || !((b2 = h134[x]) != null && b2.barycenter)) && ((p = h134[v]) == null ? void 0 : p.barycenter) === h134[x].barycenter) {
+    let G = (w = (E = h134[v]) == null ? void 0 : E.vs[0]) != null ? w : "", N = (_ = (k = h134[x]) == null ? void 0 : k.vs[0]) != null ? _ : "", C = e.node(G), B = e.node(N);
     if (C.dummy === "edge" && B.dummy === "edge" && ((O = C.edgeObj) == null ? void 0 : O.v) === ((j = B.edgeObj) == null ? void 0 : j.v) && ((R = C.edgeObj) == null ? void 0 : R.w) === ((I = B.edgeObj) == null ? void 0 : I.w)) if (C.edgeLabel.reversed) {
-      g[N] = h133[v], h133.splice(v, 1), v--;
+      g[N] = h134[v], h134.splice(v, 1), v--;
       break;
-    } else g[G] || (g[G] = h133[x], h133.splice(x, 1), x--);
+    } else g[G] || (g[G] = h134[x], h134.splice(x, 1), x--);
     else m = true;
   }
-  let L = Ge(h133, g, i, e, s);
+  let L = Ge(h134, g, i, e, s);
   if (u && d) {
     L.vs = [u, L.vs, d].flat(1);
     let v = e.predecessors(u);
@@ -58343,8 +58473,8 @@ function ve(e, n, t2, r) {
       i.setNode(s), i.setParent(s, l || o);
       let u = e[t2](s);
       u && u.forEach((d) => {
-        let c = d.v === s ? d.w : d.v, f = i.edge(c, s), h133 = f !== void 0 ? f.weight : 0;
-        i.setEdge(c, s, { weight: e.edge(d).weight + h133 });
+        let c = d.v === s ? d.w : d.v, f = i.edge(c, s), h134 = f !== void 0 ? f.weight : 0;
+        i.setEdge(c, s, { weight: e.edge(d).weight + h134 });
       }), Object.hasOwn(a, "minRank") && i.setNode(s, { borderLeft: a.borderLeft[n], borderRight: a.borderRight[n] });
     }
   }), i;
@@ -58410,14 +58540,14 @@ function qt(e, n) {
   function r(o, i) {
     let s = 0, a = 0, l = o.length, u = i[i.length - 1];
     return i.forEach((d, c) => {
-      let f = Ut(e, d), h133 = f ? e.node(f).order : l;
+      let f = Ut(e, d), h134 = f ? e.node(f).order : l;
       (f || d === u) && (i.slice(a, c + 1).forEach((g) => {
         let m = e.predecessors(g);
         m && m.forEach((L) => {
           let y = e.node(L), b2 = y.order;
-          (b2 < s || h133 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
+          (b2 < s || h134 < b2) && !(y.dummy && e.node(g).dummy) && Gn(t2, L, g);
         });
-      }), a = c + 1, s = h133);
+      }), a = c + 1, s = h134);
     }), i;
   }
   return n.length && n.reduce(r), t2;
@@ -58431,26 +58561,26 @@ function $t(e, n) {
   if (!e.nodes().some(r)) return t2;
   function i(a, l, u, d, c) {
     D(l, u).forEach((f) => {
-      let h133 = a[f];
-      if (h133 !== void 0 && e.node(h133).dummy) {
-        let g = e.predecessors(h133);
+      let h134 = a[f];
+      if (h134 !== void 0 && e.node(h134).dummy) {
+        let g = e.predecessors(h134);
         g && g.forEach((m) => {
           if (m === void 0) return;
           let L = e.node(m);
-          L.dummy && (L.order < d || L.order > c) && Gn(t2, m, h133);
+          L.dummy && (L.order < d || L.order > c) && Gn(t2, m, h134);
         });
       }
     });
   }
   function s(a, l) {
     let u = -1, d = -1, c = 0;
-    return l.forEach((f, h133) => {
+    return l.forEach((f, h134) => {
       if (r(f)) {
         let g = e.predecessors(f);
         if (g && g.length) {
           let m = g[0];
           if (m === void 0) return;
-          d = e.node(m).order, i(l, c, h133, u, d), c = h133, u = d;
+          d = e.node(m).order, i(l, c, h134, u, d), c = h134, u = d;
         }
       }
       i(l, c, l.length, d, a.length);
@@ -58487,8 +58617,8 @@ function Kt(e, n, t2, r, o) {
       i[u] = u, s[u] = u, a[u] = d;
     });
   }), n.forEach((l) => {
-    let u = -1, d = -1, c = false, f = l, h133 = l.findIndex((g) => (o == null ? void 0 : o.includes(g)) || Nn(g, e, o));
-    h133 > 0 && (f = [l[h133], ...l.slice(0, h133), ...l.slice(h133 + 1)], c = true), f.forEach((g) => {
+    let u = -1, d = -1, c = false, f = l, h134 = l.findIndex((g) => (o == null ? void 0 : o.includes(g)) || Nn(g, e, o));
+    h134 > 0 && (f = [l[h134], ...l.slice(0, h134), ...l.slice(h134 + 1)], c = true), f.forEach((g) => {
       var L;
       let m = r(g);
       if (m && m.length) {
@@ -58512,10 +58642,10 @@ function Kt(e, n, t2, r, o) {
 }
 function Qt(e, n, t2, r, o = false) {
   let i = {}, s = Zt(e, n, t2, o), a = o ? "borderLeft" : "borderRight";
-  function l(h133, g) {
+  function l(h134, g) {
     let m = s.nodes().slice(), L = {}, y = m.pop();
     for (; y; ) {
-      if (L[y]) h133(y);
+      if (L[y]) h134(y);
       else {
         L[y] = true, m.push(y);
         for (let b2 of g(y)) m.push(b2);
@@ -58523,33 +58653,33 @@ function Qt(e, n, t2, r, o = false) {
       y = m.pop();
     }
   }
-  function u(h133) {
-    let g = s.inEdges(h133);
-    g ? i[h133] = g.reduce((m, L) => {
+  function u(h134) {
+    let g = s.inEdges(h134);
+    g ? i[h134] = g.reduce((m, L) => {
       var p;
       let y = (p = i[L.v]) != null ? p : 0, b2 = s.edge(L);
       return Math.max(m, y + (b2 !== void 0 ? b2 : 0));
-    }, 0) : i[h133] = 0;
+    }, 0) : i[h134] = 0;
   }
-  function d(h133) {
-    let g = s.outEdges(h133), m = Number.POSITIVE_INFINITY;
+  function d(h134) {
+    let g = s.outEdges(h134), m = Number.POSITIVE_INFINITY;
     g && (m = g.reduce((y, b2) => {
       let p = i[b2.w], E = s.edge(b2);
       return Math.min(y, (p !== void 0 ? p : 0) - (E !== void 0 ? E : 0));
     }, Number.POSITIVE_INFINITY));
-    let L = e.node(h133);
-    m !== Number.POSITIVE_INFINITY && L.borderType !== a && (i[h133] = Math.max(i[h133] !== void 0 ? i[h133] : 0, m));
+    let L = e.node(h134);
+    m !== Number.POSITIVE_INFINITY && L.borderType !== a && (i[h134] = Math.max(i[h134] !== void 0 ? i[h134] : 0, m));
   }
-  function c(h133) {
-    return s.predecessors(h133) || [];
+  function c(h134) {
+    return s.predecessors(h134) || [];
   }
-  function f(h133) {
-    return s.successors(h133) || [];
+  function f(h134) {
+    return s.successors(h134) || [];
   }
-  return l(u, c), l(d, f), Object.keys(r).forEach((h133) => {
+  return l(u, c), l(d, f), Object.keys(r).forEach((h134) => {
     var m;
-    let g = t2[h133];
-    g !== void 0 && (i[h133] = (m = i[g]) != null ? m : 0);
+    let g = t2[h134];
+    g !== void 0 && (i[h134] = (m = i[g]) != null ? m : 0);
   }), i;
 }
 function Zt(e, n, t2, r) {
@@ -58741,15 +58871,15 @@ function In(e, n, t2) {
   e.edges().forEach((b2) => {
     (d.has(b2.v) || d.has(b2.w)) && f.push({ edge: b2, label: e.edge(b2) });
   });
-  let h133 = /* @__PURE__ */ new Map();
+  let h134 = /* @__PURE__ */ new Map();
   d.forEach((b2) => {
     let p = e.parent(b2);
-    h133.set(b2, typeof p == "string" ? p : void 0);
+    h134.set(b2, typeof p == "string" ? p : void 0);
   }), u.forEach((b2, p) => {
     let E = e.node(p), w = [];
     b2.forEach((O) => {
       let j = e.node(O);
-      j && (w.push({ id: O, node: j, parent: h133.get(O) }), e.removeNode(O));
+      j && (w.push({ id: O, node: j, parent: h134.get(O) }), e.removeNode(O));
     });
     let k = f.filter(({ edge: O }) => b2.includes(O.v) || b2.includes(O.w)), _ = o[p];
     E && (i.push({ clusterId: p, subgraph: E._dagreClusterSubgraph, bounds: _, children: b2, removedNodes: w, removedEdges: k }), E.width = _.width, E.height = _.height);
@@ -58868,8 +58998,8 @@ function pr(e) {
 function mr(e) {
   let n = Number.POSITIVE_INFINITY, t2 = 0, r = Number.POSITIVE_INFINITY, o = 0, i = e.graph(), s = i.marginx || 0, a = i.marginy || 0;
   function l(u) {
-    let d = u.x, c = u.y, f = u.width, h133 = u.height;
-    n = Math.min(n, d - f / 2), t2 = Math.max(t2, d + f / 2), r = Math.min(r, c - h133 / 2), o = Math.max(o, c + h133 / 2);
+    let d = u.x, c = u.y, f = u.width, h134 = u.height;
+    n = Math.min(n, d - f / 2), t2 = Math.max(t2, d + f / 2), r = Math.min(r, c - h134 / 2), o = Math.max(o, c + h134 / 2);
   }
   e.nodes().forEach((u) => l(e.node(u))), e.edges().forEach((u) => {
     let d = e.edge(u);
@@ -58943,8 +59073,8 @@ function vr(e) {
   e.nodes().forEach((n) => {
     let t2 = e.node(n), r = (o) => typeof o == "number" && isFinite(o);
     if (t2.dummy === "selfedge") {
-      let o = t2, i = e.node(o.e.v), s = r(i == null ? void 0 : i.x) ? i.x : 0, a = r(i == null ? void 0 : i.y) ? i.y : 0, l = r(i == null ? void 0 : i.width) ? i.width : 0, u = r(i == null ? void 0 : i.height) ? i.height : 0, d = r(t2.x) ? t2.x : s, c = r(t2.y) ? t2.y : a, f = l / 2, h133 = u / 2;
-      o.edgeLabel.points = [{ x: d + f, y: c - h133 }, { x: d + f, y: c - h133 }, { x: d, y: c }, { x: d - f, y: c + h133 }, { x: d - f, y: c + h133 }, { x: d, y: c }, { x: d, y: c }], o.edgeLabel.x = d, o.edgeLabel.y = c, e.setEdge(o.e, o.edgeLabel), e.removeNode(n);
+      let o = t2, i = e.node(o.e.v), s = r(i == null ? void 0 : i.x) ? i.x : 0, a = r(i == null ? void 0 : i.y) ? i.y : 0, l = r(i == null ? void 0 : i.width) ? i.width : 0, u = r(i == null ? void 0 : i.height) ? i.height : 0, d = r(t2.x) ? t2.x : s, c = r(t2.y) ? t2.y : a, f = l / 2, h134 = u / 2;
+      o.edgeLabel.points = [{ x: d + f, y: c - h134 }, { x: d + f, y: c - h134 }, { x: d, y: c }, { x: d - f, y: c + h134 }, { x: d - f, y: c + h134 }, { x: d, y: c }, { x: d, y: c }], o.edgeLabel.x = d, o.edgeLabel.y = c, e.setEdge(o.e, o.edgeLabel), e.removeNode(n);
     } else t2 && Array.isArray(t2.selfEdges) && t2.selfEdges.forEach((o) => {
       if (!Array.isArray(o.label.points) || o.label.points.length !== 7) {
         let i = r(t2.x) ? t2.x : 0, s = r(t2.y) ? t2.y : 0, a = r(t2.width) ? t2.width : 0, l = r(t2.height) ? t2.height : 0, u = a / 2, d = l / 2;
@@ -72841,10 +72971,6 @@ var MODEL_CSS = `
 .bt-menu.bt-model-inline-menu{position:static;z-index:auto;min-width:0;margin-top:4px;background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:inset 0 0 0 1px var(--bt-line);animation:none}
 .bt-model-inline-menu .bt-model-scroll{max-height:min(280px,45vh)}
 .bt-model-confirm{padding-top:8px}
-.bt-collapse{display:grid;grid-template-rows:0fr;transition:${spring(SPRING_SLIDE, "grid-template-rows")}}
-.bt-collapse[data-open]{grid-template-rows:1fr}
-.bt-collapse:not([data-open]){pointer-events:none}
-.bt-collapse-in{min-height:0;overflow:hidden}
 /* The collapse clips at its box: the extra 3px keeps the slider's focus ring inside it. */
 .bt-model-effort{padding:2px 0 3px}
 .bt-model-effort .bt-effort-bar{padding:4px 12px 5px}
@@ -72894,7 +73020,7 @@ menus use, with the menu item's hover, focus ring and a caret that points at the
 .bt-model-key-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px;border-radius:4px}
 .bt-model-spin{flex:none;width:14px;height:14px;border-radius:50%;border:1.5px solid var(--bt-line-2);border-top-color:var(--bt-ink-2);animation:bt-model-spin .7s linear infinite}
 @keyframes bt-model-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-model-spin{animation-duration:2s}.bt-model-caret,.bt-effort-fill,.bt-effort-knob{transition:none}.bt-model-tick svg{animation:none}}
 `;
 
 // src/client/agent-preset.js
@@ -76163,14 +76289,14 @@ var hslOf2 = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h133 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h133 < 0 ? h133 + 360 : h133, s, l];
+  const h134 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h134 < 0 ? h134 + 360 : h134, s, l];
 };
-var hexOfHsl2 = (h133, s, l) => {
+var hexOfHsl2 = (h134, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h133 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h134 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h133 < 60 ? [c, x, 0] : h133 < 120 ? [x, c, 0] : h133 < 180 ? [0, c, x] : h133 < 240 ? [0, x, c] : h133 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h134 < 60 ? [c, x, 0] : h134 < 120 ? [x, c, 0] : h134 < 180 ? [0, c, x] : h134 < 240 ? [0, x, c] : h134 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex2(rgb.map((value) => (value + m) * 255));
 };
 var MAP = {
@@ -76251,8 +76377,8 @@ function parseVscodeTheme(text, fallbackLabel = "VS Code theme") {
     else if (textReplaced && contrast(mode.text, mode[key]) < READABLE) mode[key] = canvas;
   }
   const flipped = hexOfHsl2(...(() => {
-    const [h133, s, l] = hslOf2(canvas);
-    return [h133, s, 1 - l];
+    const [h134, s, l] = hslOf2(canvas);
+    return [h134, s, 1 - l];
   })());
   const other = deriveThemeMode(flipped, mode.accent, dark ? "light" : "dark");
   const label = typeof parsed.name === "string" && parsed.name.trim() !== "" ? parsed.name.trim() : fallbackLabel;
@@ -76713,7 +76839,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     field("accent", BASIC_LABELS.accent, accentIn(theme, mode, prefs.accent), (colors2, accent) => ({ ...colors2, accent }), { accent: null }),
     field("bg", BASIC_LABELS.bg, colors.bg, basic("bg")),
     field("text", BASIC_LABELS.text, colors.text, basic("text")),
-    more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null,
+    (0, import_react58.createElement)(Collapse, { open: more }, more ? Object.entries(MORE_LABELS).map(([key, label]) => field(key, label, colors[key], own(key))) : null),
     // A color under "More settings" that is hard to read shows its hint while they are folded.
     (0, import_react58.createElement)(
       "button",
@@ -79962,6 +80088,12 @@ var FOLD_HUGE = { chars: 2e4, lines: Infinity };
 var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
+var QUOTE_COMPACT_LINES = 3;
+var QUOTE_COMPACT_CHARS = 180;
+var QUOTE_FAST_COMMONMARK = /^ {0,3}>/m;
+var QUOTE_LINE_COMMONMARK = /^ {0,3}>[ \t]?/;
+var QUOTE_FAST_COLUMN0 = /^>/m;
+var QUOTE_LINE_COLUMN0 = /^>[ \t]?/;
 var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
 var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
 var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
@@ -80127,21 +80259,184 @@ function blockCode(body, fenceLine, open) {
   }
   return code.join("\n");
 }
-function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) {
+function compactQuoteSegments(body, allowIndent = true) {
+  const quoteLineRe = allowIndent ? QUOTE_LINE_COMMONMARK : QUOTE_LINE_COLUMN0;
+  const lines = [];
+  let pos = 0;
+  let open = null;
+  while (pos <= body.length) {
+    const nl = body.indexOf("\n", pos);
+    const end = nl === -1 ? body.length : nl;
+    const raw = body.slice(pos, end);
+    const lineNoCr = stripCR(raw);
+    let isFence = false;
+    if (open !== null) {
+      if (closes(lineNoCr, open)) {
+        open = null;
+        isFence = true;
+      }
+    } else {
+      const parsed = parseFenceOpen(lineNoCr);
+      if (parsed !== null) {
+        open = parsed.marker;
+        isFence = true;
+      }
+    }
+    const qMatch = open !== null || isFence ? null : quoteLineRe.exec(lineNoCr);
+    lines.push({
+      start: pos,
+      end,
+      isQuote: qMatch !== null,
+      quoteContent: qMatch !== null ? lineNoCr.slice(qMatch[0].length) : "",
+      rawLen: end - pos
+    });
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  const segments = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].isQuote) {
+      const startIdx2 = i;
+      let hasText = false;
+      let rawChars = 0;
+      while (i < lines.length && lines[i].isQuote) {
+        if (lines[i].quoteContent.trim() !== "") hasText = true;
+        rawChars += lines[i].quoteContent.length + (i > startIdx2 ? 1 : 0);
+        i += 1;
+      }
+      if (hasText) {
+        segments.push({
+          kind: "quote",
+          start: lines[startIdx2].start,
+          end: lines[i - 1].end,
+          lines: Math.min(i - startIdx2, QUOTE_COMPACT_LINES),
+          chars: Math.min(rawChars, QUOTE_COMPACT_CHARS)
+        });
+        continue;
+      }
+      i = startIdx2;
+    }
+    const startIdx = i;
+    while (i < lines.length) {
+      if (lines[i].isQuote) {
+        let j = i;
+        let hasText = false;
+        while (j < lines.length && lines[j].isQuote) {
+          if (lines[j].quoteContent.trim() !== "") hasText = true;
+          j += 1;
+        }
+        if (hasText) break;
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+    const segLines = lines.slice(startIdx, i);
+    segments.push({
+      kind: "body",
+      start: segLines[0].start,
+      end: segLines.at(-1).end,
+      lineItems: segLines,
+      lines: segLines.length,
+      chars: segLines.at(-1).end - segLines[0].start
+    });
+  }
+  return segments;
+}
+function compactQuotePreview(body, limit, leadingChars = 0, leadingLines = 0, allowIndent = true) {
+  const segments = compactQuoteSegments(body, allowIndent);
+  if (!segments.some((seg) => seg.kind === "quote")) return void 0;
+  let totalLines = leadingLines;
+  let totalChars = leadingChars;
+  for (const seg of segments) {
+    totalLines += seg.lines;
+    totalChars += seg.chars;
+  }
+  if (totalChars <= limit.chars && totalLines <= limit.lines) return null;
+  let linesLeft = PREVIEW_LINES;
+  let charsLeft = PREVIEW_CHARS;
+  let cutEnd = 0;
+  let hasContent = false;
+  for (const seg of segments) {
+    if (linesLeft <= 0 || charsLeft <= 0) break;
+    if (seg.kind === "quote") {
+      if (hasContent && (seg.lines > linesLeft || seg.chars > charsLeft)) break;
+      cutEnd = seg.end;
+      linesLeft -= seg.lines;
+      charsLeft -= seg.chars;
+      hasContent = true;
+      continue;
+    }
+    let tookLineInSeg = false;
+    for (const ln2 of seg.lineItems) {
+      if (linesLeft <= 0) break;
+      const isBlank = ln2.rawLen === 0 || body.slice(ln2.start, ln2.end).trim() === "";
+      if (isBlank) {
+        if (!hasContent) continue;
+        if (ln2.rawLen > charsLeft) {
+          charsLeft = 0;
+          break;
+        }
+        cutEnd = ln2.end;
+        charsLeft -= ln2.rawLen;
+        linesLeft -= 1;
+        continue;
+      }
+      const need = ln2.rawLen + (tookLineInSeg ? 1 : 0);
+      if (need <= charsLeft) {
+        cutEnd = ln2.end;
+        charsLeft -= need;
+        linesLeft -= 1;
+        hasContent = true;
+        tookLineInSeg = true;
+      } else {
+        if (!tookLineInSeg && charsLeft > 0) {
+          cutEnd = cutAt(body, ln2.start + charsLeft).length;
+          hasContent = true;
+        }
+        charsLeft = 0;
+        break;
+      }
+    }
+  }
+  const head = body.slice(0, cutEnd).replace(/[ \t\r\n]+$/, "");
+  if (head === "" || leadingChars === 0 && head.length >= body.length) return void 0;
+  return head;
+}
+function foldView(text, limit = FOLD_AT, markdown = true, options = {}) {
+  const { cut = false, compactQuotes = false } = options && typeof options === "object" ? options : { compactQuotes: options ?? false };
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null;
   const body = text.replace(/^(\s*\n)+/, "");
   if (body.trim() === "") return null;
-  let head = body.split("\n", PREVIEW_LINES).join("\n");
-  if (head.length > PREVIEW_CHARS) {
-    const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
-    head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
-  }
-  if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
   const start = text.length - body.length;
+  let head;
+  let usedCompactQuotes = false;
+  const allowIndent = compactQuotes !== "column0";
+  const quoteFastRe = allowIndent ? QUOTE_FAST_COMMONMARK : QUOTE_FAST_COLUMN0;
+  if (compactQuotes && !cut && limit !== ALWAYS && text.length <= FOLD_HUGE.chars && quoteFastRe.test(body)) {
+    let leadingLines = 0;
+    for (let at3 = text.indexOf("\n"); at3 !== -1 && at3 < start; at3 = text.indexOf("\n", at3 + 1)) leadingLines += 1;
+    const quoted3 = compactQuotePreview(body, limit, start, leadingLines, allowIndent);
+    if (quoted3 === null) return null;
+    if (typeof quoted3 === "string") {
+      head = quoted3;
+      usedCompactQuotes = true;
+    }
+  }
+  if (head === void 0) {
+    head = body.split("\n", PREVIEW_LINES).join("\n");
+    if (head.length > PREVIEW_CHARS) {
+      const cutPos = head.lastIndexOf("\n", PREVIEW_CHARS);
+      head = cutAt(head, cutPos > 0 ? cutPos : PREVIEW_CHARS);
+    }
+    if (head.trim() === "") head = cutAt(body, PREVIEW_CHARS);
+  }
   if (!markdown) return { head, start };
   let opened = openedFence(head.split("\n"));
   if (opened !== null && !opened.isUi && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened !== null && opened.isUi) {
@@ -80168,7 +80463,8 @@ function foldView(text, limit = FOLD_AT, markdown = true, { cut = false } = {}) 
     }
   }
   if (opened !== null && head.split("\n").slice(opened.line + 1).join("").trim() === "") {
-    head = cutAt(body, PREVIEW_CHARS);
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS;
+    head = cutAt(body, pullEnd);
     opened = openedFence(head.split("\n"));
   }
   if (opened === null) return { head, start };
@@ -80186,14 +80482,14 @@ ${opened.marker}`,
     code: blockCode(body, opened.line, opened.marker)
   };
 }
-function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs } = {}) {
+function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, markdown = true, mentionRefs, compactQuotes = false } = {}) {
   const [open, setOpen] = (0, import_react64.useState)(false);
   const [read, setRead] = (0, import_react64.useState)();
   const cut = whole2 !== void 0 && whole2.length > text.length;
   const effectiveLimit = !cut && markdown && shouldExemptUiMessage(text, limit) ? FOLD_HUGE : limit;
   const view = (0, import_react64.useMemo)(
-    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut }),
-    [text, live2, effectiveLimit, markdown, cut]
+    () => live2 ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, { cut, compactQuotes }),
+    [text, live2, effectiveLimit, markdown, cut, compactQuotes]
   );
   const visibleCount = (0, import_react64.useMemo)(() => {
     if (view === null) return 0;
@@ -81303,7 +81599,12 @@ function TechnicalDetails({ facts: facts2 }) {
   return (0, import_react67.createElement)(
     "details",
     { className: "bt-fail-tech" },
-    (0, import_react67.createElement)("summary", null, t("Technical details")),
+    (0, import_react67.createElement)(
+      "summary",
+      null,
+      (0, import_react67.createElement)("span", { className: "bt-fail-tech-chev", "aria-hidden": true }, (0, import_react67.createElement)(ChevronRightIcon)),
+      t("Technical details")
+    ),
     (0, import_react67.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react67.createElement)("dt", { key: `${name}:t` }, label), (0, import_react67.createElement)("dd", { key: `${name}:d` }, value)])),
     (0, import_react67.createElement)("button", { type: "button", className: "bt-mini bt-fail-copy", onClick: copy2 }, copied ? (0, import_react67.createElement)(CheckIcon) : (0, import_react67.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
   );
@@ -81607,8 +81908,16 @@ var TURN_ERROR_CSS = `
 .bt-fail .bt-q.bt-model-key{margin:0 0 0 15px;width:auto;padding:0;background:none;box-shadow:none;border-radius:0;animation:none}
 .bt-fail-error{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-fail-tech{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-fail-tech summary{width:max-content;cursor:pointer;color:var(--bt-ink-3)}
-.bt-fail-tech summary:hover{color:var(--bt-ink-2)}
+.bt-fail-tech summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 7px 2px 4px;margin-left:-4px;border-radius:6px;list-style:none;width:max-content;cursor:pointer;color:var(--bt-ink-3);transition:background-color .12s ease,color .12s ease}
+.bt-fail-tech summary::-webkit-details-marker{display:none}
+.bt-fail-tech summary:hover{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-fail-tech summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-fail-tech-chev{flex:none;display:inline-flex;align-items:center;color:inherit;transition:${spring(SPRING_SLIDE, "transform")}}
+.bt-fail-tech-chev svg{width:12px;height:12px}
+.bt-fail-tech[open] .bt-fail-tech-chev{transform:rotate(90deg)}
+@supports selector(::details-content){.bt-fail-tech{interpolate-size:allow-keywords}.bt-fail-tech::details-content{overflow:hidden;block-size:0;opacity:0;transition:block-size ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},opacity .15s ease,content-visibility ${SPRING_SLIDE.duration}ms allow-discrete}.bt-fail-tech[open]::details-content{block-size:auto;opacity:1}body[data-bt-effects=off] .bt-fail-tech::details-content{transition:none}@media (prefers-reduced-motion:reduce){.bt-fail-tech::details-content{transition:none}}}
+@media (prefers-reduced-motion:reduce){.bt-fail-tech-chev{transition:none}}
+body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
@@ -82072,7 +82381,7 @@ function revealExpandedGroup(root) {
       if (!stopped) adjust();
     });
   }
-  const settleMs = reducedMotion() ? 60 : SPRING_SHAPE.duration + 120;
+  const settleMs = reducedMotion() ? 60 : SPRING_SLIDE.duration + 80;
   timer3 = setTimeout(() => {
     if (!stopped) adjust();
     stop();
@@ -82081,12 +82390,12 @@ function revealExpandedGroup(root) {
 }
 function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = null, align = "center", count, bots, preview, className = "", children }) {
   const [open, setOpen] = (0, import_react68.useState)(() => Boolean(groupKey && expandedEventGroups.has(groupKey)));
-  const [shownBody] = useLinger(open, SPRING_SHAPE.duration);
-  const [expanded, setExpanded] = (0, import_react68.useState)(open);
+  const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration);
   const rootRef = (0, import_react68.useRef)(null);
-  const collapseRef = (0, import_react68.useRef)(null);
+  const toggleRef = (0, import_react68.useRef)(null);
   const scrollRef = (0, import_react68.useRef)(null);
   const justOpenedRef = (0, import_react68.useRef)(false);
+  const closingRef = (0, import_react68.useRef)({ width: 0, headHeight: 28 });
   const list = Array.isArray(items) ? items : null;
   const derived = list !== null && bots === void 0 && preview === void 0 ? summarizeEventGroup(list, { roster, sessionId }) : null;
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : [];
@@ -82096,32 +82405,45 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
   const batchChips = derived?.batchChips ?? null;
   const isChips = Boolean(batchChips && batchChips.length >= 2 && (typeof actions?.openSession === "function" || typeof actions?.openExchange === "function"));
   const selfId = roster?.byId?.[sessionId]?.id ?? sessionId;
-  (0, import_react68.useLayoutEffect)(() => {
-    if (open) void collapseRef.current?.offsetHeight;
-    setExpanded(open);
-  }, [open]);
+  useMorph(rootRef, open, { width: true, curve: SPRING_SLIDE, preserveScroll: true });
   (0, import_react68.useEffect)(() => {
     if (!open || !justOpenedRef.current) return void 0;
     justOpenedRef.current = false;
     return revealExpandedGroup(rootRef.current);
   }, [open]);
   useScrollFade(scrollRef, { axis: "y", active: open, syncKey: `${total}:${isChips}` });
-  const toggle = () => setOpen((prev) => {
-    const next = !prev;
-    if (next) justOpenedRef.current = true;
-    if (groupKey) {
-      if (next) {
-        expandedEventGroups.delete(groupKey);
-        expandedEventGroups.add(groupKey);
-        if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
-          expandedEventGroups.delete(expandedEventGroups.values().next().value);
-        }
-      } else {
-        expandedEventGroups.delete(groupKey);
+  const persistOpen = (next) => {
+    if (!groupKey) return;
+    if (next) {
+      expandedEventGroups.delete(groupKey);
+      expandedEventGroups.add(groupKey);
+      if (expandedEventGroups.size > MAX_EXPANDED_GROUPS) {
+        expandedEventGroups.delete(expandedEventGroups.values().next().value);
       }
+    } else {
+      expandedEventGroups.delete(groupKey);
     }
-    return next;
-  });
+  };
+  const toggle = () => {
+    const next = !open;
+    if (next) {
+      justOpenedRef.current = true;
+    } else {
+      const morphW = Number.parseFloat(rootRef.current?.style?.getPropertyValue?.("--bt-morph-w") || "");
+      const width = (Number.isFinite(morphW) && morphW > 0 ? morphW : 0) || scrollRef.current?.offsetWidth || rootRef.current?.offsetWidth || 0;
+      const headHeight = toggleRef.current?.offsetHeight ?? 28;
+      closingRef.current = { width, headHeight: headHeight > 0 ? headHeight : 28 };
+    }
+    persistOpen(next);
+    setOpen(next);
+  };
+  const onKeyDown = (event) => {
+    if (event.key !== "Escape" || !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggle();
+    toggleRef.current?.focus?.();
+  };
   const openChip = (chip) => {
     const bot = chip?.bot;
     if (!bot?.id || !actions) return;
@@ -82131,6 +82453,7 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       actions.openSession(bot.id);
     }
   };
+  const panelStyle = leaving && closingRef.current.width > 0 ? { "--bt-eg-close-w": `${closingRef.current.width}px`, "--bt-eg-head": `${closingRef.current.headHeight}px` } : void 0;
   return (0, import_react68.createElement)(
     "div",
     {
@@ -82138,12 +82461,14 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
       className: className ? `bt-event-group ${className}` : "bt-event-group",
       "data-align": align === "start" ? "start" : void 0,
       "data-open": open ? "" : void 0,
+      "data-leaving": leaving ? "" : void 0,
       "data-mode": isChips ? "chips" : "list",
-      "data-event-count": String(total)
+      "data-event-count": String(total),
+      onKeyDown
     },
     (0, import_react68.createElement)(
       "button",
-      { type: "button", className: "bt-event-group-toggle", "aria-expanded": open, onClick: toggle },
+      { ref: toggleRef, type: "button", className: "bt-event-group-toggle", "aria-expanded": open, onClick: toggle },
       shown.length > 0 ? (0, import_react68.createElement)("span", { className: "bt-event-group-marks", "aria-hidden": true }, shown.map((bot, i) => (0, import_react68.createElement)("span", { key: bot.id ?? bot.name ?? i, className: "bt-event-group-mark" }, (0, import_react68.createElement)(BotMark, { bot, size: 15 })))) : null,
       (0, import_react68.createElement)("span", { className: "bt-event-group-label" }, headline),
       labelPreview ? (0, import_react68.createElement)("span", { className: "bt-event-group-sep", "aria-hidden": true }, "·") : null,
@@ -82152,31 +82477,36 @@ function EventGroup({ groupKey, items, roster = null, sessionId = "", actions = 
     ),
     shownBody ? (0, import_react68.createElement)(
       "div",
-      { ref: collapseRef, className: "bt-event-group-collapse", "data-open": expanded ? "" : void 0 },
+      {
+        ref: (node) => {
+          if (node && "inert" in node) node.inert = leaving;
+        },
+        className: "bt-event-group-panel",
+        "data-leaving": leaving ? "" : void 0,
+        "aria-hidden": leaving || void 0,
+        style: panelStyle
+      },
       (0, import_react68.createElement)(
         "div",
-        { className: "bt-event-group-collapse-in" },
-        (0, import_react68.createElement)(
-          "div",
+        {
+          ref: scrollRef,
+          className: isChips ? "bt-event-group-list bt-event-group-chips" : "bt-event-group-list",
+          role: "region",
+          "aria-label": headline
+        },
+        isChips ? batchChips.map((chip) => (0, import_react68.createElement)(
+          "button",
           {
-            ref: scrollRef,
-            className: isChips ? "bt-event-group-list bt-event-group-chips" : "bt-event-group-list",
-            role: "region",
-            "aria-label": headline
+            key: chip.key,
+            type: "button",
+            className: "bt-event-chip",
+            title: chip.title,
+            tabIndex: leaving ? -1 : void 0,
+            onClick: () => openChip(chip)
           },
-          isChips ? batchChips.map((chip) => (0, import_react68.createElement)(
-            "button",
-            {
-              key: chip.key,
-              type: "button",
-              className: "bt-event-chip",
-              title: chip.title,
-              onClick: () => openChip(chip)
-            },
-            (0, import_react68.createElement)(BotMark, { bot: chip.bot, size: 15 }),
-            (0, import_react68.createElement)("span", { className: "bt-event-chip-name" }, chip.bot.name)
-          )) : children
-        )
+          (0, import_react68.createElement)(BotMark, { bot: chip.bot, size: 15 }),
+          (0, import_react68.createElement)("span", { className: "bt-event-chip-name" }, chip.bot.name)
+        )) : children
       )
     ) : null
   );
@@ -83083,8 +83413,14 @@ var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
+var USER_TEXT_NODE_SLOT = "conversation.user.text.node";
+var hostQuotesSource = createSource(false);
+var hostQuotesOwner = null;
 function installUserBubble(slots, drawRows) {
   let dispose;
+  let active = true;
+  const owner = /* @__PURE__ */ Symbol("user-bubble");
+  hostQuotesOwner = owner;
   const refresh = () => {
     const marked2 = slots.entries(USER_SOURCE_SLOT).length > 0;
     if (marked2 && dispose !== void 0) {
@@ -83094,17 +83430,45 @@ function installUserBubble(slots, drawRows) {
       dispose = drawRows();
     }
   };
-  const unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+  const refreshQuotes = () => {
+    if (hostQuotesOwner === owner) {
+      hostQuotesSource.set(slots.entries(USER_TEXT_NODE_SLOT).some((entry) => entry.options?.key === "quote"));
+    }
+  };
+  let unsubscribe;
+  let unsubscribeQuotes;
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    const oldDispose = dispose;
+    dispose = void 0;
+    try {
+      oldDispose?.();
+    } finally {
+      try {
+        unsubscribeQuotes?.();
+      } finally {
+        try {
+          unsubscribe?.();
+        } finally {
+          if (hostQuotesOwner === owner) {
+            hostQuotesOwner = null;
+            hostQuotesSource.set(false);
+          }
+        }
+      }
+    }
+  };
   try {
+    unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh);
+    unsubscribeQuotes = slots.subscribe(USER_TEXT_NODE_SLOT, refreshQuotes);
+    refreshQuotes();
     refresh();
   } catch (error) {
-    unsubscribe();
+    cleanup();
     throw error;
   }
-  return () => {
-    unsubscribe();
-    dispose?.();
-  };
+  return cleanup;
 }
 function contentParts(content) {
   const texts2 = [];
@@ -83514,6 +83878,7 @@ var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"]
 function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
   const data = node.data ?? {};
   const prev = (0, import_react70.useRef)(null);
+  const hostQuotes = (0, import_react70.useSyncExternalStore)(hostQuotesSource.subscribe, hostQuotesSource.getSnapshot, hostQuotesSource.getSnapshot);
   const picked = useRoster((value) => {
     if (!projects) {
       const apiName2 = value.apiVia?.[sessionId]?.[data.seq];
@@ -83532,7 +83897,11 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
   const steering = node.kind === "steering";
   const timeTitle = Number.isFinite(data.time) ? clockLabel(data.time) : void 0;
   const via = projects ? (apiName ? `api:${apiName}` : void 0) ?? viaOf2(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq] : picked;
-  const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined });
+  const { shown, folded, control, shownMentionRefs } = useFold(text, {
+    markdown: false,
+    mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined,
+    compactQuotes: !projects && hostQuotes
+  });
   const fullSecrets = (0, import_react70.useMemo)(() => detectSecrets(text), [text]);
   const [revealedSecrets, setRevealedSecrets] = (0, import_react70.useState)(EMPTY_REVEALED_SECRETS);
   (0, import_react70.useEffect)(() => {
@@ -84061,7 +84430,6 @@ function useDisclosureBox(viewKey, contentDep) {
 function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text);
   const title = live2 ? t("Thinking") : t("Thought it through");
-  const preview = (0, import_react71.useMemo)(() => open ? "" : thinkingPreviewLine(text), [open, text]);
   const safeText = typeof text === "string" ? text : "";
   return (0, import_react71.createElement)(
     "details",
@@ -84071,8 +84439,7 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
       null,
       title,
       live2 && at3 !== void 0 ? (0, import_react71.createElement)(Elapsed, { at: at3, className: "bt-think-time" }) : null,
-      !live2 && ms !== void 0 ? (0, import_react71.createElement)("span", { className: "bt-think-time" }, `· ${elapsedLabel(Math.max(1e3, ms))}`) : null,
-      !open && preview !== "" ? (0, import_react71.createElement)("span", { className: "bt-think-preview", title: preview }, preview) : null
+      !live2 && ms !== void 0 ? (0, import_react71.createElement)("span", { className: "bt-think-time" }, `· ${elapsedLabel(Math.max(1e3, ms))}`) : null
     ),
     (0, import_react71.createElement)(
       "div",
@@ -84419,7 +84786,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
-    mentionRefs: row.mentionRefs
+    mentionRefs: row.mentionRefs,
+    // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
+    compactQuotes: customRender !== null ? "column0" : false
   });
   const [revealedSecrets, setRevealedSecrets] = (0, import_react71.useState)(() => /* @__PURE__ */ new Set());
   (0, import_react71.useEffect)(() => {
@@ -91453,11 +91822,11 @@ var FileIcon2 = icon(["M6 3.5h5.2a1 1 0 0 1 .7.3l2.3 2.3a1 1 0 0 1 .3.7V15a1.5 1
 var PasteIcon = icon(["M7.5 3.75h5a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1z", "M6.5 5.25H6A1.5 1.5 0 0 0 4.5 6.75v8A1.5 1.5 0 0 0 6 16.25h8a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 14 5.25h-.5"]);
 function siteMatchesHost(site, host) {
   const s = String(site ?? "").replace(/^\.+/, "").toLowerCase();
-  const h133 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
-  if (!s || !h133) return false;
-  if (s === h133) return true;
-  if (s.includes(".") && h133.endsWith(`.${s}`)) return true;
-  if (h133.includes(".") && s.endsWith(`.${h133}`)) return true;
+  const h134 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
+  if (!s || !h134) return false;
+  if (s === h134) return true;
+  if (s.includes(".") && h134.endsWith(`.${s}`)) return true;
+  if (h134.includes(".") && s.endsWith(`.${h134}`)) return true;
   return false;
 }
 var hostOfUrl = (url) => {
@@ -103604,7 +103973,7 @@ function DragList({
             onClick: () => onDismissTest(row.id)
           }, (0, import_react103.createElement)(CloseIcon)) : null
         ) : null,
-        expanded ? renderEditor(row, index) : null
+        (0, import_react103.createElement)(Collapse, { open: expanded }, expanded ? renderEditor(row, index) : null)
       );
     })
   );
@@ -105106,7 +105475,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   };
   const testConnection = () => {
-    const firstModel = modelRows(detail, draft).rows[0]?.id ?? "";
+    const keyEdited = draft.key === null || typeof draft.key === "string" && draft.key.trim() !== "";
+    const firstModel = detail.family === null && keyEdited ? "" : modelRows(detail, draft).rows[0]?.id ?? "";
     void runTest(firstModel, { asConnection: true });
   };
   const remove = () => {
@@ -105141,14 +105511,15 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const connLatency = connTest?.status === "ok" ? formatLatency(connTest.latencyMs) : "";
   const connText = connTest?.status === "ok" ? connTest.mode === "models" ? connLatency ? t("Connected · {count} models · {latency}", { count: connTest.count ?? 0, latency: connLatency }) : t("Connected · {count} models", { count: connTest.count ?? 0 }) : connTest.model && connLatency ? t("Connected · {model} · {latency}", { model: connTest.model, latency: connLatency }) : connLatency ? t("Connected · {latency}", { latency: connLatency }) : t("Connected") : connTest?.status === "error" ? connTest.model ? `${connTest.model} · ${connTest.message}` : connTest.message : "";
   const safeKeyUrl = typeof detail.keyUrl === "string" && /^https:\/\//i.test(detail.keyUrl) ? detail.keyUrl : "";
+  const keyWritable = customFields ? writable : detail.key !== null && detail.key !== void 0 && detail.key.writable !== false && (kind === "provider" || writable);
   const keyField = !isPlan && (detail.key !== null || customFields) ? (0, import_react105.createElement)(KeyField, {
     key: "key",
     info: detail.key,
     env: detail.env ?? [],
     value: draft.key,
-    disabled: !writable && !customFields,
+    disabled: !keyWritable,
     autoFocus: kind === "new",
-    removable: kind === "provider",
+    removable: kind === "provider" && detail.key?.removable !== false,
     required: needsKey2,
     onChange: (value) => setDraft({ key: value }),
     onEnter: () => {
@@ -105371,13 +105742,14 @@ function Field2({ label, hint = "", error = "", children }) {
 }
 function KeyField({ info, env, value, disabled, autoFocus, required, removable = true, onChange, onEnter }) {
   const [shown, setShown] = (0, import_react105.useState)(false);
-  const outside = info !== null && info !== void 0 && info.configured && !info.writable;
+  const outside = info !== null && info !== void 0 && info.configured && !info.writable && info.source !== "file";
   const fromEnv = info?.configured === true && !outside && info.source !== void 0 && info.source !== "file";
   const saved = info?.configured === true && !outside && !fromEnv;
   const removing = value === null;
   const typed = typeof value === "string" ? value : "";
   const detected = env.find((entry) => entry.configured);
   const masked = !shown && typed !== "";
+  const locked = disabled || outside;
   const placeholder = outside ? info.masked ?? t("Set outside DS Bot") : removing ? t("Removed when you save") : saved ? info.masked ?? "••••••••••••" : fromEnv ? t("Using {name}", { name: info.ref }) : detected ? t("Using {name}", { name: detected.name }) : t("Paste the API key");
   const hint = outside ? t("This key comes from outside DS Bot, such as an environment variable, and cannot be changed here.") : typed !== "" && saved ? t("Replaces the saved key when you save") : required && typed === "" ? t("This protocol needs an API key") : fromEnv && typed === "" ? t("Found {name} in the environment", { name: info.ref }) : detected && !saved && typed === "" ? t("Found {name} in the environment", { name: detected.name }) : "";
   return (0, import_react105.createElement)(
@@ -105385,7 +105757,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
     { label: t("API key"), hint },
     (0, import_react105.createElement)(
       "div",
-      { className: "bt-pv-key", "data-saved": saved && typed === "" && !removing ? "" : void 0, "data-removing": removing || void 0 },
+      { className: "bt-pv-key", "data-saved": saved && typed === "" && !removing ? "" : void 0, "data-removing": removing || void 0, "data-disabled": locked ? "" : void 0 },
       (0, import_react105.createElement)(KeyIcon),
       (0, import_react105.createElement)("input", {
         className: "bt-secret-input bt-pv-key-input",
@@ -105394,7 +105766,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
         value: typed,
         placeholder,
         autoFocus,
-        disabled: disabled || outside || removing,
+        disabled: locked || removing,
         autoComplete: "new-password",
         autoCorrect: "off",
         autoCapitalize: "off",
@@ -105413,7 +105785,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
             event.preventDefault();
             onEnter?.();
           }
-          if ((event.key === "Backspace" || event.key === "Delete") && typed === "" && saved && removable) {
+          if ((event.key === "Backspace" || event.key === "Delete") && typed === "" && saved && removable && !locked) {
             event.preventDefault();
             onChange(null);
           }
@@ -105550,6 +105922,8 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-key-input{font-size:13px;line-height:18px}
 .bt-pv-key[data-saved] .bt-pv-key-input::placeholder{color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
 .bt-pv-key[data-removing] .bt-pv-key-input::placeholder{color:var(--bt-danger)}
+.bt-pv-key[data-disabled]{background:var(--bt-hover);cursor:not-allowed}
+.bt-pv-key[data-disabled] .bt-pv-key-input{color:var(--bt-ink-3);cursor:not-allowed}
 .bt-pv-key-eye{flex:none;width:28px;height:28px}
 .bt-pv-key-tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:12px;color:var(--bt-green)}
 .bt-pv-key-tag svg{width:13px;height:13px}
@@ -109308,7 +109682,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      (0, import_react111.createElement)(
+        SettingRow,
+        { label: t("Always open full settings"), settingId: "settings-expanded" },
+        (0, import_react111.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+      )
     ),
     (0, import_react111.createElement)(
       SettingSection,
@@ -109360,7 +109739,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         ),
         (0, import_react111.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": advancedOpen || void 0 }, (0, import_react111.createElement)(ChevronDownIcon))
       ),
-      advancedOpen ? [
+      (0, import_react111.createElement)(Collapse, { open: advancedOpen }, advancedOpen ? [
         (0, import_react111.createElement)(
           SettingRow,
           { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
@@ -109428,7 +109807,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           (0, import_react111.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
         ),
         ...more.map((id) => dshItem(dsh, id))
-      ] : null
+      ] : null)
     )
   ];
 }
@@ -110066,47 +110445,6 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-body .bt-error{margin:0 0 12px}
 `;
 
-// src/client/settings-look.js
-var LINE = "linear-gradient(to right,transparent 16px,var(--bt-line) 16px,var(--bt-line) calc(100% - 16px),transparent calc(100% - 16px)) 1";
-var CARD = ":is(.bt-set-card,.bt-connectors-card)";
-var GROUP = ":is(.bt-set-section,.bt-la-sec-head,.bt-ov-head,.bt-plg-sec-head,.bt-app-section-head,.dsb-preset-group)>h3";
-var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
-var SETTINGS_LOOK_CSS = `
-/* Text lines up with the page's title; the line under the pointer reaches past it. */
-.bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
-.bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
-/* Three sizes of heading and no more: the page, a part of it, a group of rows. */
-.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
-.bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
-.bt-intent .bt-settings-scroll{gap:28px}
-.bt-intent .bt-set-part{gap:24px}
-.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
-.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
-/* A page is as tall as what it holds, so the window can be too. A plugin's own page may
-   count on the height it is given instead (a list that scrolls by itself), so it gets it. */
-.bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
-.bt-live-page .bt-dsh-section${FILLS}{height:min(560px,60vh)}
-.bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
-.bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
-/* The form for a new Bot: its looks in two lines instead of a screen of them. */
-.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
-.bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
-.bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
-.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
-/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
-.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
-.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
-.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
-.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
-.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
-.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
-`;
-
 // src/client/settings.js
 var import_react113 = require("react");
 init_i18n();
@@ -110158,42 +110496,10 @@ function partAt(box) {
   for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part;
   return found.dataset.part;
 }
-function useFit(frameRef, mainRef, onFit, pageKey) {
-  (0, import_react113.useLayoutEffect)(() => {
-    const main = mainRef.current;
-    if (!onFit || !main || typeof ResizeObserver !== "function") return void 0;
-    const lowest = (box, over2) => Math.max(0, ...[...box.children].map((node) => node.offsetTop + node.offsetHeight - (node.offsetParent === box ? 0 : over2)));
-    const measure = () => {
-      const scroll = main.querySelector(".bt-settings-scroll:not([data-off])");
-      if (!scroll) return;
-      if (scroll.querySelector(`.bt-dsh-section${FILLS}`)) {
-        onFit(Number.MAX_SAFE_INTEGER);
-        return;
-      }
-      const pad2 = Number.parseFloat(getComputedStyle(scroll).paddingBottom) || 0;
-      const nav = frameRef.current?.querySelector(".bt-settings-nav");
-      const page = scroll.offsetTop + lowest(scroll, scroll.offsetTop) + pad2;
-      onFit(Math.ceil(Math.max(page, nav ? lowest(nav, 0) + 12 : 0)));
-    };
-    const sizes2 = new ResizeObserver(measure);
-    const watch2 = () => {
-      sizes2.disconnect();
-      for (const node of main.querySelectorAll(".bt-settings-scroll:not([data-off])>*")) sizes2.observe(node);
-      measure();
-    };
-    watch2();
-    const tree = new MutationObserver(watch2);
-    for (const node of [main, ...main.querySelectorAll(".bt-settings-scroll")]) tree.observe(node, { childList: true });
-    return () => {
-      sizes2.disconnect();
-      tree.disconnect();
-    };
-  }, [pageKey, onFit]);
-}
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, onFit, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react113.useEffect)(() => {
     if (leaving) {
       closeActiveQuotaPopover();
@@ -110297,13 +110603,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     queryList.addEventListener?.("change", sync2);
     return () => queryList.removeEventListener?.("change", sync2);
   }, []);
-  const run2 = (promise) => Promise.resolve(promise).then(() => {
+  const run2 = (0, import_react113.useCallback)((promise) => Promise.resolve(promise).then(() => {
     setError("");
     return true;
   }).catch((failure) => {
     setError(failure?.message ?? String(failure));
     return false;
-  });
+  }), []);
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasAnyAccount = hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function";
@@ -110703,13 +111009,23 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       observer2?.disconnect();
     };
   }, [shown, pageKey, jump]);
+  const scrollSpyRaf = (0, import_react113.useRef)(0);
+  (0, import_react113.useEffect)(() => () => {
+    if (scrollSpyRaf.current && typeof cancelAnimationFrame === "function") cancelAnimationFrame(scrollSpyRaf.current);
+  }, []);
   const onPartsScroll = () => {
-    const next = partAt(scrollRef.current);
-    if (heading.current !== null) {
-      if (next !== heading.current) return;
-      heading.current = null;
-    }
-    if (next && next !== spied) setSpied(next);
+    if (scrollSpyRaf.current) return;
+    const check = () => {
+      scrollSpyRaf.current = 0;
+      const next = partAt(scrollRef.current);
+      if (heading.current !== null) {
+        if (next !== heading.current) return;
+        heading.current = null;
+      }
+      if (next) setSpied((prev) => prev === next ? prev : next);
+    };
+    if (typeof requestAnimationFrame === "function") scrollSpyRaf.current = requestAnimationFrame(check);
+    else check();
   };
   const takeOver = () => {
     userScrolled.current = true;
@@ -110776,7 +111092,6 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [usageOpened, setUsageOpened] = (0, import_react113.useState)(shown === "usage");
   if (shown === "usage" && !usageOpened) setUsageOpened(true);
   const mainRef = (0, import_react113.useRef)(null);
-  useFit(dialogRef, mainRef, onFit, `${pageKey}|${shown}`);
   const errorLine = error ? (0, import_react113.createElement)(
     "div",
     { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
@@ -111312,10 +111627,10 @@ function rasterizeToPng(img, { circular = false, side: side2 = 32, inset = 2 } =
     ctx.closePath();
     ctx.clip();
     const w = img.naturalWidth || img.width || side2;
-    const h133 = img.naturalHeight || img.height || side2;
-    const crop = Math.min(w, h133);
+    const h134 = img.naturalHeight || img.height || side2;
+    const crop = Math.min(w, h134);
     const draw = side2 - inset * 2;
-    ctx.drawImage(img, (w - crop) / 2, (h133 - crop) / 2, crop, crop, inset, inset, draw, draw);
+    ctx.drawImage(img, (w - crop) / 2, (h134 - crop) / 2, crop, crop, inset, inset, draw, draw);
     ctx.restore();
   } else {
     const draw = side2 - inset * 2;
@@ -111639,6 +111954,47 @@ function readPlan(text, specs, models2 = []) {
   return { items: [...items.values()], note: clip4(answer.note, NOTE_MAX), dropped };
 }
 
+// src/client/settings-look.js
+var LINE = "linear-gradient(to right,transparent 16px,var(--bt-line) 16px,var(--bt-line) calc(100% - 16px),transparent calc(100% - 16px)) 1";
+var CARD = ":is(.bt-set-card,.bt-connectors-card)";
+var GROUP = ":is(.bt-set-section,.bt-la-sec-head,.bt-ov-head,.bt-plg-sec-head,.bt-app-section-head,.dsb-preset-group)>h3";
+var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
+var SETTINGS_LOOK_CSS = `
+/* Text lines up with the page's title; the line under the pointer reaches past it. */
+.bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
+.bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
+/* Three sizes of heading and no more: the page, a part of it, a group of rows. */
+.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
+.bt-intent .bt-settings-scroll{gap:28px}
+.bt-intent .bt-set-part{gap:24px}
+.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
+.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
+/* A page is as tall as what it holds, so the window can be too. A plugin's own page may
+   count on the height it is given instead (a list that scrolls by itself), so it gets it. */
+.bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
+.bt-live-page .bt-dsh-section${FILLS}{height:min(560px,60vh)}
+.bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
+.bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
+/* The form for a new Bot: its looks in two lines instead of a screen of them. */
+.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
+.bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
+.bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
+.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
+/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
+.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
+.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
+.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
+.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
+.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
+`;
+
 // src/client/settings-palette.js
 init_i18n();
 var SEARCH_ENTRIES = [
@@ -111654,6 +112010,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
@@ -112070,14 +112427,14 @@ function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
     ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
   ];
 }
-function searchHits(query, context) {
+function searchHits(query, context, index = null) {
   const plan = buildQueryPlan(query);
   if (plan.tokens.length === 0) return [];
   const { roster } = context;
   const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
-  const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
+  const entities = (index?.entities ?? entityEntries(context)).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
   const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const scoredSettings = (index?.settings ?? settingEntries(context)).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
   const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
@@ -112203,6 +112560,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
+  pref("settings-expanded", "Always open full settings", "General", { kind: "switch", value: prefs.settingsExpanded === true }, (settingsExpanded) => ({ settingsExpanded }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -112275,14 +112633,17 @@ function intentCatalog(context) {
   const controls2 = settingControls(context);
   const places = /* @__PURE__ */ new Map();
   const homes = /* @__PURE__ */ new Map();
-  for (const entry of settingEntries(context)) {
+  const settings = settingEntries(context);
+  const entities = entityEntries(context);
+  for (const entry of settings) {
     if (controls2.has(entry.id)) homes.set(entry.id, entry);
     else if (!places.has(entry.id)) places.set(entry.id, entry);
   }
-  for (const entry of entityEntries(context)) places.set(`go:${entry.id}`, entry);
+  for (const entry of entities) places.set(`go:${entry.id}`, entry);
   for (const bot of context.roster.bots ?? []) places.set(`go:bot:${bot.id}`, { id: `bot:${bot.id}`, kind: "bot", bot, title: bot.name, meta: t("Bot settings"), page: "bots", target: bot.id });
   for (const room2 of context.roster.rooms ?? []) places.set(`go:room:${room2.id}`, { id: `room:${room2.id}`, kind: "room", room: room2, title: room2.name, meta: t("Group settings"), page: "groups", target: room2.id });
-  return { controls: controls2, places, homes, models: intentModels(context.roster) };
+  const namedEntries = [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit }));
+  return { controls: controls2, places, homes, namedEntries, searchIndex: { settings, entities }, models: intentModels(context.roster) };
 }
 var both2 = (source, shown) => source && source !== shown ? `${source} (${shown})` : shown;
 var PLACE_NAMES = {
@@ -112341,13 +112702,23 @@ var byValue = (clause, controls2) => [...controls2.values()].filter((control) =>
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   const rows2 = [];
   const clauses = String(text ?? "").split(CLAUSE).map((part) => part?.trim()).filter(Boolean);
-  const finds = (words) => words !== "" && searchHits(words, context).length > 0;
+  const hitCache = /* @__PURE__ */ new Map();
+  const lookup = (words) => {
+    if (words === "") return [];
+    let cached = hitCache.get(words);
+    if (cached === void 0) {
+      cached = searchHits(words, context, catalog.searchIndex);
+      hitCache.set(words, cached);
+    }
+    return cached;
+  };
+  const finds = (words) => lookup(words).length > 0;
   const phrases = clauses.flatMap((clause) => {
     const words = clause.replace(FIGURE, "").replace(ASK, "").trim();
     return finds(clause) ? [clause] : finds(words) ? [words] : (words || clause).split(/\s+/);
   });
   const found = phrases.map((phrase) => {
-    const hits = searchHits(phrase, context).map((hit) => ({ id: placeId(hit), hit }));
+    const hits = lookup(phrase).map((hit) => ({ id: placeId(hit), hit }));
     const named = namedRows(phrase, catalog);
     if (named.length > 0) return named;
     const model = rowsNamed(phrase, hits);
@@ -112372,7 +112743,7 @@ function rowsNamed(text, rows2) {
   if (page) return [page];
   return named.length > 0 ? named : rows2.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta));
 }
-var namedRows = (text, { homes, places }) => plain(text) === "" ? [] : rowsNamed(text, [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
+var namedRows = (text, { homes, places, namedEntries }) => plain(text) === "" ? [] : rowsNamed(text, namedEntries ?? [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
 var holdsSecret = (text) => detectSecrets(String(text ?? "")).length > 0;
 async function saveChanges(changes) {
   const batches2 = /* @__PURE__ */ new Map();
@@ -112418,8 +112789,31 @@ var PAGE_ROWS = 10;
 var PHONE = 768;
 var NARROW = 620;
 var ROOMY = 780;
-var SHORTEST = 460;
-var SHRINK_AFTER = 260;
+var DEVICE_SETTLE_TIMEOUT_MS = 450;
+var DEVICE_SETTING_IDS = /* @__PURE__ */ new Set([
+  "network",
+  "network-proxy-address",
+  "network-proxy-bypass",
+  "privacy-usage",
+  "privacy-errors"
+]);
+var EMPTY_CATALOG = Object.freeze({
+  controls: /* @__PURE__ */ new Map(),
+  places: /* @__PURE__ */ new Map(),
+  homes: /* @__PURE__ */ new Map(),
+  namedEntries: [],
+  searchIndex: null,
+  models: []
+});
+var INTENT_PROPERTY_CSS = `${LIQUID_PROPERTY_CSS}
+@property --bt-overlay-top{syntax:"<length>";inherits:true;initial-value:32px}
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}`;
+var intentRulesCss = null;
+function ensureIntentStyles() {
+  intentRulesCss ??= LIQUID_RULES_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
+  ensureManagedStyle(INTENT_PROPERTY_CSS, "liquid-property");
+  ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
+}
 var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
@@ -112432,49 +112826,340 @@ function useWindowSize() {
   }, []);
   return size;
 }
-function pagesBox({ width, height }, fit3) {
+var PLAIN_PX = /^[+-]?(?:\d+\.?\d*|\.\d+)px$/i;
+var ZERO_LEN = /^[+-]?0+(?:\.0+)?(?:[a-z%]+)?$/i;
+function splitTopLevel2(text, sep, maxParts = Infinity) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === sep && depth === 0 && parts.length + 1 < maxParts) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+function evalCssLength(raw, style, screen, depth = 0) {
+  if (depth > 8) return Number.NaN;
+  const text = String(raw ?? "").trim();
+  if (text === "") return Number.NaN;
+  let pos = 0;
+  const skip = () => {
+    while (pos < text.length && /\s/.test(text[pos])) pos += 1;
+  };
+  const readParens = () => {
+    if (text[pos] !== "(") return null;
+    pos += 1;
+    const start = pos;
+    let nest = 1;
+    while (pos < text.length && nest > 0) {
+      const ch = text[pos];
+      if (ch === "(") nest += 1;
+      else if (ch === ")") nest -= 1;
+      pos += 1;
+    }
+    return nest === 0 ? text.slice(start, pos - 1) : null;
+  };
+  const unitFactor = (unit) => {
+    switch (unit.toLowerCase()) {
+      case "":
+      case "px":
+        return 1;
+      case "rem": {
+        const root = typeof document !== "undefined" && document.documentElement ? Number.parseFloat(getComputedStyle(document.documentElement)?.fontSize) : Number.NaN;
+        return Number.isFinite(root) && root > 0 ? root : 16;
+      }
+      case "em": {
+        const em = Number.parseFloat(style?.fontSize);
+        return Number.isFinite(em) && em > 0 ? em : 16;
+      }
+      case "vh":
+      case "dvh":
+      case "svh":
+      case "lvh":
+      case "%":
+        return (screen?.height ?? 0) / 100;
+      case "vw":
+      case "dvw":
+      case "svw":
+      case "lvw":
+        return (screen?.width ?? 0) / 100;
+      default:
+        return Number.NaN;
+    }
+  };
+  const parsePrimary = () => {
+    skip();
+    if (text[pos] === "(") {
+      const inner = readParens();
+      return inner === null ? Number.NaN : evalCssLength(inner, style, screen, depth + 1);
+    }
+    const fn2 = text.slice(pos).match(/^([a-z-]+)\s*(?=\()/i);
+    if (fn2) {
+      const name = fn2[1].toLowerCase();
+      pos += fn2[0].length;
+      const inner = readParens();
+      if (inner === null) return Number.NaN;
+      if (name === "var") {
+        const [prop, fallback] = splitTopLevel2(inner, ",", 2);
+        const key = prop.trim();
+        if (!key.startsWith("--")) return Number.NaN;
+        const resolved = style?.getPropertyValue?.(key)?.trim() ?? "";
+        if (resolved !== "") return evalCssLength(resolved, style, screen, depth + 1);
+        return fallback !== void 0 ? evalCssLength(fallback, style, screen, depth + 1) : Number.NaN;
+      }
+      if (name === "env") {
+        const [, fallback] = splitTopLevel2(inner, ",", 2);
+        return fallback !== void 0 ? evalCssLength(fallback, style, screen, depth + 1) : 0;
+      }
+      if (name === "calc") return evalCssLength(inner, style, screen, depth + 1);
+      if (name === "min" || name === "max" || name === "clamp") {
+        const values = splitTopLevel2(inner, ",").map((part) => evalCssLength(part, style, screen, depth + 1));
+        if (values.length === 0 || values.some((v) => !Number.isFinite(v))) return Number.NaN;
+        if (name === "min") return Math.min(...values);
+        if (name === "max") return Math.max(...values);
+        return values.length === 3 ? Math.min(values[2], Math.max(values[0], values[1])) : Number.NaN;
+      }
+      return Number.NaN;
+    }
+    const num2 = text.slice(pos).match(/^(?:\d+\.?\d*|\.\d+)([a-z%]*)/i);
+    if (!num2) return Number.NaN;
+    pos += num2[0].length;
+    const n = Number.parseFloat(num2[0]);
+    return n * unitFactor(num2[1]);
+  };
+  const parseUnary = () => {
+    skip();
+    if (text[pos] === "+") {
+      pos += 1;
+      return parseUnary();
+    }
+    if (text[pos] === "-") {
+      pos += 1;
+      return -parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parseMul = () => {
+    let left = parseUnary();
+    while (Number.isFinite(left)) {
+      skip();
+      const op = text[pos];
+      if (op !== "*" && op !== "/") break;
+      pos += 1;
+      const right = parseUnary();
+      if (!Number.isFinite(right) || op === "/" && right === 0) return Number.NaN;
+      left = op === "*" ? left * right : left / right;
+    }
+    return left;
+  };
+  const parseAdd = () => {
+    let left = parseMul();
+    while (Number.isFinite(left)) {
+      skip();
+      const op = text[pos];
+      if (op !== "+" && op !== "-") break;
+      pos += 1;
+      const right = parseMul();
+      if (!Number.isFinite(right)) return Number.NaN;
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  };
+  const value = parseAdd();
+  skip();
+  return pos === text.length && Number.isFinite(value) ? value : Number.NaN;
+}
+function resolveCssLengthProbe(name) {
+  if (typeof document === "undefined" || typeof document.createElement !== "function" || typeof document.body?.appendChild !== "function") return null;
+  const probe = document.createElement("div");
+  if (!probe?.style) return null;
+  probe.style.cssText = "position:fixed;left:0;width:0;height:0;margin:0;padding:0;border:0;visibility:hidden;pointer-events:none";
+  probe.style.top = `var(${name},0px)`;
+  if (!probe.style.top) return null;
+  document.body.appendChild(probe);
+  try {
+    const resolved = String(getComputedStyle(probe)?.top ?? "").trim();
+    return PLAIN_PX.test(resolved) ? Number.parseFloat(resolved) : null;
+  } finally {
+    probe.remove?.();
+  }
+}
+function readCssLength(name, bodyStyle, screen) {
+  const raw = String(bodyStyle?.getPropertyValue?.(name) ?? "").trim();
+  if (raw === "" || ZERO_LEN.test(raw)) return 0;
+  if (PLAIN_PX.test(raw)) return Math.max(0, Number.parseFloat(raw) || 0);
+  const probed = resolveCssLengthProbe(name);
+  if (probed !== null && probed !== 0) return Math.max(0, probed);
+  const evaluated = evalCssLength(raw, bodyStyle, screen);
+  return Number.isFinite(evaluated) ? Math.max(0, evaluated) : 0;
+}
+function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body);
-  const read = (name) => Number.parseFloat(style.getPropertyValue(name)) || 0;
-  if (width <= PHONE) return { width, height: height - read("--bt-chrome-top"), y: 0, radius: 0 };
-  const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
-  return { width: Math.min(1100, width - 48), height: fit3 === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit3 + 10)), y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
+  const screen = { width, height };
+  const chromeTop = readCssLength("--bt-chrome-top", style, screen);
+  const avail = Math.max(0, height - chromeTop);
+  if (width <= PHONE) return { width, height: Math.max(120, avail), y: 0, radius: 0 };
+  const margin2 = Math.max(32, readCssLength("--bt-overlay-top", style, screen));
+  const tall = Math.max(120, Math.min(820, avail - 2 * margin2));
+  const centered = Math.round((avail - tall) / 2);
+  const y = centered < margin2 && margin2 + tall <= avail ? margin2 : Math.max(0, centered);
+  return { width: Math.min(1100, width - 48), height: tall, y, radius: 26 };
 }
-function useHeld(read, deps) {
+var sameFlat = (prev, next) => {
+  if (prev === next) return true;
+  if (!prev || !next || typeof prev !== "object" || typeof next !== "object") return false;
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(prev).length && keys.every((key) => prev[key] === next[key]);
+};
+var sameDeps = (a, b2) => a !== null && b2 !== null && a.length === b2.length && a.every((v, i) => Object.is(v, b2[i]));
+function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = (0, import_react115.useState)(null);
+  const mountedRef = (0, import_react115.useRef)(true);
   (0, import_react115.useEffect)(() => {
-    let live2 = true;
-    void Promise.resolve().then(read).then((next) => {
-      if (live2 && next) setValue(next);
-    }, () => {
-    });
+    mountedRef.current = true;
     return () => {
-      live2 = false;
+      mountedRef.current = false;
     };
-  }, deps);
-  return [value, setValue];
+  }, []);
+  const stateRef = (0, import_react115.useRef)({ value: null, pending: null, startedEpoch: 0, startedDeps: null, seq: 0 });
+  const commit = (0, import_react115.useCallback)((next) => {
+    stateRef.current.value = next;
+    setValue((prev) => equals(prev, next) ? prev : next);
+  }, []);
+  const setTracked = (0, import_react115.useCallback)((next) => {
+    stateRef.current.seq += 1;
+    commit(next);
+  }, [commit]);
+  const start = (0, import_react115.useCallback)(() => {
+    if (epoch === 0) return Promise.resolve(stateRef.current.value);
+    if (stateRef.current.startedEpoch === epoch && sameDeps(stateRef.current.startedDeps, deps)) {
+      return stateRef.current.pending ?? Promise.resolve(stateRef.current.value);
+    }
+    const mySeq = ++stateRef.current.seq;
+    stateRef.current.startedEpoch = epoch;
+    stateRef.current.startedDeps = deps;
+    const req = Promise.resolve().then(read).then((next) => {
+      if (mountedRef.current && next && stateRef.current.seq === mySeq) {
+        commit(next);
+      }
+      return stateRef.current.value;
+    }, () => {
+      if (stateRef.current.seq === mySeq) {
+        stateRef.current.startedEpoch = 0;
+        stateRef.current.startedDeps = null;
+      }
+      return stateRef.current.value;
+    });
+    stateRef.current.pending = req;
+    void req.finally(() => {
+      if (stateRef.current.pending === req) stateRef.current.pending = null;
+    });
+    return req;
+  }, [epoch, commit, ...deps]);
+  (0, import_react115.useEffect)(() => {
+    if (epoch === 0) return void 0;
+    void start();
+    return void 0;
+  }, [epoch, start]);
+  return [value, setTracked, stateRef, start];
 }
+var raceWith = (promise, signal, timeoutMs = 0) => {
+  if (!promise) return Promise.resolve();
+  if (signal?.aborted) return Promise.resolve();
+  if (!signal && !(timeoutMs > 0)) return promise;
+  let onAbort = null;
+  let timer3 = null;
+  const cleanup = () => {
+    if (onAbort && signal) {
+      signal.removeEventListener("abort", onAbort);
+      onAbort = null;
+    }
+    if (timer3 !== null) {
+      clearTimeout(timer3);
+      timer3 = null;
+    }
+  };
+  const racers = [promise];
+  if (signal) {
+    racers.push(new Promise((resolve2) => {
+      onAbort = () => {
+        cleanup();
+        resolve2();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }));
+  }
+  if (timeoutMs > 0) {
+    racers.push(new Promise((resolve2) => {
+      timer3 = setTimeout(() => {
+        cleanup();
+        resolve2();
+      }, timeoutMs);
+    }));
+  }
+  return Promise.race(racers).finally(cleanup);
+};
 var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "system", url: info?.url ?? before.url ?? "", bypass: info?.bypass ?? before.bypass ?? "" });
-function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
-  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), [bridge3, asking]);
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), [actions.telemetryStatus, asking]);
-  const [plugins] = useHeld(() => asking ? actions.pluginsList?.(false) : void 0, [actions.pluginsList, asking]);
+  const deviceEpoch = 1 + askEpoch;
+  const [proxy, setProxy, proxyRef, kickProxy] = useHeld(
+    () => bridge3?.proxy?.get().then(proxyOf),
+    bridge3?.proxy?.get ? deviceEpoch : 0,
+    [bridge3],
+    sameFlat
+  );
+  const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
+    () => actions.telemetryStatus?.(),
+    typeof actions.telemetryStatus === "function" ? deviceEpoch : 0,
+    [actions.telemetryStatus],
+    sameFlat
+  );
+  const [plugins, , pluginsRef, kickPlugins] = useHeld(
+    () => actions.pluginsList?.(false),
+    typeof actions.pluginsList === "function" ? askEpoch : 0,
+    [actions.pluginsList]
+  );
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
-  return (0, import_react115.useMemo)(() => ({
-    proxy: bridge3?.proxy && proxy ? { value: proxy, save: async (patch) => {
+  const buildDevice = (0, import_react115.useCallback)((p, tel, plg) => ({
+    proxy: bridge3?.proxy && p ? { value: p, save: async (patch) => {
       const next = { ...proxyOf(await bridge3.proxy.get()), ...patch };
       setProxy(proxyOf(await bridge3.proxy.set(next), next));
       onSaved();
     } } : null,
-    telemetry: telemetry && typeof actions.telemetryUpdate === "function" ? { value: telemetry, save: async (patch) => {
+    telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
       setTelemetry(await actions.telemetryUpdate(patch));
       onSaved();
     } } : null,
     notify: ownWindow ? { on: notify2.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
     updates: update?.source === "app" ? update.ownApp : null,
-    plugins
-  }), [bridge3, proxy, telemetry, plugins, notify2, update, ownWindow, actions, onSaved]);
+    plugins: plg
+  }), [bridge3, setProxy, setTelemetry, notify2, update, ownWindow, actions, onSaved]);
+  const buildDeviceRef = (0, import_react115.useRef)(buildDevice);
+  buildDeviceRef.current = buildDevice;
+  const readDevice = (0, import_react115.useCallback)(() => buildDeviceRef.current(
+    proxyRef.current.value,
+    telemetryRef.current.value,
+    pluginsRef.current.value
+  ), []);
+  const settle = (0, import_react115.useCallback)(async (signal) => {
+    const waits = [];
+    if (bridge3?.proxy?.get) waits.push(kickProxy());
+    if (typeof actions.telemetryStatus === "function") waits.push(kickTelemetry());
+    if (typeof actions.pluginsList === "function") waits.push(kickPlugins());
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS);
+    if (signal?.aborted) return null;
+    return readDevice();
+  }, [bridge3, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice]);
+  const device = (0, import_react115.useMemo)(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins]);
+  return { device, readDevice, settle };
 }
 function ColorWell({ value, label, disabled, set, delay }) {
   const [shown, pick2] = useResting(value, set, delay);
@@ -112560,17 +113245,15 @@ var firstFocusable = (item) => {
   return all.find((node) => node.getClientRects().length > 0) ?? all[0];
 };
 function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
+  ensureIntentStyles();
   const { roster, actions, dsh } = base;
   const paged = pages !== null;
   const readOnly = Boolean(roster.readOnly);
   const dark = useDarkMode();
   const [text, setText] = (0, import_react115.useState)("");
+  const [askEpoch, setAskEpoch] = (0, import_react115.useState)(0);
   const [deviceSaves, setDeviceSaves] = (0, import_react115.useState)(0);
   const onDeviceSaved = (0, import_react115.useCallback)(() => setDeviceSaves((count) => count + 1), []);
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
-  const context = (0, import_react115.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
-  const catalog = (0, import_react115.useMemo)(() => intentCatalog(context), [context]);
-  const screen = useWindowSize();
   const [entry] = (0, import_react115.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react115.useState)("idle");
   const [rows2, setRows] = (0, import_react115.useState)([]);
@@ -112578,23 +113261,24 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [failures, setFailures] = (0, import_react115.useState)({});
   const [done, setDone] = (0, import_react115.useState)(null);
   const [folds, setFolds] = (0, import_react115.useState)({});
-  const [fit3, setFit] = (0, import_react115.useState)(null);
-  const shrink = (0, import_react115.useRef)(0);
-  const onFit = (0, import_react115.useCallback)((height) => {
-    clearTimeout(shrink.current);
-    if (height <= 0) return;
-    setFit((now3) => now3 === null || height > now3 ? height : now3);
-    shrink.current = setTimeout(() => setFit(height), SHRINK_AFTER);
-  }, []);
-  (0, import_react115.useEffect)(() => () => clearTimeout(shrink.current), []);
+  const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
+  const { device, readDevice, settle: settleDevice } = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, askEpoch, onSaved: onDeviceSaved });
+  const context = (0, import_react115.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
+  const catalog = (0, import_react115.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
+  const screen = useWindowSize();
+  const wasPaged = (0, import_react115.useRef)(paged);
+  const snapPages = paged && wasPaged.current;
+  (0, import_react115.useEffect)(() => {
+    wasPaged.current = paged;
+  }, [paged]);
   const dialog = (0, import_react115.useRef)(null);
   const barRef = (0, import_react115.useRef)(null);
   const input = (0, import_react115.useRef)(null);
   const found = (0, import_react115.useRef)(null);
-  const asked = (0, import_react115.useRef)({ text: "", at: Infinity, abort: null });
+  const asked = (0, import_react115.useRef)({ text: "", at: Infinity, abort: null, settling: false });
   const latest = (0, import_react115.useRef)({});
-  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged });
-  const needsModel = catalog.models.length === 0 && typeof actions.providers === "function";
+  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving });
+  const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react115.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
     if (select) input.current?.select();
@@ -112604,6 +113288,11 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (paged && !hasKeyboard()) dialog.current?.focus({ preventScroll: true });
     else toInput();
   }, [leaving, toInput]);
+  (0, import_react115.useEffect)(() => {
+    if (!leaving) return;
+    asked.current.abort?.abort();
+    asked.current.settling = false;
+  }, [leaving]);
   (0, import_react115.useEffect)(() => () => {
     asked.current.abort?.abort();
   }, []);
@@ -112641,6 +113330,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const clear = (0, import_react115.useCallback)(() => {
     if (latest.current.phase === "saving") return;
     asked.current.abort?.abort();
+    asked.current.settling = false;
     setText("");
     setDone(null);
     show2("idle");
@@ -112662,7 +113352,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2(hits.length > 0 ? "preview" : "idle", hits);
     }, PREVIEW_DELAY);
     return () => clearTimeout(timer3);
-  }, [text, device.plugins]);
+  }, [text, device.plugins, device.proxy, device.telemetry]);
   (0, import_react115.useEffect)(() => {
     if (phase !== "done") return void 0;
     const timer3 = setTimeout(() => {
@@ -112680,43 +113370,66 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const end = input.current?.value.length ?? 0;
     input.current?.setSelectionRange(end, end);
   }, [phase]);
-  const fallBack = (wish, message) => show2("plan", previewRows(wish, latest.current.context, latest.current.catalog), message);
+  const openNamed = (named) => {
+    if (paged && !named.some(({ hit }) => hit.only) || named[0].hit.page === "overview") open(named[0].hit);
+    else {
+      setFolds({});
+      show2("preview", named);
+    }
+  };
+  const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) => show2("plan", previewRows(wish, fallbackContext, fallbackCatalog), message);
   const ask = async () => {
     const wish = text.trim();
     if (wish === "" || phase === "thinking" || phase === "saving") return;
+    if (asked.current.settling && asked.current.text === wish && !asked.current.abort?.signal.aborted) return;
     asked.current.abort?.abort();
     const abort = new AbortController();
-    asked.current = { text: wish, at: Infinity, abort };
+    asked.current = { text: wish, at: Infinity, abort, settling: true };
     if (holdsSecret(wish)) {
+      asked.current.settling = false;
       show2("plan", planRows((wish.includes("://") ? ["network-proxy-address"] : ["add-provider", "secrets"]).map((id) => ({ id })), catalog), t("That looks like a key, so it was not sent to a model. Add it here:"));
       return;
     }
-    const named = namedRows(wish, catalog);
+    const localNamed = namedRows(wish, latest.current.catalog);
+    if (localNamed.length > 0 && localNamed.every(({ id, hit }) => !hit.only && !DEVICE_SETTING_IDS.has(id))) {
+      asked.current.settling = false;
+      openNamed(localNamed);
+      return;
+    }
+    let settledDevice = null;
+    try {
+      settledDevice = await settleDevice(abort.signal);
+    } finally {
+      if (asked.current.abort === abort) asked.current.settling = false;
+    }
+    if (abort.signal.aborted || latest.current.leaving || latest.current.text.trim() !== wish) return;
+    const activeContext = settledDevice ? { ...latest.current.context, device: settledDevice } : latest.current.context;
+    const activeCatalog = settledDevice ? intentCatalog(activeContext) : latest.current.catalog;
+    const named = namedRows(wish, activeCatalog);
     if (named.length > 0) {
-      if (paged && !named.some(({ hit }) => hit.only) || named[0].hit.page === "overview") open(named[0].hit);
-      else {
-        setFolds({});
-        show2("preview", named);
-      }
+      openNamed(named);
       return;
     }
-    if (catalog.models.length === 0 || typeof actions.planSettings !== "function") {
-      fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "");
+    if (activeCatalog.models.length === 0 || typeof actions.planSettings !== "function") {
+      fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "", activeContext, activeCatalog);
       return;
     }
-    show2("thinking", paged ? rows2.map(({ id, hit }) => ({ id, hit })) : []);
+    show2("thinking", paged ? latest.current.rows.map(({ id, hit }) => ({ id, hit })) : []);
     let plan;
     try {
-      plan = await actions.planSettings({ text: wish, settings: intentSpecs(catalog), models: catalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
+      plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
     } catch (error) {
-      if (abort.signal.aborted) return;
-      fallBack(wish, hostText(error?.message ?? String(error)));
+      if (abort.signal.aborted || latest.current.leaving) return;
+      const errorContext = { ...latest.current.context, device: readDevice() };
+      fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext));
       return;
     }
-    if (abort.signal.aborted) return;
-    let next = planRows(plan.items ?? [], latest.current.catalog);
-    if (next.length === 0 && !plan.note) next = previewRows(wish, latest.current.context, latest.current.catalog);
-    const place = next.length === 1 && !plan.note ? latest.current.catalog.places.get(next[0].id) : void 0;
+    if (abort.signal.aborted || latest.current.leaving) return;
+    const resolvedContext = { ...latest.current.context, device: readDevice() };
+    const resolvedCatalog = intentCatalog(resolvedContext);
+    let next = planRows(plan.items ?? [], resolvedCatalog);
+    if (next.length === 0 && !plan.note) next = previewRows(wish, resolvedContext, resolvedCatalog);
+    const place = next.length === 1 && !plan.note ? resolvedCatalog.places.get(next[0].id) : void 0;
     if (place?.page === "overview") {
       open(place);
       return;
@@ -112781,8 +113494,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const stop = () => {
     if (phase === "saving") return;
-    if (phase === "thinking") {
+    if (phase === "thinking" || asked.current.settling && !asked.current.abort?.signal.aborted) {
       asked.current.abort?.abort();
+      asked.current.settling = false;
       show2("idle");
       return;
     }
@@ -112810,6 +113524,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     void ask();
   };
   const type = (value) => {
+    asked.current.abort?.abort();
+    asked.current.settling = false;
+    if (latest.current.text === "" && value !== "") setAskEpoch((count) => count + 1);
     setText(value);
     if (phase === "done") {
       setDone(null);
@@ -112859,15 +113576,15 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   (0, import_react115.useEffect)(() => {
     const node = dropRef.current;
     if (!drop || !node) return void 0;
-    const fit4 = () => setDropWidth(Math.ceil(node.offsetWidth));
-    fit4();
+    const fit3 = () => setDropWidth(Math.ceil(node.offsetWidth));
+    fit3();
     if (typeof ResizeObserver !== "function") return void 0;
-    const observer2 = new ResizeObserver(fit4);
+    const observer2 = new ResizeObserver(fit3);
     observer2.observe(node);
     return () => observer2.disconnect();
   }, [drop, phase]);
   const top = Math.round(roomy ? Math.max(36, screen.height * 0.07) : Math.max(56, screen.height * 0.22));
-  const box = paged ? pagesBox(screen, filled ? null : fit3) : null;
+  const box = (0, import_react115.useMemo)(() => paged ? pagesBox(screen) : null, [paged, screen]);
   const shape = box ?? (drop ? { width: dropWidth, height: 48, radius: 24, y: top + 6 } : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full2, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top });
   const env = {
     roster,
@@ -112977,11 +113694,10 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       className: "bt-intent",
       dataAttrs: { "data-shortcut-modal": "settings", "data-phase": phase, "data-entry": entry, "data-pages": paged ? "" : void 0 }
     },
-    (0, import_react115.createElement)("style", { "data-ds-bot": "settings-intent" }, LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS),
-    (0, import_react115.createElement)("span", { className: "bt-intent-aura", "aria-hidden": true, style: { top: shape.y, width: Math.min(shape.width, full2), height: drop ? 48 : INPUT_HEIGHT } }),
+    !paged ? (0, import_react115.createElement)("span", { className: "bt-intent-aura", "aria-hidden": true, style: { top: shape.y, width: Math.min(shape.width, full2), height: drop ? 48 : INPUT_HEIGHT } }) : null,
     (0, import_react115.createElement)(
       LiquidSurface,
-      { ...shape, follow: barRef, plain: paged, className: "bt-intent-pane" },
+      { ...shape, follow: barRef, plain: paged, snap: snapPages, className: "bt-intent-pane" },
       drop ? (0, import_react115.createElement)(
         "div",
         { key: `drop:${phase}`, ref: dropRef, className: "bt-intent-drop", role: "status", style: { maxWidth: full2 } },
@@ -112990,7 +113706,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         "div",
         { key: "sheet", ref: frameRef, className: paged ? "bt-intent-sheet bt-settings" : "bt-intent-sheet", style: box ? { height: box.height } : void 0 },
         askBar,
-        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, onFit }) : null,
+        paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
         results
       )
     )
@@ -113000,18 +113716,18 @@ var SETTINGS_INTENT_CSS = `
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent){background:color-mix(in srgb,var(--bt-main) 58%,transparent);animation:none;transition:background-color .28s ease-out}
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent[data-pages]){background:color-mix(in srgb,rgba(0,0,0,.34) 46%,color-mix(in srgb,var(--bt-main) 58%,transparent))}
 .bt-ui-dialog-mask[data-variant=console]>.bt-intent{position:absolute;inset:0;width:auto;height:auto;pointer-events:none;outline:none}
-.bt-intent[data-pages] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-sidebar) 82%,transparent)}
+.bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-aura{position:absolute;left:50%;translate:-50% 0;border-radius:999px;background:linear-gradient(100deg,transparent 4%,color-mix(in srgb,var(--bt-accent) 42%,transparent) 30%,color-mix(in srgb,var(--bt-accent) 16%,transparent) 58%,color-mix(in srgb,var(--bt-accent) 34%,transparent) 80%,transparent 98%);filter:blur(16px);opacity:.7;transition:opacity .22s ease-out;animation:bt-fade .22s ease-out}
 .bt-intent:is([data-phase=thinking],[data-phase=done]) .bt-intent-aura{opacity:1}
 .bt-intent[data-pages] .bt-intent-aura,.bt-ui-dialog-mask[data-leaving] .bt-intent-aura{opacity:0}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent-aura{display:none}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-pane{pointer-events:auto}
-.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing} backwards,bt-veil-in .2s ease-out}
-.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.94;transition:scale .16s ease}
-@keyframes bt-intent-in{from{scale:.72 .5}}
-@keyframes bt-intent-rise{from{scale:.96}}
+.bt-intent[data-entry=input] .bt-intent-pane{animation:bt-intent-in ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-intent[data-entry=pages] .bt-intent-pane{animation:bt-intent-rise ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} backwards,bt-veil-in .16s ease-out}
+.bt-ui-dialog-mask[data-leaving] .bt-intent:not([data-pages]) .bt-intent-pane{scale:.96;transition:scale .14s ease}
+@keyframes bt-intent-in{from{scale:.96}}
+@keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
 .bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width .22s ease-out}
@@ -113023,7 +113739,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent[data-phase=thinking] .bt-intent-input{color:transparent;background:linear-gradient(90deg,var(--bt-shimmer-base) 0% 25%,var(--bt-ink) 60%,var(--bt-shimmer-base) 75% 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s linear infinite}
 .bt-intent-kbd{flex:none;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:500 11px/20px var(--bt-mono)}
 .bt-intent-said{flex:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;line-height:18px;color:var(--bt-ink);animation:bt-veil-in .2s ease-out}
-.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
+.bt-intent .bt-intent-go{border:0;background:transparent;color:var(--bt-ink-2);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-intent .bt-intent-go:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-intent .bt-intent-go[data-kind=send]{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-intent .bt-intent-go:active{scale:.92}
@@ -113043,7 +113759,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 .bt-intent-drop{display:flex;align-items:center;gap:10px;position:absolute;left:50%;translate:-50% 0;width:max-content;height:48px;padding:0 20px;box-sizing:border-box;font-size:14px;line-height:20px;white-space:nowrap;animation:bt-veil-in .2s ease-out .06s backwards}
 .bt-intent-drop>.bt-shimmer{overflow:hidden;text-overflow:ellipsis}
 .bt-intent-drop>.bt-soft{margin-right:-8px}
-.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} .12s backwards}
+.bt-intent-ok{display:inline-flex;color:var(--bt-green);animation:bt-intent-pop ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing} .08s backwards}
 /* The settings pages in the pane: the rail lies on the glass, the page is a sheet of paper
    on it. What was found while typing is another sheet over that one, on the same spot. */
 .bt-intent-sheet.bt-settings{display:grid;grid-template:${INPUT_HEIGHT}px minmax(0,1fr) / var(--bt-set-nav-w) minmax(0,1fr);width:100%;padding:0;border:0;border-radius:0;background:none;box-shadow:none;animation:none}
@@ -113066,10 +113782,12 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-intent :is(.bt-inte
 
 // src/client/settings-home.js
 var import_react116 = require("react");
+var memoize = (fn2) => typeof import_react116.memo === "function" ? (0, import_react116.memo)(fn2) : fn2;
+var MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages);
 var isFrontPage = (page, id) => (page === void 0 || page === null || page === "overview" || page === "guide") && !id;
 function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id);
-  const [opened, setOpened] = (0, import_react116.useState)(direct);
+  const [opened, setOpened] = (0, import_react116.useState)(() => direct || roster?.prefs?.settingsExpanded === true);
   if (direct && !opened) setOpened(true);
   const [arrival, setArrival] = (0, import_react116.useState)(null);
   const frameRef = (0, import_react116.useRef)(null);
@@ -113098,7 +113816,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
-    pages: opened || direct ? ({ covered, leave, deviceSaves, onFit }) => (0, import_react116.createElement)(SettingsPages, { deviceSaves, onFit, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
+    pages: opened || direct ? ({ covered, leave, deviceSaves }) => (0, import_react116.createElement)(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
 
@@ -134149,6 +134867,7 @@ ${rules.join("\n")}` : rules.join("\n");
       settingsShell?.dispose();
       settingsShell = null;
       offStyles();
+      disposeManagedStyles();
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });
