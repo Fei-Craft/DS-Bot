@@ -472,11 +472,11 @@ function DutySummary({ bot, disabled, run, onEdit }: { bot: Bot; disabled: boole
         <Toggle label={t('Finds its own work')} on={on} disabled={disabled} onChange={next => save({ on: next })} />
       </View>
       {on ? (
-        <Pressable accessibilityRole="button" onPress={onEdit}>
+        <Pressable accessibilityRole="button" disabled={disabled} onPress={onEdit}>
           <Text style={[typeScale.small, { color: duty?.text ? p.ink2 : p.ink3 }]} numberOfLines={5}>{duty?.text || t('What should it take care of? Leave this empty and it asks you.')}</Text>
         </Pressable>
       ) : null}
-      {today !== undefined && today.done > 0 ? line(t('{count} done today', { count: today.done }), <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('{tokens} tokens', { tokens: formatTokens(today.tokens) })}</Text>) : null}
+      {today !== undefined ? line(t('{count} done today', { count: today.done }), <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('{tokens} tokens', { tokens: formatTokens(today.tokens) })}</Text>) : null}
       {look?.held ? line(t('You stopped it'), disabled ? null : <Pressable accessibilityRole="button" onPress={() => save({ on: true })} hitSlop={8}><Text style={[typeScale.small, { color: p.accent }]}>{t('Continue')}</Text></Pressable>) : null}
       {look?.at !== undefined && look.at > Date.now() ? line(look.for ?? t('Looks again'), when(look.at)) : null}
       {back ? line(back.for, <>
@@ -515,6 +515,7 @@ export function BotEdit({ route, navigation }: any) {
   const open = useOpenWhenListed(navigation)
   const bot = botOf(team, route.params?.botId ?? '')
   if (bot === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
+  const readOnly = Boolean(team?.readOnly)
   const save = (patch: Record<string, unknown>) => void run('update-bot', { id: bot.id, ...patch })
   const upload = async () => {
     setPhotoError('')
@@ -558,8 +559,8 @@ export function BotEdit({ route, navigation }: any) {
           <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} onSave={instructions => save({ instructions })} />
         </Section>
         <Section label={t('Finds its own work')}>
-          <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} onChange={on => save({ duty: { on } })} />
-          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} onSave={text => save({ duty: { text } })} /> : null}
+          <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => save({ duty: { on } })} />
+          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} onSave={text => save({ duty: { text } })} /> : null}
         </Section>
         <Section label={t('Privacy')}>
           <SwitchRow label={t('Private')} hint={t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')}

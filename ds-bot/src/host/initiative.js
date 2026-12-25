@@ -172,8 +172,10 @@ export function install(rt) {
   }
 
   ctx.on('session/event', ({ id }, { type, data }) => {
-    if (type === 'turn/end') openedByOwn.delete(id)
-    else if (type === 'job/registered') {
+    if (type === 'turn/end') {
+      openedByOwn.delete(id)
+      givenIn.delete(id)
+    } else if (type === 'job/registered') {
       if (data?.owner === id && startedItself(id)) launched.add(`job:${data.jobId}`)
     } else if (type === 'user/message') {
       const { source } = data ?? {}
@@ -217,9 +219,9 @@ export function install(rt) {
       if (turn !== undefined && ownChatOf(sessionId) === bot) givenIn.set(sessionId, turn)
     } else {
       delete pace.look
-      if (bot.duty === undefined) delete pace.done
     }
-    void rt.dutyWatches?.(bot, bot.duty?.on === true ? 'on' : bot.duty === undefined ? 'drop' : 'off')
+    if (!bot.duty?.text) delete pace.done
+    void rt.dutyWatches?.(bot, takesCare(bot) ? 'on' : bot.duty === undefined ? 'drop' : 'off')
   }
 
   // The user wrote in the Bot's chat. A turn the Bot started itself is theirs from here on.
@@ -268,17 +270,22 @@ export function install(rt) {
     if (text !== '') pace.done = [...pace.done ?? [], { at: now, text }].slice(-DONE_KEPT)
   }
 
-  function count(pace, { tokens, done }, now) {
+  const todayOf = (pace, now) => {
     const day = dayOf(now)
     if (pace.today?.day !== day) pace.today = { day, done: 0, tokens: 0 }
-    pace.today.tokens += tokens
-    if (done) pace.today.done += 1
+    return pace.today
+  }
+
+  // What a turn of the Bot's own took, also one that is tried again or moves to a new part.
+  function initiativeSpent(id, tokens) {
+    const bot = ownChatOf(id)
+    if (bot !== undefined && tokens > 0) todayOf(bot.pace ??= {}, Date.now()).tokens += tokens
   }
 
   // `userTurn`: the user asked for it or wrote in it. `worked`: it used tools that do something.
   // `silent`: it had nothing to tell. `seen`: it left something else to see, as a question, a
   // view or a changed file. `byItself`: `startedItself`, read before the turn was over.
-  function initiativeTurnEnded({ id, info, userTurn, byItself, worked, silent, seen, reply = '', tokens = 0, stoppedByUser, failed, hostStopped }) {
+  function initiativeTurnEnded({ id, info, userTurn, byItself, worked, silent, seen, reply = '', stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
     const now = Date.now()
@@ -304,8 +311,10 @@ export function install(rt) {
         // Answering a teammate hands nothing over.
         if (info?.role === 'ask_back') silent = true
         const done = !silent && !failed && !stoppedByUser
-        count(pace, { tokens, done }, now)
-        if (done) handedOver(bot, reply, now)
+        if (done) {
+          todayOf(pace, now).done += 1
+          handedOver(bot, reply, now)
+        }
         if (stoppedByUser) {
           pace.look = { held: true }
           void rt.dutyWatches?.(bot, 'off')
@@ -349,7 +358,7 @@ export function install(rt) {
   // What the Bot is due, or undefined.
   function dueOf(bot, now) {
     const pace = bot.pace
-    if (pace?.turn !== undefined || bot.blocked != null || bot.kickoff !== undefined) return undefined
+    if (pace?.turn !== undefined || bot.blocked != null || bot.kickoff !== undefined || rt.greetingOut?.(bot.id) === true) return undefined
     if (pace?.next !== undefined && pace.next.at <= now) return COME_BACK
     if (bot.duty?.on !== true) return undefined
     const look = pace?.look
@@ -461,8 +470,7 @@ export function install(rt) {
       if (turn !== undefined) {
         if (preparing.has(turn) || now - turn.at < settings.lostMs || busy()) continue
         // It ran in a part of the chat that has moved on since, or it never ran.
-        delete bot.pace.turn
-        if (bot.duty?.on === true && bot.pace.look?.held !== true) bot.pace.look = { ...bot.pace.look, at: bot.pace.look?.at ?? now }
+        putBack(bot, turn, turn.back === undefined ? bot.pace.look?.at ?? now : now)
         save()
         continue
       }
@@ -493,7 +501,7 @@ export function install(rt) {
       ...(back ? { comeBack: { at: back.at, for: back.for } } : {}),
       ...(takesCare(bot) && pace?.look !== undefined && (pace.look.held === true || (pace.look.at !== undefined && pace.look.soon !== true))
         ? { nextLook: pace.look.held === true ? { held: true } : { at: Math.max(pace.look.at, quietUntil(bot)), ...(pace.look.for ? { for: pace.look.for } : {}) } } : {}),
-      ...(today ? { ownToday: today } : {}),
+      ...(today?.done > 0 || today?.tokens > 0 ? { ownToday: today } : {}),
     }
   }
 
@@ -577,5 +585,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { startedItself, dutyOver, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { startedItself, dutyOver, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeSpent, initiativeTurnEnded, initiativeTurnRetried })
 }

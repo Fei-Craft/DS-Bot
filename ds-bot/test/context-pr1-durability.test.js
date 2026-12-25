@@ -1060,15 +1060,14 @@ test('B18: crash between pointer flip and handoff flush #1 recovers missing hand
   assert.deepEqual(second.state().switching, {})
 })
 
-test('a turn of the Bot\'s own that moves to a new part stays its own, also after a crash in between', async (t) => {
-  for (const crash of [false, true]) {
+test('a turn that moves to a new part stays the Bot\'s own or the user\'s, also after a crash in between', async (t) => {
+  for (const [crash, whose, mark] of [[false, 'startedItself', 'duty'], [true, 'startedItself', 'duty'], [false, 'userSaidIn', 'byUser'], [true, 'userSaidIn', 'byUser']]) {
     const host = makeSwitchFixture(crash ? { fail: { flush: 2 } } : {})
     await host.rt.load()
     const bot = host.rt.botOf('b')
-    // A background command that a look started has ended: nobody sent this turn.
     Object.assign(bot, { duty: { text: 'The checks', on: true }, pace: { userAt: 1, look: { at: Date.now() + 3_600_000 } } })
     host.rt.liveOf('b').turn = 1
-    host.rt.startedItself = id => id === 'b'
+    host.rt[whose] = id => id === 'b'
     host.agentOf('b').status = 'running'
     await host.preStep('b', [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'job ended' }], source: { kind: 'tool-jobs', form: 'notice' } }], 2)
     assert.equal(await waitFor(() => host.state().bots.b.sessionId === 's1'), true)
@@ -1084,7 +1083,8 @@ test('a turn of the Bot\'s own that moves to a new part stays its own, also afte
     }
     t.after(at.stop)
     const [, handoff] = at.agentOf('s1').calls.find(([kind, message]) => kind === 'followup' && message.source?.handoff === true)
-    assert.deepEqual([handoff.source.resume, handoff.source.duty], [true, true], crash ? 'after a crash' : 'at once')
+    const { resume, duty, byUser } = handoff.source
+    assert.deepEqual({ resume, duty, byUser }, { resume: true, duty: undefined, byUser: undefined, [mark]: true }, `${whose} ${crash ? 'after a crash' : 'at once'}`)
   }
 })
 

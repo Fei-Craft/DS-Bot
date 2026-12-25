@@ -306,7 +306,7 @@ test('a question or a changed file without a word is no reason to rest', async (
   await host.look()
   host.say('b', undefined, 'ask_user'); host.rt.state.questions.b = { id: 'q1', question: 'Release 1.2 now?', askedAt: 1 }
   host.end('b')
-  assert.deepEqual([host.bot().pace.look.idle, host.bot().pace.done, host.bot().pace.today.done], [undefined, undefined, 0])
+  assert.deepEqual([host.bot().pace.look.idle, host.bot().pace.done, host.bot().pace.today], [undefined, undefined, undefined])
   assert.match((await host.look()).content[0].text, /Leave it open/)
   delete host.rt.state.questions.b
   host.emit('b', 'workspace/changes', { turn: host.rt.live.get('b').turn }); host.end('b')
@@ -394,7 +394,7 @@ test('only a turn the user is in can give a Bot something to take care of', asyn
 })
 
 test('switched on without saying for what, the Bot looks for it and asks', async (t) => {
-  const host = await start(t)
+  let host = await start(t)
   await host.rt.updateBot('b', { duty: { on: true } })
   assert.deepEqual(host.bot().duty, { text: '', on: true })
   await host.quiet(60)
@@ -413,12 +413,114 @@ test('switched on without saying for what, the Bot looks for it and asks', async
     await host.quiet()
     assert.ok(host.bot().pace.look.at > Date.now() + HOUR / 2)
   }
+  // Also when it never got there, or a restart cut it off.
+  const { deliver } = host.rt
+  host.rt.deliver = async () => { throw new Error('refused') }
+  host.bot().pace.look = { at: 0, soon: true }
+  await host.until(() => host.bot().pace.turn === undefined && host.bot().pace.look.soon === undefined, 'the look that did not get there')
+  host.rt.deliver = deliver
+  assert.match((await host.look()).content[0].text, /has not said what/)
+  await host.rt.save()
+  await host.close()
+  host = await start(t, { home: host.home })
+  assert.match((await host.look()).content[0].text, /has not said what/)
+  host.say('b', undefined, 'ask_user'); host.end('b')
   // Typed in time, nothing is asked.
   await host.rt.updateBot('b', { duty: { on: false } })
   assert.equal(host.bot().duty, undefined)
   await host.rt.updateBot('b', { duty: { on: true } })
   await host.rt.updateBot('b', { duty: { text: DUTY } })
   assert.match((await host.look()).content[0].text, /do the next thing/)
+})
+
+test('a text the user clears leaves the switch on: the Bot asks, and its watches rest until it has another', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const enabled = () => host.rt.events.router.listWatches({ isUser: true }).map(watch => watch.enabled)
+  await host.look()
+  await host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } })
+  host.say('b', 'The checks are green.', 'bash'); host.end('b')
+  await host.rt.updateBot('b', { duty: { text: ' ' } })
+  assert.deepEqual([host.bot().duty, host.bot().pace.done, enabled()], [{ text: '', on: true }, undefined, [false]])
+  await host.until(() => host.bot().pace.turn === undefined, 'the look called off')
+  host.bot().pace.look.at = Date.now()
+  await host.until(() => /has not said what/.test(host.steps.at(-1).message.content[0].text), 'the question')
+  await host.rt.updateBot('b', { duty: { text: 'The mail' } })
+  assert.deepEqual([host.bot().duty, enabled()], [{ text: 'The mail', on: true }, [true]])
+  // Where the switch is off, that is the end of it. So it is when the user says so in the chat.
+  await host.rt.updateBot('b', { duty: { on: false } })
+  await host.rt.updateBot('b', { duty: { text: '' } })
+  assert.deepEqual([host.bot().duty, enabled()], [undefined, []])
+  await host.rt.updateBot('b', { duty: DUTY })
+  await host.rt.updateBot('b', { duty: '' })
+  assert.equal(host.bot().duty, undefined)
+})
+
+test('only what the user said gives a Bot something to take care of, also when that turn is cut in two', async (t) => {
+  const host = await start(t, { times: { quietMs: 60_000 } })
+  const give = async () => /only the user decides/.test(await host.call('update_bot', { duty: DUTY })) === false
+  const failed = { kind: 'error', error: { code: 'TURN_PAUSED_LOOP', message: 'x' } }
+  const goesOn = async () => {
+    const before = host.started('continue').length
+    await host.rt.resumeBot(host.bot())
+    return (await host.until(() => host.started('continue').length > before && host.started('continue'), 'going on')).at(-1).message
+  }
+  const event = { content: textBlock('A page changed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', exchangeId: 'e1' } }
+  // Continue after a turn nobody asked for says nothing about it, however often.
+  host.open('b', event); host.end('b', failed)
+  for (let i = 0; i < 2; i += 1) {
+    host.open('b', await goesOn())
+    assert.equal(await give(), false)
+    host.end('b', failed)
+  }
+  // After one the user wrote in, it does.
+  host.open('b', host.userWrites('b', 'Take care of the checks')); host.end('b', failed)
+  host.open('b', await goesOn())
+  assert.equal(await give(), true)
+  host.end('b')
+  // So does the second try.
+  await host.rt.updateBot('b', { duty: '' })
+  host.open('b', event); host.joins('b', 'Take care of the checks'); host.say('b', UNFINISHED_CALL); host.end('b')
+  const [{ message }] = await host.until(() => host.started('retry').length === 1 && host.started('retry'), 'the second try')
+  host.open('b', message)
+  assert.equal(await give(), true)
+  host.end('b')
+  // And the rest of it in a new part of the chat (`handoffSource`).
+  const moved = byUser => ({ content: textBlock('What was said so far'), source: { kind: SOURCE_KIND, role: 'handoff', handoff: true, resume: true, exchangeId: 'over', ...byUser } })
+  for (const [byUser, given] of [[{}, false], [{ byUser: true }, true]]) {
+    await host.rt.updateBot('b', { duty: '' })
+    host.open('b', moved(byUser))
+    assert.equal(await give(), given)
+    host.end('b')
+  }
+})
+
+test('a new Bot greets the user before it looks for work', async (t) => {
+  const host = await start(t)
+  let ready
+  host.rt.waitForModel = () => new Promise((resolve) => { ready = resolve })
+  host.rt.applyModel = async () => {}
+  host.rt.resolveModel = async () => 'p/m'
+  const bot = await host.rt.createBot({ name: 'Tester', role: 'QA', instructions: 'Test it', model: 'p/m', duty: DUTY })
+  await host.until(() => ready !== undefined, 'the model waited for')
+  await host.quiet()
+  ready()
+  await host.until(() => host.started('kickoff').length === 1, 'the greeting')
+  assert.equal(host.started('own-time').length, 0)
+  host.open(bot.id, host.started('kickoff')[0].message); host.say(bot.id, 'Hello'); host.end(bot.id)
+  await host.until(() => host.started('own-time').length === 1, 'the first look')
+})
+
+test('in a turn of its own a Bot sets no scheduled task', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const refused = (name, args = {}) => host.ctx.guards.map(check => check({ name, arguments: args, agent: { id: 'b' } })).find(reason => reason !== undefined)
+  await host.look()
+  assert.match(refused('schedule_create'), /come_back/)
+  assert.match(refused('schedule_script', { action: 'create' }), /come_back/)
+  assert.equal(refused('schedule_script', { action: 'list' }), undefined)
+  host.end('b')
+  host.open('b', host.userWrites('b', 'Every morning at nine'))
+  assert.equal(refused('schedule_create'), undefined)
+  host.end('b')
 })
 
 test('what a Bot takes care of stands in its own prompt, and only there', async (t) => {
@@ -504,12 +606,24 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
   host.open('b', host.userWrites('b', 'Tell me when Chief is done'))
   const theirs = await watch('Chief')
   host.end('b')
-  assert.deepEqual([own.duty, theirs.duty], [true, undefined])
+  assert.deepEqual([own.duty, theirs.duty], ['b', undefined])
   const enabled = () => watches().map(entry => [entry.name, entry.enabled])
   await host.rt.updateBot('b', { duty: { on: false } })
   assert.deepEqual(enabled(), [['The checks', false], ['Chief', true]])
   await host.rt.updateBot('b', { duty: { on: true } })
   assert.deepEqual(enabled(), [['The checks', true], ['Chief', true]])
+  // So does one that became the user's because they gave it a secret.
+  const { router } = host.rt.events
+  await host.look()
+  const keyed = await watch('The builds')
+  host.end('b')
+  router.saveWatch({ ...keyed, config: { ...keyed.config, secretApprovedBy: 'user' } }, { isUser: true })
+  assert.equal(router.getWatch(keyed.id).createdBy, 'user')
+  await host.rt.updateBot('b', { duty: { on: false } })
+  assert.deepEqual(enabled(), [['The checks', false], ['Chief', true], ['The builds', false]])
+  await host.rt.updateBot('b', { duty: { on: true } })
+  assert.equal(router.getWatch(keyed.id).enabled, true)
+  router.deleteWatch(keyed.id, { isUser: true })
   // An event of it is the Bot's to handle: what it does then counts, and it goes on looking.
   await host.look(); host.say('b', '[PASS]'); host.end('b')
   const done = () => host.bot().pace.done?.length ?? 0
@@ -687,6 +801,16 @@ test('what takes long to prepare is not taken for lost', async (t) => {
   await host.until(() => host.bot().pace.turn === undefined, 'given up once it was sent and did not run')
 })
 
+test('a return that was sent and did not run is not lost', async (t) => {
+  const host = await start(t, { times: { lostMs: 40 } })
+  host.open('b', host.userWrites('b'))
+  await host.comeBack({ in_minutes: 5, for: 'See the build' })
+  host.end('b')
+  host.bot().pace.next.at = Date.now()
+  await host.until(() => host.started('come-back').length === 2, 'the return again')
+  assert.match(host.started('come-back')[1].message.content[0].text, /See the build/)
+})
+
 test('a user who writes, or switches it off, while the Bot is being woken gets no turn of its own', async (t) => {
   for (const [name, act] of [
     ['writes', host => host.open('b', host.userWrites('b', 'One more thing'))],
@@ -750,15 +874,17 @@ test('a look tried again stays the same turn: silent, then over', async (t) => {
   const host = await start(t, { bot: CARES })
   const message = await host.look()
   const first = host.rt.live.get('b').turn
-  host.say('b', UNFINISHED_CALL)
+  host.say('b', UNFINISHED_CALL, undefined, { inputTokens: 100, outputTokens: 10 })
   host.end('b')
   const again = await host.look()
   assert.equal(again.source.retried, true)
   assert.equal(again.source.exchangeId, message.source.exchangeId)
   assert.notEqual(again.source.idempotencyKey, message.source.idempotencyKey)
   const turn = host.rt.live.get('b').turn
-  host.say('b', '[PASS]')
+  host.say('b', '[PASS]', undefined, { inputTokens: 200, outputTokens: 1 })
   host.end('b')
+  // What both took is shown, also when nothing came of it.
+  assert.deepEqual((await host.shown()).ownToday, { done: 0, tokens: 311 })
   assert.deepEqual(host.rt.state.exchangeTurns.b, [first, turn])
   assert.equal(host.bot().pace.turn, undefined)
   assert.equal(host.bot().pace.look.idle, 1)
@@ -794,6 +920,15 @@ test('a turn tried again after the user joined is answered, not hidden, and stil
   host.open('b', again); host.say('b', 'Here it is.'); host.end('b')
   assert.equal(host.bot().pace.turn, undefined)
   assert.equal(host.bot().pace.done, undefined, 'it was the user\'s turn')
+})
+
+test('what the user wrote sets a stopped Bot going again, also when a restart cuts in', async (t) => {
+  const host = await start(t, { bot: CARES })
+  await host.look()
+  host.stop()
+  await host.until(() => host.view().bots.b.pace?.look?.held === true, 'the stop saved')
+  host.open('b', host.userWrites('b', 'Go on'))
+  await host.until(() => host.view().bots.b.pace.look.held === undefined, 'going again, saved before that turn is over')
 })
 
 test('when the user last wrote, and from where, is kept for the next start', async (t) => {

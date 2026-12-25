@@ -1258,7 +1258,7 @@ export function install(rt) {
   async function dutyWatches(bot, state) {
     if (rt.readOnly?.() !== undefined) return
     const pace = bot.pace ??= {}
-    const own = router.listWatches({ isUser: true }).filter(watch => watch.duty === true && watch.createdBy === bot.id)
+    const own = router.listWatches({ isUser: true }).filter(watch => watch.duty === bot.id)
     const resting = new Set((pace.resting ?? []).filter(id => own.some(watch => watch.id === id)))
     const keep = () => { if (resting.size > 0) pace.resting = [...resting]; else delete pace.resting }
     keep()
@@ -1271,7 +1271,7 @@ export function install(rt) {
         } else if (state === 'on' && resting.has(id)) {
           await loadSecretsForWatch(id)
           // Stopped or switched off again meanwhile.
-          if (bot.duty?.on !== true || pace.look?.held === true) return
+          if (bot.duty?.on !== true || bot.duty.text === '' || pace.look?.held === true) return
           router.toggleWatch(id, true, { isUser: true })
           resting.delete(id)
         }

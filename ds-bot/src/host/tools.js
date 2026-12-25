@@ -234,6 +234,7 @@ const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 // What a Bot takes care of by itself (initiative.js). It works on that when nobody is there, so
 // only a turn the user is in can set it.
 const DUTY_PARAM = { type: 'string', description: 'What the Bot takes care of by itself from now on, in the user\'s words and language: one area with an outcome they would notice, such as "the quality of the project: no open bug, green checks". It looks for the work in it, does it and hands it over, without being asked.' }
+const OWN_SCHEDULE_REFUSAL = 'A fixed rhythm is the user\'s to set, and nobody asked for this turn. Say when you look next with come_back, or use watch for what may change. If a scheduled task would serve the user better, offer it to them.'
 const DUTY_REFUSAL = 'only the user decides what a Bot takes care of by itself. Offer it with ask_user in your own chat, and set it when they say yes.'
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
@@ -1533,7 +1534,7 @@ export function install(rt) {
       if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only the Main Bot can create Bots. Ask the Main Bot instead.'
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not create the Bot: ${badRole}`
-      if (args.duty && !rt.userInTurn?.(exec.agent?.id)) return `Could not create the Bot: ${DUTY_REFUSAL}`
+      if (args.duty && !rt.userSaidIn?.(exec.agent?.id)) return `Could not create the Bot: ${DUTY_REFUSAL}`
       try {
         const avatar = args.avatar ? await readPhoto(args.avatar, exec) : undefined
         const workDir = args.work_dir ? await rt.cleanWorkDir(args.work_dir) : undefined
@@ -1578,7 +1579,7 @@ export function install(rt) {
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not update the Bot: ${badRole} Nothing was changed.`
       // Ending it is the user's to decide as well.
-      if (args.duty !== undefined && (args.duty || bot.duty) && !rt.userInTurn?.(exec.agent?.id)) return `Could not update the Bot: ${DUTY_REFUSAL} Nothing was changed.`
+      if (args.duty !== undefined && (args.duty || bot.duty) && !rt.userSaidIn?.(exec.agent?.id)) return `Could not update the Bot: ${DUTY_REFUSAL} Nothing was changed.`
       try {
         const { name: newName, role, instructions, duty, color, model, effort, section } = args
         let image
@@ -3548,6 +3549,7 @@ export function install(rt) {
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
+    if ((exec.name === 'schedule_create' || (exec.name === 'schedule_script' && exec.arguments?.action === 'create')) && rt.startedItself?.(exec.agent?.id) === true) return OWN_SCHEDULE_REFUSAL
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))
       if (unsupported.length > 0) return `These schedule_edit fields are not editable: ${unsupported.join(', ')}. To change frequency, send rrule with a DTSTART anchor in the intended time zone followed by an RRULE line (for example, "DTSTART;TZID=Asia/Taipei:20261118T090000\nRRULE:FREQ=HOURLY;INTERVAL=3"); this converts the task to kind rrule.`

@@ -125769,7 +125769,7 @@ function DutyRow({ bot, roster, actions, run: run2 }) {
       placeholder: t("What should it take care of? Leave this empty and it asks you."),
       onSave: readOnly ? void 0 : (text) => save({ text })
     }) : null,
-    today?.done > 0 ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    today ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
     look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
     look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
     back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react145.createElement)(CloseIcon))) : null

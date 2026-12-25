@@ -196,8 +196,8 @@ export function install(rt) {
     return id === '' ? null : id
   }
   // What a Bot takes care of by itself (initiative.js), from `value` over what it had. Text
-  // alone switches it on, and without text it is over, unless it is switched on: then the Bot
-  // asks the user what it should be.
+  // alone switches it on. Without text it is over, except where the switch is on, as with a
+  // field the user cleared: then the Bot asks them what it should be.
   const dutyFrom = (value, before) => {
     if (value === undefined) return before
     const given = typeof value === 'string' ? { text: value } : value
@@ -205,7 +205,7 @@ export function install(rt) {
       throw new Error('What a Bot takes care of is a text that is on or off')
     }
     const text = (given.text ?? before?.text ?? '').trim()
-    const on = given.on ?? (given.text === undefined ? before?.on === true : text !== '')
+    const on = given.on ?? ((given.text !== undefined && text !== '') || (typeof value !== 'string' && before?.on === true))
     return text === '' && !on ? undefined : { text, on }
   }
   const standardPreset = { id: 'standard', name: 'Standard' }
@@ -763,6 +763,7 @@ export function install(rt) {
         await scopeTools()
         return bot
       }
+      releasing.add(id)
       await rt.save()
       await scopeTools()
       // The greeting runs on the Bot's own model, once its provider is registered.
@@ -776,6 +777,7 @@ export function install(rt) {
         )
         .then(() => sendKickoff(bot, greeting))
         .catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', cleanName, error))
+        .finally(() => releasing.delete(id))
       return bot
     } catch (error) {
       if (id === undefined) {
@@ -784,6 +786,7 @@ export function install(rt) {
         throw error
       }
       // The Bot's Session was already made: archive it instead of leaving an orphan.
+      releasing.delete(id)
       delete state.bots[id]
       state.mainBotIds = state.mainBotIds.filter(other => other !== id)
       rt.chatOwners.delete(id)

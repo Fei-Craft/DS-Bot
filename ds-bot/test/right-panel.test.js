@@ -138,6 +138,8 @@ test('the details show what a Bot takes care of, when it looks next and what tod
   about(on).props.onSave('The inbox')
   assert.ok(says(on, 'Read the answer') && says(on, '3 done today') && says(on, '12.3K tokens'))
   assert.deepEqual(calls.splice(0), [['a', { duty: { on: true } }], ['a', { duty: { text: 'The inbox' } }]])
+  // What it took is shown on a day without a result, too.
+  assert.ok(says(rowOf({ duty: { text: 'The mail', on: true }, ownToday: { done: 0, tokens: 900 } }), '900 tokens'))
   // A look that is due now shows no time that has passed.
   assert.equal(find(rowOf({ duty: { text: 'x', on: true }, nextLook: { at: Date.now() - 1 } }), node => node.props?.className === 'bt-own-line'), undefined)
 

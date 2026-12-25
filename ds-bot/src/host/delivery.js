@@ -446,6 +446,7 @@ export function install(rt) {
     shouldEnqueue,
     eventMeta,
     duty,
+    byUser,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -525,6 +526,7 @@ export function install(rt) {
       ...((role === 'come-back' || role === 'own-time') && note && !retried ? { note } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(duty ? { duty: true } : {}),
+      ...(byUser ? { byUser: true } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),
       ...(retried ? { retried: true } : {}),

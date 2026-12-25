@@ -3017,7 +3017,7 @@ export function install(rt) {
       handoff: true,
       handoffFrom: from,
       ...(resume ? { resume: true } : {}),
-      ...(job.byItself ? { duty: true } : {}),
+      ...(job.whose === 'bot' ? { duty: true } : job.whose === 'user' ? { byUser: true } : {}),
       ...(resume && job.joined?.length ? { joined: job.joined } : {}),
     }
     if (omitOrigin) {
@@ -3975,7 +3975,7 @@ export function install(rt) {
       ...(meta.info !== undefined ? { info: meta.info } : {}),
       ...(Array.isArray(meta.joined) && meta.joined.length > 0 ? { joined: meta.joined } : {}),
       ...(meta.resumeOrigin !== undefined ? { resumeOrigin: meta.resumeOrigin } : {}),
-      ...(meta.byItself === true ? { byItself: true } : {}),
+      ...(meta.whose !== undefined ? { whose: meta.whose } : {}),
     }
     followupPartInput(fresh, createUserMessage({
       content: [{ type: 'text', text }],
@@ -4029,7 +4029,7 @@ export function install(rt) {
       let preset = newestMeta.preset === true
       let bare = newestMeta.bare === true
       let failed = newestMeta.failed
-      let byItself = false
+      let whose
       let primaryInfo
       let resumeOrigin
       const joined = []
@@ -4047,7 +4047,7 @@ export function install(rt) {
         if (meta.folder === true) folder = true
         if (meta.engine === true) engine = true
         if (meta.preset === true) preset = true
-        if (meta.byItself === true) byItself = true
+        if (meta.whose !== undefined) whose = meta.whose
         if (meta.failed !== undefined) failed = meta.failed
         if (meta.info !== undefined) primaryInfo = meta.info
         if (meta.resumeOrigin !== undefined) resumeOrigin = meta.resumeOrigin
@@ -4074,7 +4074,7 @@ export function install(rt) {
         engine,
         preset,
         bare,
-        ...(byItself ? { byItself: true } : {}),
+        ...(whose !== undefined ? { whose } : {}),
         ...(failed !== undefined ? { failed } : {}),
         ...(primaryInfo !== undefined ? { info: primaryInfo } : {}),
         ...(joined.length > 0 ? { joined } : {}),
@@ -5142,9 +5142,9 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    // Whether the turn that goes on in the new part is the Bot's own (initiative.js).
-    const byItself = resume && rt.startedItself?.(agent.id) === true
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, byItself, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
+    const whose = !resume ? undefined : rt.startedItself?.(agent.id) === true ? 'bot' : rt.userSaidIn?.(agent.id) === true ? 'user' : undefined
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5833,7 +5833,7 @@ export function install(rt) {
         folder: job.folder === true,
         engine: job.engine === true,
         preset: job.preset === true,
-        ...(job.byItself ? { byItself: true } : {}),
+        ...(job.whose !== undefined ? { whose: job.whose } : {}),
         ...(sanitizedInfo !== undefined ? { info: sanitizedInfo } : {}),
         ...(resume && job.joined?.length ? { joined: job.joined } : {}),
         ...(job.resumeOrigin !== undefined ? { resumeOrigin: job.resumeOrigin } : {}),

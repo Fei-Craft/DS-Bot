@@ -871,6 +871,8 @@ export interface HostRuntime {
   /** @owner src/host/agents.js */
   indexAgents: any
   /** @owner src/host/initiative.js */
+  initiativeSpent: any
+  /** @owner src/host/initiative.js */
   initiativeTurnEnded: any
   /** @owner src/host/initiative.js */
   initiativeTurnRetried: any
@@ -2002,6 +2004,8 @@ export interface HostRuntime {
   userInTurn: any
   /** @owner src/host/session-controls.js */
   userQuestionsView: any
+  /** @owner src/host/turns.js */
+  userSaidIn: any
   /** @owner src/host/roster.js */
   userWrote: any
   /** @owner src/host/parts.js */

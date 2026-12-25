@@ -292,17 +292,22 @@ export function install(rt) {
     }
   }
 
-  // Whether the user asked for a turn, or wrote in it. Not every turn without a sender is
-  // theirs: a scheduled reminder has none either.
-  const asksForUser = ({ userInput, info, retriesUser }) => userInput === true || info?.role === 'continue' || (info?.role === 'retry' && retriesUser === true)
-  const userInTurn = (id) => {
+  // Whether the user wrote in a turn, or in one it goes on with: `byUser` stays on the message
+  // when that is tried again, moves to a new part, or goes on after a failure.
+  const saidByUser = ({ userInput, info }) => userInput === true || info?.byUser === true
+  // Whether the turn is theirs. Not every turn without a sender is: a scheduled reminder has
+  // none either. Going on with whatever failed is one, but says nothing of what they want.
+  const asksForUser = entry => saidByUser(entry) || entry.info?.role === 'continue'
+  const inTurn = check => (id) => {
     const entry = live.get(id)
-    return entry?.turn !== undefined && asksForUser(entry)
+    return entry?.turn !== undefined && check(entry)
   }
+  const userInTurn = inTurn(asksForUser)
+  const userSaidIn = inTurn(saidByUser)
 
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
-  const retryTurn = (id, info, note, text, { retryDeliveryKey, byItself } = {}) => {
+  const retryTurn = (id, info, note, text, { retryDeliveryKey, byItself, byUser } = {}) => {
     // A turn the Bot started itself stays that turn: its return and, until the user joins, its
     // silence and its messaging chat hang on it.
     const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
@@ -323,6 +328,7 @@ export function install(rt) {
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
       ...((alone || byItself) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...(byItself ? { duty: true } : {}),
+      ...(byUser ? { byUser: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -2267,7 +2273,7 @@ export function install(rt) {
     })
   }
 
-  const rememberFailure = (id, turn, failure, session) => {
+  const rememberFailure = (id, turn, failure, session, byUser) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || turn === undefined) return
     const provider = session?.requestHeader?.()?.config?.provider
@@ -2275,7 +2281,7 @@ export function install(rt) {
     const failures = bot.failures ??= {}
     const prev = failures[id]
     const consecutive = prev !== undefined && prev.turn !== turn ? (prev.consecutive ?? 1) + 1 : (prev?.consecutive ?? 1)
-    failures[id] = { turn, ...failure, message, consecutive, ...(provider ? { provider } : {}), at: Date.now() }
+    failures[id] = { turn, ...failure, message, consecutive, ...(provider ? { provider } : {}), ...(byUser ? { byUser: true } : {}), at: Date.now() }
     const keys = Object.keys(failures)
     if (keys.length > 6) {
       for (const key of keys.sort((a, b) => (failures[a].at ?? 0) - (failures[b].at ?? 0)).slice(0, keys.length - 6)) delete failures[key]
@@ -2855,6 +2861,7 @@ export function install(rt) {
     await rt.deliver({
       toId: bot.id,
       role: 'continue',
+      ...(bot.failures?.[currentId]?.byUser === true ? { byUser: true } : {}),
       text,
     })
   }
@@ -3669,7 +3676,7 @@ export function install(rt) {
         const uiToolCount = entry.uiToolCount ?? 0
         const changedFiles = entry.changedFiles === true
         const byItself = rt.startedItself?.(id) === true
-        const tokens = entry.tokens ?? 0
+        if (byItself) rt.initiativeSpent?.(id, entry.tokens ?? 0)
         const suppressedSubagent = entry.suppressedSubagent === true
         const suppressedToolJobs = entry.suppressedToolJobs === true
         const hadUserMessage = entry.hadUserMessage === true
@@ -3814,7 +3821,7 @@ export function install(rt) {
           const endedGuard = runawayGuards.get(id)
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
-          if (watched) rememberFailure(id, turn, failure, session)
+          if (watched) rememberFailure(id, turn, failure, session, saidByUser({ userInput, info }))
           if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
@@ -3867,9 +3874,9 @@ export function install(rt) {
         const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
         const held = rt.groupOwners.has(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
-        const userTurn = asksForUser({ userInput, info, retriesUser: entry.retriesUser })
+        const byUser = saidByUser({ userInput, info })
+        const userTurn = asksForUser({ userInput, info })
         const worked = workToolCount + localSideEffectTools > 0
-        entry.retriesUser = retry && userTurn
         entry.retrying = retry
         if (retry) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)
@@ -3923,9 +3930,9 @@ export function install(rt) {
             if ((carryRoomSteps && shown) || opening.length > 0) rememberStopped(promisedOpenings, info.exchangeId)
             if (opening.length > 0) void rt.roomStepText?.(id, info, opening, !shown, { local: carryRoomSteps })?.catch(() => {})
             roomWaiters.get(info.exchangeId)?.touch()
-            void retryPromisedWork(id, info, { retryDeliveryKey, byItself }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
+            void retryPromisedWork(id, info, { retryDeliveryKey, byItself, byUser }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
           } else {
-            void retryWrittenCall(id, info, { retryDeliveryKey, byItself }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
+            void retryWrittenCall(id, info, { retryDeliveryKey, byItself, byUser }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
           }
         }
         const replyText = () => {
@@ -4059,7 +4066,6 @@ export function install(rt) {
             silent: isSilentTurnText(silentReply),
             seen: uiToolCount > 0 || changedFiles || asks,
             reply: silentReply,
-            tokens,
             failed: failure !== undefined || reasonKind === 'aborted',
             // DSH also cuts turns off by itself, as when the account is signed out.
             stoppedByUser: reasonKind === 'aborted' && (cancelCause === 'user' || reason.reason?.reason === 'ds-bot/stopped'),
@@ -4492,5 +4498,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, userInTurn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

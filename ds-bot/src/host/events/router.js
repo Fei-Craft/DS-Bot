@@ -189,7 +189,7 @@ function normalizeWatchRecord(raw) {
     config: raw.config && typeof raw.config === 'object' ? raw.config : {},
     intervalSec: Number.isFinite(Number(raw.intervalSec)) ? Number(raw.intervalSec) : null,
     createdBy: String(raw.createdBy ?? 'user'),
-    ...(raw.duty === true ? { duty: true } : {}),
+    ...(typeof raw.duty === 'string' && raw.duty !== '' ? { duty: raw.duty } : {}),
     status,
     ...(status === 'claimed' && claimedDeliveryKey ? { claimedDeliveryKey } : {}),
     pauseReason: typeof raw.pauseReason === 'string' && raw.pauseReason !== '' ? raw.pauseReason : null,
@@ -1250,8 +1250,9 @@ export function createEventRouter(rt, eventLedger, {
       config,
       intervalSec,
       createdBy,
-      // Set by a Bot for what it takes care of by itself: it stops when that does (initiative.js).
-      ...(existing?.duty === true || (!isUser && input.duty === true) ? { duty: true } : {}),
+      // The Bot that set it for what it takes care of by itself: it stops when that does
+      // (initiative.js), also once it is the user's because they gave it a secret.
+      ...(existing?.duty !== undefined ? { duty: existing.duty } : !isUser && input.duty === true && callerBotId ? { duty: callerBotId } : {}),
       status,
       pauseReason,
       lastCheckedAt: existing?.lastCheckedAt ?? null,
@@ -2789,7 +2790,7 @@ export function createEventRouter(rt, eventLedger, {
       recordExchange: false,
       wake: true,
       eventMeta: sourceMeta,
-      ...(watch.duty === true && watch.createdBy === bot.id ? { duty: true, imOrigin: bot.pace?.imOrigin } : {}),
+      ...(watch.duty === bot.id ? { duty: true, imOrigin: bot.pace?.imOrigin } : {}),
       shouldEnqueue: () => {
         try {
           assertLeaseCurrent(token, 'events:bot-enqueue')
