@@ -8,6 +8,7 @@ import { noteLeft, setUnread, sharedMap, toggleReaction } from '../shared-map.js
 import { persistAll, restoreAll } from '../side-apps.js'
 import { migrateStorage, STORAGE } from '../storage.js'
 import { readMode } from '../surface.js'
+import { deepEqual } from '../sources.js'
 import { createSource, EMPTY_ROSTER, partForRoster, seenKeyOf } from './roster.js'
 
 const NO_WORK = { bots: {}, approvals: [] }
@@ -138,16 +139,16 @@ export function createTeamStore({
   // Per Bot, its latest memory change, and `seen`: when this window first saw it, or 0
   // for a change made before the window opened, which is no news.
   const memoryNews = createSource({})
-  let memoryNewsKey
+  let lastMemoryNews
   const noteMemoryNews = (next) => {
-    const key = JSON.stringify(next)
-    if (key === memoryNewsKey) return
-    const opening = memoryNewsKey === undefined
-    memoryNewsKey = key
+    if (lastMemoryNews !== undefined && deepEqual(next, lastMemoryNews)) return false
+    const opening = lastMemoryNews === undefined
+    lastMemoryNews = next
     memoryNews.set(state => Object.fromEntries(Object.entries(next).map(([id, entry]) => [
       id,
       state[id]?.at === entry.at ? state[id] : { ...entry, seen: opening ? 0 : Date.now() },
     ])))
+    return true
   }
 
   const partFor = id => partForRoster(roster.getSnapshot(), id)
