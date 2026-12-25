@@ -510,8 +510,8 @@ export function install(rt) {
             if (work && (work.status === 'waiting' || work.status === 'idle')) {
               const unreadWaking = db.listInbox(w.workId, { unreadOnly: true, includeNotes: false, limit: 1 })
               if (unreadWaking.length > 0) {
-                db.requeueInterruptedWork(w.workId, { reason: 'pending_inbox_after_user_question' })
-                realWokenWorkIds.push(w.workId)
+                const requeued = db.requeueInterruptedWork(w.workId, { reason: 'pending_inbox_after_user_question' })
+                if (requeued?.requeued === true) realWokenWorkIds.push(w.workId)
               }
             }
           }
@@ -777,7 +777,7 @@ export function install(rt) {
     return channelFail(res.error.message, res.error.code, res.error.details)
   }
 
-  const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
+  const modelRequests = { approvalModel: 0, auxiliaryModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
   // Narrow shared channel context passed to domain route factories that rely on channel-owned helpers.
   const channelCtx = {
@@ -898,6 +898,12 @@ export function install(rt) {
       if (!splitRef(reviewRef)?.model || rt.isLocalAgentRef?.(reviewRef)) throw invalid('Choose a model API for automatic memory review')
       memoryReviewModel = await rt.resolveModel(reviewRef)
     }
+    const auxRef = body.auxiliaryModel
+    let auxiliaryModel
+    if (auxRef !== undefined && auxRef !== null) {
+      if (!splitRef(auxRef)?.model || rt.isLocalAgentRef?.(auxRef)) throw invalid('Choose a model API for auxiliary tasks')
+      auxiliaryModel = await rt.resolveModel(auxRef)
+    }
     let approvalModel
     if (body.approvalModel !== undefined) {
       const ref = body.approvalModel
@@ -908,7 +914,7 @@ export function install(rt) {
     const before = structuredClone(state.prefs)
     let secretChanges
     try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests)
+      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
     } catch (error) {
       for (const key of Object.keys(state.prefs)) delete state.prefs[key]
       Object.assign(state.prefs, before)
@@ -949,7 +955,7 @@ export function install(rt) {
   }
   modelRequests.defaultBotPreset = 0
 
-  function applyPrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests) {
+  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme
@@ -1012,6 +1018,10 @@ export function install(rt) {
       if (body.runningEnter === 'steer') state.prefs.runningEnter = 'steer'
       else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
     }
+    if (body.settingsExpanded !== undefined) {
+      if (body.settingsExpanded === true) state.prefs.settingsExpanded = true
+      else if (body.settingsExpanded === false || body.settingsExpanded === null) delete state.prefs.settingsExpanded
+    }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec
       if (seconds === null) delete state.prefs.backgroundAfterSec
@@ -1035,6 +1045,10 @@ export function install(rt) {
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel
       else state.prefs.memoryReviewModel = memoryReviewModel
+    }
+    if (body.auxiliaryModel !== undefined && requests.auxiliaryModel === modelRequests.auxiliaryModel) {
+      if (auxiliaryModel === undefined) delete state.prefs.auxiliaryModel
+      else state.prefs.auxiliaryModel = auxiliaryModel
     }
     if (body.memoryLimits !== undefined) {
       const sizes = Object.entries(body.memoryLimits ?? {}).filter(([scope, size]) => MEMORY_LIMIT_SCOPES.has(scope) && Number.isInteger(size) && size >= MEMORY_LIMIT_MIN && size <= MEMORY_LIMIT_MAX)
