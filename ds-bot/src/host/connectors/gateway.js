@@ -208,6 +208,7 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
   const nonce = randomBytes(24).toString('base64url')
   let server = null
   let port = 0
+  let listenPromise = null
   // Tool annotations seen in tools/list answers, per connector, for read-only checks.
   const annotations = new Map()
   const sessions = new Map()
@@ -679,20 +680,7 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
     sessions.clear()
   }
 
-  return {
-    get port() { return port },
-    get nonce() { return nonce },
-    urlFor(id) { return `http://127.0.0.1:${port}/c/${id}` },
-    headers() { return { Authorization: `Bearer ${nonce}` } },
-    forget(id) {
-      annotations.delete(id)
-      const session = sessions.get(id)
-      session?.reinitAbort?.abort()
-      sessions.delete(id)
-    },
-    async listen(signal) {
-      signal?.throwIfAborted()
-      if (server !== null) return
+  async function startListen(signal) {
       const listening = createServer((req, res) => {
         req.on('error', () => res.destroy())
         res.on('error', () => req.destroy())
@@ -730,6 +718,37 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
       } finally {
         listening.off('close', cancel)
       }
+  }
+
+  return {
+    get port() { return port },
+    get nonce() { return nonce },
+    urlFor(id) { return `http://127.0.0.1:${port}/c/${id}` },
+    headers() { return { Authorization: `Bearer ${nonce}` } },
+    forget(id) {
+      annotations.delete(id)
+      const session = sessions.get(id)
+      session?.reinitAbort?.abort()
+      sessions.delete(id)
+    },
+    async listen(signal) {
+      signal?.throwIfAborted()
+      if (server !== null && port !== 0) return
+      if (listenPromise === null) {
+        const starting = startListen(signal)
+        listenPromise = starting
+        try {
+          await starting
+        } finally {
+          if (listenPromise === starting) listenPromise = null
+        }
+      } else {
+        // Concurrent callers share the in-flight bind instead of returning with port 0.
+        if (signal) await awaitWithinSignal(listenPromise, signal)
+        else await listenPromise
+        signal?.throwIfAborted()
+      }
+      if (port === 0) throw new Error('Gateway startup cancelled')
     },
     close,
   }

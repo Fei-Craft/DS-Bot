@@ -792,3 +792,18 @@ test('transparent re-init refuses a forbidden connector URL with 502 and recover
   assert.equal(ok.status, 200)
   assert.deepEqual((await ok.json()).result, { ok: true })
 })
+
+test('concurrent gateway listen calls share the pending bind and never return port 0', async () => {
+  const gw = createGateway({ credential: () => undefined, readOnly: () => false })
+  try {
+    await Promise.all([gw.listen(), gw.listen(), gw.listen()])
+    assert.notEqual(gw.port, 0)
+    assert.match(gw.urlFor('svc'), new RegExp(`^http://127\\.0\\.0\\.1:${gw.port}/c/svc$`))
+    await gw.close()
+    assert.equal(gw.port, 0)
+    await Promise.all([gw.listen(), gw.listen()])
+    assert.notEqual(gw.port, 0)
+  } finally {
+    await gw.close()
+  }
+})
