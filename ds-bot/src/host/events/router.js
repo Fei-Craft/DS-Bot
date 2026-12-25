@@ -2789,7 +2789,7 @@ export function createEventRouter(rt, eventLedger, {
       recordExchange: false,
       wake: true,
       eventMeta: sourceMeta,
-      duty: watch.duty === true && watch.createdBy === bot.id,
+      ...(watch.duty === true && watch.createdBy === bot.id ? { duty: true, imOrigin: bot.pace?.imOrigin } : {}),
       shouldEnqueue: () => {
         try {
           assertLeaseCurrent(token, 'events:bot-enqueue')

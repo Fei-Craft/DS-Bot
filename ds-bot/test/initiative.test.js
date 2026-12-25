@@ -376,6 +376,14 @@ test('switched on without saying for what, the Bot looks for it and asks', async
   host.say('b', undefined, 'ask_user')
   host.end('b')
   await host.quiet()
+  // It asks again when that came to nothing.
+  for (const nothing of [() => host.end('b', { kind: 'error', error: { message: 'x' } }), () => { host.say('b', '[PASS]'); host.end('b') }]) {
+    host.bot().pace.look.at = Date.now()
+    assert.match((await host.look()).content[0].text, /has not said what/)
+    nothing()
+    await host.quiet()
+    assert.ok(host.bot().pace.look.at > Date.now() + HOUR / 2)
+  }
   // Typed in time, nothing is asked.
   await host.rt.updateBot('b', { duty: { on: false } })
   assert.equal(host.bot().duty, undefined)
@@ -400,6 +408,22 @@ test('while a question waits for the user, the Bot goes on with something else',
   assert.match((await host.look()).content[0].text, /has not answered your question yet: "Release 1\.2 now\?"\. Leave it open/)
 })
 
+test('what an event started is the Bot\'s own when it comes back, also after a restart', async (t) => {
+  let host = await start(t, { bot: CARES, times: { quietMs: 60_000 } })
+  const event = { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', duty: true, exchangeId: 'e1' } }
+  host.worked()
+  host.open('b', event); host.say('b', 'The build runs again.', 'bash'); host.end('b')
+  host.open('b', jobEnds); host.say('b', 'The build works.'); host.end('b')
+  assert.deepEqual(host.bot().pace.done.map(({ text }) => text), ['The build runs again.', 'The build works.'])
+  await host.rt.save()
+  await host.close()
+  host = await start(t, { home: host.home, times: { quietMs: 60_000 } })
+  host.open('b', jobEnds)
+  await host.rt.updateBot('b', { duty: { on: false } })
+  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the build' }), /You do nothing by yourself right now/)
+  host.end('b')
+})
+
 test('watches a Bot sets for what it takes care of go with that', async (t) => {
   const host = await start(t, { bot: CARES })
   const watches = () => host.rt.events.router.listWatches({ isUser: true })
@@ -420,10 +444,14 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
   await host.look(); host.say('b', '[PASS]'); host.end('b')
   const done = () => host.bot().pace.done?.length ?? 0
   const before = done()
+  const imOrigin = { connId: 'c', chatKey: 'k' }
+  host.bot().pace.imOrigin = imOrigin
   host.worked('a')
   const events = await host.until(() => host.started('event').length === 2 && host.started('event'), 'both events')
   const [ofOwn, ofTheirs] = [own, theirs].map(({ id }) => events.find(({ message }) => message.source.watchId === id).message)
   assert.deepEqual([ofOwn.source.duty, ofTheirs.source.duty], [true, undefined])
+  // Its result goes where the user last worked with the Bot, as that of a look does.
+  assert.deepEqual([ofOwn.source.imOrigin, ofTheirs.source.imOrigin], [imOrigin, undefined])
   host.open('b', ofTheirs); host.say('b', 'Chief is done.'); host.end('b')
   assert.equal(done(), before)
   // It stays its own turn when the Bot ends the watch in it, and when it is tried again.
@@ -431,6 +459,7 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
   await host.call('unwatch', { id: own.id })
   host.say('b', UNFINISHED_CALL); host.end('b')
   const [{ message: again }] = await host.until(() => host.started('retry').length === 1 && host.started('retry'), 'the event is tried again')
+  assert.deepEqual(again.source.imOrigin, imOrigin)
   host.open('b', again)
   await host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } })
   host.say('b', 'The failed check is fixed.', 'bash'); host.end('b')
@@ -1007,10 +1036,10 @@ test('what is saved is read back, and what cannot be read is dropped', () => {
   assert.deepEqual(cleanDuty({ text: 'x', on: 'yes', more: 1 }), { text: 'x', on: false })
   assert.equal(cleanPace('x'), undefined)
   assert.equal(cleanPace([]), undefined)
-  assert.deepEqual(cleanPace({ userAt: 'x', next: { at: 1 }, look: 4, turn: { kind: 'other' }, done: 'x', today: { done: 1 }, resting: 'x' }), {})
+  assert.deepEqual(cleanPace({ userAt: 'x', next: { at: 1 }, look: 4, turn: { kind: 'other' }, done: 'x', today: { done: 1 }, resting: 'x', alone: 1 }), {})
   const pace = {
     userAt: 1, next: { at: 9, for: 'x', setAt: 2, by: 'e' }, look: { at: 5, for: 'y', soon: true, held: true, idle: 2 }, turn: { kind: 'own-time', exchangeId: 'x', at: 3, joined: true },
-    done: [{ at: 4, text: 'z' }], today: { day: '2026-12-24', done: 1, tokens: 5 }, resting: ['wch_1'],
+    done: [{ at: 4, text: 'z' }], today: { day: '2026-12-24', done: 1, tokens: 5 }, resting: ['wch_1'], alone: true,
   }
   assert.deepEqual(cleanPace(structuredClone(pace)), pace)
   const turn = { kind: 'come-back', exchangeId: 'x', at: 3, back: { at: 9, for: 'x', setAt: 2 } }

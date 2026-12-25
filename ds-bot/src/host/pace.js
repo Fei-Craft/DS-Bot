@@ -46,5 +46,6 @@ export function cleanPace(value) {
     ...(done.length > 0 ? { done } : {}),
     ...(today ? { today } : {}),
     ...(resting.length > 0 ? { resting } : {}),
+    ...(value.alone === true ? { alone: true } : {}),
   }
 }

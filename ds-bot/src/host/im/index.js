@@ -5397,7 +5397,7 @@ export function install(rt) {
         const isTaskReport = source?.kind === SOURCE_KIND && source.role === 'task-report'
           && typeof source.taskId === 'string'
         // What a Bot does on its own goes to the chat the user last worked with it from.
-        const isSelfStart = source?.kind === SOURCE_KIND && (source.role === 'own-time' || source.role === 'come-back')
+        const isSelfStart = source?.kind === SOURCE_KIND && (source.role === 'own-time' || source.role === 'come-back' || source.duty === true)
           && imOrigin !== null && typeof imOrigin === 'object'
         const isDispatchReturn = source?.kind === SOURCE_KIND && (source.role === 'reply' || source.role === 'report')
           && (typeof source.replyTo === 'string' || typeof source.coordCallId === 'string' || (imOrigin !== null && typeof imOrigin === 'object'))

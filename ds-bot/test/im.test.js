@@ -5308,6 +5308,15 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
   await waitFor(() => s.fake.sent.length === 1)
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '链接都核对过了。']])
 
+  // An event of a watch it set for that, too.
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'turn/start', { turn: 20 })
+  s.emitEvent('a', 'user/message', { source: { ...source, role: 'event', audience: 'user', duty: true, watchId: 'w', exchangeId: 'e1' }, content: [{ type: 'text', text: '检查失败了' }] })
+  say('检查修好了。')
+  s.emitEvent('a', 'turn/end', { turn: 20, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.length === 1)
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '检查修好了。']])
+
   s.fake.sent.length = 0
   for (const [turn, joined] of [[2, { kind: 'user' }], [3, { kind: 'user-question-reply', callId: 'c' }]]) {
     s.emitEvent('a', 'turn/start', { turn })

@@ -313,7 +313,7 @@ export function install(rt) {
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
-      ...(alone && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...((alone || byItself) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...(byItself ? { duty: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),

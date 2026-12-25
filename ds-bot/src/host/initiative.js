@@ -130,8 +130,6 @@ export function install(rt) {
   const bootAt = Date.now()
   // When the user and each Bot last talked.
   const talkedAt = new Map()
-  // Bots that have worked by themselves since they were last asked for something.
-  const alone = new Set()
   // The turn in which a Bot was given what it takes care of, by Session.
   const givenIn = new Map()
   let stopped = false
@@ -156,7 +154,7 @@ export function install(rt) {
     const { info } = entry
     if (info?.role === OWN_TIME || info?.duty === true) return true
     // A scheduled reminder has no sender either, but it opens its turn.
-    return alone.has(bot.id) && (info === undefined ? entry.opened !== true : FOLLOW_UP.has(info.role))
+    return bot.pace?.alone === true && (info === undefined ? entry.opened !== true : FOLLOW_UP.has(info.role))
   }
 
   // Whether this turn belongs to what its Bot takes care of.
@@ -195,9 +193,9 @@ export function install(rt) {
     if (bot === undefined) return
     const now = Date.now()
     talkedAt.set(botId, now)
-    alone.delete(botId)
     const pace = bot.pace ??= {}
     pace.userAt = now
+    delete pace.alone
     if (pace.look?.held === true) {
       delete pace.look.held
       pace.look.at ??= now
@@ -214,7 +212,7 @@ export function install(rt) {
   // surface it came from, instead of waiting for it to end.
   function initiativeUserQueued(id) {
     const turn = ownChatOf(id)?.pace?.turn
-    if (turn === undefined ? !ownTurn(id) : turn.joined === true) return
+    if (turn === undefined ? !startedItself(id) : turn.joined === true) return
     setTimeout(() => {
       if (stopped) return
       try {
@@ -265,8 +263,10 @@ export function install(rt) {
       if (imOrigin === undefined) delete pace.imOrigin
       else pace.imOrigin = imOrigin
     }
-    // Somebody asked for this turn, so what it started is not the Bot's own.
-    if (!byItself && info?.handoff !== true) alone.delete(bot.id)
+    // What a turn of its own started is the Bot's own when it comes back, also after a restart,
+    // until somebody asks for something else.
+    if (byItself) pace.alone = true
+    else if (info?.handoff !== true) delete pace.alone
     if (takesCare(bot)) {
       const look = pace.look ??= {}
       if (byItself) {
@@ -298,6 +298,9 @@ export function install(rt) {
       }
       // A look the user joined, or one that asked for the duty and got it.
       if (ours && pace.look.held !== true) pace.look.at ??= now
+    } else if (bot.duty?.on === true && byItself && !stoppedByUser && (failed || (silent && !seen))) {
+      // It was to ask what it should take care of, and the user has not seen a question.
+      rest(bot, pace.look ??= {}, now)
     }
     save()
   }
@@ -322,7 +325,8 @@ export function install(rt) {
     const look = pace?.look
     if (look?.held === true || (look?.at ?? 0) > now) return undefined
     if (look?.soon === true) return OWN_TIME
-    if (bot.duty.text === '') return undefined
+    // It asks once what it should take care of, and again only when that came to nothing.
+    if (bot.duty.text === '' && look?.at === undefined) return undefined
     return now < quietUntil(bot) ? undefined : OWN_TIME
   }
 
@@ -383,9 +387,9 @@ export function install(rt) {
               turn.at = Date.now()
               // From here on the look holds only what this turn plans.
               if (back === undefined) {
-                before = { alone: alone.has(bot.id) }
+                before = { alone: bot.pace.alone }
                 before.look = bot.pace.look = look?.idle === undefined ? {} : { idle: look.idle }
-                alone.add(bot.id)
+                bot.pace.alone = true
               }
             }
             return delivered
@@ -397,7 +401,7 @@ export function install(rt) {
       delivered = error?.delivered === true
       if (!delivered && before !== undefined) {
         if (bot.pace?.look === before.look) bot.pace.look = look
-        if (!before.alone) alone.delete(bot.id)
+        if (before.alone !== true) delete bot.pace?.alone
       }
       rt.warn('ds-bot: %s of %s not delivered: %s', kind, bot.name, error?.message ?? error)
     } finally {
@@ -435,7 +439,7 @@ export function install(rt) {
         if (preparing.has(turn) || now - turn.at < settings.lostMs || busy()) continue
         // It ran in a part of the chat that has moved on since, or it never ran.
         delete bot.pace.turn
-        if (takesCare(bot) && bot.pace.look?.held !== true) bot.pace.look = { ...bot.pace.look, at: bot.pace.look?.at ?? now }
+        if (bot.duty?.on === true && bot.pace.look?.held !== true) bot.pace.look = { ...bot.pace.look, at: bot.pace.look?.at ?? now }
         save()
         continue
       }
@@ -542,7 +546,6 @@ export function install(rt) {
     timer.unref?.()
     const offBotDelete = rt.onBotDelete?.((botId) => {
       talkedAt.delete(botId)
-      alone.delete(botId)
     })
     return () => {
       stopped = true
