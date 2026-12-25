@@ -6,6 +6,7 @@ import {
   createUserMessage,
 } from '@deepseek-ai/dsh-llm'
 import { stableCacheKey } from '../cache-key.js'
+import { isPiAiProviderForContext } from '../chatgpt.js'
 import { serviceOf } from '../services.js'
 import { assembleLlmStream } from '../models.js'
 
@@ -173,7 +174,10 @@ export function sessionComplete(ctx, exec, rt) {
     const requestMessages = typeof rt?.tagUsage === 'function'
       ? rt.tagUsage(converted.messages, { sessionId, kind: 'browser-task' })
       : converted.messages
-    const callSessionId = rt?.isPiAiProvider?.(header.config.provider) === true || sessionId === ''
+    const isPiAi = typeof rt?.isPiAiProvider === 'function'
+      ? rt.isPiAiProvider(header.config.provider) === true
+      : isPiAiProviderForContext(ctx, header.config.provider)
+    const callSessionId = isPiAi || sessionId === ''
       ? cacheSessionId
       : sessionId
     const callOptions = {

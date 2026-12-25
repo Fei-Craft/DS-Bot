@@ -3549,6 +3549,28 @@ test('a memory call on a non-pi-ai adapter preserves the Bot real sessionId', as
   assert.equal(requests[0].sessionId, 'b2', 'non-pi-ai memory calls must keep the real Bot sessionId for per-session adapter routing')
 })
 
+test('a group memory call on a non-pi-ai adapter resolves the room active part sessionId instead of roomId', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-group-'))
+  const team = structuredClone(TEAM)
+  team.rooms.r1.sessionId = 'room-part-2'
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  const { rt: hostRt, requests, stop } = start({
+    home,
+    requireSession: true,
+    configurableProviders: [{ provider: 'deepseek', settingsNs: 'ui-neartoken-provider', settingsPath: [] }],
+    replies: ['Group tidied.'],
+  })
+  t.after(() => stop())
+  const reply = await hostRt.botShot(
+    hostRt.botOf('b3'),
+    'Tidy group memory.',
+    'Keep everything concise.',
+    { sessionId: 'r1', kind: 'memory', cacheKey: 'mem-tidy:group:r1' },
+  )
+  assert.equal(reply, 'Group tidied.')
+  assert.equal(requests[0].sessionId, 'room-part-2', 'group memory calls on non-pi-ai adapters must send the active room part sessionId')
+})
+
 function legacyGroupEvents(lines, { ptc = false } = {}) {
   const events = []
   let seq = 1

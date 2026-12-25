@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { serviceOf } from './services.js'
+import { serviceOf, unwrapService } from './services.js'
 import { isIssuedCacheKey, stableCacheKey } from './cache-key.js'
 import { isPrefixReusableCompaction } from './cache-prefix.js'
 
@@ -9,6 +9,120 @@ const PI_AI_SETTINGS_NS = 'llm-pi-ai'
 const PI_AI_PLUGIN_NAMES = new Set(['@deepseek-ai/dsh-llm-pi-ai', 'llm-pi-ai'])
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
+
+function resolvePiAiNamespaces(ctx) {
+  const namespaces = new Set([PI_AI_SETTINGS_NS])
+  const collectEntries = entries => {
+    if (!entries || typeof entries[Symbol.iterator] !== 'function') return
+    for (const entry of entries) {
+      const pluginName = entry?.options?.name
+      const runtimeName = entry?.fiber?.runtime?.name
+      const id = entry?.options?.id
+      if (typeof id === 'string' && id !== '' && (PI_AI_PLUGIN_NAMES.has(pluginName) || runtimeName === PI_AI_SETTINGS_NS)) {
+        namespaces.add(id)
+      }
+    }
+  }
+  try {
+    const editor = serviceOf(ctx, 'configEditor')
+    if (typeof editor?.entries === 'function') collectEntries(editor.entries())
+  } catch { /* ignore unavailable configEditor */ }
+  try {
+    const loader = serviceOf(ctx, 'loader')
+    if (typeof loader?.entries === 'function') collectEntries(loader.entries())
+  } catch { /* ignore unavailable loader */ }
+  return namespaces
+}
+
+function computePiAiProvidersForContext(ctx) {
+  const llm = ctx?.llm
+  if (typeof llm?.listConfigurableProviders !== 'function') return { providers: new Set(), cacheable: true }
+  let entries
+  try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
+  if (!Array.isArray(entries) || entries.length === 0) return { providers: new Set(), cacheable: true }
+  const namespaces = resolvePiAiNamespaces(ctx)
+  const candidatesByNs = new Map()
+  for (const entry of entries) {
+    if (typeof entry?.provider !== 'string' || entry.provider === '') continue
+    if (!namespaces.has(entry.settingsNs)) continue
+    if (!Array.isArray(entry.settingsPath) || entry.settingsPath[0] !== 'providers' || entry.settingsPath[1] !== entry.provider) continue
+    let list = candidatesByNs.get(entry.settingsNs)
+    if (list === undefined) {
+      list = []
+      candidatesByNs.set(entry.settingsNs, list)
+    }
+    list.push(entry)
+  }
+  if (candidatesByNs.size === 0) return { providers: new Set(), cacheable: true }
+  const settings = serviceOf(ctx, 'settings')
+  const hasSettings = typeof settings?.describe === 'function'
+  let described
+  let cacheable = true
+  if (hasSettings) {
+    try { described = settings.describe({ redactSecrets: true }) }
+    catch {
+      described = undefined
+      cacheable = false
+    }
+  }
+  const sectionsByNs = new Map()
+  if (Array.isArray(described)) {
+    for (const sec of described) {
+      if (typeof sec?.ns === 'string') sectionsByNs.set(sec.ns, sec)
+    }
+  }
+  let registeredProviders
+  if (typeof llm.listProviders === 'function') {
+    try {
+      const listed = llm.listProviders()
+      if (Array.isArray(listed)) {
+        registeredProviders = new Set(listed.map(item => item?.id).filter(id => typeof id === 'string'))
+      }
+    } catch {
+      registeredProviders = undefined
+      cacheable = false
+    }
+  }
+  const active = new Set()
+  for (const [ns, list] of candidatesByNs) {
+    const sec = sectionsByNs.get(ns)
+    if (sec !== undefined) {
+      // `value.providers` is the exact set of routes `dsh-llm-pi-ai` actively
+      // registers; dormant catalog entries stay excluded so a third-party
+      // adapter claiming a catalog name is never rewritten.
+      const providersMap = sec.value?.providers
+      if (providersMap !== null && typeof providersMap === 'object') {
+        for (const entry of list) {
+          if (!Object.hasOwn(providersMap, entry.provider)) continue
+          const profile = providersMap[entry.provider]
+          if (profile !== null && typeof profile === 'object'
+            && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
+            active.add(entry.provider)
+          }
+        }
+      }
+    } else if (!hasSettings) {
+      for (const entry of list) {
+        if (registeredProviders !== undefined ? registeredProviders.has(entry.provider) : entry.declared === true) {
+          active.add(entry.provider)
+        }
+      }
+    } else {
+      for (const entry of list) {
+        if (entry.declared === true
+          && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
+          active.add(entry.provider)
+        }
+      }
+    }
+  }
+  return { providers: active, cacheable }
+}
+
+export function isPiAiProviderForContext(ctx, provider) {
+  if (typeof provider !== 'string' || provider === '') return false
+  return computePiAiProvidersForContext(ctx).providers.has(provider)
+}
 
 export function appChatGPTRequest(method, body, ipc = process) {
   if (typeof ipc.send !== 'function') return Promise.reject(unavailable())
@@ -95,29 +209,6 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // `dsh-oh-my-claude`, direct adapters, and `dsh-llm-deepseek-*` with its
   // session-log / package-inventory extensions) relies on `options.sessionId`
   // being the genuine DSH SessionId per `@deepseek-ai/dsh-llm`'s contract.
-  const resolvePiAiNamespaces = () => {
-    const namespaces = new Set([PI_AI_SETTINGS_NS])
-    const collectEntries = entries => {
-      if (!entries || typeof entries[Symbol.iterator] !== 'function') return
-      for (const entry of entries) {
-        const pluginName = entry?.options?.name
-        const runtimeName = entry?.fiber?.runtime?.name
-        const id = entry?.options?.id
-        if (typeof id === 'string' && id !== '' && (PI_AI_PLUGIN_NAMES.has(pluginName) || runtimeName === PI_AI_SETTINGS_NS)) {
-          namespaces.add(id)
-        }
-      }
-    }
-    try {
-      const editor = serviceOf(rt.ctx, 'configEditor')
-      if (typeof editor?.entries === 'function') collectEntries(editor.entries())
-    } catch { /* ignore unavailable configEditor */ }
-    try {
-      const loader = serviceOf(rt.ctx, 'loader')
-      if (typeof loader?.entries === 'function') collectEntries(loader.entries())
-    } catch { /* ignore unavailable loader */ }
-    return namespaces
-  }
   let piAiProvidersCache
   let piAiProvidersSettings
   let piAiProvidersLlm
@@ -125,97 +216,14 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   rt.ctx.on?.('llm/adapters-updated', invalidatePiAiProviders)
   rt.ctx.on?.('settings/document-updated', invalidatePiAiProviders)
   rt.ctx.on?.('loader/volatile-update', invalidatePiAiProviders)
-  const computePiAiProviders = () => {
-    const llm = rt.ctx?.llm
-    if (typeof llm?.listConfigurableProviders !== 'function') return { providers: new Set(), cacheable: true }
-    let entries
-    try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
-    if (!Array.isArray(entries) || entries.length === 0) return { providers: new Set(), cacheable: true }
-    const namespaces = resolvePiAiNamespaces()
-    const candidatesByNs = new Map()
-    for (const entry of entries) {
-      if (typeof entry?.provider !== 'string' || entry.provider === '') continue
-      if (!namespaces.has(entry.settingsNs)) continue
-      if (!Array.isArray(entry.settingsPath) || entry.settingsPath[0] !== 'providers' || entry.settingsPath[1] !== entry.provider) continue
-      let list = candidatesByNs.get(entry.settingsNs)
-      if (list === undefined) {
-        list = []
-        candidatesByNs.set(entry.settingsNs, list)
-      }
-      list.push(entry)
-    }
-    if (candidatesByNs.size === 0) return { providers: new Set(), cacheable: true }
-    const settings = serviceOf(rt.ctx, 'settings')
-    const hasSettings = typeof settings?.describe === 'function'
-    let described
-    let cacheable = true
-    if (hasSettings) {
-      try { described = settings.describe({ redactSecrets: true }) }
-      catch {
-        described = undefined
-        cacheable = false
-      }
-    }
-    const sectionsByNs = new Map()
-    if (Array.isArray(described)) {
-      for (const sec of described) {
-        if (typeof sec?.ns === 'string') sectionsByNs.set(sec.ns, sec)
-      }
-    }
-    let registeredProviders
-    if (typeof llm.listProviders === 'function') {
-      try {
-        const listed = llm.listProviders()
-        if (Array.isArray(listed)) {
-          registeredProviders = new Set(listed.map(item => item?.id).filter(id => typeof id === 'string'))
-        }
-      } catch {
-        registeredProviders = undefined
-        cacheable = false
-      }
-    }
-    const active = new Set()
-    for (const [ns, list] of candidatesByNs) {
-      const sec = sectionsByNs.get(ns)
-      if (sec !== undefined) {
-        // `value.providers` is the exact set of routes `dsh-llm-pi-ai` actively
-        // registers; dormant catalog entries stay excluded so a third-party
-        // adapter claiming a catalog name is never rewritten.
-        const providersMap = sec.value?.providers
-        if (providersMap !== null && typeof providersMap === 'object') {
-          for (const entry of list) {
-            if (!Object.hasOwn(providersMap, entry.provider)) continue
-            const profile = providersMap[entry.provider]
-            if (profile !== null && typeof profile === 'object'
-              && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
-              active.add(entry.provider)
-            }
-          }
-        }
-      } else if (!hasSettings) {
-        for (const entry of list) {
-          if (registeredProviders !== undefined ? registeredProviders.has(entry.provider) : entry.declared === true) {
-            active.add(entry.provider)
-          }
-        }
-      } else {
-        for (const entry of list) {
-          if (entry.declared === true
-            && (registeredProviders === undefined || registeredProviders.has(entry.provider))) {
-            active.add(entry.provider)
-          }
-        }
-      }
-    }
-    return { providers: active, cacheable }
-  }
   const isPiAiProvider = provider => {
     if (typeof provider !== 'string' || provider === '') return false
     if (rt.isLocalAgentRoute?.(provider) === true) return false
-    const settings = serviceOf(rt.ctx, 'settings')
-    const llm = rt.ctx?.llm
+    // Unwrap Cordis traceable service proxies so memoization hits across calls.
+    const settings = unwrapService(serviceOf(rt.ctx, 'settings'))
+    const llm = unwrapService(rt.ctx?.llm)
     if (piAiProvidersCache === undefined || piAiProvidersSettings !== settings || piAiProvidersLlm !== llm) {
-      const computed = computePiAiProviders()
+      const computed = computePiAiProvidersForContext(rt.ctx)
       if (!computed.cacheable) return computed.providers.has(provider)
       piAiProvidersSettings = settings
       piAiProvidersLlm = llm

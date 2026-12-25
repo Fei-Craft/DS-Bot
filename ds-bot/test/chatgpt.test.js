@@ -754,3 +754,38 @@ test('isPiAiProvider recognizes custom-id dsh-llm-pi-ai mounts and stays fail-cl
   ctx.llm = { listConfigurableProviders: () => [] }
   assert.equal(rt.isPiAiProvider('custom-openai'), false)
 })
+
+test('isPiAiProvider memoizes across fresh Cordis service proxy wrappers', () => {
+  const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+  let describeCalls = 0
+  const rawSettings = {
+    describe() {
+      describeCalls += 1
+      return [{ ns: 'llm-pi-ai', value: { providers: { openai: { api: 'openai-responses' } } } }]
+    },
+  }
+  const rawLlm = {
+    listProviders: () => [{ id: 'openai' }],
+    listConfigurableProviders: () => [
+      { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+    ],
+  }
+  const wrap = target => new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (prop === CORDIS_ORIGINAL) return obj
+      const value = Reflect.get(obj, prop, receiver)
+      return typeof value === 'function' ? value.bind(obj) : value
+    },
+  })
+  const ctx = {
+    on() {},
+    get: name => (name === 'settings' ? wrap(rawSettings) : undefined),
+    get llm() { return wrap(rawLlm) },
+  }
+  const rt = { ctx, isLocalAgentRoute: () => false }
+  installChatGPT(rt, { env: {}, request: async () => ({ state: 'unsupported' }), ipc: { on() {}, off() {} } })
+  assert.equal(rt.isPiAiProvider('openai'), true)
+  assert.equal(rt.isPiAiProvider('openai'), true)
+  assert.equal(rt.isPiAiProvider('neartoken'), false)
+  assert.equal(describeCalls, 1, 'fresh Cordis service proxies must unwrap to the same underlying target and hit the cache')
+})

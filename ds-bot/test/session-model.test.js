@@ -263,3 +263,37 @@ test('session completion retries TRANSPORT failures and cancels during retry bac
   assert.equal(abortedAttempts, 1)
 })
 
+test('standalone sessionComplete without rt isolates llm-pi-ai routes and preserves real sessionId on non-pi-ai adapters', async () => {
+  const seen = []
+  const makeCtx = provider => ({
+    get: name => (name === 'settings'
+      ? { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: { api: 'openai-responses' } } } }] }
+      : undefined),
+    llm: {
+      listProviders: () => [{ id: 'openai' }, { id: 'neartoken' }],
+      listConfigurableProviders: () => [
+        { provider: 'openai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai'], declared: false },
+        { provider: 'neartoken', settingsNs: 'ui-neartoken-provider', settingsPath: [] },
+      ],
+      async *stream(request) {
+        seen.push({ provider, sessionId: request.sessionId })
+        yield { type: 'text-delta', index: 0, text: 'ok' }
+        yield stop
+      },
+    },
+  })
+  const makeExec = provider => ({
+    agent: { session: { id: 'sess-standalone-1', requestHeader: () => ({ config: { provider, model: 'm1' } }) } },
+    callId: 'call-standalone',
+    signal: new AbortController().signal,
+  })
+
+  await sessionComplete(makeCtx('openai'), makeExec('openai'))({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+  await sessionComplete(makeCtx('neartoken'), makeExec('neartoken'))({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+
+  assert.deepEqual(seen, [
+    { provider: 'openai', sessionId: stableCacheKey('browser-task', 'call-standalone') },
+    { provider: 'neartoken', sessionId: 'sess-standalone-1' },
+  ])
+})
+
