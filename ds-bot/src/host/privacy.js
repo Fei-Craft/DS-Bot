@@ -737,13 +737,13 @@ function extractTraversalTailVariants(allSegs) {
   const collapse = (segs) => {
     const stack = []
     for (const seg of segs) {
-      if (isDotDotSegment(seg)) {
+      if (segCanExplicitlyMatchDotDot(seg)) {
         // Strip preceding explicit dot-matching globs (e.g. `[.]`) so `<dir>/[.]/..`
-        // collapses cleanly to `<dir>`'s parent instead of leaving `..` uncollapsed.
-        while (stack.length > 0 && segCanExplicitlyMatchDot(stack.at(-1)) && !isDotDotSegment(stack.at(-1))) {
+        // and `<dir>/.?` collapse cleanly to `<dir>`'s parent instead of leaving `..`.
+        while (stack.length > 0 && segCanExplicitlyMatchDot(stack.at(-1)) && !segCanExplicitlyMatchDotDot(stack.at(-1))) {
           stack.pop()
         }
-        if (stack.length > 0 && !isDotDotSegment(stack.at(-1)) && !segCanExplicitlyMatchDotDot(stack.at(-1))) {
+        if (stack.length > 0 && !segCanExplicitlyMatchDotDot(stack.at(-1))) {
           stack.pop()
         } else {
           stack.push(seg)
@@ -756,18 +756,18 @@ function extractTraversalTailVariants(allSegs) {
   }
   // Evaluate segments after every `..` (or glob matching `..`):
   // 1) contiguous non-`..` run before any following `..` (catches `*/../../../.ds-bot/connectors/..`)
-  // 2) collapsed suffix through end (catches `*/../private-bot/sub/../secret.txt` and `*/../../../workspace/[.]/..`)
+  // 2) collapsed suffix through end (catches `*/../private-bot/sub/../secret.txt` and `*/../../../workspace/.?`)
   for (let i = 0; i < clean.length; i += 1) {
     if (!segCanMatchDotDot(clean[i])) continue
     const run = []
-    for (let j = i + 1; j < clean.length && !isDotDotSegment(clean[j]); j += 1) {
+    for (let j = i + 1; j < clean.length && !segCanExplicitlyMatchDotDot(clean[j]); j += 1) {
       run.push(clean[j])
     }
     if (run.length > 0) add(run)
     const rest = clean.slice(i + 1)
-    if (rest.some(isDotDotSegment)) {
+    if (rest.some(segCanExplicitlyMatchDotDot)) {
       const collapsed = collapse(rest)
-      if (collapsed.length > 0 && !collapsed.some(isDotDotSegment)) add(collapsed)
+      if (collapsed.length > 0 && !collapsed.some(segCanExplicitlyMatchDotDot)) add(collapsed)
     }
   }
   const lastDotDot = findLastDotDotIndex(clean)
@@ -1714,6 +1714,7 @@ const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(r
 // or `..` segment.
 const searchPatternCanEscapeBase = (raw) => {
   if (/[$%:~]/.test(raw) || raw.startsWith('/') || raw.includes('..')) return true
+  if (raw.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)) return true
   if (hasEmptyBraceAlternative(raw)) return true
   let depth = 0
   for (let i = 0; i < raw.length; i += 1) {
@@ -5895,6 +5896,9 @@ export function install(rt) {
       if (seg === '**' && segIdx + 1 < globSegs.length) {
         enqueue(dir, segIdx + 1, depth, viaSymlink)
       }
+      if (rawSeg !== '..' && seg !== '**' && segIdx + 1 < globSegs.length && segCanExplicitlyMatchDotDot(seg)) {
+        enqueue(dirname(dir), segIdx + 1, depth + 1, viaSymlink)
+      }
 
       if (seg !== '**' && !SHELL_GLOB_RE.test(seg)) {
         if (rawSeg === '..') {
@@ -7218,12 +7222,14 @@ export function install(rt) {
           && /[{},]/.test(pat.normalizedPat)
           && /(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(fold(pat.normalizedPat))
         if (hasBraceRootedSecret) throw closedSecret()
-        if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat))) {
-          const foldedPat = fold(pat.normalizedPat)
+        const foldedPat = fold(pat.normalizedPat)
+        const patSegs = foldedPat.split('/').filter(Boolean)
+        const hasDotDotGlob = patSegs.some(seg => !isDotDotSegment(seg) && segCanExplicitlyMatchDotDot(seg))
+        if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat) || hasDotDotGlob)) {
           if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
             throw closedSecret()
           }
-          const { dotDotCount } = extractTraversalTailVariants(foldedPat.split('/').filter(Boolean))
+          const { dotDotCount } = extractTraversalTailVariants(patSegs)
           const parentPrefix = pat.prefix === '' ? '' : (pat.prefix.endsWith('/') ? pat.prefix : pat.prefix.slice(0, pat.prefix.lastIndexOf('/') + 1))
           for (let depth = 1; depth <= dotDotCount; depth += 1) {
             const parentKeys = await spellings(`${parentPrefix}${Array(depth).fill('..').join('/')}`, memo, activeSearchBase)

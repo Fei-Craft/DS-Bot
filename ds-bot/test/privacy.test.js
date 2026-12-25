@@ -5047,6 +5047,20 @@ test('dot-glob parent traversals and dot-glob before trailing /.. stay fenced', 
   agent.session.header.cwd = deepSub
   const homeFromRoot = relative(root, home).replace(/\\/g, '/')
   assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.]/..` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.?` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/.[.]` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `sh -c 'ls "$1"' _ */../../../${homeFromRoot}/workspace/[.][.]` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+
+  // P0: dot-glob parent traversal + >64 brace overflow must fail closed with `/**` across all four guards.
+  const pad = Array.from({ length: 65 }, (_, i) => `x${i}`).join(',')
+  agent.session.header.cwd = team
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},secrets}.json` }, 'b', agent)).error, /API token, audit, or telemetry consent|host state, secret store, credential, or database|secret reference files/)
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},api-tokens}.json` }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},secret-refs}/*` }, 'b', agent)).error, /API token, audit, or telemetry consent|secret reference files/)
+  assert.match((await run('grep', { path: '.', include: `.?/{${pad},secrets}.json`, pattern: 'k' }, 'b', agent)).error, /API token, audit, or telemetry consent|host state, secret store, credential, or database|secret reference files/)
+  rt.state.bots[P].private = true
+  agent.session.header.cwd = project
+  assert.match((await run('glob', { path: '.', pattern: `.?/{${pad},${diaryName}}/notes.txt` }, 'b', agent)).error, CLOSED)
 })
 
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
