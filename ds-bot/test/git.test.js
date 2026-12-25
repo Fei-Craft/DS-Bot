@@ -1949,3 +1949,11 @@ test('uppercase .git/REFS and top-level hex symref into symlinked .git/logs/ are
     assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on uppercase REFS or top-level hex symref escapes')
   })
 })
+
+test('git endpoints reject a non-string path parameter with bot/invalid instead of falling back to primary folder', async () => {
+  const routes = gitRoutes(rtFor(REPO))
+  for (const badPath of [123, {}, ['nested']]) {
+    const error = await failure(call(routes, 'git-repo', { sessionId: 's1', path: badPath }))
+    assert.equal(error?.code, 'bot/invalid', String(JSON.stringify(badPath)))
+  }
+})

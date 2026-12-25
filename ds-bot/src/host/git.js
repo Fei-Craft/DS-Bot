@@ -1357,6 +1357,9 @@ const preFenceGitRepo = async (rt, roots, self, dir, signal, { ref, platform = p
     await assertGitStoreReadable(rt, roots, self, storeDirs, { foundTop: top, ref, signal, platform })
     if (repository === undefined && await isCompleteGitDir(gitDir, commonDir, platform)) {
       repository = { foundTop: top, gitDir, commonDir }
+      // Once the innermost repository is validated and complete, outer ancestor
+      // .git directories cannot be reached because repoOf pins this gitDir.
+      break
     }
   }
 
@@ -1392,6 +1395,9 @@ const repoOf = async (rt, body, signal, { ref, platform = process.platform } = {
   }
   const { primary, roots, self } = await rootsOf(rt, sessionId ?? undefined, platform)
   if (roots.length === 0) throw invalid('This conversation has no working folder here')
+  if (body?.path !== undefined && body?.path !== null && typeof body.path !== 'string') {
+    throw invalid('path must be a string')
+  }
   const raw = typeof body?.path === 'string' ? body.path.trim() : ''
   let dir
   if (raw === '') {
