@@ -1797,6 +1797,35 @@ test('combined overflow without explicit output-reserve number infers conservati
     })
     const linesC = await crC.linesForSession(sessionC)
     assert.equal(linesC.usable, 72_000, 'tighter 72k combined cliff must not be dropped when prior learned-limit is 128k')
+
+    // (d) Numberless combined overflow stays scoped by route.maxTokens (explicit 100k must not shrink default 191,808,
+    //     and default hidden reserve must not shrink explicit small 4,096).
+    const ctxD = fakeContext()
+    ctxD.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 200_000 }, defaultMaxTokens: 8_192 }) }
+    const crD = installContextRuntime({ ctx: ctxD, config: { checkRatio: 0.8 }, state: {} })
+    const expLarge = { provider: 'gw', model: 'scoped-numless', maxTokens: 100_000 }
+    const defRoute = { provider: 'gw', model: 'scoped-numless' }
+    const expSmall = { provider: 'gw', model: 'scoped-numless', maxTokens: 4_096 }
+    crD.learnWindowCeiling(expLarge, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: "Input tokens and max_tokens exceed the model's context window.",
+      lastInputTokens: 80_000,
+      currentHard: 95_000,
+      currentWindowSource: 'model-declared',
+    })
+    assert.equal((await crD.linesForSession({ id: 's-el', requestHeader: () => ({ config: expLarge }) })).usable, 72_000)
+    assert.equal((await crD.linesForSession({ id: 's-def', requestHeader: () => ({ config: defRoute }) })).usable, 191_808, 'explicit maxTokens numberless combined overflow must not pollute default sibling')
+    crD.learnWindowCeiling(defRoute, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'Combined input and output tokens exceed the limit.',
+      lastInputTokens: 90_000,
+      currentHard: 182_217,
+      currentWindowSource: 'model-declared',
+    })
+    assert.equal((await crD.linesForSession({ id: 's-def2', requestHeader: () => ({ config: defRoute }) })).usable, 81_000)
+    assert.equal((await crD.linesForSession({ id: 's-es', requestHeader: () => ({ config: expSmall }) })).usable, 195_904, 'default-route numberless combined overflow must not shrink explicit small maxTokens sibling')
   }
 })
 

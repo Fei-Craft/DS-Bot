@@ -594,19 +594,20 @@ export function install(rt) {
     const explicitRouteMaxTokens = Number.isInteger(route?.maxTokens) && route.maxTokens > 0 ? route.maxTokens : undefined
     const combinedSignal = parsedReserve !== undefined || isCombinedOverflowError(failureSignal, message)
 
-    // Keep parsed total-window limits (`limitWindow`) and unparsed input-only
-    // estimates (`inputEstimate`) orthogonal so merging overflows in any order
-    // never drops a tighter combined cliff or subtracts a reserve against a
-    // mismatched window. `window` stays the monotonic minimum for `learnedCeilingOf()`.
+    // Keep parsed total-window limits (`limitWindow`), unparsed non-combined
+    // input estimates (`inputEstimate`), and `route.maxTokens`-scoped combined
+    // input ceilings (`defaultInputCeiling` / `explicitInputCeilings`) orthogonal
+    // so merging overflows in any order never drops a tighter combined cliff,
+    // subtracts a reserve against a mismatched window, or leaks across sessions
+    // with different `route.maxTokens`. `window` stays the monotonic minimum for
+    // `learnedCeilingOf()`.
     const nextLimitWindow = parsed !== undefined
       ? (sameFp?.limitWindow !== undefined ? Math.min(sameFp.limitWindow, parsed) : parsed)
       : sameFp?.limitWindow
-    const nextInputEstimate = estimated !== undefined
+    const nextInputEstimate = !combinedSignal && estimated !== undefined
       ? (sameFp?.inputEstimate !== undefined ? Math.min(sameFp.inputEstimate, estimated) : estimated)
       : sameFp?.inputEstimate
-    const next = nextLimitWindow !== undefined && nextInputEstimate !== undefined
-      ? Math.min(nextLimitWindow, nextInputEstimate)
-      : (nextLimitWindow ?? nextInputEstimate)
+    const next = sameFp !== undefined ? Math.min(sameFp.window, candidate) : candidate
 
     // Store the proven default-route combined input ceiling (`parsed - parsedReserve`)
     // directly on `defaultInputCeiling` (monotonic min), plus the paired reserve when
@@ -627,21 +628,30 @@ export function install(rt) {
       }
     }
 
-    // When a combined input+output overflow reports a ceiling without an explicit
-    // output-reserve number and occurred prematurely below `currentHard`, infer a
-    // conservative effective input ceiling from `lastInputTokens`.
+    // When a combined input+output overflow lacks an explicit output-reserve number
+    // (whether or not a numeric total ceiling was reported) and occurred prematurely
+    // below `currentHard`, infer a conservative effective input ceiling scoped to
+    // the session's `route.maxTokens` (default vs explicit).
     let nextExplicitInputCeilings = sameFp?.explicitInputCeilings instanceof Map
       ? new Map(sameFp.explicitInputCeilings)
       : undefined
-    if (combinedSignal && parsed !== undefined && parsedReserve === undefined && !localRoute
-      && belowKnownHard && Number.isFinite(lastInputTokens) && lastInputTokens > 0 && lastInputTokens < parsed) {
-      const inferred = Math.max(MIN_LEARNED_WINDOW, Math.floor(lastInputTokens * 0.9))
+    const inferredCombinedCeiling = combinedSignal && parsedReserve === undefined && !localRoute
+      && belowKnownHard && Number.isFinite(lastInputTokens) && lastInputTokens > 0
+      && (parsed === undefined || lastInputTokens < parsed)
+      ? Math.max(MIN_LEARNED_WINDOW, Math.floor(lastInputTokens * 0.9))
+      : undefined
+    if (inferredCombinedCeiling !== undefined) {
       if (explicitRouteMaxTokens === undefined) {
-        nextDefaultInputCeiling = nextDefaultInputCeiling !== undefined ? Math.min(nextDefaultInputCeiling, inferred) : inferred
+        nextDefaultInputCeiling = nextDefaultInputCeiling !== undefined
+          ? Math.min(nextDefaultInputCeiling, inferredCombinedCeiling)
+          : inferredCombinedCeiling
       } else {
         if (nextExplicitInputCeilings === undefined) nextExplicitInputCeilings = new Map()
         const prevExplicit = nextExplicitInputCeilings.get(explicitRouteMaxTokens)
-        nextExplicitInputCeilings.set(explicitRouteMaxTokens, prevExplicit !== undefined ? Math.min(prevExplicit, inferred) : inferred)
+        nextExplicitInputCeilings.set(
+          explicitRouteMaxTokens,
+          prevExplicit !== undefined ? Math.min(prevExplicit, inferredCombinedCeiling) : inferredCombinedCeiling,
+        )
       }
     } else if (explicitRouteMaxTokens !== undefined && parsed !== undefined && parsedReserve !== undefined
       && parsedReserve > explicitRouteMaxTokens && parsed - parsedReserve >= MIN_LEARNED_WINDOW) {
