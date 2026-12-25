@@ -46978,6 +46978,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-q button:is(.bt-q-x,.dv-view-more){position:relative;min-height:0}
 .bt-q .bt-q-x::after{inset:-12px}
 .bt-q .dv-view-more::after{content:"";position:absolute;inset:-8px}
+/* Side by side, the two tap areas meet and do not overlap. */
+.bt-q .bt-q-head:has(>.bt-q-x) .dv-view-tools{margin-right:12px}
 .bt-q button.react-flow__controls-button{width:36px;height:36px;min-height:0}
 .bt-q-opt-label,.bt-q .dv-q-label{white-space:normal;overflow-wrap:anywhere}
 .bt-dialog-log{padding-left:12px;padding-right:12px}
@@ -67349,6 +67351,11 @@ function OptionsInput({ node, ctx, t: t2 }) {
   const globalHints = useOptionKeys2(globalKeys && ctx.editable ? options.length : 0, (index) => choose(options[index].label), ownRef);
   const showHints = globalKeys ? globalHints : true;
   const customTrimmed = customText.trim();
+  const chooseCustom = () => {
+    if (!ctx.editable || customTrimmed === "") return;
+    setCustomSelected(true);
+    if (!multi) setPicked([]);
+  };
   const activeCustom = allowCustom && customSelected && customTrimmed !== "" ? [customTrimmed] : [];
   const effectivePicked = multi ? [...picked, ...activeCustom.filter((item) => !picked.includes(item))] : activeCustom.length > 0 ? activeCustom : picked;
   const values = () => ({ selected: effectivePicked });
@@ -67391,12 +67398,7 @@ function OptionsInput({ node, ctx, t: t2 }) {
       readOnly: !ctx.editable,
       placeholder: customPlaceholder,
       "aria-label": customPlaceholder,
-      onFocus: () => {
-        if (ctx.editable && customText.trim() !== "") {
-          setCustomSelected(true);
-          if (!multi) setPicked([]);
-        }
-      },
+      onClick: chooseCustom,
       onChange: (event) => {
         const raw = event.target.value;
         setCustomText(raw);
@@ -67405,8 +67407,12 @@ function OptionsInput({ node, ctx, t: t2 }) {
         if (!multi && hasText) setPicked([]);
       },
       onKeyDown: (event) => {
-        if (event.key !== "Enter" || event.nativeEvent?.isComposing || !ctx.editable || effectivePicked.length === 0) return;
+        if (event.key !== "Enter" || event.nativeEvent?.isComposing || !ctx.editable || customTrimmed === "" && effectivePicked.length === 0) return;
         event.preventDefault();
+        if (customTrimmed !== "" && !customSelected) {
+          chooseCustom();
+          return;
+        }
         const act = ctx.onSubmit ?? ctx.onFillDraft;
         act?.(node.id, values());
       }
@@ -70306,7 +70312,7 @@ function collectInputRows(view, sentInputs) {
     } else if (node.type === "math" && raw !== null && typeof raw === "object") {
       value = Object.entries(raw).map(([key, pair2]) => `${key}=(${Array.isArray(pair2) ? pair2.join(", ") : asText(pair2)})`).join(", ");
     } else {
-      value = `${groupedText(raw)}${node.unit ? ` ${node.unit}` : ""}`;
+      value = `${node.type === "slider" ? groupedText(raw) : asText(raw)}${node.unit ? ` ${node.unit}` : ""}`;
     }
     return { key: node.label || node.id, value };
   });

@@ -51,6 +51,9 @@ test('math labels fit side by side at any scale and never repeat', () => {
   }
   assert.equal(axisStep(9, [-10, 10]), 5, 'a plot 180px wide still shows -5 and 5')
   assert.equal(axisStep(0), 1)
+  // Zoomed out past what a number can hold, it still ends.
+  assert.equal(axisStep(1e-307), 5e307)
+  assert.equal(axisStep(Number.MIN_VALUE, [-1e308, 1e308]), 5e307)
   assert.equal(axisLabel(0.1 + 0.2, 0.1), '0.3')
   assert.deepEqual([1_000_000, 1_000_002, 1_000_004].map(value => axisLabel(value, 2)), ['1000000', '1000002', '1000004'])
   assert.deepEqual([-0.004, -0.002].map(value => axisLabel(value, 0.002)), ['-0.004', '-0.002'])
