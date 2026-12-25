@@ -152,6 +152,7 @@
   "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
   "Images too large (max {size} total)": "이미지 총 크기가 너무 큽니다 (최대 {size})",
   "Inactive": "비활성",
+  "Interactive view": "인터랙티브 뷰",
   "Interrupted": "중단됨",
   "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "다음 차례 전에 개인 대화와 그룹 채팅 {count}개가 각각 인수인계와 함께 새 구간으로 시작됩니다.",
   "Its own chat starts a new part with a handoff before the next turn.": "다음 차례 전에 개인 대화가 인수인계와 함께 새 구간으로 시작됩니다.",

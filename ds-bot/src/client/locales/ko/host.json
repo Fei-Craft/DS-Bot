@@ -32,6 +32,7 @@
   "Choose a Bot first": "먼저 Bot을 선택하세요",
   "Choose a Bot or a group": "Bot 또는 그룹을 선택하세요",
   "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
+  "Choose a model API for auxiliary tasks": "보조 작업에 사용할 API 모델을 선택하세요",
   "Choose at least one group member": "그룹 멤버를 한 명 이상 지정해 주세요",
   "Choose every Bot or a list of Bots": "모든 Bot 또는 지정된 Bot 목록을 선택하세요",
   "Compaction and handoff": "압축 및 인수인계",

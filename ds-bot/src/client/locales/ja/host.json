@@ -32,6 +32,7 @@
   "Choose a Bot first": "先に Bot を選択してください",
   "Choose a Bot or a group": "Bot またはグループを選択してください",
   "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
+  "Choose a model API for auxiliary tasks": "補助タスクには API モデルを選択してください",
   "Choose at least one group member": "グループメンバーを1人以上指定してください",
   "Choose every Bot or a list of Bots": "すべての Bot または特定の Bot を選択してください",
   "Compaction and handoff": "圧縮と引き継ぎ",

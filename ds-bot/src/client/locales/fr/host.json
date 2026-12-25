@@ -32,6 +32,7 @@
   "Choose a Bot first": "Choisissez d’abord un Bot",
   "Choose a Bot or a group": "Choisissez un Bot ou un groupe",
   "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
+  "Choose a model API for auxiliary tasks": "Choisissez un modèle accessible par API pour les tâches auxiliaires",
   "Choose at least one group member": "Choisissez au moins un membre du groupe",
   "Choose every Bot or a list of Bots": "Choisissez tous les Bots ou une liste de Bots",
   "Compaction and handoff": "Compaction et passation",

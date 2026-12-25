@@ -152,6 +152,7 @@
   "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
   "Images too large (max {size} total)": "Bilder insgesamt zu groß (max. {size})",
   "Inactive": "Inaktiv",
+  "Interactive view": "Interaktive Ansicht",
   "Interrupted": "Unterbrochen",
   "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "Vor der nächsten Antwort beginnen sein Einzelchat und {count} Gruppenchats jeweils einen neuen Abschnitt mit Übergabe.",
   "Its own chat starts a new part with a handoff before the next turn.": "Vor der nächsten Antwort beginnt sein Einzelchat einen neuen Abschnitt mit Übergabe.",

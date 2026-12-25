@@ -152,6 +152,7 @@
   "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
   "Images too large (max {size} total)": "画像の合計サイズが大きすぎます（最大 {size}）",
   "Inactive": "停止中",
+  "Interactive view": "インタラクティブビュー",
   "Interrupted": "中断されました",
   "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "次のターンの前に、個別チャットと {count} 件のグループチャットでそれぞれ引き継ぎを行って新しいパートを開始します。",
   "Its own chat starts a new part with a handoff before the next turn.": "次のターンの前に、個別チャットは引き継ぎを行って新しいパートを開始します。",

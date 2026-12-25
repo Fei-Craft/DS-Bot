@@ -32,6 +32,7 @@
   "Choose a Bot first": "请先选择一个 Bot",
   "Choose a Bot or a group": "请选择一个 Bot 或群聊",
   "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
+  "Choose a model API for auxiliary tasks": "请选择一个 API 模型用于辅助任务",
   "Choose at least one group member": "请至少指定一位群成员",
   "Choose every Bot or a list of Bots": "请选择所有 Bot 或指定的 Bot",
   "Compaction and handoff": "压缩与交接",

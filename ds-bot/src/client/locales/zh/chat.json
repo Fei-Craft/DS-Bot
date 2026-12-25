@@ -152,6 +152,7 @@
   "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
   "Images too large (max {size} total)": "图片总大小超出上限（最多 {size}）",
   "Inactive": "未运行",
+  "Interactive view": "交互视图",
   "Interrupted": "已中断",
   "Its own chat and {count} group chats each start a new part with a handoff before the next turn.": "下一轮开始前，它的私聊和 {count} 个群聊都会开新的一段并做好交接。",
   "Its own chat starts a new part with a handoff before the next turn.": "下一轮开始前，它的私聊会开新的一段并做好交接。",
