@@ -9,6 +9,7 @@ import { HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isWorkTool, SOURCE_KIND, STEER_
 import { secretWaitTargetOf } from './coordination-db.js'
 import { textOf } from './text.js'
 import { isActiveTask } from './threads.js'
+import { isTerminalTaskStatus } from '../shared/task-status.js'
 import { terminalWorkResultText } from './work-result.js'
 
 export const RESUME_DELAY_MS = 3000
@@ -777,7 +778,7 @@ export function install(rt) {
           || existsSync(inflightPath)
           || existsSync(apiRunsPath)
         const hasOpenBotTasks = Object.values(rt.state?.bots ?? {}).some(
-          bot => Array.isArray(bot?.tasks) && bot.tasks.some(t => t && !['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'].includes(t.status)),
+          bot => Array.isArray(bot?.tasks) && bot.tasks.some(t => t && !isTerminalTaskStatus(t.status)),
         )
         if (!hasLegacyWorkData && !hasOpenBotTasks) {
           run.skipped = true
