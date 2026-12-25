@@ -2016,6 +2016,11 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-bubble{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .bt-group-msg,.bt-group-name{max-width:100%}
 .bt-q .bt-q-opt,.bt-q button:not([role=switch]),.dv-seg.dv-view-seg button{min-height:44px}
+/* Icon buttons keep their shape and take the 44px as an invisible tap area. */
+.bt-q button:is(.bt-q-x,.dv-view-more){position:relative;min-height:0}
+.bt-q .bt-q-x::after{inset:-12px}
+.bt-q .dv-view-more::after{content:"";position:absolute;inset:-8px}
+.bt-q button.react-flow__controls-button{width:36px;height:36px;min-height:0}
 .bt-q-opt-label,.bt-q .dv-q-label{white-space:normal;overflow-wrap:anywhere}
 .bt-dialog-log{padding-left:12px;padding-right:12px}
 .bt-exchange .bt-dialog-log{padding-left:12px;padding-right:12px}
