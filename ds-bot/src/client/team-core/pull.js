@@ -3,9 +3,25 @@
 // section fold writes, persists cold-start prefs, and reports removed chats.
 import { createAvatarRefCache } from '../avatar-refs.js'
 import { language } from '../i18n.js'
-import { deepEqual } from '../sources.js'
+import { deepEqual, shareMap, shareScopedMap } from '../sources.js'
 import { indexRoster } from './roster.js'
 import { persistPrefs } from './store.js'
+
+const WORK_MAP_KEYS = new Set(['bots', 'agents', 'rooms', 'delegations', 'waiting', 'turns', 'steered', 'canBackground'])
+const COMPUTER_MAP_KEYS = new Set(['bots', 'asks', 'holds'])
+
+function hasNonTailRosterDiff(changed, prevTails) {
+  const keys = Object.keys(changed)
+  if (keys.length === 0) return false
+  if (keys.some(key => key !== 'botTails')) return true
+  const nextTails = changed.botTails
+  if (!nextTails || typeof nextTails !== 'object') return true
+  if (!prevTails || typeof prevTails !== 'object') return true
+  for (const id of Object.keys(nextTails)) {
+    if (!Object.hasOwn(prevTails, id)) return true
+  }
+  return false
+}
 
 // Live roster fields sent by `ds-bot/src/host/channel.js` that can change without
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
@@ -84,6 +100,7 @@ export function createTeamPull({
   let liveKey
   let appliedRosterLiveKey
   let appliedLiveVersions = {}
+  let lastSessionQueues
 
   const pull = async () => {
     const order = ++pulls
@@ -105,28 +122,68 @@ export function createTeamPull({
     const liveSame = !isDelta && liveKey !== undefined && value.liveKey !== undefined && value.liveKey === liveKey
     if (value.liveKey !== undefined) liveKey = value.liveKey
 
-    if (isDelta || !liveSame) {
-      for (const [key, slice] of [['activity', activity], ['work', work], ['computerLive', computer]]) {
-        if (value[key] !== undefined && (isDelta || !deepEqual(value[key], slice.getSnapshot()))) slice.set(value[key])
+    let nonTailLiveChanged = false
+    if (!liveSame) {
+      if (value.activity !== undefined) {
+        const prevActivity = activity.getSnapshot()
+        const nextActivity = shareMap(value.activity, prevActivity)
+        if (nextActivity !== prevActivity) {
+          activity.set(nextActivity)
+          nonTailLiveChanged = true
+        }
       }
-      if (value.memoryNews !== undefined) store.noteMemoryNews(value.memoryNews)
-      onLiveValue?.(value)
+      if (value.work !== undefined) {
+        const prevWork = work.getSnapshot()
+        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS)
+        if (nextWork !== prevWork) {
+          work.set(nextWork)
+          nonTailLiveChanged = true
+        }
+      }
+      if (value.computerLive !== undefined) {
+        const prevComputer = computer.getSnapshot()
+        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS)
+        if (nextComputer !== prevComputer) {
+          computer.set(nextComputer)
+          nonTailLiveChanged = true
+        }
+      }
+      if (value.memoryNews !== undefined && store.noteMemoryNews(value.memoryNews) === true) {
+        nonTailLiveChanged = true
+      }
+      let nextLiveValue = value
+      if (value.sessionQueues !== undefined) {
+        const nextQueues = shareMap(value.sessionQueues, lastSessionQueues)
+        if (nextQueues !== lastSessionQueues) {
+          lastSessionQueues = nextQueues
+          nonTailLiveChanged = true
+        }
+        nextLiveValue = { ...value, sessionQueues: nextQueues }
+      } else if (!isDelta) {
+        lastSessionQueues = undefined
+      }
+      onLiveValue?.(nextLiveValue)
     }
 
     const current = roster.getSnapshot()
     const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0
     const liveChanged = deltaHasChanges || (value.liveKey !== undefined && value.liveKey !== prevLiveKey)
     const applyLiveRoster = (base) => {
-      if (!base.ready) return
-      if (!isDelta && appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey) return
+      if (!base.ready) return false
+      if (!isDelta && appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey) return false
       const changed = isDelta ? mergeLiveRosterDelta(value, base) : diffLiveRosterFields(value, base)
-      if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed })
+      let rosterUrgent = false
+      if (Object.keys(changed).length > 0) {
+        rosterUrgent = hasNonTailRosterDiff(changed, base.botTails)
+        roster.set({ ...base, ...changed })
+      }
       if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
       if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
+      return rosterUrgent
     }
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
-      applyLiveRoster(current)
-      return liveChanged
+      const rosterUrgent = applyLiveRoster(current)
+      return liveChanged ? (nonTailLiveChanged || rosterUrgent) : false
     }
 
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value)
@@ -140,8 +197,8 @@ export function createTeamPull({
       || (hydrated.rooms ?? []).some(room => room?.avatar?.image !== latest.roomsById?.[room.id]?.avatar?.image)
     )
     if (sameState && !avatarsChanged) {
-      applyLiveRoster(latest)
-      return liveChanged
+      const rosterUrgent = applyLiveRoster(latest)
+      return liveChanged ? (nonTailLiveChanged || rosterUrgent) : false
     }
 
     // In a window with no visit record yet, everything already there counts as seen.
@@ -181,6 +238,7 @@ export function createTeamPull({
     liveKey = undefined
     appliedRosterLiveKey = undefined
     appliedLiveVersions = {}
+    lastSessionQueues = undefined
   }
 
   return { pull, reset, avatarRefs }

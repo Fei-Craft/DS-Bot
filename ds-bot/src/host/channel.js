@@ -797,58 +797,56 @@ export function install(rt) {
     canBackground: rt.canBackgroundView?.() ?? {},
   })
 
-  const buildDomain = (domain, shared) => {
-    switch (domain) {
-      case 'secretStore': return rt.secretStoreStatus()
-      case 'secrets': return rt.secretsView()
-      case 'activity': {
-        const baseActivity = rt.activityView()
-        if (!readOnlyCoord()) return baseActivity
-        const overlaid = readOnlyLiveOverlay({ activity: baseActivity, work: { bots: {}, paused: [], delegations: {} } })
-        return overlaid.activity
-      }
-      case 'work': {
-        const approvals = shared.approvals ?? (shared.approvals = rt.approvalsView())
-        const baseWork = buildWorkBase(approvals)
-        if (!readOnlyCoord()) return baseWork
-        const overlaid = readOnlyLiveOverlay({ activity: {}, work: baseWork })
-        return overlaid.work
-      }
-      case 'memoryNews': return rt.memoryNews()
-      case 'memoryReviews': return rt.memoryReviews()
-      case 'learning': return rt.learningView()
-      case 'learningSettled': return rt.learningSettledView()
-      case 'connectors': return rt.connectorsView()
-      case 'capabilityStatuses': return rt.capabilityStatusesView()
-      case 'phone': return rt.phoneView()
-      case 'cloudAuth': return rt.cloudAuthView?.() ?? null
-      case 'api': return rt.apiView?.() ?? null
-      case 'imStatus': return rt.imStatusView?.() ?? {}
-      case 'imVia': return rt.imViaView?.() ?? {}
-      case 'apiVia': return rt.apiViaView?.() ?? {}
-      case 'readOnly': return rt.readOnly() ?? null
-      case 'computerLive': return rt.computerLive?.() ?? {}
-      case 'browserHolds': return rt.browserChannel?.holdSnapshot?.() ?? {}
-      case 'inbox': {
-        // Share cached/precomputed subviews so rebuilding `inbox` avoids double evaluation.
-        const approvals = shared.approvals ?? (domainCache.work?.version === liveVersionOf('work') ? domainCache.work.value?.approvals : undefined) ?? (shared.approvals = rt.approvalsView())
-        const computerLive = getDomainValue('computerLive', shared)
-        const browserHolds = getDomainValue('browserHolds', shared)
-        const learning = getDomainValue('learning', shared)
-        return rt.inboxView?.({ approvals, computerLive, browserHolds, learning }) ?? null
-      }
-      case 'plugins': return rt.pluginsSummary?.() ?? null
-      case 'speech': return Boolean(ctx.get?.('speechController'))
-      case 'userQuestions': return rt.userQuestionsView?.() ?? []
-      case 'sessionQueues': return rt.sessionQueuesView?.() ?? {}
-      case 'botTails': return buildBotTails()
-      case 'telemetryPrompt': return rt.telemetry?.shouldPromptNotice?.() === true
-      case 'releaseNotes': return rt.releaseNotesView?.() ?? null
-      case 'sideAppOpens': return rt.sideAppOpensView?.() ?? {}
-      case 'corruptSessions': return rt.corruptSessionsView?.() ?? {}
-      default: return undefined
-    }
+  const DOMAIN_BUILDERS = {
+    secretStore: () => rt.secretStoreStatus(),
+    secrets: () => rt.secretsView(),
+    activity: () => {
+      const baseActivity = rt.activityView()
+      if (!readOnlyCoord()) return baseActivity
+      const overlaid = readOnlyLiveOverlay({ activity: baseActivity, work: { bots: {}, paused: [], delegations: {} } })
+      return overlaid.activity
+    },
+    work: (shared) => {
+      const approvals = shared.approvals ?? (shared.approvals = rt.approvalsView())
+      const baseWork = buildWorkBase(approvals)
+      if (!readOnlyCoord()) return baseWork
+      const overlaid = readOnlyLiveOverlay({ activity: {}, work: baseWork })
+      return overlaid.work
+    },
+    memoryNews: () => rt.memoryNews(),
+    memoryReviews: () => rt.memoryReviews(),
+    learning: () => rt.learningView(),
+    learningSettled: () => rt.learningSettledView(),
+    connectors: () => rt.connectorsView(),
+    capabilityStatuses: () => rt.capabilityStatusesView(),
+    phone: () => rt.phoneView(),
+    cloudAuth: () => rt.cloudAuthView?.() ?? null,
+    api: () => rt.apiView?.() ?? null,
+    imStatus: () => rt.imStatusView?.() ?? {},
+    imVia: () => rt.imViaView?.() ?? {},
+    apiVia: () => rt.apiViaView?.() ?? {},
+    readOnly: () => rt.readOnly() ?? null,
+    computerLive: () => rt.computerLive?.() ?? {},
+    browserHolds: () => rt.browserChannel?.holdSnapshot?.() ?? {},
+    inbox: (shared) => {
+      // Share cached/precomputed subviews so rebuilding `inbox` avoids double evaluation.
+      const approvals = shared.approvals ?? (domainCache.work?.version === liveVersionOf('work') ? domainCache.work.value?.approvals : undefined) ?? (shared.approvals = rt.approvalsView())
+      const computerLive = getDomainValue('computerLive', shared)
+      const browserHolds = getDomainValue('browserHolds', shared)
+      const learning = getDomainValue('learning', shared)
+      return rt.inboxView?.({ approvals, computerLive, browserHolds, learning }) ?? null
+    },
+    plugins: () => rt.pluginsSummary?.() ?? null,
+    speech: () => Boolean(ctx.get?.('speechController')),
+    userQuestions: () => rt.userQuestionsView?.() ?? [],
+    sessionQueues: () => rt.sessionQueuesView?.() ?? {},
+    botTails: () => buildBotTails(),
+    telemetryPrompt: () => rt.telemetry?.shouldPromptNotice?.() === true,
+    releaseNotes: () => rt.releaseNotesView?.() ?? null,
+    sideAppOpens: () => rt.sideAppOpensView?.() ?? {},
+    corruptSessions: () => rt.corruptSessionsView?.() ?? {},
   }
+  const buildDomain = (domain, shared) => (Object.hasOwn(DOMAIN_BUILDERS, domain) ? DOMAIN_BUILDERS[domain](shared) : undefined)
 
   const getDomainValue = (domain, shared, { fresh = false } = {}) => {
     const version = liveVersionOf(domain)
@@ -1249,7 +1247,9 @@ export function install(rt) {
           const livePayload = clientVersions !== null
             ? { liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta }
             : answer.buildAll({ fresh: body.since === undefined })
-          const out = { ...view({ omitModels }), liveKey: answer.key, ...livePayload }
+          const out = omitModels
+            ? { ...view({ omitModels: true }), liveKey: answer.key, ...livePayload }
+            : { ...view(), liveKey: answer.key, ...livePayload }
           return ok(body.avatars === 'ref' ? rt.slimAvatars(out) : out)
         }
         case 'models':
@@ -1320,10 +1320,22 @@ export function install(rt) {
         }
         // A long Bot post's file (attachLong), for the group chat's "Show all".
         case 'file-text': {
-          if (typeof body.file?.attachmentId !== 'string') return fail('No file named', 'bot/invalid')
+          if (typeof body.file?.attachmentId !== 'string' || body.file.attachmentId.trim() === '') return fail('No file named', 'bot/invalid')
           await rt.load()
           await rt.loadSecrets()
-          const read = await rt.fileText(body.file, undefined, rt.roomFileTextMask())
+          // Remote callers must never pass an unverified attachmentId (or spoof a team
+          // sessionId) to read attachments belonging to isolated Classic Agents or
+          // unadopted standalone DSH sessions. Resolve the server-owned attachment record
+          // strictly within the caller's authorized sessions before reading bytes.
+          const resolvedFile = remote
+            ? (typeof rt.mobileEndpoint === 'function'
+                ? await rt.mobileEndpoint('file-text-resolve', body, {
+                    allowAgents: meta?.browser === true ? meta?.allowBrowserAgents === true : true,
+                  })
+                : undefined)
+            : body.file
+          if (resolvedFile === undefined) return fail('This file cannot be read here', 'bot/unavailable')
+          const read = await rt.fileText(resolvedFile, undefined, rt.roomFileTextMask())
           return read === undefined ? fail('This file cannot be read here', 'bot/unavailable') : ok(read)
         }
         case 'earlier':
@@ -1687,6 +1699,7 @@ export function install(rt) {
             typeof body.parentSessionId === 'string' && body.parentSessionId !== '' ? body.parentSessionId : undefined,
           ))
         case 'dismiss-question':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.questions, body.sessionId) !== undefined) {
             const card = state.questions[body.sessionId]
@@ -1703,6 +1716,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'dismiss-view':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]

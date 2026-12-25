@@ -471,10 +471,11 @@ test('client pull merges liveDelta without scanning or deep-diffing unchanged LI
   assert.equal(secretsAccessed, false, 'mergeLiveRosterDelta must not read omitted LIVE_ROSTER_FIELDS')
   assert.deepEqual(merged, { botTails: { 'bot-a': { lastAt: 20, preview: 'Delta update' } } })
 
-  // Second pull sends applied liveVersions and updates only botTails.
+  // Second pull sends applied liveVersions and updates only botTails
+  // (existing-bot tail-only churn updates roster.botTails without resetting poll backoff).
   const prevSecrets = store.roster.getSnapshot().secrets
   const prevConnectors = store.roster.getSnapshot().connectors
-  assert.equal(await pull(), true)
+  assert.equal(await pull(), false)
   assert.deepEqual(sentPayloads[1].liveVersions, { botTails: 'run-1:1', secrets: 'run-1:1', connectors: 'run-1:1', work: 'run-1:1' })
   assert.deepEqual(store.roster.getSnapshot().botTails, { 'bot-a': { lastAt: 20, preview: 'Delta update' } })
   assert.equal(store.roster.getSnapshot().secrets, prevSecrets, 'unchanged secrets reference must stay intact')

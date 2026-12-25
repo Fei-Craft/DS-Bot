@@ -30885,6 +30885,46 @@ function shareField(nextVal, prevVal) {
   if (prevVal === void 0) return nextVal;
   return deepEqual(nextVal, prevVal) ? prevVal : nextVal;
 }
+function shareMap(next, prev) {
+  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out = {};
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i];
+    if (Object.hasOwn(prev, key)) {
+      const kept = deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      out[key] = kept;
+      if (allSame && !Object.is(kept, prev[key])) allSame = false;
+    } else {
+      out[key] = next[key];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
+}
+function shareScopedMap(next, prev, mapKeys) {
+  if (next === null || typeof next !== "object" || Array.isArray(next)) return next;
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev)) return next;
+  const nextKeys = Object.keys(next);
+  const prevKeys = Object.keys(prev);
+  let allSame = nextKeys.length === prevKeys.length;
+  const out = {};
+  for (let i = 0; i < nextKeys.length; i += 1) {
+    const key = nextKeys[i];
+    if (Object.hasOwn(prev, key)) {
+      const kept = mapKeys.has(key) ? shareMap(next[key], prev[key]) : deepEqual(next[key], prev[key]) ? prev[key] : next[key];
+      out[key] = kept;
+      if (allSame && !Object.is(kept, prev[key])) allSame = false;
+    } else {
+      out[key] = next[key];
+      allSame = false;
+    }
+  }
+  return allSame ? prev : out;
+}
 function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return [];
   if (!Array.isArray(prevList) || !prevById) return nextList;
@@ -33862,16 +33902,16 @@ function createTeamStore({
   const update = createSource({ available: false, phase: "idle" });
   const questionDrafts = createQuestionDrafts({ storage });
   const memoryNews = createSource({});
-  let memoryNewsKey;
+  let lastMemoryNews;
   const noteMemoryNews = (next) => {
-    const key = JSON.stringify(next);
-    if (key === memoryNewsKey) return;
-    const opening = memoryNewsKey === void 0;
-    memoryNewsKey = key;
+    if (lastMemoryNews !== void 0 && deepEqual(next, lastMemoryNews)) return false;
+    const opening = lastMemoryNews === void 0;
+    lastMemoryNews = next;
     memoryNews.set((state) => Object.fromEntries(Object.entries(next).map(([id, entry]) => [
       id,
       state[id]?.at === entry.at ? state[id] : { ...entry, seen: opening ? 0 : Date.now() }
     ])));
+    return true;
   };
   const partFor = (id) => partForRoster(roster.getSnapshot(), id);
   const seenKey = (id) => seenKeyOf(roster.getSnapshot(), id);
@@ -34139,6 +34179,20 @@ function createAvatarRefCache(call2) {
 
 // src/client/team-core/pull.js
 init_i18n();
+var WORK_MAP_KEYS = /* @__PURE__ */ new Set(["bots", "agents", "rooms", "delegations", "waiting", "turns", "steered", "canBackground"]);
+var COMPUTER_MAP_KEYS = /* @__PURE__ */ new Set(["bots", "asks", "holds"]);
+function hasNonTailRosterDiff(changed, prevTails) {
+  const keys = Object.keys(changed);
+  if (keys.length === 0) return false;
+  if (keys.some((key) => key !== "botTails")) return true;
+  const nextTails = changed.botTails;
+  if (!nextTails || typeof nextTails !== "object") return true;
+  if (!prevTails || typeof prevTails !== "object") return true;
+  for (const id of Object.keys(nextTails)) {
+    if (!Object.hasOwn(prevTails, id)) return true;
+  }
+  return false;
+}
 var LIVE_ROSTER_FIELDS = [
   ["readOnly", null, "nullable"],
   "secretStore",
@@ -34222,6 +34276,7 @@ function createTeamPull({
   let liveKey;
   let appliedRosterLiveKey;
   let appliedLiveVersions = {};
+  let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
     const known = roster.getSnapshot();
@@ -34240,27 +34295,67 @@ function createTeamPull({
     const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
     const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
     if (value.liveKey !== void 0) liveKey = value.liveKey;
-    if (isDelta || !liveSame) {
-      for (const [key, slice] of [["activity", activity], ["work", work], ["computerLive", computer]]) {
-        if (value[key] !== void 0 && (isDelta || !deepEqual(value[key], slice.getSnapshot()))) slice.set(value[key]);
+    let nonTailLiveChanged = false;
+    if (!liveSame) {
+      if (value.activity !== void 0) {
+        const prevActivity = activity.getSnapshot();
+        const nextActivity = shareMap(value.activity, prevActivity);
+        if (nextActivity !== prevActivity) {
+          activity.set(nextActivity);
+          nonTailLiveChanged = true;
+        }
       }
-      if (value.memoryNews !== void 0) store.noteMemoryNews(value.memoryNews);
-      onLiveValue?.(value);
+      if (value.work !== void 0) {
+        const prevWork = work.getSnapshot();
+        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS);
+        if (nextWork !== prevWork) {
+          work.set(nextWork);
+          nonTailLiveChanged = true;
+        }
+      }
+      if (value.computerLive !== void 0) {
+        const prevComputer = computer.getSnapshot();
+        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS);
+        if (nextComputer !== prevComputer) {
+          computer.set(nextComputer);
+          nonTailLiveChanged = true;
+        }
+      }
+      if (value.memoryNews !== void 0 && store.noteMemoryNews(value.memoryNews) === true) {
+        nonTailLiveChanged = true;
+      }
+      let nextLiveValue = value;
+      if (value.sessionQueues !== void 0) {
+        const nextQueues = shareMap(value.sessionQueues, lastSessionQueues);
+        if (nextQueues !== lastSessionQueues) {
+          lastSessionQueues = nextQueues;
+          nonTailLiveChanged = true;
+        }
+        nextLiveValue = { ...value, sessionQueues: nextQueues };
+      } else if (!isDelta) {
+        lastSessionQueues = void 0;
+      }
+      onLiveValue?.(nextLiveValue);
     }
     const current2 = roster.getSnapshot();
     const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
     const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
     const applyLiveRoster = (base) => {
-      if (!base.ready) return;
-      if (!isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey) return;
+      if (!base.ready) return false;
+      if (!isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey) return false;
       const changed = isDelta ? mergeLiveRosterDelta(value, base) : diffLiveRosterFields(value, base);
-      if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed });
+      let rosterUrgent = false;
+      if (Object.keys(changed).length > 0) {
+        rosterUrgent = hasNonTailRosterDiff(changed, base.botTails);
+        roster.set({ ...base, ...changed });
+      }
       if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
       if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
+      return rosterUrgent;
     };
     if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
-      applyLiveRoster(current2);
-      return liveChanged;
+      const rosterUrgent = applyLiveRoster(current2);
+      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
     }
     const { state: hydrated, incomplete } = await avatarRefs.hydrate(value);
     if (order < applied) return false;
@@ -34269,8 +34364,8 @@ function createTeamPull({
     const sameState = hydrated.revision === latest.revision && hydrated.modelsKey === latest.modelsKey && latest.ready;
     const avatarsChanged = sameState && ((hydrated.bots ?? []).some((bot) => bot?.avatar?.image !== latest.byId?.[bot.id]?.avatar?.image) || (hydrated.rooms ?? []).some((room2) => room2?.avatar?.image !== latest.roomsById?.[room2.id]?.avatar?.image));
     if (sameState && !avatarsChanged) {
-      applyLiveRoster(latest);
-      return liveChanged;
+      const rosterUrgent = applyLiveRoster(latest);
+      return liveChanged ? nonTailLiveChanged || rosterUrgent : false;
     }
     if (!store.hasSeenRecords()) {
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
@@ -34303,6 +34398,7 @@ function createTeamPull({
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
     appliedLiveVersions = {};
+    lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
 }
@@ -46725,6 +46821,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-group-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-event-group-list:not(.bt-event-group-chips) .bt-event{justify-content:flex-start;min-height:26px;margin:0;padding:1px 2px}
 .bt-event-group-list:not(.bt-event-group-chips) .bt-event :is(button:not(.bt-soft),button.bt-event-whole){border-radius:8px;height:26px;padding:3px 8px 3px 6px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event>button:first-child:not(.bt-soft){margin-left:-6px}
+.bt-event-group-list:not(.bt-event-group-chips) .bt-event>span:first-child{padding-left:0}
 .bt-event-group-list.bt-event-group-chips{flex-direction:row;flex-wrap:wrap;align-items:center;align-content:flex-start;gap:6px;padding:8px 10px 10px}
 .bt-event-chip{display:inline-flex;align-items:center;gap:5px;height:28px;max-width:100%;padding:0 9px 0 6px;border:0;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,box-shadow .12s ease,color .12s ease}
 .bt-event-chip:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
@@ -81580,6 +81678,7 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
         const entryKey2 = `${call2.callId ?? item.key ?? idx}:${itemCalls}`;
         switch (tool) {
           case "tool_search": {
+            homogeneous = false;
             const q2 = arg("query");
             preview = q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools");
             break;
@@ -108152,6 +108251,237 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 }
 `;
 
+// src/client/host-service.js
+var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
+var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
+function mergeSessionStatusAndPending(statusMap, pendingMap) {
+  if (!pendingMap || pendingMap.size === 0) return statusMap ?? EMPTY_SESSION_STATUS;
+  const base = statusMap ?? EMPTY_SESSION_STATUS;
+  const merged = new Map(base);
+  for (const [sessionId, entry] of pendingMap) {
+    const interaction = entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
+    if (interaction === void 0) continue;
+    const existing = merged.get(sessionId);
+    merged.set(sessionId, { ...existing ?? { running: false }, pendingInteraction: interaction });
+  }
+  return merged;
+}
+function contextPropertyKeys(name) {
+  if (typeof name !== "string" || name.length === 0) return [];
+  if (name.includes(".")) return [name, name.replaceAll(".", ":")];
+  if (name.includes(":")) return [name, name.replaceAll(":", ".")];
+  return [name];
+}
+function hasContextProperty(ctx, name) {
+  const props = ctx?.reflect?.props;
+  if (!props) return false;
+  return contextPropertyKeys(name).some((key) => Object.hasOwn(props, key));
+}
+function resolveServiceKey(ctx, serviceName, propName) {
+  const dotted = `${serviceName}.${propName}`;
+  const colon = `${serviceName}:${propName}`;
+  const props = ctx?.reflect?.props;
+  if (props && Object.hasOwn(props, colon) && !Object.hasOwn(props, dotted)) return colon;
+  return dotted;
+}
+function resolveServiceInjectKeys(ctx, serviceName, propName) {
+  const dotted = `${serviceName}.${propName}`;
+  const colon = `${serviceName}:${propName}`;
+  const props = ctx?.reflect?.props;
+  if (props) {
+    const hasColon = Object.hasOwn(props, colon);
+    const hasDotted = Object.hasOwn(props, dotted);
+    if (hasColon && !hasDotted) return [colon];
+    if (hasDotted && !hasColon) return [dotted];
+  }
+  return [dotted, colon];
+}
+function readServiceMember(ctx, serviceName, propName) {
+  const keys = contextPropertyKeys(`${serviceName}.${propName}`);
+  for (const key of keys) {
+    const direct = ctx?.get?.(key);
+    if (direct !== void 0) return direct;
+  }
+  if (hasContextProperty(ctx, keys[0])) return void 0;
+  return ctx?.get?.(serviceName)?.[propName];
+}
+function callServiceMethod(ctx, serviceName, methodName, ...args) {
+  const keys = contextPropertyKeys(`${serviceName}.${methodName}`);
+  for (const key of keys) {
+    const direct = ctx?.get?.(key);
+    if (typeof direct === "function") return direct(...args);
+  }
+  if (hasContextProperty(ctx, keys[0])) return void 0;
+  const service2 = ctx?.get?.(serviceName);
+  return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
+}
+function createSessionStatusSource(ctx) {
+  const uiSession = ctx.uiSession;
+  const listeners6 = /* @__PURE__ */ new Set();
+  const pendingListeners = /* @__PURE__ */ new Set();
+  let disposed = false;
+  let active = null;
+  let unsubActive = null;
+  let injectedSource = null;
+  let fallbackSource = null;
+  let activePending = null;
+  let unsubPending = null;
+  let injectedPending = null;
+  let fallbackPending = null;
+  let cachedStatusRef;
+  let cachedPendingRef;
+  let cachedMerged = EMPTY_SESSION_STATUS;
+  const emit = () => {
+    if (disposed) return;
+    for (const listener of Array.from(listeners6)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  };
+  const emitPending = () => {
+    if (disposed) return;
+    for (const listener of Array.from(pendingListeners)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+    emit();
+  };
+  const rebind = () => {
+    if (disposed) return;
+    const next = injectedSource ?? fallbackSource ?? null;
+    if (next === active) return;
+    unsubActive?.();
+    unsubActive = null;
+    active = next;
+    if (active && typeof active.subscribe === "function") {
+      unsubActive = active.subscribe(emit);
+    }
+    emit();
+  };
+  const rebindPending = () => {
+    if (disposed) return;
+    const next = injectedPending ?? fallbackPending ?? null;
+    if (next === activePending) return;
+    unsubPending?.();
+    unsubPending = null;
+    activePending = next;
+    if (activePending && typeof activePending.subscribe === "function") {
+      unsubPending = activePending.subscribe(emitPending);
+    }
+    emitPending();
+  };
+  const fibers = [];
+  const watchSplitObservable = (serviceName, propName, onUpdate) => {
+    if (typeof ctx.inject !== "function") return;
+    const keys = resolveServiceInjectKeys(ctx, serviceName, propName);
+    const values = /* @__PURE__ */ new Map();
+    const colonKey = `${serviceName}:${propName}`;
+    const dottedKey = `${serviceName}.${propName}`;
+    const publish2 = () => {
+      onUpdate(values.get(colonKey) ?? values.get(dottedKey) ?? null);
+    };
+    for (const key of keys) {
+      const fiber = ctx.inject([key], (scope) => {
+        scope.effect(() => {
+          if (disposed) return () => {
+          };
+          const observable = scope[key];
+          values.set(key, observable && typeof observable.getSnapshot === "function" ? observable : null);
+          publish2();
+          return () => {
+            values.delete(key);
+            publish2();
+          };
+        }, `ds-bot: ${key}`);
+      });
+      if (fiber) fibers.push(fiber);
+    }
+  };
+  watchSplitObservable("uiSession", "sessionStatus", (source) => {
+    injectedSource = source;
+    rebind();
+  });
+  watchSplitObservable("uiSession", "pendingInteractions", (pending) => {
+    injectedPending = pending;
+    rebindPending();
+  });
+  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
+    const direct = uiSession?.sessionStatus;
+    if (direct && typeof direct.getSnapshot === "function") {
+      fallbackSource = direct;
+      rebind();
+    }
+  }
+  if (!hasContextProperty(ctx, "uiSession.pendingInteractions")) {
+    const directPending = uiSession?.pendingInteractions;
+    if (directPending && typeof directPending.getSnapshot === "function") {
+      fallbackPending = directPending;
+      rebindPending();
+    }
+  }
+  const getMergedSnapshot = () => {
+    if (disposed) return EMPTY_SESSION_STATUS;
+    const statusMap = active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS;
+    const pendingMap = activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS;
+    if (statusMap === cachedStatusRef && pendingMap === cachedPendingRef) return cachedMerged;
+    cachedStatusRef = statusMap;
+    cachedPendingRef = pendingMap;
+    cachedMerged = mergeSessionStatusAndPending(statusMap, pendingMap);
+    return cachedMerged;
+  };
+  return {
+    hasActiveSource: () => !disposed && (active !== null || activePending !== null),
+    source: {
+      getSnapshot: getMergedSnapshot,
+      subscribe: (listener) => {
+        if (disposed) return () => {
+        };
+        listeners6.add(listener);
+        return () => {
+          listeners6.delete(listener);
+        };
+      }
+    },
+    pendingInteractions: {
+      getSnapshot: () => disposed ? EMPTY_PENDING_INTERACTIONS : activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS,
+      subscribe: (listener) => {
+        if (disposed) return () => {
+        };
+        pendingListeners.add(listener);
+        return () => {
+          pendingListeners.delete(listener);
+        };
+      }
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      unsubActive?.();
+      unsubActive = null;
+      active = null;
+      injectedSource = null;
+      fallbackSource = null;
+      unsubPending?.();
+      unsubPending = null;
+      activePending = null;
+      injectedPending = null;
+      fallbackPending = null;
+      cachedStatusRef = void 0;
+      cachedPendingRef = void 0;
+      cachedMerged = EMPTY_SESSION_STATUS;
+      listeners6.clear();
+      pendingListeners.clear();
+      for (const fiber of fibers.splice(0)) {
+        fiber?.dispose?.();
+      }
+    }
+  };
+}
+
 // src/client/settings-preferences.js
 var import_react110 = require("react");
 var import_react_dom19 = require("react-dom");
@@ -108430,7 +108760,7 @@ function settingsPreferences(ctx) {
       subscribe: (listener) => ctx.get("sidebarRightTabs")?.subscribe(listener) ?? (() => {
       })
     },
-    permissionCatalog: () => Promise.resolve().then(() => ctx.get("remote.permissionPresets")?.catalog() ?? { ok: false }),
+    permissionCatalog: () => Promise.resolve().then(() => readServiceMember(ctx, "remote", "permissionPresets")?.catalog() ?? { ok: false }),
     subscribePermission: (listener) => {
       const stop = ctx.get("remote")?.$on?.("permission-presets/catalog-changed", listener);
       const reset = ctx.on?.("connection/reset", listener);
@@ -110200,7 +110530,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         (0, import_react113.createElement)(
           "div",
           { className: "bt-settings-head-end" },
-          dsh && shown === "general" ? (0, import_react113.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
+          typeof dsh?.renderSlot === "function" && shown === "general" ? (0, import_react113.createElement)("div", { className: "bt-settings-actions" }, dsh.renderSlot("settings.action", {})) : null,
           showSectionGuide ? (0, import_react113.createElement)("button", {
             type: "button",
             className: "bt-icon-btn bt-tour-trigger",
@@ -113956,197 +114286,6 @@ function createConnectionFeedback(onChange, {
   };
 }
 
-// src/client/host-service.js
-var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
-var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
-function mergeSessionStatusAndPending(statusMap, pendingMap) {
-  if (!pendingMap || pendingMap.size === 0) return statusMap ?? EMPTY_SESSION_STATUS;
-  const base = statusMap ?? EMPTY_SESSION_STATUS;
-  const merged = new Map(base);
-  for (const [sessionId, entry] of pendingMap) {
-    const interaction = entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
-    if (interaction === void 0) continue;
-    const existing = merged.get(sessionId);
-    merged.set(sessionId, { ...existing ?? { running: false }, pendingInteraction: interaction });
-  }
-  return merged;
-}
-function hasContextProperty(ctx, name) {
-  const props = ctx?.reflect?.props;
-  return Boolean(props && Object.hasOwn(props, name));
-}
-function readServiceMember(ctx, serviceName, propName) {
-  const dotted = `${serviceName}.${propName}`;
-  const direct = ctx?.get?.(dotted);
-  if (direct !== void 0) return direct;
-  if (hasContextProperty(ctx, dotted)) return void 0;
-  return ctx?.get?.(serviceName)?.[propName];
-}
-function callServiceMethod(ctx, serviceName, methodName, ...args) {
-  const dotted = `${serviceName}.${methodName}`;
-  const direct = ctx?.get?.(dotted);
-  if (typeof direct === "function") return direct(...args);
-  if (hasContextProperty(ctx, dotted)) return void 0;
-  const service2 = ctx?.get?.(serviceName);
-  return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
-}
-function createSessionStatusSource(ctx) {
-  const uiSession = ctx.uiSession;
-  const listeners6 = /* @__PURE__ */ new Set();
-  const pendingListeners = /* @__PURE__ */ new Set();
-  let disposed = false;
-  let active = null;
-  let unsubActive = null;
-  let dottedSource = null;
-  let fallbackSource = null;
-  let activePending = null;
-  let unsubPending = null;
-  let dottedPending = null;
-  let fallbackPending = null;
-  let cachedStatusRef;
-  let cachedPendingRef;
-  let cachedMerged = EMPTY_SESSION_STATUS;
-  const emit = () => {
-    if (disposed) return;
-    for (const listener of Array.from(listeners6)) {
-      try {
-        listener();
-      } catch {
-      }
-    }
-  };
-  const emitPending = () => {
-    if (disposed) return;
-    for (const listener of Array.from(pendingListeners)) {
-      try {
-        listener();
-      } catch {
-      }
-    }
-    emit();
-  };
-  const rebind = () => {
-    if (disposed) return;
-    const next = dottedSource ?? fallbackSource ?? null;
-    if (next === active) return;
-    unsubActive?.();
-    unsubActive = null;
-    active = next;
-    if (active && typeof active.subscribe === "function") {
-      unsubActive = active.subscribe(emit);
-    }
-    emit();
-  };
-  const rebindPending = () => {
-    if (disposed) return;
-    const next = dottedPending ?? fallbackPending ?? null;
-    if (next === activePending) return;
-    unsubPending?.();
-    unsubPending = null;
-    activePending = next;
-    if (activePending && typeof activePending.subscribe === "function") {
-      unsubPending = activePending.subscribe(emitPending);
-    }
-    emitPending();
-  };
-  const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
-    scope.effect(() => {
-      if (disposed) return () => {
-      };
-      const status = scope["uiSession.sessionStatus"];
-      dottedSource = status && typeof status.getSnapshot === "function" ? status : null;
-      rebind();
-      return () => {
-        dottedSource = null;
-        rebind();
-      };
-    }, "ds-bot: uiSession.sessionStatus");
-  }) : null;
-  const pendingFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.pendingInteractions"], (scope) => {
-    scope.effect(() => {
-      if (disposed) return () => {
-      };
-      const pending = scope["uiSession.pendingInteractions"];
-      dottedPending = pending && typeof pending.getSnapshot === "function" ? pending : null;
-      rebindPending();
-      return () => {
-        dottedPending = null;
-        rebindPending();
-      };
-    }, "ds-bot: uiSession.pendingInteractions");
-  }) : null;
-  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
-    const direct = uiSession?.sessionStatus;
-    if (direct && typeof direct.getSnapshot === "function") {
-      fallbackSource = direct;
-      rebind();
-    }
-  }
-  if (!hasContextProperty(ctx, "uiSession.pendingInteractions")) {
-    const directPending = uiSession?.pendingInteractions;
-    if (directPending && typeof directPending.getSnapshot === "function") {
-      fallbackPending = directPending;
-      rebindPending();
-    }
-  }
-  const getMergedSnapshot = () => {
-    if (disposed) return EMPTY_SESSION_STATUS;
-    const statusMap = active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS;
-    const pendingMap = activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS;
-    if (statusMap === cachedStatusRef && pendingMap === cachedPendingRef) return cachedMerged;
-    cachedStatusRef = statusMap;
-    cachedPendingRef = pendingMap;
-    cachedMerged = mergeSessionStatusAndPending(statusMap, pendingMap);
-    return cachedMerged;
-  };
-  return {
-    hasActiveSource: () => !disposed && (active !== null || activePending !== null),
-    source: {
-      getSnapshot: getMergedSnapshot,
-      subscribe: (listener) => {
-        if (disposed) return () => {
-        };
-        listeners6.add(listener);
-        return () => {
-          listeners6.delete(listener);
-        };
-      }
-    },
-    pendingInteractions: {
-      getSnapshot: () => disposed ? EMPTY_PENDING_INTERACTIONS : activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS,
-      subscribe: (listener) => {
-        if (disposed) return () => {
-        };
-        pendingListeners.add(listener);
-        return () => {
-          pendingListeners.delete(listener);
-        };
-      }
-    },
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      unsubActive?.();
-      unsubActive = null;
-      active = null;
-      dottedSource = null;
-      fallbackSource = null;
-      unsubPending?.();
-      unsubPending = null;
-      activePending = null;
-      dottedPending = null;
-      fallbackPending = null;
-      cachedStatusRef = void 0;
-      cachedPendingRef = void 0;
-      cachedMerged = EMPTY_SESSION_STATUS;
-      listeners6.clear();
-      pendingListeners.clear();
-      dottedFiber?.dispose?.();
-      pendingFiber?.dispose?.();
-    }
-  };
-}
-
 // src/client/settings-shell.js
 var import_react120 = require("react");
 var import_react_dom21 = require("react-dom");
@@ -114945,10 +115084,26 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         };
       }, "ds-bot: code work view row");
     }),
-    ctx.inject(["remote", "remote.settings", "configForms"], (scope) => {
-      if (!scope.remote.$host?.isLoopback) return;
-      scope.effect(() => {
-        const doc = documentSource(scope.configForms.describe(), () => scope.remote.settings.openSettingsDocument());
+    (() => {
+      const bindings = /* @__PURE__ */ new Map();
+      let activeBinding = null;
+      let cleanupAction = null;
+      let disposed = false;
+      const releaseAction = () => {
+        const off = cleanupAction;
+        cleanupAction = null;
+        activeBinding = null;
+        off?.();
+      };
+      const rebind = () => {
+        if (disposed) return;
+        const nextBinding = bindings.get("remote:settings") ?? bindings.get("remote.settings") ?? null;
+        if (nextBinding?.settings === activeBinding?.settings && nextBinding?.configForms === activeBinding?.configForms) return;
+        releaseAction();
+        if (!nextBinding) return;
+        activeBinding = nextBinding;
+        const { configForms, settings } = nextBinding;
+        const doc = documentSource(configForms.describe(), () => settings.openSettingsDocument());
         const off = slots.inject("settings.action", () => slots.register({
           name: "settings.action",
           id: "open-document",
@@ -114959,12 +115114,34 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
             void doc.load();
           } })
         }, OpenDocumentAction));
-        return () => {
+        cleanupAction = () => {
           off();
           doc.dispose();
         };
-      }, "ds-bot: settings file action");
-    })
+      };
+      const subFibers = resolveServiceInjectKeys(ctx, "remote", "settings").map((key) => ctx.inject(["remote", key, "configForms"], (scope) => {
+        if (!scope.remote.$host?.isLoopback) return;
+        scope.effect(() => {
+          if (disposed) return () => {
+          };
+          const settings = scope[key] ?? readServiceMember(scope, "remote", "settings");
+          if (!settings || typeof settings.openSettingsDocument !== "function") return () => {
+          };
+          bindings.set(key, { configForms: scope.configForms, settings });
+          rebind();
+          return () => {
+            bindings.delete(key);
+            rebind();
+          };
+        }, `ds-bot: settings file action (${key})`);
+      }));
+      return () => {
+        disposed = true;
+        bindings.clear();
+        releaseAction();
+        for (const fiber of subFibers) fiber?.dispose?.();
+      };
+    })()
   ];
   return {
     openOnboarding,
@@ -132961,11 +133138,11 @@ ${rules.join("\n")}` : rules.join("\n");
         if (controller === void 0 || span === void 0) return;
         controller.toggleSource(CHATS_SOURCE, { trigger: "@", query: "", quoted: false, position: "inline", span });
       },
-      speech: () => ctx.get("remote.speech") ?? void 0,
+      speech: () => readServiceMember(ctx, "remote", "speech") ?? void 0,
       voiceSetup: (providerId) => {
         const navigation = ctx.get("pluginNavigation");
         if (navigation !== void 0) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) };
-        const speech = ctx.get("remote.speech");
+        const speech = readServiceMember(ctx, "remote", "speech");
         return speech === void 0 || typeof providerId !== "string" || providerId.trim() === "" ? null : { prepare: () => requestPreparation(speech, providerId) };
       },
       closingReply: (sessionId, turn) => {
@@ -133272,15 +133449,30 @@ ${rules.join("\n")}` : rules.join("\n");
         offDirectMounted = null;
         off?.();
       };
-      const mountedFiber = scope.inject(["sidebarRight.mounted"], (mountedScope) => {
-        mountedScope.effect(() => {
+      let activeMounted = null;
+      let offInjectedMounted = null;
+      const injectedMounted = /* @__PURE__ */ new Map();
+      const rebindInjectedMounted = () => {
+        const next = injectedMounted.get("sidebarRight:mounted") ?? injectedMounted.get("sidebarRight.mounted") ?? null;
+        if (next === activeMounted) return;
+        offInjectedMounted?.();
+        offInjectedMounted = null;
+        activeMounted = next;
+        if (activeMounted && typeof activeMounted.subscribe === "function") {
           releaseDirectMounted();
-          const off = mountedScope["sidebarRight.mounted"]?.subscribe?.(() => switchWindow.moved());
+          offInjectedMounted = activeMounted.subscribe(() => switchWindow.moved()) ?? null;
+        }
+      };
+      const mountedFibers = resolveServiceInjectKeys(scope, "sidebarRight", "mounted").map((key) => scope.inject([key], (mountedScope) => {
+        mountedScope.effect(() => {
+          injectedMounted.set(key, mountedScope[key] ?? null);
+          rebindInjectedMounted();
           return () => {
-            off?.();
+            injectedMounted.delete(key);
+            rebindInjectedMounted();
           };
-        }, "ds-bot: sidebarRight.mounted");
-      });
+        }, `ds-bot: ${key}`);
+      }));
       if (!hasContextProperty(scope, "sidebarRight.mounted")) {
         offDirectMounted = scope.sidebarRight?.mounted?.subscribe?.(() => switchWindow.moved()) ?? null;
       }
@@ -133294,7 +133486,11 @@ ${rules.join("\n")}` : rules.join("\n");
         clearTimeout(switchTimer);
         observer2.disconnect();
         releaseDirectMounted();
-        mountedFiber.dispose();
+        offInjectedMounted?.();
+        offInjectedMounted = null;
+        activeMounted = null;
+        injectedMounted.clear();
+        for (const fiber of mountedFibers) fiber?.dispose?.();
         offUi();
       };
     }, "ds-bot: one right panel");
@@ -133442,6 +133638,13 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });
+  const PLUGIN_DSH = Object.freeze({
+    ownWindow: false,
+    sections: Object.freeze([]),
+    items: Object.freeze([]),
+    renderSlot: () => null
+  });
+  const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -133466,7 +133669,7 @@ ${rules.join("\n")}` : rules.join("\n");
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
     () => shadow("settings.launcher", { priority: BOT_PRIORITY, inject: face2 }, AccountLauncher),
-    () => shadow("shell.overlay", { id: "bot", order: 50, inject: face2 }, Overlays),
+    () => shadow("shell.overlay", { id: "bot", order: 50, inject: overlayFace }, Overlays),
     () => shadow("shell.overlay", { id: "bot-signin", order: 55, inject: face2 }, DeepSeekSignIn),
     () => shadow("shell.overlay", { id: "bot-toast", order: 60, inject: face2 }, ErrorToast)
   ];
