@@ -3474,10 +3474,12 @@ export function openCoordinationDb({
         }
       }
 
+      const hasDispatched = Array.isArray(fromJson(work.meta_json)?.dispatchedSessions)
+        && fromJson(work.meta_json).dispatchedSessions.length > 0
       let targetStatus = nextStatus
       if (targetStatus === undefined) {
-        targetStatus = openReqWaits > 0 ? 'waiting' : 'idle'
-      } else if (targetStatus === 'idle' && openReqWaits > 0) {
+        targetStatus = (openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle'
+      } else if (targetStatus === 'idle' && (openReqWaits > 0 || hasDispatched)) {
         targetStatus = 'waiting'
       }
 

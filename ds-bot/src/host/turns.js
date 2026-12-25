@@ -702,10 +702,15 @@ export function install(rt) {
       clearTimeout(record.timer)
       record.timer = null
     }
-    const timeout = Number.isFinite(explicitDelayMs)
-      ? Math.max(10, Math.trunc(explicitDelayMs))
-      : Math.max(10, dispatchedSessionTimeoutMs)
-    record.deadlineAt = Date.now() + timeout
+    const nowMs = Date.now()
+    // Combine an inactivity timeout with a hard wall-clock ceiling (4x timeoutMs) so
+    // continuously active children persist renewals across restarts yet stay strictly bounded.
+    const maxDeadlineAt = (Number.isFinite(record.since) ? record.since : nowMs) + Math.max(40, dispatchedSessionTimeoutMs * 4)
+    const desiredDeadline = Number.isFinite(explicitDelayMs)
+      ? (nowMs + Math.max(10, Math.trunc(explicitDelayMs)))
+      : Math.min(nowMs + Math.max(10, dispatchedSessionTimeoutMs), maxDeadlineAt)
+    const timeout = Math.max(10, desiredDeadline - nowMs)
+    record.deadlineAt = nowMs + timeout
     record.timer = setTimeout(() => {
       record.timer = null
       const removed = removeDispatchedRecord(record.parentSessionId, record.childKey)
@@ -719,6 +724,17 @@ export function install(rt) {
       })
     }, timeout)
     record.timer.unref?.()
+  }
+
+  const renewDispatchedActivity = (parentSessionId, record, eventTime, { forcePersist = false } = {}) => {
+    record.lastActivityAt = eventTime ?? Date.now()
+    const prevPersisted = record.persistedDeadlineAt ?? 0
+    armDispatchedTimeout(record)
+    const persistInterval = Math.min(30_000, Math.max(10, Math.floor(dispatchedSessionTimeoutMs / 4)))
+    if (record.workId && (forcePersist || (record.deadlineAt - prevPersisted) >= persistInterval)) {
+      record.persistedDeadlineAt = record.deadlineAt
+      persistDispatchedSessionsForWork(parentSessionId, record.workId)
+    }
   }
 
   const detectEndedLocalChildOutcome = (childSessionId, since) => {
@@ -736,7 +752,9 @@ export function install(rt) {
 
   const noteDispatchedSessionStart = (parentSessionId, { childSessionId, callId, workId, parentTurn, label, since = Date.now(), deadlineAt, persist = true } = {}) => {
     if (typeof parentSessionId !== 'string' || parentSessionId === '') return undefined
-    if (!rt.isBotSession(parentSessionId) && !rt.roomOf(parentSessionId)) return undefined
+    // Track only Bot-to-Bot `#W...` works on DM sessions; exclude group `room_work` sessions
+    // (which settle via `roomWaiters`/`stopRoomTurn` and never use `adoptDispatchedSessionContinuation`).
+    if (!rt.isBotSession(parentSessionId) || rt.groupOwners.has(parentSessionId) || rt.roomOf(parentSessionId) !== undefined) return undefined
     // Only track dispatched sessions owned by a non-foreground tracked `#W...` work so ordinary
     // foreground chat `create_session` calls never block session part rollover for 15 minutes.
     const normalizedWorkId = typeof workId === 'string' && workId !== '' && !workId.startsWith('fg:') ? workId : undefined
@@ -794,6 +812,7 @@ export function install(rt) {
     map.set(childKey, record)
     dispatchedSessionParent.set(childKey, parentSessionId)
     armDispatchedTimeout(record, initialDelay)
+    record.persistedDeadlineAt = record.deadlineAt
     if (persist && record.workId) persistDispatchedSessionsForWork(parentSessionId, record.workId)
     return record
   }
@@ -825,7 +844,7 @@ export function install(rt) {
     const nowMs = Date.now()
     const ended = []
     try {
-      for (const work of db.listWorks?.({ statuses: ['running', 'waiting'], limit: null }) ?? []) {
+      for (const work of db.listWorks?.({ statuses: ['running', 'waiting', 'queued', 'idle'], limit: null }) ?? []) {
         const list = work?.meta?.dispatchedSessions
         if (!Array.isArray(list) || list.length === 0) continue
         const surviving = []
@@ -908,32 +927,27 @@ export function install(rt) {
     if (record === undefined) return false
     if (event.type === 'turn/start') {
       record.sawChildTurnStart = true
-      record.lastActivityAt = event.time ?? Date.now()
       if (record.graceTimer) {
         clearTimeout(record.graceTimer)
         record.graceTimer = null
       }
-      armDispatchedTimeout(record)
-      if (record.workId) persistDispatchedSessionsForWork(parentSessionId, record.workId)
+      renewDispatchedActivity(parentSessionId, record, event.time, { forcePersist: true })
       return true
     }
     if (event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'tool/ptc-dispatch') {
-      record.lastActivityAt = event.time ?? Date.now()
-      armDispatchedTimeout(record)
+      renewDispatchedActivity(parentSessionId, record, event.time)
       return true
     }
     if (event.type === 'turn/end') {
       const reasonKind = event.data?.reason?.kind
       if (reasonKind === 'yielded') {
-        record.lastActivityAt = event.time ?? Date.now()
-        armDispatchedTimeout(record)
+        renewDispatchedActivity(parentSessionId, record, event.time)
         return true
       }
       if ((rt.runningJobs?.(childSessionId)?.length ?? 0) > 0
         || rt.waitsForApproval?.(childSessionId) === true
         || hasSubagents(childSessionId)) {
-        record.lastActivityAt = event.time ?? Date.now()
-        armDispatchedTimeout(record)
+        renewDispatchedActivity(parentSessionId, record, event.time)
         return true
       }
       if (reasonKind === 'error' || reasonKind === 'aborted') {

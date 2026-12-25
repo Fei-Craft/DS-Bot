@@ -3511,8 +3511,8 @@ export function install(rt) {
       return
     }
     const eligibleStatus = onlyWhenWaiting
-      ? work.status === 'waiting'
-      : (work.status === 'waiting' || work.status === 'running')
+      ? (work.status === 'waiting' || work.status === 'queued')
+      : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued')
     if (!eligibleStatus) {
       if (!siblingsActive) void kickScheduler({ workId })
       return
@@ -6414,9 +6414,11 @@ export function install(rt) {
           }
         } else if (activeAuth) {
           if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
+          const yieldHasDispatched = work.kind !== 'foreground' && rt.hasDispatchedSessions?.(sessionId, active.workId) === true
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
+            ...(yieldHasDispatched ? { nextStatus: 'waiting' } : {}),
             expectedRevision: active.claimedRevision,
             expectedInboxSeq: deliveryCommitted ? active.claimedInboxSeq : (work.lastConsumedSeq ?? 0),
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),

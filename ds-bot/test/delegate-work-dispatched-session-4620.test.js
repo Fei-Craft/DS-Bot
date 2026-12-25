@@ -839,3 +839,104 @@ test('#4620-R3: reconcileDeliveryStatus preserves dispatchedSessions, parallel s
   assert.match(textOf(followupsOf('b')[4].content), /child-ended-restart.*error/i)
   assert.equal(rt.coordDb.getWork(w3Id).meta?.dispatchedSessions, undefined)
 })
+
+test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices & restart hydration, activity persists bounded deadline, and group sessions stay excluded', async (t) => {
+  // 1) R3-P1-1: turn/yielded while a dispatched session is active must park #W in waiting (not idle).
+  const { rt, agents, emit, tool, stop } = await start(team())
+  t.after(stop)
+  const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
+
+  await tool('delegate_work', { to: 'Writer', goal: 'Yielded turn with dispatched child', deliver_to: 'me' }, 'a')
+  const w1Msg = followupsOf('b')[0]
+  const w1Id = w1Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
+  emit('b', 'tool/call', { callId: 'c-yld', name: 'create_session', arguments: '{"title":"yield-review"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-yld', content: [{ type: 'text', text: '{"session_id":"rev-yield"}' }] } })
+  emit('b', 'assistant/message', assistantText('Yielded while waiting on yield-review.'))
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'yielded' } })
+
+  assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting', 'turn/yielded with active dispatched session must stay waiting, not idle')
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'rev-yield finished cleanly' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'rev-yield' },
+  })
+  emit('b', 'assistant/message', assistantText('Settled after yielded turn receipt.'))
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settled(() => rt.coordDb.getWork(w1Id).status === 'done')
+
+  // 2) R3-P1-2: stopChat stopping two sibling dispatched sessions persists BOTH notices even after S1 flips work to queued.
+  await tool('delegate_work', { to: 'Writer', goal: 'Two siblings stopped together', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 2)
+  const w2Msg = followupsOf('b')[1]
+  const w2Id = w2Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'user/message', { content: w2Msg.content, source: w2Msg.source })
+  emit('b', 'tool/call', { callId: 'c-s1', name: 'create_session', arguments: '{"title":"sib-1"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-s1', content: [{ type: 'text', text: '{"session_id":"sib-1"}' }] } })
+  emit('b', 'tool/call', { callId: 'c-s2', name: 'create_session', arguments: '{"title":"sib-2"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-s2', content: [{ type: 'text', text: '{"session_id":"sib-2"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on sib-1 and sib-2.'))
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'waiting')
+
+  await rt.stopChat('b')
+  const inboxText = rt.coordDb.listInbox(w2Id).map(m => m.bodyPreview ?? m.payload?.renderedText ?? '').join('\n')
+  assert.match(inboxText, /sib-1.*stopped by the user/i)
+  assert.match(inboxText, /sib-2.*stopped by the user/i)
+
+  // 3) R3-P1-4: activity renewal persists updated deadlineAt to SQLite and caps it at since + 4 * timeoutMs.
+  rt.configureDispatchedSessions({ timeoutMs: 120, settleGraceMs: 25 })
+  await tool('delegate_work', { to: 'Writer', goal: 'Persisted activity renewal', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 3)
+  const w3Msg = followupsOf('b')[2]
+  const w3Id = w3Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'user/message', { content: w3Msg.content, source: w3Msg.source })
+  emit('b', 'tool/call', { callId: 'c-act', name: 'create_session', arguments: '{"title":"act-review"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-act', content: [{ type: 'text', text: '{"session_id":"rev-act"}' }] } })
+  emit('b', 'assistant/message', assistantText('Waiting on rev-act.'))
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  const initialEntry = rt.coordDb.getWork(w3Id).meta.dispatchedSessions[0]
+  await delay(45)
+  emit('rev-act', 'tool/call', { callId: 'child-tool-1', name: 'read_file', arguments: '{}' })
+  const renewedEntry = rt.coordDb.getWork(w3Id).meta.dispatchedSessions[0]
+  assert.ok(renewedEntry.deadlineAt > initialEntry.deadlineAt, 'child activity must persist renewed deadlineAt to SQLite')
+  assert.ok(renewedEntry.deadlineAt <= initialEntry.since + 120 * 4 + 20, 'renewed deadlineAt must respect bounded hard cap')
+  await tool('cancel_work', { target: 'W3', reason: 'cleanup' }, 'a')
+
+  // 4) R3-P1-3: hydrateDispatchedSessions restores active dispatchedSessions on a queued work across restart.
+  const hostA = await start(team(), { keepHome: true })
+  const homeQ = hostA.home
+  t.after(() => rmSync(homeQ, { recursive: true, force: true, maxRetries: 5 }))
+  await hostA.tool('delegate_work', { to: 'Writer', goal: 'Queued work restart hydration', deliver_to: 'me' }, 'a')
+  const qMsg = hostA.agents.get('b').calls[0][1]
+  const qId = qMsg.source.coordWorkId
+  hostA.emit('b', 'turn/start', { turn: 1 })
+  hostA.emit('b', 'user/message', { content: qMsg.content, source: qMsg.source })
+  hostA.emit('b', 'tool/call', { callId: 'c-q1', name: 'create_session', arguments: '{"title":"q-c1"}' })
+  hostA.emit('b', 'tool/result', { message: { toolCallId: 'c-q1', content: [{ type: 'text', text: '{"session_id":"q-c1"}' }] } })
+  hostA.emit('b', 'tool/call', { callId: 'c-q2', name: 'create_session', arguments: '{"title":"q-c2"}' })
+  hostA.emit('b', 'tool/result', { message: { toolCallId: 'c-q2', content: [{ type: 'text', text: '{"session_id":"q-c2"}' }] } })
+  hostA.emit('b', 'assistant/message', assistantText('Waiting on q-c1 and q-c2.'))
+  hostA.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // Force qId to 'queued' with q-c2 still active in meta.dispatchedSessions before restart.
+  hostA.rt.coordDb.receiveMessage({ workId: qId, kind: 'revise', bodyPreview: 'queued update', payload: { role: 'continue', text: 'update' }, wake: true })
+  assert.equal(hostA.rt.coordDb.getWork(qId).status, 'queued')
+  await hostA.stop({ removeHome: false })
+
+  const hostB = await start(null, { home: homeQ, keepHome: true })
+  t.after(() => hostB.stop({ removeHome: false }))
+  hostB.rt.hydrateDispatchedSessions()
+  assert.equal(hostB.rt.hasDispatchedSessions('b', qId), true, 'queued work must rehydrate its active dispatchedSessions on restart')
+
+  // 5) R3-P2-1: group room_work sessions must not leak into dispatchedSessions tracking.
+  const grp = await start(team({ group: true }))
+  t.after(grp.stop)
+  grp.emit('gb', 'turn/start', { turn: 1 })
+  grp.emit('gb', 'tool/call', { callId: 'c-grp', name: 'create_session', arguments: '{"title":"grp-helper"}' })
+  grp.emit('gb', 'tool/result', { message: { toolCallId: 'c-grp', content: [{ type: 'text', text: '{"session_id":"grp-child"}' }] } })
+  grp.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(grp.rt.hasDispatchedSessions('gb'), false, 'group member session must not leak into dispatchedSessions')
+})
