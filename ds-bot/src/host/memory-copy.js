@@ -181,9 +181,10 @@ export const reviewRequest = ({ who, tag = 'own', teamWrites = false, numbered, 
   `Write every new or changed entry in ${language}.`,
 ].join('\n')
 
-export const askRequest = ({ name, group = false, numbered, left = 0, language, text }) => [
+export const askRequest = ({ name, group = false, numbered, left = 0, mainLeft = 0, language, text }) => [
   group ? `Entries of the group chat "${name}" (group: shared by its members):` : `Entries of ${name} (yours: ${name}'s own; team: shared by every Bot):`,
   ...(numbered.length > 0 ? numbered.map((item, index) => `[${index + 1}] (${item.scope}${item.file.topic ? ` · ${item.file.topic}` : ''}) ${item.text}`) : ['(none yet)']),
+  ...(mainLeft > 0 ? [`(${mainLeft} entries from MEMORY.md are not shown.)`] : []),
   ...(left > 0 ? [`(${left} older topic entries are not shown.)`] : []),
   '',
   `Write reply and every new entry in ${language}. The user says:`,

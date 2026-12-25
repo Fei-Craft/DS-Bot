@@ -26,7 +26,6 @@ const RETIRED = 'retired.jsonl'
 const NOTE_MAX = 120
 const ITEMS_SHOWN = 20
 // Bounded per-pass entry budget so large multi-topic memories never overflow context or pending.json.
-const TIDY_CHARS_MIN = 4_000
 const TIDY_CHARS_DEFAULT = 24_000
 const TIDY_CHARS_MAX = 32_000
 const PINNED_CONTEXT_MAX = 4_000
@@ -154,7 +153,7 @@ export function parseTidy(text) {
 
 export function installTidy(rt, memory) {
   const { ctx, config, state } = rt
-  const { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, changedSince, changedSinceAsync, noteWindow, windowUsable, USER, readdGuarded, teamCoreLinesAsync } = memory
+  const { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, changedSince, changedSinceAsync, shotWindow, memoryCharBudget, USER, readdGuarded, teamCoreLinesAsync } = memory
   const readScope = loadScopeAsync ?? (async scope => loadScope(scope))
   const readSearchEntries = searchEntriesAsync ?? (async scope => searchEntries(scope))
   const hasChangedSince = changedSinceAsync ?? (async (key, time) => changedSince(key, time))
@@ -211,10 +210,14 @@ export function installTidy(rt, memory) {
   const scopeEntries = (job, files) => allEntries(job.scope.kind === 'team' ? files.slice(1) : files)
   const offeredOf = (job, files) => scopeEntries(job, files).filter(entry => !isPinned(entry))
   const pinnedOf = (job, files, day) => scopeEntries(job, files).filter(entry => isPinned(entry) && !isExpired(entry, day))
-  const tidyBudget = (keeper) => {
-    const usable = windowUsable?.(keeper)
+  // The tidy prompt fits the model it runs on: `shotWindow` resolves that model's input room
+  // (and notes the Bot's own window when no memory model is set), and the character budget is a
+  // token budget in the worst case, minus the system text the tidy prompt carries.
+  const tidyBudget = async (job, profileChanged) => {
+    const usable = await shotWindow(job.keeper).catch(() => undefined)
     if (usable === undefined) return TIDY_CHARS_DEFAULT
-    return Math.min(TIDY_CHARS_MAX, Math.max(TIDY_CHARS_MIN, Math.floor(usable * 0.25)))
+    const system = tidySystem({ who: job.who, max: 99, scopeKind: job.scope.kind, profileChanged })
+    return Math.min(TIDY_CHARS_MAX, memoryCharBudget(usable, system))
   }
 
   const maxChangesFor = (total, profileChanged) => (
@@ -228,7 +231,6 @@ export function installTidy(rt, memory) {
     const day = today()
     const profileChanged = reason === 'profile'
     const minEntries = profileChanged ? 1 : entriesMinFor()
-    if (!expiredOnly) await noteWindow?.(job.keeper)?.catch?.(() => {})
     const files = await settled(() => readScope(job.scope))
     const offered = offeredOf(job, files)
     const pinned = pinnedOf(job, files, day)
@@ -243,7 +245,7 @@ export function installTidy(rt, memory) {
       && Array.isArray(priorForSelection?.profileAuditSkip)
       ? new Set(priorForSelection.profileAuditSkip.filter(key => typeof key === 'string' && key.includes(':')))
       : undefined
-    const { selected, omitted } = selectTidyEntries(open, tidyBudget(job.keeper), priorSkipKeys)
+    const { selected, omitted } = selectTidyEntries(open, await tidyBudget(job, profileChanged), priorSkipKeys)
     let profileAudited = false
     let teamCoreSnapshot = ''
     let usedLlm = false
@@ -751,6 +753,14 @@ export function installTidy(rt, memory) {
     if (typeof config.memoryTidyBackoffMs === 'number' && config.memoryTidyBackoffMs >= 0) return config.memoryTidyBackoffMs
     return FAILURE_BACKOFF_MS[Math.min(count - 1, FAILURE_BACKOFF_MS.length - 1)]
   }
+  // A failure belongs to the memory model setting it happened under: changing or clearing the
+  // setting is a different attempt and must not wait out the old backoff (up to 12 hours).
+  const failureKey = key => `${key}\u0000${state.prefs.memoryReviewModel ?? ''}`
+  const clearFailures = (key) => {
+    for (const entry of [...failures.keys()]) {
+      if (entry === key || entry.startsWith(`${key}\u0000`)) failures.delete(entry)
+    }
+  }
   async function tick() {
     if (running || rt.readOnly() !== undefined) return
     running = true
@@ -765,21 +775,22 @@ export function installTidy(rt, memory) {
         const idx = (start + offset) % list.length
         const job = list[idx]
         const key = scopeKey(job.scope)
-        const priorFailure = failures.get(key)
+        const fkey = failureKey(key)
+        const priorFailure = failures.get(fkey)
         if (priorFailure !== undefined && now < priorFailure.until) continue
         const reason = await dueReasonAsync(job)
         if (reason === undefined) continue
-        picked = { job, key, reason, idx }
+        picked = { job, key, fkey, reason, idx }
         break
       }
       if (picked === undefined) return
       nextJobIndex = (picked.idx + 1) % list.length
       try {
         await tidy(picked.job, { expiredOnly: picked.reason === 'expired', reason: picked.reason })
-        failures.delete(picked.key)
+        failures.delete(picked.fkey)
       } catch (error) {
-        const count = (failures.get(picked.key)?.count ?? 0) + 1
-        failures.set(picked.key, { count, until: Date.now() + backoffFor(count) })
+        const count = (failures.get(picked.fkey)?.count ?? 0) + 1
+        failures.set(picked.fkey, { count, until: Date.now() + backoffFor(count) })
         rt.warn('ds-bot: the memory tidy of %s failed: %s', picked.key, error?.message ?? error)
       }
     } catch (error) {
@@ -822,7 +833,7 @@ export function installTidy(rt, memory) {
     const scope = ownScope(bot.id)
     const key = scopeKey(scope)
     if (bot.role !== prev?.role || bot.instructions !== prev?.instructions || bot.workDir !== prev?.workDir) {
-      failures.delete(key)
+      clearFailures(key)
       const epoch = (profileVersion.get(key) ?? 0) + 1
       profileVersion.set(key, epoch)
       profileDirty.add(key)
@@ -855,12 +866,12 @@ export function installTidy(rt, memory) {
     )
     if (dirty || last?.day !== today()) {
       await tidy(job, { reason: dirty ? 'profile' : 'changed' })
-      failures.delete(key)
+      clearFailures(key)
     }
   }
   const forgetScope = (key) => {
     if (typeof key === 'string') {
-      failures.delete(key)
+      clearFailures(key)
       profileDirty.delete(key)
       profileVersion.delete(key)
     }

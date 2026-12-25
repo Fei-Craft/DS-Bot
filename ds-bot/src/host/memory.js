@@ -84,10 +84,12 @@ const SUMMARY_TEXT_MAX = 8_000
 const ASK_TEXT_MAX = 2_000
 const ASK_CHANGES_MAX = 20
 // Bounded prompt budgets for panel summary and panel Q&A so large multi-topic memories
-// never overflow the keeper's context window.
-const PANEL_MEMORY_MIN = 8_000
+// never overflow the keeper's context window. A char budget is a token budget in the worst
+// case: a CJK character is about one token.
 const PANEL_MEMORY_DEFAULT = 24_000
 const PANEL_MEMORY_MAX = 48_000
+// Room kept for the request headings and per-entry framing that the char budget does not count.
+const MEMORY_FRAME_TOKENS = 64
 // A write the tools refused, and a write that broke. The code says which, so
 // nothing has to read the message to know what happened.
 const FAILED = 'memory/failed'
@@ -3186,8 +3188,15 @@ export function install(rt) {
     const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
     // The adapter's default guides the first request. An explicit retry budget
     // can exceed that default when a thinking model ran out of room.
-    const first = Math.min(info?.defaultMaxTokens ?? SUMMARY_MAX_TOKENS, SUMMARY_MAX_TOKENS)
-    const retry = first < SUMMARY_MAX_TOKENS ? SUMMARY_MAX_TOKENS : SUMMARY_RETRY_MAX_TOKENS
+    // The answer has to fit beside its prompt in the route's own window: a small memory model gets
+    // the room its window leaves, not the fixed 16k/32k ladder. With no declared window the ladder
+    // stays as it was.
+    const resolved = await contextRuntime.resolveWindow(undefined, { route, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
+    const room = resolved !== undefined && resolved.source !== 'default' && resolved.window > 0
+      ? Math.max(1, resolved.window - estimateTokens(system) - estimateTokens(text) - MEMORY_FRAME_TOKENS)
+      : undefined
+    const first = Math.min(info?.defaultMaxTokens ?? SUMMARY_MAX_TOKENS, SUMMARY_MAX_TOKENS, room ?? Number.MAX_SAFE_INTEGER)
+    const retry = Math.min(first < SUMMARY_MAX_TOKENS ? SUMMARY_MAX_TOKENS : SUMMARY_RETRY_MAX_TOKENS, room ?? Number.MAX_SAFE_INTEGER)
     const budgets = [first, retry]
     const messages = [{ role: 'user', content: [{ type: 'text', text }] }]
     if (tag !== undefined) rt.tagUsage?.(messages, tag)
@@ -3247,10 +3256,19 @@ export function install(rt) {
       : `The model wrote nothing within ${where}; no complete answer was written`)
   }
 
-  // A served model can still refuse the call (a key without access, say), and
-  // desiredModel only falls back for models that are not served; so a failed call
-  // is tried once more on the profile default.
-  async function botShot(bot, system, text, tag, { reviewRoute, signal, crossProviderText, onCrossProvider, forbidCrossProvider = false } = {}) {
+  // The model the user picked for memory work. A local CLI Bot keeps its own CLI: its
+  // memory is answered where it runs, not by moving the work to a cloud model.
+  const memoryReviewRoute = () => {
+    const route = splitRef(state.prefs.memoryReviewModel)
+    return route?.model && !rt.isLocalAgentRoute?.(route.provider) ? route : undefined
+  }
+  // Every memory call runs on the model the user picked for memory work. A served model can still
+  // refuse the call (a key without access, say), and desiredModel only falls back for models that
+  // are not served; so a failed call on the Bot's own model is tried once more on the profile
+  // default. A call on a model the user picked is not: that would hand the same conversation
+  // excerpt to a provider they did not choose. With nothing picked there is no such promise, so
+  // the retry every memory call always had stays.
+  async function botShot(bot, system, text, tag, { reviewRoute = memoryReviewRoute(), signal, crossProviderText, onCrossProvider, forbidCrossProvider = false } = {}) {
     const { route, authorizedProvider } = await resolveShotRoute(bot, reviewRoute)
     signal?.throwIfAborted()
     const payloadFor = (target) => {
@@ -3309,11 +3327,7 @@ export function install(rt) {
     }
   }
 
-  const reviewShot = (bot, system, text, tag, signal, options = {}) => {
-    const route = splitRef(state.prefs.memoryReviewModel)
-    const reviewRoute = route?.model && !rt.isLocalAgentRoute?.(route.provider) ? route : undefined
-    return botShot(bot, system, text, tag, { ...options, reviewRoute, signal })
-  }
+  const reviewShot = (bot, system, text, tag, signal, options = {}) => botShot(bot, system, text, tag, { ...options, signal })
 
   /** @type {Map<string, {hash:string, text:string, at:number}>} */
   const summaries = new Map()
@@ -3334,11 +3348,47 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
-  async function panelBudget(keeper) {
-    if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
-    const usable = keeper === undefined ? undefined : windowUsable(keeper)
+  // The route a memory shot really runs on: the configured model unless the Bot answers from its
+  // own CLI, where `modelFor` keeps the CLI and the setting does not apply.
+  async function shotRoute(bot) {
+    if (bot === undefined) return undefined
+    const reviewRoute = memoryReviewRoute()
+    if (reviewRoute === undefined) return undefined
+    const own = splitRef(await rt.desiredModel(bot).catch(() => undefined))
+    return rt.isLocalAgentRoute?.(own?.provider) === true ? undefined : reviewRoute
+  }
+  // The cache key of a summary failure: the route the shot really runs on. A local CLI Bot has
+  // no route key to change, so a different setting is not a different attempt.
+  const shotRouteKey = async (keeper) => {
+    const route = await shotRoute(keeper).catch(() => undefined)
+    return route === undefined ? '' : `${route.provider}/${route.model}`
+  }
+  // Input room for a memory shot, measured on the model it will run on: a small window picked for
+  // memory work must not be handed a prompt sized for the Bot's larger model.
+  async function shotWindow(keeper) {
+    if (keeper === undefined) return undefined
+    const route = await shotRoute(keeper).catch(() => undefined)
+    if (route === undefined) {
+      await noteWindow(keeper).catch(() => {})
+      return windowUsable(keeper)
+    }
+    const sid = rt.chatOf?.(keeper.id) ?? keeper.id
+    const resolved = await contextRuntime.resolveWindow(sid, { route, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
+    if (resolved === undefined || resolved.source === 'default' || !(resolved.window > 0)) return undefined
+    return linesFor({ window: resolved.window, reserve: resolved.reserve }).usable
+  }
+
+  // The character room a memory prompt has: a CJK character costs about one token, so a prompt of
+  // at most N characters stays inside N tokens whatever language the memory is in. The prompt gets
+  // the same 80% line the context steward keeps below the usable input room, minus the fixed
+  // system text and request framing it also carries. There is no fixed floor: a small window gets
+  // a small budget instead of the one sized for a large model.
+  const memoryCharBudget = (usable, fixed = '') => Math.max(0, Math.floor(usable * 0.8) - estimateTokens(fixed) - MEMORY_FRAME_TOKENS)
+
+  async function panelBudget(keeper, fixed = SUMMARY_SYSTEM) {
+    const usable = await shotWindow(keeper)
     if (usable === undefined) return PANEL_MEMORY_DEFAULT
-    return Math.min(PANEL_MEMORY_MAX, Math.max(PANEL_MEMORY_MIN, Math.floor(usable * 0.25)))
+    return Math.min(PANEL_MEMORY_MAX, memoryCharBudget(usable, fixed))
   }
 
   // Fits MEMORY.md first, then takes newest entries round-robin across topics so every
@@ -3381,6 +3431,8 @@ export function install(rt) {
 
   // Ranks topic entries by word overlap with the user's panel question (then newest) so
   // memoryAsk stays within budget while prioritizing entries the user is asking about.
+  // The main entries are offered first, but they count against the same budget as the topics:
+  // a small window must not receive a MEMORY.md section sized for a large one.
   function boundedAskEntries(loadedScopes, question, budget) {
     const main = []
     const topics = []
@@ -3388,18 +3440,26 @@ export function install(rt) {
       for (const entry of allEntries(files.slice(0, 1))) main.push({ ...entry, scope: tag })
       for (const entry of allEntries(files.slice(1))) topics.push({ ...entry, scope: tag })
     }
-    let used = main.reduce((sum, entry) => sum + entry.text.length, 0)
+    const lineCost = entry => entry.text.length + 32
     const asked = wordsOf(question)
     const shared = entry => [...wordsOf(`${entry.text} ${entry.file.topic ?? ''}`)].filter(word => asked.has(word)).length
+    let used = 0
+    const keptMain = new Set()
+    for (const entry of main) {
+      if (used + lineCost(entry) > budget) continue
+      used += lineCost(entry)
+      keptMain.add(entry)
+    }
     const ordered = topics.map((entry, at) => ({ entry, at, score: shared(entry) }))
       .sort((a, b) => b.score - a.score || String(b.entry.meta?.added ?? '').localeCompare(String(a.entry.meta?.added ?? '')) || a.at - b.at)
     const kept = new Set()
     for (const { entry } of ordered) {
-      if (used + entry.text.length > budget) continue
-      used += entry.text.length
+      if (used + lineCost(entry) > budget) continue
+      used += lineCost(entry)
       kept.add(entry)
     }
-    return { numbered: [...main, ...topics.filter(entry => kept.has(entry))], left: topics.length - kept.size }
+    const shownMain = main.filter(entry => keptMain.has(entry))
+    return { numbered: [...shownMain, ...topics.filter(entry => kept.has(entry))], left: topics.length - kept.size, mainLeft: main.length - shownMain.length }
   }
 
   // What a panel is about: a Bot (`botId`) or a group chat (`roomId`), the memory it
@@ -3439,8 +3499,11 @@ export function install(rt) {
       summaries.set(panel.id, value)
       summaryFailures.delete(panel.id)
       if (canWriteNow()) await writeText(summaryPath(panel.id), JSON.stringify(value, null, 2))
-    })().catch((error) => {
-      summaryFailures.set(panel.id, { hash, model, message: error?.message ?? String(error) })
+    })().catch(async (error) => {
+      // The failure belongs to the route that ran, read when the call ends: the setting may have
+      // changed while the budget was resolving, and a local CLI Bot has no route key to change.
+      const route = await shotRouteKey(keeper)
+      summaryFailures.set(panel.id, { hash, model, route, message: error?.message ?? String(error) })
       rt.warn('ds-bot: memory summary for %s failed: %s', panel.name, error)
     }).finally(() => summarizing.delete(panel.id))
     summarizing.set(panel.id, job)
@@ -3461,7 +3524,8 @@ export function install(rt) {
     const hash = createHash('sha256').update(JSON.stringify([language, ...Object.values(loaded).map(files => activeLinesFor(files, day))])).digest('hex')
     const [saved, tidy] = await Promise.all([savedSummaryAsync(panel.id), tidyViewAsync(panel.scopes)])
     const prior = summaryFailures.get(panel.id)
-    const failed = prior?.hash === hash && prior.model === panel.keeper?.model ? prior : undefined
+    const routeKey = await shotRouteKey(panel.keeper)
+    const failed = prior?.hash === hash && prior.model === panel.keeper?.model && prior.route === routeKey ? prior : undefined
     const wanted = body.regenerate === true || (body.summarize === true && saved?.hash !== hash && failed === undefined)
     if (wanted && activeCount > 0 && panel.keeper !== undefined && !summarizing.has(panel.id)) startSummary(panel, loaded, language, hash, day)
     return {
@@ -3492,10 +3556,10 @@ export function install(rt) {
     if (text === '') throw new Error('Type a question or a change first')
     if (panel.group) await rt.loadSecrets?.()
     if (panel.group && rt.groupVaultUnavailable?.()) throw Object.assign(new Error('Unlock the vault before asking about group memory.'), { code: REFUSED })
-    const budget = await panelBudget(panel.keeper)
+    const budget = await panelBudget(panel.keeper, `${askSystem(panel.group)}\n${text}`)
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
-    const { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
-    const request = askRequest({ name: panel.name, group: panel.group, numbered, left, language: languageNow(), text })
+    const { numbered, left, mainLeft } = boundedAskEntries(loadedScopes, text, budget)
+    const request = askRequest({ name: panel.name, group: panel.group, numbered, left, mainLeft, language: languageNow(), text })
     const answer = parseAsk(await botShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
@@ -4027,7 +4091,7 @@ export function install(rt) {
     return entries.filter(entry => !isExpired(entry, day)).length
   }
 
-  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
+  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, shotWindow, memoryCharBudget, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
 
   async function memoryTidyUndo(body) {
     const panel = panelOf(body)

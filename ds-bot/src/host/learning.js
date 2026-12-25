@@ -687,6 +687,7 @@ export function install(rt) {
   // proposal still waiting is skipped: its chat is read again in the next pass.
   let running
   let failedRunUntil = 0
+  let failedRunModel
   let passController = new AbortController()
   let generation = 0
   async function run() {
@@ -848,10 +849,14 @@ export function install(rt) {
       if (!stopped && active() && !allFailed) {
         store.lastRun = Date.now()
         failedRunUntil = 0
+        failedRunModel = undefined
       }
       pruneSettled(store)
       await persist()
-      if (allFailed && !stopped) failedRunUntil = Date.now() + settings.retryMs
+      if (allFailed && !stopped) {
+        failedRunUntil = Date.now() + settings.retryMs
+        failedRunModel = state.prefs.memoryReviewModel ?? ''
+      }
       return made
     })().finally(() => { running = undefined })
     return running
@@ -859,7 +864,9 @@ export function install(rt) {
 
   const due = () => {
     if (!enabled() || stopped || stuck !== undefined) return false
-    if (Date.now() < failedRunUntil) return false
+    // The retry wait belongs to the memory model that failed: changing or clearing the setting
+    // makes the next pass due at once instead of waiting out the old 15 minutes.
+    if (Date.now() < failedRunUntil && failedRunModel === (state.prefs.memoryReviewModel ?? '')) return false
     const store = data()
     if (stuck !== undefined) return false
     const hasPending = Object.values(store.pending).some(sessions => sessions.length > 0)

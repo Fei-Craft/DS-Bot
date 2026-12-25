@@ -135,7 +135,7 @@ const ownChat = [
 // it says otherwise. `requireSession` turns down a request without a Session, as
 // some routes do.
 let rt
-function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies = [], config = {}, history = {}, reasoning = { efforts: [{ id: 'off' }, { id: 'high' }] }, models = ['v4'], defaultModel, modelMaxTokens, requireSession = false } = {}) {
+function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies = [], config = {}, history = {}, reasoning = { efforts: [{ id: 'off' }, { id: 'high' }] }, models = ['v4'], defaultModel, modelMaxTokens, modelInfo, requireSession = false } = {}) {
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
   const services = defaultModel === undefined ? {} : { agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: defaultModel }) } }
   const ctx = fakeContext({ services })
@@ -146,7 +146,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies =
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
       listModels: async () => models.map(id => ({ id })),
-      resolveModelInfo: async () => ({ reasoning, ...(modelMaxTokens === undefined ? {} : { defaultMaxTokens: modelMaxTokens }) }),
+      resolveModelInfo: async (provider, model) => (modelInfo !== undefined ? modelInfo(provider, model) : { reasoning, ...(modelMaxTokens === undefined ? {} : { defaultMaxTokens: modelMaxTokens }) }),
       async* stream(request) {
         requests.push(request)
         if (requireSession && request.sessionId === undefined) throw new Error('400: {"type":"MissingSessionID","message":"Request is missing x-opencode-session"}')
@@ -3244,7 +3244,10 @@ test('a turn whose Session moves to a fresh part before its review is still revi
   assert.deepEqual(Object.keys(JSON.parse(read('reviewed.json'))), ['chat:b2'])
 })
 
-test('an opt-in model routes automatic reviews, not memory panel calls', async (t) => {
+// #3100: the setting is "the model memory work runs on", so the panel and the learning jobs use it
+// too. A local CLI Bot keeps its own CLI (see the test below), and with nothing set every call keeps
+// the Bot's own model.
+test('an opt-in model routes every memory call, not just automatic reviews', async (t) => {
   const replies = [JSON.stringify({ changes: [] }), JSON.stringify({ changes: [] }), 'You like tea.', JSON.stringify({ reply: 'No changes.', changes: [] })]
   const { ctx, call, tool, requests, stop } = start({ replies, models: ['v4', 'flash'], config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
@@ -3259,8 +3262,198 @@ test('an opt-in model routes automatic reviews, not memory panel calls', async (
   await summarized(call)
   assert.equal((await call('memory-view', { botId: 'b2' })).value.summary?.text, 'You like tea.')
   assert.equal((await call('memory-ask', { botId: 'b2', text: 'What do you remember?' })).ok, true)
-  assert.deepEqual(requests.map(request => request.model), ['flash', 'flash', 'v4', 'v4'])
+  assert.deepEqual(requests.map(request => request.model), ['flash', 'flash', 'flash', 'flash'], 'the panel reads with the memory model too')
   assert.equal((await call('set-prefs', { memoryReviewModel: null })).value.memoryReviewModel, undefined)
+})
+
+// #3100: the learning jobs and the tidy job call `botShot` with their own tag shape. They now run on
+// the same model the setting names, so the promise "memory work uses this model" holds everywhere.
+test('the learning and tidy shots run on the memory model once it is set', async (t) => {
+  const { call, requests, stop } = start({ replies: ['ok', 'ok'], models: ['v4', 'flash'] })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/flash' })).ok, true)
+  const bot = { id: 'b2' }
+  const learningTag = { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-learn-skill:b2' }
+  const tidyTag = { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-tidy:b2' }
+  assert.equal(await rt.botShot(bot, 'system', 'learn', learningTag), 'ok')
+  assert.equal(await rt.botShot(bot, 'system', 'tidy', tidyTag), 'ok')
+  assert.deepEqual(requests.map(request => request.model), ['flash', 'flash'])
+})
+
+// #3133 review: a call on a model the user picked must never be retried on the profile default —
+// that would hand the same excerpt to a provider they did not choose.
+test('a failing memory model is not retried on the profile default', async (t) => {
+  const { call, requests, stop } = start({
+    replies: [{ text: '', finish: 'error', failure: '403 Forbidden' }, { text: '', finish: 'error', failure: '403 Forbidden' }, 'ok'],
+    models: ['v4', 'flash', 'review'],
+    defaultModel: 'flash',
+  })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  const bot = { id: 'b2' }
+  for (const tag of [{ sessionId: 'chat-b2', kind: 'memory' }, { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-learn-skill:b2' }]) {
+    await assert.rejects(() => rt.botShot(bot, 'system', 'text', tag), /403 Forbidden/)
+  }
+  assert.deepEqual(requests.map(request => request.model), ['review', 'review'], 'the configured model is asked once each, never the default')
+})
+
+// The failure belongs to the choice that produced it: changing the setting lets the panel try again.
+test('a summary failure does not outlive the memory model that failed', async (t) => {
+  const replies = [{ text: '', finish: 'error', failure: '403 Forbidden' }, 'You like tea.']
+  const { call, tool, requests, stop } = start({ replies, models: ['v4', 'flash', 'review'], defaultModel: 'flash', config: { memoryReviewDelayMs: 0 } })
+  t.after(() => stop())
+  await call('state', {})
+  await tool('bot_remember', { text: 'Likes tea' }, 'b2')
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  assert.equal(requests.map(request => request.model).at(-1), 'review', 'the summary ran on the configured model')
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary, null, 'and it failed')
+  // Clearing the setting makes the same summary a different attempt.
+  assert.equal((await call('set-prefs', { memoryReviewModel: null })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary?.text, 'You like tea.', 'the cleared setting lets the panel try again')
+})
+
+// Nothing set: every call is exactly what it was before the setting existed.
+test('without a memory model every shot keeps the Bot\'s own model', async (t) => {
+  const { call, requests, stop } = start({ replies: ['ok', 'ok', 'ok'], models: ['v4', 'flash'] })
+  t.after(() => stop())
+  await call('state', {})
+  const bot = { id: 'b2' }
+  assert.equal(await rt.botShot(bot, 'system', 'review', { sessionId: 'chat-b2', kind: 'memory' }), 'ok')
+  assert.equal(await rt.botShot(bot, 'system', 'learn', { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-learn-skill:b2' }), 'ok')
+  assert.equal(await rt.botShot(bot, 'system', 'tidy', { sessionId: 'chat-b2', kind: 'memory', cacheKey: 'mem-tidy:b2' }), 'ok')
+  assert.deepEqual(requests.map(request => request.model), ['v4', 'v4', 'v4'])
+})
+
+// #3133 review: a small memory model must not be handed a prompt sized for the Bot's large
+// window. A CJK character is about one token, so the character budget is the route's usable
+// input room, not a fixed quarter of it, and it has no fixed floor.
+test('a small memory model shrinks the panel and ask budgets below the old floors', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
+  const dir = join(home, 'memory', 'bots', 'b2')
+  mkdirSync(dir, { recursive: true })
+  const zh = '记'.repeat(280)
+  const main = Array.from({ length: 25 }, (_, i) => `- ${zh} 主区 ${i} [id: m${String(i).padStart(3, '0')}; added: 2026-09-01]`)
+  writeFileSync(join(dir, 'MEMORY.md'), `# Memory\n\n${main.join('\n')}\n\n## Index\n- [[work]]\n`)
+  const topic = Array.from({ length: 40 }, (_, i) => `- ${zh} 工作 ${i} [id: w${String(i).padStart(3, '0')}; added: 2026-09-01]`)
+  writeFileSync(join(dir, 'work.md'), `# work\n\n${topic.join('\n')}\n`)
+  const info = (provider, model) => {
+    if (model === 'small') return { context: { contextWindow: 8_000 }, defaultMaxTokens: 2_000 }
+    if (model === 'big') return { context: { contextWindow: 16_000 }, defaultMaxTokens: 2_000 }
+    if (model === 'tight') return { context: { contextWindow: 8_000 }, defaultMaxTokens: 6_000 }
+    return {}
+  }
+  const replies = ['## Overview\nSmall.\n', JSON.stringify({ reply: 'ok', changes: [] }), '## Overview\nBig.\n', '## Overview\nTight.\n']
+  const { call, requests, stop } = start({ home, replies, models: ['v4', 'small', 'big', 'tight'], modelInfo: info })
+  t.after(() => stop())
+  await call('state', {})
+
+  // Window 8 000 with defaultMaxTokens 2 000: usable = 6 000 tokens. The summary prompt stays
+  // below the old 8 000-character floor, inside the usable room, and the answer budget below the
+  // model's own 2 000-token default.
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/small' })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  const smallSummary = requests[0]
+  assert.equal(smallSummary.model, 'small')
+  const smallPrompt = smallSummary.messages[0].content[0].text
+  assert.ok(smallPrompt.length < 8_000, `the summary prompt stays below the old floor, got ${smallPrompt.length}`)
+  assert.ok(estimateTokens(smallPrompt) <= 6_000, 'and inside the usable window')
+  assert.ok(smallSummary.maxTokens <= 2_000, `the output room follows the window, got ${smallSummary.maxTokens}`)
+
+  // The question and its system text come out of the same budget, and the main entries count
+  // against it: the 25-entry MEMORY.md alone is more than the ask budget at this window.
+  const asked = await call('memory-ask', { botId: 'b2', text: '我记了什么？' })
+  assert.equal(asked.ok, true, JSON.stringify(asked))
+  const smallAsk = requests[1].messages[0].content[0].text
+  assert.ok(smallAsk.length < 6_000, `the ask prompt stays inside the small window, got ${smallAsk.length}`)
+  assert.ok(estimateTokens(smallAsk) <= 6_000, 'the ask prompt fits the usable window')
+  assert.match(smallAsk, /entries from MEMORY\.md are not shown/, 'main entries are trimmed by the same budget')
+  assert.ok(requests[1].maxTokens <= 2_000)
+
+  // A 16 000-token window gets more room: the budget grows with the window.
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/big' })).ok, true)
+  await call('memory-view', { botId: 'b2', regenerate: true })
+  await summarized(call)
+  const bigSummary = requests[2]
+  assert.equal(bigSummary.model, 'big')
+  const bigPrompt = bigSummary.messages[0].content[0].text
+  assert.ok(bigPrompt.length > smallPrompt.length, `a larger window gets a larger budget, got ${bigPrompt.length} vs ${smallPrompt.length}`)
+  assert.ok(estimateTokens(bigPrompt) <= 14_000, 'and stays inside its own usable window')
+
+  // A model that declares a default output budget larger than what is left of its small window:
+  // the answer budget is capped by the room beside the prompt, not by the default.
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/tight' })).ok, true)
+  await call('memory-view', { botId: 'b2', regenerate: true })
+  await summarized(call)
+  const tight = requests[3]
+  assert.equal(tight.model, 'tight')
+  const tightPrompt = tight.messages[0].content[0].text
+  assert.ok(tight.maxTokens <= 8_000 - estimateTokens(tightPrompt), `the answer budget fits beside its prompt, got ${tight.maxTokens} with ${estimateTokens(tightPrompt)} prompt tokens`)
+  assert.ok(tight.maxTokens < 6_000, `the 6 000-token default does not fit the window, got ${tight.maxTokens}`)
+})
+
+// #3133 review: the failure key is the route the call really ran on, read when the call ends. A
+// setting changed while the panel resolves its budget belongs to the attempt that ran.
+test('a summary failure is recorded under the route that actually ran, not the setting at entry', async (t) => {
+  const replies = [{ text: '', finish: 'error', failure: '403 Forbidden' }, 'You like tea.']
+  const started = start({ replies, models: ['v4', 'flash', 'review'], defaultModel: 'flash' })
+  t.after(() => started.stop())
+  const { ctx, call, tool, requests } = started
+  await call('state', {})
+  await tool('bot_remember', { text: 'Likes tea' }, 'b2')
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/flash' })).ok, true)
+
+  // Hold the flash window lookup the panel does before its summary call.
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const resolveModelInfo = ctx.llm.resolveModelInfo
+  ctx.llm.resolveModelInfo = async (provider, model) => {
+    if (model === 'flash') {
+      entered.resolve()
+      await gate.promise
+    }
+    return resolveModelInfo(provider, model)
+  }
+  const first = call('memory-view', { botId: 'b2', summarize: true })
+  await entered.promise
+  // The user switches the setting while the panel is still waiting on the old route's window.
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  gate.resolve()
+  await first
+  await summarized(call)
+  assert.equal(requests[0].model, 'review', 'the call ran on the setting in effect when it started')
+  assert.match((await call('memory-view', { botId: 'b2' })).value.error ?? '', /403 Forbidden/)
+  // Back to the first choice: the failure belongs to review, so flash is a fresh attempt.
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/flash' })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary?.text, 'You like tea.')
+})
+
+// #3133 review: the setting does not reach a local CLI Bot, so changing it is not a new attempt
+// and must not retry a summary that failed on the Bot's own CLI.
+test('a local CLI Bot\'s failed summary is not retried just because the memory model changed', async (t) => {
+  const started = start({ replies: [], models: ['v4', 'flash', 'review'], defaultModel: 'flash' })
+  t.after(() => started.stop())
+  const { call, tool } = started
+  await call('state', {})
+  await tool('bot_remember', { text: 'Likes tea' }, 'b2')
+  const asked = onLocalAgent(started, new Error('the CLI exited with code 1'))
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await summarized(call)
+  assert.equal(asked.length, 1, 'the summary ran on the Bot\'s own CLI')
+  assert.match((await call('memory-view', { botId: 'b2' })).value.error ?? '', /the CLI exited with code 1/)
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await settle()
+  assert.equal(asked.length, 1, 'no retry just because the setting changed')
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary, null)
 })
 
 test('a selected review API model reports failure without falling back and does not replace a local CLI', async (t) => {

@@ -37,7 +37,7 @@ const createReply = JSON.stringify({
 })
 const noneReply = JSON.stringify({ action: 'none', reason: 'This work taught nothing reusable.' })
 
-function start({ replies = [], config = {}, history = {}, seed = TEAM, learningSeed = {} } = {}) {
+function start({ replies = [], config = {}, history = {}, seed = TEAM, learningSeed = {}, models = ['v4'] } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-learning-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(JSON.parse(JSON.stringify(seed))))
   if (Object.keys(learningSeed).length > 0) {
@@ -49,7 +49,7 @@ function start({ replies = [], config = {}, history = {}, seed = TEAM, learningS
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
-      listModels: async () => [{ id: 'v4' }],
+      listModels: async () => models.map(id => ({ id })),
       resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } }),
       async* stream(request) {
         requests.push(request)
@@ -1741,4 +1741,23 @@ test('named-profile and custom ACP local-agent Bots skip skill review, and confi
   assert.equal(view.learningEnabled, false)
   assert.equal(disabled.rt.learningDue(), false)
   assert.equal(await disabled.rt.learningRun(), 0)
+})
+
+// #3133 review: the retry wait after a failed pass belongs to the memory model that failed, so
+// changing the setting makes the next pass due at once instead of waiting out the old 15 minutes.
+test('a learning retry wait does not outlive the memory model that failed', async t => {
+  const runtime = await startRuntime({
+    history: { b2: [...ownChat] },
+    replies: [new Error('403 Forbidden'), noneReply],
+    models: ['v4', 'flash', 'review'],
+    config: { learningTimes: { tickMs: 100_000 } },
+  })
+  t.after(() => runtime.stop())
+  assert.equal((await runtime.call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  await finishTurn(runtime.ctx)
+  await runtime.rt.learningRun()
+  assert.equal(runtime.requests.length, 1, 'the failed pass ran on the configured model')
+  assert.equal(runtime.rt.learningDue(), false, 'a failed pass waits before retrying')
+  assert.equal((await runtime.call('set-prefs', { memoryReviewModel: 'deepseek/flash' })).ok, true)
+  assert.equal(runtime.rt.learningDue(), true, 'a new memory model is a new attempt')
 })

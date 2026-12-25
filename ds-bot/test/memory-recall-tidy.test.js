@@ -236,8 +236,10 @@ test('P0-1: tidy bounds LLM prompt size on large multi-topic memories and enforc
 
   assert.equal(requests.length, 1)
   const prompt = requests[0].messages[0].content[0].text
-  // Input must stay bounded rather than dumping all ~40 KB of topic files.
-  assert.ok(prompt.length < 22_000, `expected bounded tidy prompt, got ${prompt.length} chars`)
+  // Input must stay bounded rather than dumping all ~40 KB of topic files. The tidy budget is the
+  // window's usable input room in characters (the CJK worst case), capped at TIDY_CHARS_MAX.
+  assert.ok(prompt.length < 36_000, `expected bounded tidy prompt, got ${prompt.length} chars`)
+  assert.ok(estimateTokens(prompt) <= 60_000, 'the tidy prompt fits the 64k window it runs on')
   assert.match(prompt, /other entries are not included in this pass/)
   assert.match(prompt, /Pinned entries \(read-only context/)
   assert.match(prompt, /Always pinned rule/)
@@ -590,7 +592,8 @@ test('P1-3: startSummary excludes expired entries and bounds prompt; memoryAsk b
   await summarized(call, 'b2')
   assert.equal(requests.length, 1)
   const sumPrompt = requests[0].messages[0].content[0].text
-  assert.ok(sumPrompt.length < 15_000, `summary prompt should stay bounded, got ${sumPrompt.length}`)
+  assert.ok(sumPrompt.length < 29_000, `summary prompt should stay bounded, got ${sumPrompt.length}`)
+  assert.ok(estimateTokens(sumPrompt) <= 36_000, 'the summary prompt fits the 40k window it runs on')
   assert.match(sumPrompt, /Active resident fact/)
   assert.doesNotMatch(sumPrompt, /Expired summary decoy/)
   assert.match(sumPrompt, /older topic entries omitted/)
@@ -600,10 +603,76 @@ test('P1-3: startSummary excludes expired entries and bounds prompt; memoryAsk b
   assert.equal(asked.ok, true, JSON.stringify(asked))
   assert.equal(requests.length, 2)
   const askPrompt = requests[1].messages[0].content[0].text
-  assert.ok(askPrompt.length < 15_000, `ask prompt should stay bounded, got ${askPrompt.length}`)
+  assert.ok(askPrompt.length < 30_000, `ask prompt should stay bounded, got ${askPrompt.length}`)
+  assert.ok(estimateTokens(askPrompt) <= 36_000, 'the ask prompt fits the 40k window it runs on')
   assert.match(askPrompt, /Kyoto ryokan booking confirmed/)
   assert.match(askPrompt, /older topic entries are not shown/)
   assert.match(read('bots', 'b2', 'travel.md'), /Kyoto ryokan booking moved to December/)
+})
+
+// #3133 review: the tidy budget follows the window of the model that runs it, in characters (the
+// CJK worst case), rather than a fixed quarter of it, and it has no fixed floor.
+test('P1-4: a small memory model shrinks the tidy budget below the old floor and follows the window', async (t) => {
+  const zh = '整'.repeat(280)
+  const entries = Array.from({ length: 30 }, (_, i) => `- ${zh} 记录 ${i} [id: x${String(i).padStart(3, '0')}; added: 2026-09-01]`)
+  // The entry text a tidy prompt offers, without the numbered line's tag: the budget counts text.
+  const entryChars = prompt => prompt.split('\n').filter(line => /^\[\d+\] \(/.test(line)).reduce((sum, line) => sum + line.replace(/^\[\d+\] \([^)]*\) /, '').length, 0)
+  const run = async (model, window) => {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-mem-opt-'))
+    const dir = join(home, 'memory', 'bots', 'b2')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'MEMORY.md'), `# Memory\n\n${entries.join('\n')}\n`)
+    const started = start({ home, replies: [JSON.stringify({ changes: [] })], modelInfo: () => ({ context: { contextWindow: window }, defaultMaxTokens: 2_000 }) })
+    t.after(() => started.stop())
+    await started.call('state', {})
+    assert.equal((await started.call('set-prefs', { memoryReviewModel: `deepseek/${model}` })).ok, true)
+    await started.rt.tidyMemoryNow('bot:b2')
+    assert.equal(started.requests.length, 1)
+    return started.requests[0]
+  }
+  const small = await run('small', 8_000)
+  const big = await run('large', 16_000)
+  assert.equal(small.model, 'small')
+  const smallPrompt = small.messages[0].content[0].text
+  const bigPrompt = big.messages[0].content[0].text
+  // Window 8 000 with defaultMaxTokens 2 000: usable = 6 000 tokens. The entries offered stay
+  // below the old 4 000-character floor and the whole prompt inside the usable room.
+  assert.ok(entryChars(smallPrompt) < 4_000, `the tidy entries stay below the old floor, got ${entryChars(smallPrompt)}`)
+  assert.ok(estimateTokens(smallPrompt) <= 6_000, 'the tidy prompt fits the usable window')
+  assert.ok(small.maxTokens <= 2_000, `the output room follows the window, got ${small.maxTokens}`)
+  assert.ok(entryChars(bigPrompt) > entryChars(smallPrompt), `a larger window gets a larger tidy budget, got ${entryChars(bigPrompt)} vs ${entryChars(smallPrompt)}`)
+  assert.ok(estimateTokens(bigPrompt) <= 14_000, 'and stays inside its own usable window')
+})
+
+// #3133 review: a tidy failure is remembered per memory model, so changing or clearing the setting
+// does not leave the scope waiting out the old backoff (up to 12 hours).
+test('P1-4: changing the memory model clears a tidy backoff', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-mem-opt-'))
+  const dirB2 = join(home, 'memory', 'bots', 'b2')
+  mkdirSync(dirB2, { recursive: true })
+  writeFileSync(join(dirB2, 'MEMORY.md'), `# Memory\n\n${Array.from({ length: 8 }, (_, i) => `- Fact ${i} [id: b${String(i).padStart(3, '0')}]`).join('\n')}\n\n## Index\n`)
+  writeFileSync(join(home, 'memory', 'journal.jsonl'), `${JSON.stringify({ id: 'j-b2', time: '2026-11-22T00:00:00.000Z', op: 'add', scope: 'bot:b2', file: 'MEMORY.md', after: '- Fact 0' })}\n`)
+  const seen = []
+  const { call, rt, stop } = start({
+    home,
+    config: { memoryTidyBackoffMs: 60_000 },
+    modelInfo: () => ({ context: { contextWindow: 40_000 }, defaultMaxTokens: 4_000 }),
+    replies: (request) => {
+      seen.push(request.model)
+      if (request.model === 'small') return new Error('403 Forbidden')
+      return JSON.stringify({ changes: [] })
+    },
+  })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/small' })).ok, true)
+  await rt.tidyMemoryTick()
+  assert.deepEqual(seen, ['small'], 'the first tick tried the failing memory model')
+  await rt.tidyMemoryTick()
+  assert.deepEqual(seen, ['small'], 'the second tick stays backed off for the same model')
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/large' })).ok, true)
+  await rt.tidyMemoryTick()
+  assert.deepEqual(seen, ['small', 'large'], 'a new memory model is tried at once, not after the backoff')
 })
 
 test('P1-3: memoryHistory and readTail read multi-chunk UTF-8 journal backwards without full-file readFileSync', async (t) => {
