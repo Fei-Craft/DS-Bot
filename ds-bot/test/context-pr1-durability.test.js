@@ -1683,6 +1683,124 @@ test('#3259 Margo-2: pauseFailedSwitch does not commit pause state when session 
   assert.ok(first.inbox.nextTurn.some(msg => msg.id === input.id))
 })
 
+test('#3259 klarkxy-1: persistent ENOSPC on createSession and pauseFailedSwitch flush never auto-wakes or clears switching attempts', async (t) => {
+  let createCalls = 0
+  let flushCalls = 0
+  let failFlush = false
+  const enospc = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+  const host = makeSwitchFixture({
+    fail: {
+      onCreate: async () => {
+        createCalls += 1
+        throw enospc()
+      },
+      onFlush: (session) => {
+        if (session?.id === 'b') {
+          flushCalls += 1
+          if (failFlush) throw enospc()
+        }
+      },
+    },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const emitted = []
+  const emit = host.ctx.emit
+  host.ctx.emit = (name, ...args) => {
+    if (name === 'api-session/error') emitted.push(args)
+    return emit(name, ...args)
+  }
+  const agent = host.agentOf('b')
+  agent.status = 'running'
+  const input = createUserMessage({ id: 'enospc-persist-input', content: [{ type: 'text', text: 'Persist under ENOSPC' }], source: { kind: 'user' } })
+  agent.inbox.prepend('next-turn', input)
+  const overflow = () => host.ctx.listeners.get('agent/request-error').at(-1)({
+    agent,
+    failure: { code: 'REQUEST_TOO_LARGE', status: 413, message: 'request too large' },
+    signal: AbortSignal.timeout(5_000),
+  }, async () => 'next')
+
+  failFlush = true
+  for (let i = 0; i < 3; i += 1) {
+    await overflow()
+    assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  }
+  assert.equal(host.rt.state.switching.b?.precommitPause, undefined)
+  assert.equal(host.state().bots.b.failures?.b, undefined)
+  assert.deepEqual(emitted, [])
+  assert.ok(host.rt.state.switching.b, 'switching entry must remain after pauseFailedSwitch flush ENOSPC')
+
+  const wakesBefore = agent.calls.filter(([op, , , wake]) => op === 'send' && wake === true).length
+  const createsBefore = createCalls
+  let prevAttempts = host.rt.state.switching.b.attempts ?? 0
+  agent.status = 'idle'
+  for (let tick = 0; tick < 6; tick += 1) {
+    await host.rt.heldBack()
+    const wakesNow = agent.calls.filter(([op, , , wake]) => op === 'send' && wake === true).length
+    assert.equal(wakesNow, wakesBefore, `heldBack tick ${tick + 1} must not auto-wake when pause flush failed`)
+    assert.equal(createCalls, createsBefore, `heldBack tick ${tick + 1} must not trigger another createSession attempt`)
+    const entry = host.rt.state.switching.b
+    assert.ok(entry, `heldBack tick ${tick + 1} must not delete switching entry or reset attempts`)
+    assert.ok((entry.attempts ?? 0) >= prevAttempts, `attempts must not decrease on tick ${tick + 1}`)
+    prevAttempts = entry.attempts ?? 0
+    assert.equal(entry.precommitPause, undefined, 'precommitPause must stay uncommitted while flush fails')
+    assert.ok(agent.inbox.nextTurn.some(msg => msg.id === input.id))
+  }
+  assert.equal(host.rt.state.switching.b.stalled, true, 'persistent ENOSPC must reach stalled state')
+  assert.equal(host.rt.state.switching.b.attempts, 5, 'attempts must reach HELD_RETRY_MAX_ATTEMPTS')
+
+  const flushesAfterStall = flushCalls
+  await host.rt.heldBack()
+  assert.equal(flushCalls, flushesAfterStall, 'stalled pause-flush entry must stop automatic flush retries')
+})
+
+test('#3259 klarkxy-2: transient ENOSPC on pauseFailedSwitch flush commits pause once flush recovers without auto-waking', async (t) => {
+  let failFlush = false
+  const enospc = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+  const host = makeSwitchFixture({
+    fail: {
+      onFlush: (session) => {
+        if (failFlush && session?.id === 'b') throw enospc()
+      },
+    },
+  })
+  t.after(host.stop)
+  await host.rt.load()
+  const emitted = []
+  const emit = host.ctx.emit
+  host.ctx.emit = (name, ...args) => {
+    if (name === 'api-session/error') emitted.push(args)
+    return emit(name, ...args)
+  }
+  const first = host.agentOf('b')
+  first.status = 'running'
+  const input = createUserMessage({ id: 'enospc-recover-input', content: [{ type: 'text', text: 'Recover pause flush' }], source: { kind: 'user' } })
+  host.rt.createSession = async () => {
+    failFlush = true
+    throw Object.assign(new Error('Pick another preset in the Bot settings.'), { code: 'ds-bot/agent-preset-unusable' })
+  }
+  await host.preStep('b', [input])
+  assert.ok(await waitFor(() => !host.rt.isSwitchingPart('b')))
+  assert.equal(host.rt.state.switching.b?.precommitPause, undefined)
+  assert.equal(host.state().bots.b.failures?.b, undefined)
+  assert.equal(host.rt.state.switching.b?.attempts, 1)
+  assert.deepEqual(emitted, [])
+
+  const wakesBefore = first.calls.filter(([op, , , wake]) => op === 'send' && wake === true).length
+  first.status = 'idle'
+  failFlush = false
+  await host.rt.heldBack()
+  assert.equal(first.calls.filter(([op, , , wake]) => op === 'send' && wake === true).length, wakesBefore, 'recovering pause flush must not auto-wake')
+  assert.ok(host.state().switching?.b?.precommitPause, 'precommitPause must persist once flush succeeds')
+  assert.equal(host.state().bots.b.failures?.b?.code, 'TURN_PAUSED_PART_SWITCH')
+  assert.equal(emitted.length, 1)
+  assert.ok(first.inbox.nextTurn.some(msg => msg.id === input.id))
+
+  await host.rt.heldBack()
+  assert.equal(emitted.length, 1, 'subsequent heldBack ticks must not re-emit pause error')
+  assert.equal(first.calls.filter(([op, , , wake]) => op === 'send' && wake === true).length, wakesBefore)
+})
+
 test('#3259 Margo-3: group-own session without botId never enters precommitPause', async (t) => {
   const host = makeSwitchFixture({
     seed: {

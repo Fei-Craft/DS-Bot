@@ -4496,7 +4496,7 @@ export function install(rt) {
         insertionIndex += 1
         continue
       }
-      if (owner.precommitPause !== undefined) continue
+      if (owner.precommitPause !== undefined || pendingPauseFlushOf(sessionId) !== undefined) continue
       if (unit?.kind === 'same') continue
       if (unit?.kind === 'target' && target !== unit.target) continue
       // Non-stalled sources follow `unit.key`; stalled non-cleanup sources targeting the
@@ -4528,6 +4528,42 @@ export function install(rt) {
         let orphanError
         const orphanPending = await retireOrphanFresh(sessionId, owner, { onError: (err) => { orphanError = err } })
         if (state.switching[sessionId] !== owner) continue
+        const pendingPause = pendingPauseFlushOf(sessionId)
+        if (pendingPause !== undefined) {
+          let agent
+          let sourceMissing = false
+          try {
+            agent = await rt.resolveAgent(sessionId, partActivationOptions())
+          } catch (error) {
+            if (isMissingSessionError(error)) {
+              sourceMissing = true
+              rt.warn('ds-bot: retiring %s pause-pending switching part %s without wake', error?.archived === true ? 'archived' : 'missing', sessionId)
+            } else {
+              throw error
+            }
+          }
+          if (state.switching[sessionId] !== owner) continue
+          if (sourceMissing) {
+            if (!orphanPending) {
+              pendingPauseFlushes.delete(sessionId)
+              rt.forgetLocalAgentSession?.(sessionId)
+              rt.releaseSession?.(sessionId, { reason: 'part-switched' })
+              switchFailures.delete(sessionId)
+              delete state.switching[sessionId]
+              clearPrecommitFailure(owner.botId, sessionId)
+              clearPartSwitchBlock(owner)
+              await rt.save()
+            } else {
+              owner.missing = true
+              retryNeeded = true
+              await rt.save().catch(() => {})
+            }
+          } else {
+            const { stalled } = await flushAndCommitPrecommitPause(agent, owner, pendingPause)
+            if (!stalled && (pendingPauseFlushOf(sessionId) !== undefined || orphanPending)) retryNeeded = true
+          }
+          continue
+        }
         let wokeNow = false
         let sourceMissing = false
         if (owner.contentBlocked !== true && owner.woken !== true && owner.missing !== true && owner.precommitPause === undefined) {
@@ -5154,6 +5190,16 @@ export function install(rt) {
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
   const precommitFailures = new Map()
+  const pendingPauseFlushes = new Map()
+  const pendingPauseFlushOf = (id) => {
+    const pending = pendingPauseFlushes.get(id)
+    if (pending === undefined) return undefined
+    if (state.switching?.[id] !== pending.owner) {
+      pendingPauseFlushes.delete(id)
+      return undefined
+    }
+    return pending
+  }
   const precommitInputKeyOf = message => message?.source?.idempotencyKey ?? transferKeyOf(message)
   const precommitPauseOf = id => state.switching?.[id]?.precommitPause
   const isPrecommitPaused = id => precommitPauseOf(id) !== undefined
@@ -5187,6 +5233,40 @@ export function install(rt) {
     return summary || 'Could not start a new part right now'
   }
 
+  async function flushAndCommitPrecommitPause(agent, owner, pendingPause) {
+    try {
+      await ctx.sessions.flush(agent.session)
+    } catch (flushError) {
+      rt.warn('ds-bot: could not flush restored input before pausing part switch for %s: %s', agent.id, flushError)
+      if (state.switching[agent.id] !== owner) {
+        if (pendingPauseFlushes.get(agent.id) === pendingPause) pendingPauseFlushes.delete(agent.id)
+        return { paused: false, stalled: false }
+      }
+      pendingPauseFlushes.set(agent.id, pendingPause)
+      const { stalled } = recordSwitchingFailure(agent.id, owner, flushError, { surfaceOnStall: true, currentSessionId: agent.id })
+      await rt.save().catch(() => {})
+      return { paused: false, stalled }
+    }
+    if (pendingPauseFlushes.get(agent.id) === pendingPause) pendingPauseFlushes.delete(agent.id)
+    if (state.switching[agent.id] !== owner) return { paused: true, stalled: false }
+    owner.precommitPause = {
+      ...pendingPause.pause,
+      keys: pendingPause.keys,
+      ...(pendingPause.resume ? { resume: true } : {}),
+      ...(pendingPause.info === undefined ? {} : { info: carryOriginSource({}, pendingPause.info) }),
+      ...(pendingPause.joined?.length ? { joined: pendingPause.joined } : {}),
+    }
+    const bot = rt.botOf(pendingPause.botId)
+    if (bot !== undefined) {
+      const turn = lastTurnEnd(agent)?.data?.turn ?? rt.liveOf(agent.id)?.turn
+      ;(bot.failures ??= {})[agent.id] = { code: TURN_PAUSED_PART_SWITCH, message: pendingPause.pause.message, turn, at: Date.now() }
+    }
+    await rt.save()
+    ctx.emit?.('api-session/error', agent.id, pendingPause.pause.message)
+    if (owner.freshId !== undefined) scheduleHeldBackRetry()
+    return { paused: true, stalled: false }
+  }
+
   async function pauseFailedSwitch(agent, job) {
     const owner = state.switching[agent.id]
     // Already claimed input normally lives in the durable old inbox. Restore any
@@ -5194,40 +5274,27 @@ export function install(rt) {
     // committing precommitPause so a restart cannot persist the pause without input.
     restore(agent, job.carry.splice(0))
     const kept = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    const pendingPause = {
+      owner,
+      botId: job.botId,
+      pause: job.precommitPause,
+      keys: kept.map(precommitInputKeyOf).filter(key => key !== undefined),
+      resume: job.resume,
+      info: job.info,
+      joined: job.joined,
+    }
     try {
-      await ctx.sessions.flush(agent.session)
-    } catch (flushError) {
-      rt.warn('ds-bot: could not flush restored input before pausing part switch for %s: %s', agent.id, flushError)
-      if (state.switching[agent.id] === owner) {
-        recordSwitchingFailure(agent.id, owner, flushError, { surfaceOnStall: true, currentSessionId: agent.id })
-      }
-      return false
+      const { paused } = await flushAndCommitPrecommitPause(agent, owner, pendingPause)
+      return paused
     } finally {
       rt.dropImOrigin?.(job.resumeOrigin)
     }
-    if (state.switching[agent.id] !== owner) return true
-    owner.precommitPause = {
-      ...job.precommitPause,
-      keys: kept.map(precommitInputKeyOf).filter(key => key !== undefined),
-      ...(job.resume ? { resume: true } : {}),
-      ...(job.info === undefined ? {} : { info: carryOriginSource({}, job.info) }),
-      ...(job.joined?.length ? { joined: job.joined } : {}),
-    }
-    const bot = rt.botOf(job.botId)
-    if (bot !== undefined) {
-      const turn = lastTurnEnd(agent)?.data?.turn ?? rt.liveOf(agent.id)?.turn
-      ;(bot.failures ??= {})[agent.id] = { code: TURN_PAUSED_PART_SWITCH, message: job.precommitPause.message, turn, at: Date.now() }
-    }
-    await rt.save()
-    ctx.emit?.('api-session/error', agent.id, job.precommitPause.message)
-    if (owner.freshId !== undefined) scheduleHeldBackRetry()
-    return true
   }
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || precommitPauseOf(agent.id) !== undefined || readOnly()) return false
-    if (!manualClean && !allowStalled && isStalledSwitchingEntry(agent.id)) return false
+    if (!manualClean && !allowStalled && (isStalledSwitchingEntry(agent.id) || pendingPauseFlushOf(agent.id) !== undefined)) return false
     if (idle && !isAgentIdle(agent)) return false
     if (idle && (!hard || manualClean)) {
       const liveSignals = activeWorkSignals(agent)
@@ -5281,7 +5348,8 @@ export function install(rt) {
           }
           if (!paused) {
             job.kept = true
-            scheduleHeldBackRetry()
+            const current = state.switching[agent.id]
+            if (current !== undefined && !isSwitchingStalled(current)) scheduleHeldBackRetry()
           }
           return
         }
