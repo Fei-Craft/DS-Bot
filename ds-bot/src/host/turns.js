@@ -889,7 +889,7 @@ export function install(rt) {
     const nowMs = Date.now()
     const ended = []
     try {
-      for (const work of db.listWorks?.({ statuses: ['running', 'waiting', 'queued', 'idle'], limit: null }) ?? []) {
+      for (const work of db.listWorks?.({ statuses: ['running', 'waiting', 'queued', 'idle', 'paused', 'needs_verification'], limit: null }) ?? []) {
         const list = work?.meta?.dispatchedSessions
         if (!Array.isArray(list) || list.length === 0) continue
         const surviving = []

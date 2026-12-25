@@ -990,7 +990,8 @@ test('#4620-R5: unadopted receipt never leaks dispatchedWorkId to user turns, re
   emit('b', 'tool/result', { message: { toolCallId: 'c-qad', content: [{ type: 'text', text: '{"session_id":"q-adopt-child"}' }] } })
   emit('b', 'assistant/message', assistantText('Waiting on q-adopt-child.'))
   emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
-  // Pause w2 so adoptDispatchedSessionContinuation declines -> idle receipt turn must be hidden & cancelled.
+  // Pause w2 so adoptDispatchedSessionContinuation declines -> idle receipt turn must be hidden & cancelled,
+  // AND the receipt must be durably persisted in SQLite inbox with work still paused (never dropped).
   rt.coordDb.pauseWork(w2Id, { status: 'paused', reason: 'test_hold' })
   const cancelsBefore = agentOf('b').calls.filter(([k]) => k === 'cancel').length
   emit('b', 'turn/start', { turn: 5 })
@@ -1000,6 +1001,11 @@ test('#4620-R5: unadopted receipt never leaks dispatchedWorkId to user turns, re
   })
   assert.ok((rt.state.exchangeTurns?.b ?? []).includes(5), 'refused idle receipt turn must be marked hidden')
   assert.ok(agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBefore, 'refused idle receipt turn must be cancelled')
+  assert.equal(rt.coordDb.getWork(w2Id).status, 'paused', 'persisting receipt must not un-pause the held work')
+  assert.ok(
+    rt.coordDb.listInbox(w2Id).some(m => /q-adopt-child late receipt/.test(m.payload?.renderedText ?? m.bodyPreview ?? '')),
+    'receipt for paused work must be persisted to SQLite inbox instead of dropped',
+  )
   emit('b', 'turn/end', { turn: 5, reason: { kind: 'aborted' } })
   await tool('cancel_work', { target: 'W2', reason: 'cleanup' }, 'a')
 
@@ -1177,4 +1183,26 @@ test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching s
   assert.equal(rt.hasDispatchedSessions('b', w2Id), false, 'second hydration must evict ended child from memory')
   await settled(() => followupsOf('b').length >= 4)
   assert.match(textOf(followupsOf('b')[3].content), /rh-child.*error/i)
+
+  // R7-P1: restart hydration also restores and prunes dispatchedSessions on paused / needs_verification works without un-pausing them.
+  const hostP1 = await start(team(), { keepHome: true })
+  const homeP = hostP1.home
+  t.after(() => rmSync(homeP, { recursive: true, force: true, maxRetries: 5 }))
+  await hostP1.tool('delegate_work', { to: 'Writer', goal: 'Paused restart hydration', deliver_to: 'me' }, 'a')
+  const pMsg = hostP1.agents.get('b').calls[0][1]
+  const pId = pMsg.source.coordWorkId
+  hostP1.emit('b', 'turn/start', { turn: 1 })
+  hostP1.emit('b', 'user/message', { content: pMsg.content, source: pMsg.source })
+  hostP1.emit('b', 'tool/call', { callId: 'c-p1', name: 'create_session', arguments: '{"title":"p-live"}' })
+  hostP1.emit('b', 'tool/result', { message: { toolCallId: 'c-p1', content: [{ type: 'text', text: '{"session_id":"p-live"}' }] } })
+  hostP1.emit('b', 'assistant/message', assistantText('Waiting on p-live.'))
+  hostP1.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  hostP1.rt.coordDb.pauseWork(pId, { status: 'needs_verification', reason: 'verify_before_resume' })
+  await hostP1.stop({ removeHome: false })
+
+  const hostP2 = await start(null, { home: homeP, keepHome: true })
+  t.after(() => hostP2.stop({ removeHome: false }))
+  hostP2.rt.hydrateDispatchedSessions()
+  assert.equal(hostP2.rt.hasDispatchedSessions('b', pId), true, 'needs_verification work must rehydrate live dispatchedSessions across restart')
+  assert.equal(hostP2.rt.coordDb.getWork(pId).status, 'needs_verification')
 })

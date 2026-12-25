@@ -3510,13 +3510,15 @@ export function install(rt) {
       if (!siblingsActive) void kickScheduler({ workId })
       return
     }
+    const isPausedHold = work.status === 'paused' || work.status === 'needs_verification'
     const eligibleStatus = onlyWhenWaiting
-      ? (work.status === 'waiting' || work.status === 'queued')
-      : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued')
+      ? (work.status === 'waiting' || work.status === 'queued' || isPausedHold)
+      : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued' || isPausedHold)
     if (!eligibleStatus) {
       if (!siblingsActive) void kickScheduler({ workId })
       return
     }
+    const shouldWake = !siblingsActive && !isPausedHold
     const idLabel = childSessionId ?? childKey ?? 'dispatched session'
     const tag = label ? `${idLabel} (${label})` : idLabel
     const cleanReceipt = typeof receiptText === 'string' && receiptText.trim() !== ''
@@ -3553,12 +3555,12 @@ export function install(rt) {
           renderedText,
           source: { dispatchedSessionId: childSessionId ?? childKey, outcome, ...(reason ? { reason } : {}) },
         },
-        wake: !siblingsActive,
+        wake: shouldWake,
       })
     } catch (error) {
       warnPersistenceError(rt, `waking work ${workId} after dispatched session ${idLabel} ended`, error, { disposed })
     }
-    if (!siblingsActive) void kickScheduler({ workId })
+    if (shouldWake) void kickScheduler({ workId })
   }
 
   const clearPendingContinuationRetryTimer = () => {
