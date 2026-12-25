@@ -244,7 +244,17 @@ async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = f
   if (valid.length === 0) throw Object.assign(new Error(`DNS lookup returned no records for ${bare}`), { code: 'ENOTFOUND' })
   if (valid.some(r => isMetadataHost(r.address))) throw metadataBlockedError()
   if (blockLoopback && valid.some(r => isLoopbackHost(r.address))) throw loopbackBlockedError()
-  if (blockPrivate && valid.some(r => isPrivateIp(r.address, { allowBenchmarkIp }))) throw privateBlockedError()
+  if (blockPrivate && valid.some(r => isPrivateIp(r.address, { allowBenchmarkIp }))) {
+    // Distinguish a DNS-only RFC 2544 fake-IP answer (198.18.0.0/15) on a direct/local-DNS
+    // hop from literal/genuine/mixed private targets: direct hops never dial 198.18.0.0/15,
+    // but `dialWithFallback` may advance to a subsequent hostname-forwarding proxy candidate
+    // (e.g. PAC `DIRECT; PROXY host:port`). If no later candidate succeeds, `PRIVATE_BLOCKED`
+    // still terminates the request with 403.
+    if (!allowBenchmarkIp && valid.every(r => !isPrivateIp(r.address, { allowBenchmarkIp: true }))) {
+      throw Object.assign(privateBlockedError(), { fakeIpDirectOnly: true })
+    }
+    throw privateBlockedError()
+  }
   const seen = new Set()
   const out = []
   for (const r of valid) {
@@ -1209,19 +1219,28 @@ async function dialCandidate(candidate, targetHost, targetPort, timeoutMs, dnsLo
 
 async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, options = {}) {
   let lastError
+  let fakeIpBlockedError = null
   for (const candidate of candidates) {
     options.cancelToken?.throwIfCanceled()
     try {
       return await dialCandidate(candidate, targetHost, targetPort, timeoutMs, dnsLookup, dial, options)
     } catch (error) {
-      if (isSecurityBlockedError(error) || isCanceledError(error) || options.cancelToken?.isCanceled()) {
-        throw isSecurityBlockedError(error) ? error : requestCanceledError()
+      if (isCanceledError(error) || options.cancelToken?.isCanceled()) {
+        throw requestCanceledError()
+      }
+      if (isSecurityBlockedError(error)) {
+        if (error.fakeIpDirectOnly && !options.strictHttpProxy) {
+          fakeIpBlockedError ??= error
+          lastError = error
+          continue
+        }
+        throw error
       }
       lastError = error
     }
   }
   options.cancelToken?.throwIfCanceled()
-  throw lastError ?? new Error('No proxy candidate succeeded')
+  throw lastError ?? fakeIpBlockedError ?? new Error('No proxy candidate succeeded')
 }
 
 function collectDynamicHopByHop(headers) {
@@ -2141,9 +2160,7 @@ export async function createProxyBridge({
       if (isCanceledError(error) || closed || aborted || res.destroyed) return
       if (isSecurityBlockedError(error)) {
         if (!responseReceived && !res.headersSent && !res.destroyed) {
-          const reason = error.code === 'LOOPBACK_BLOCKED'
-            ? 'Loopback target refused'
-            : (error.code === 'PRIVATE_BLOCKED' ? 'Private target refused' : 'Metadata target refused')
+          const reason = error.code === 'LOOPBACK_BLOCKED' ? 'Loopback target refused' : 'Metadata target refused'
           res.writeHead(403, { connection: 'close' }).end(reason)
         } else if (!responseFinished && !res.destroyed) {
           res.destroy()

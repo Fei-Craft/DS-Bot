@@ -710,6 +710,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const maxPrs = Math.max(1, Math.min(MAX_PRS_CAP, Number.isFinite(rawMaxPrs) ? Math.round(rawMaxPrs) : DEFAULT_MAX_PRS))
       const parsedBase = parseGithubApiBase(cfg.apiBase)
       const rawBase = parsedBase.normalized
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
       const githubValidateCtrl = new AbortController()
       const githubValidateTimer = setTimeout(() => githubValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
       githubValidateTimer.unref?.()
@@ -766,6 +769,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (kind === 'http') {
       const url = String(cfg.url ?? '').trim()
       if (url === '') throw invalid('HTTP watch requires a url')
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
       const httpValidateCtrl = new AbortController()
       const httpValidateTimer = setTimeout(() => httpValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
       httpValidateTimer.unref?.()

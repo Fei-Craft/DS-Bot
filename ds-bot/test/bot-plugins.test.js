@@ -4337,12 +4337,46 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   // tolerates TUN fake-IP local DNS and routes via CONNECT (upgrading to DS_BOT_PUBLIC_HTTPS_PROXY).
   assert.throws(() => validateRegistryUrl('https://198.18.0.1/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://168.63.129.16/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.2.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://198.51.100.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://203.0.113.1/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://localhost../registry.json'), /local or private/i)
   assert.throws(() => validateRegistryUrl('https://10.0.0.1../registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[64:ff9b::198.18.0.1]/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[64:ff9b::168.63.129.16]/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[::ffff:0:198.18.0.1]/registry.json'), /private IP/i)
   assert.throws(() => validateRegistryUrl('https://[2002:c612:0001::1]/registry.json'), /private IP/i)
+
+  // Shared proxy env resolver parity with resolveProbeProxyUrl & im/platforms/socket.js:
+  // scheme-less host:port, whitespace + *. NO_PROXY rules, standalone DS_BOT_PUBLIC_HTTPS_PROXY
+  // precedence over HTTP_PROXY, and ALL_PROXY ignored.
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: '127.0.0.1:7890',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '*.githubusercontent.com   example.org',
+    }),
+    null,
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      ALL_PROXY: 'http://127.0.0.1:7890',
+    }),
+    null,
+  )
 
   assert.equal(
     resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {

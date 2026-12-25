@@ -5294,3 +5294,100 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
     await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
   }
 })
+
+test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on DIRECT while keeping literal and mixed/private blocks terminal', async () => {
+  const origin = net.createServer((socket) => {
+    socket.on('error', () => {})
+    socket.end('ok')
+  })
+  const originPort = await listen(origin)
+
+  const upstreamConnects = []
+  const upstreamSockets = new Set()
+  const upstreamProxy = http.createServer((_req, res) => { res.writeHead(405).end() })
+  upstreamProxy.on('connect', (req, clientSocket) => {
+    upstreamConnects.push(req.url)
+    upstreamSockets.add(clientSocket)
+    clientSocket.once('close', () => upstreamSockets.delete(clientSocket))
+    const upstream = net.connect(originPort, '127.0.0.1', () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      upstream.pipe(clientSocket)
+      clientSocket.pipe(upstream)
+    })
+    upstream.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => upstream.destroy())
+  })
+  const upstreamProxyPort = await listen(upstreamProxy)
+
+  const dialedDirectHosts = []
+  let pacString = `DIRECT; PROXY 127.0.0.1:${String(upstreamProxyPort)}`
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+    resolveSystemProxy: async () => pacString,
+    getEnvProxy: () => ({ http: null, https: null, all: null, bypass: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup: async (host) => {
+      const bare = String(host).toLowerCase().replace(/\.+$/u, '')
+      if (bare === 'fakeip.example' || bare === 'fakeip-direct-only.example') return [{ address: '198.18.7.6', family: 4 }]
+      if (bare === 'mixed-fake-lan.example') return [{ address: '198.18.7.6', family: 4 }, { address: '10.0.0.5', family: 4 }]
+      if (bare === 'lan-10.example') return [{ address: '10.0.0.5', family: 4 }]
+      if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
+      return [{ address: '93.184.216.34', family: 4 }]
+    },
+    dialDirect: ({ host }) => {
+      dialedDirectHosts.push(host)
+      return net.connect({ host: '127.0.0.1', port: originPort })
+    },
+    log: { warn: () => {} },
+  })
+
+  const hostEnv = bridge.applyHostEnv({})
+  const publicUrl = new URL(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY)
+  const publicAuth = `Basic ${Buffer.from(`${publicUrl.username}:${publicUrl.password}`).toString('base64')}`
+
+  const sendConnect = authority => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { host: authority, 'proxy-authorization': publicAuth },
+    })
+    req.once('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.once('response', (res) => {
+      res.resume()
+      resolve(res.statusCode)
+    })
+    req.once('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. PAC "DIRECT; PROXY ..." with pure DNS fake-IP skips DIRECT (0 direct dials) and succeeds via PROXY.
+    assert.equal(await sendConnect(`fakeip.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, [], 'DIRECT hop must never dial RFC 2544 fake-IP')
+    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
+
+    // 2. Literal 198.18.0.1, mixed fake-IP + LAN, and genuine private DNS remain terminal 403 and never touch PROXY.
+    for (const blocked of [
+      `198.18.0.1:${String(originPort)}`,
+      `mixed-fake-lan.example:${String(originPort)}`,
+      `lan-10.example:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendConnect(blocked), 403, `terminal blocked target ${blocked} must return 403`)
+    }
+    assert.equal(upstreamConnects.length, 1, 'terminal private/mixed/literal targets must never advance to PROXY')
+
+    // 3. PAC "DIRECT" only (no subsequent proxy) still fails closed with 403 and 0 direct dials.
+    pacString = 'DIRECT'
+    assert.equal(await sendConnect(`fakeip-direct-only.example:${String(originPort)}`), 403)
+    assert.deepEqual(dialedDirectHosts, [])
+  } finally {
+    await bridge.close()
+    for (const sock of upstreamSockets) sock.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
+  }
+})

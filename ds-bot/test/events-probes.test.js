@@ -1776,12 +1776,16 @@ test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds
   )
 
   // 6) Custom requestImpl with explicit proxy env forces direct pinned resolution consistently
+  //    and forwards tlsOptions.ca symmetrically while keeping rejectUnauthorized: true unconditional.
   let customReqCalled = false
+  let capturedDirectOpts = null
   const directOverrideRes = await fetchSafeProbe('https://good-target.example/direct', {
     lookup: async () => [{ address: '93.184.216.34', family: 4 }],
     env: proxyEnv,
+    tlsOptions: { ca: [validCert.cert], rejectUnauthorized: false },
     requestImpl: (opts) => {
       customReqCalled = true
+      capturedDirectOpts = opts
       const req = new EventEmitter()
       req.destroy = () => {}
       req.end = () => {
@@ -1799,7 +1803,21 @@ test('fetchSafeProbe proxy path enforces TLS verification before headers, bounds
     },
   })
   assert.equal(customReqCalled, true)
+  assert.deepEqual(capturedDirectOpts?.ca, [validCert.cert], 'direct path must forward tlsOptions.ca')
+  assert.equal(capturedDirectOpts?.rejectUnauthorized, true, 'direct path must never honor tlsOptions.rejectUnauthorized: false')
   assert.equal(await readBoundedText(directOverrideRes.response), 'pinned-direct-ok')
+
+  // 6b) Trailing FQDN dot on proxy hostname stays intact for DNS dialing while stripped for TLS SNI.
+  const { buildProxyConnectConfig } = await import('../src/host/net-safety.js')
+  const fqdnCfg = buildProxyConnectConfig(new URL('https://proxy.example.:8443'), { ca: [validCert.cert], rejectUnauthorized: false })
+  assert.equal(fqdnCfg.hostname, 'proxy.example.', 'trailing FQDN dot must be preserved for proxy DNS dialing')
+  assert.equal(fqdnCfg.proxyTlsOptions.servername, 'proxy.example', 'TLS SNI must strip trailing FQDN dot per RFC 6066')
+  assert.equal(fqdnCfg.proxyTlsOptions.rejectUnauthorized, true)
+  assert.deepEqual(fqdnCfg.proxyTlsOptions.ca, [validCert.cert])
+  const ipCfg = buildProxyConnectConfig(new URL('https://127.0.0.1:8443'))
+  assert.equal(ipCfg.hostname, '127.0.0.1')
+  assert.equal(ipCfg.proxyTlsOptions.servername, '')
+  assert.equal(typeof ipCfg.proxyTlsOptions.checkServerIdentity, 'function')
 
   // 7) Pre-aborted signal firing response in handleProbeIncoming (both plain and gzip) must reject cleanly with zero uncaughtException
   const uncaught = []

@@ -11,6 +11,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, posix, win32 } from 'node:path'
 import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { replaceFile } from '../files.js'
+import { buildProxyConnectConfig, isPrivateIp, resolveExplicitHttpProxyUrl } from '../net-safety.js'
 import { readBoundedText } from '../../shared/http-bounded-text.js'
 import { childPathEntry, transportPathEnv, userPathDirs } from './user-path.js'
 import { BUNDLED_PLUGIN_CATALOG, defaultRegistryUrl } from './registry-url.js'
@@ -71,94 +72,8 @@ const FORMAT1_CATEGORY_MAP = Object.freeze(Object.assign(Object.create(null), {
   im: 'tools',
 }))
 
-function isPrivateIpv4(host, { allowBenchmark = false } = {}) {
-  const parts = host.split('.').map(Number)
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
-  const [a, b, c, d] = parts
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 168 && b === 63 && c === 129 && d === 16) return true // Azure WireServer metadata
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 0 && c === 0) return true // IETF protocol assignments
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (!allowBenchmark && a === 198 && (b === 18 || b === 19)) return true // RFC 2544 benchmarking / TUN fake-IP
-  if (a >= 224) return true
-  return false
-}
-
-function expandIpv6Hextets(raw) {
-  let text = raw
-  const lastColon = text.lastIndexOf(':')
-  if (lastColon !== -1 && text.slice(lastColon + 1).includes('.')) {
-    const v4 = text.slice(lastColon + 1)
-    if (isIP(v4) !== 4) return null
-    const octets = v4.split('.').map(Number)
-    const hi = ((octets[0] << 8) | octets[1]).toString(16)
-    const lo = ((octets[2] << 8) | octets[3]).toString(16)
-    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`
-  }
-  const halves = text.split('::')
-  if (halves.length > 2) return null
-  const left = halves[0] ? halves[0].split(':') : []
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
-  for (const part of left) {
-    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
-  }
-  for (const part of right) {
-    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
-  }
-  const missing = 8 - (left.length + right.length)
-  if ((halves.length === 1 && missing !== 0) || missing < 0) return null
-  const groups = [...left, ...Array.from({ length: missing }, () => '0'), ...right]
-  if (groups.length !== 8) return null
-  const nums = groups.map(g => Number.parseInt(g, 16))
-  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null
-  return nums
-}
-
-function groupsToIpv4String(hi, lo) {
-  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
-}
-
-function isPrivateIpv6(raw, { allowBenchmark = false } = {}) {
-  const stripped = String(raw ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '')
-  if (!stripped || stripped.includes('%')) return true
-  const h = expandIpv6Hextets(stripped)
-  if (!h) return true
-  const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
-  if (allZero5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true
-  if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
-    return isPrivateIpv4(groupsToIpv4String(h[6], h[7]), { allowBenchmark })
-  }
-  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
-    return isPrivateIpv4(groupsToIpv4String(h[6], h[7]), { allowBenchmark })
-  }
-  if (h[0] === 0x0064 && h[1] === 0xff9b) {
-    if (h[2] === 0x0001) return true
-    if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
-      return isPrivateIpv4(groupsToIpv4String(h[6], h[7]), { allowBenchmark })
-    }
-  }
-  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true
-  if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0db8 || (h[1] === 0x0002 && h[2] === 0))) return true
-  if (h[0] === 0x2002) {
-    return isPrivateIpv4(groupsToIpv4String(h[1], h[2]), { allowBenchmark })
-  }
-  if ((h[0] & 0xfe00) === 0xfc00) return true
-  if ((h[0] & 0xffc0) === 0xfe80) return true
-  if ((h[0] & 0xffc0) === 0xfec0) return true
-  if ((h[0] & 0xff00) === 0xff00) return true
-  return false
-}
-
 function isPrivateIpAddress(address, { allowBenchmark = false } = {}) {
-  const raw = String(address ?? '').trim().replace(/^\[|\]$/g, '')
-  if (!raw || raw.includes('%')) return true
-  const version = isIP(raw)
-  if (version === 4) return isPrivateIpv4(raw, { allowBenchmark })
-  if (version === 6) return isPrivateIpv6(raw, { allowBenchmark })
-  return true
+  return isPrivateIp(address, { allowBenchmarkIp: allowBenchmark })
 }
 
 /**
@@ -187,10 +102,10 @@ export function validateRegistryUrl(rawUrl, { allowHttp = false } = {}) {
       throw new Error('Plugin registry URLs cannot target local or private hosts.')
     }
     const ipVersion = isIP(bare)
-    if (ipVersion === 4 && isPrivateIpv4(bare)) {
+    if (ipVersion === 4 && isPrivateIpAddress(bare)) {
       throw new Error('Plugin registry URLs cannot target private IP addresses.')
     }
-    if (ipVersion === 6 && isPrivateIpv6(bare)) {
+    if (ipVersion === 6 && isPrivateIpAddress(bare)) {
       throw new Error('Plugin registry URLs cannot target private IPv6 addresses.')
     }
     if (/^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i.test(bare)) {
@@ -976,84 +891,8 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
   }
 }
 
-function shouldBypassProxy(hostname, port, noProxyRaw) {
-  const raw = String(noProxyRaw ?? '').trim()
-  if (!raw) return false
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
-  const targetPort = String(port || '443')
-  for (const part of raw.split(',')) {
-    const token = part.trim().toLowerCase()
-    if (!token) continue
-    if (token === '*') return true
-    let patternHost = token
-    let patternPort = ''
-    if (token.startsWith('[')) {
-      const end = token.indexOf(']')
-      if (end !== -1) {
-        patternHost = token.slice(1, end)
-        if (token[end + 1] === ':') patternPort = token.slice(end + 2)
-      }
-    } else {
-      const colon = token.lastIndexOf(':')
-      if (colon > 0 && token.indexOf(':') === colon) {
-        patternHost = token.slice(0, colon)
-        patternPort = token.slice(colon + 1)
-      }
-    }
-    if (patternPort && patternPort !== targetPort) continue
-    const clean = patternHost.replace(/^\.+/, '').replace(/\.+$/u, '')
-    if (!clean) continue
-    if (host === clean || host.endsWith(`.${clean}`)) return true
-  }
-  return false
-}
-
-function proxyEnvSlot(env, lower) {
-  const raw = env[lower] ?? env[lower.toUpperCase()]
-  if (typeof raw !== 'string' || raw.trim() === '') return { present: false, raw: '' }
-  return { present: true, raw: raw.trim() }
-}
-
 export function resolveProxyForUrl(urlText, env = process.env) {
-  if (!env || typeof env !== 'object') return null
-  const parsed = new URL(urlText)
-  const noProxy = env.no_proxy ?? env.NO_PROXY
-  if (shouldBypassProxy(parsed.hostname, parsed.port || (parsed.protocol === 'https:' ? '443' : '80'), noProxy)) {
-    return null
-  }
-  const parseHttpProxy = (raw) => {
-    const trimmed = String(raw ?? '').trim()
-    if (!trimmed) return null
-    try {
-      const proxyUrl = new URL(trimmed)
-      if ((proxyUrl.protocol === 'http:' || proxyUrl.protocol === 'https:') && proxyUrl.hostname) {
-        return proxyUrl
-      }
-    } catch { /* ignore malformed proxy string */ }
-    return null
-  }
-  const publicSlot = parsed.protocol === 'https:'
-    ? proxyEnvSlot(env, 'ds_bot_public_https_proxy')
-    : { present: false, raw: '' }
-  const publicUrl = publicSlot.present ? parseHttpProxy(publicSlot.raw) : null
-  const upgradePublicBridge = url => (
-    url && publicUrl && url.protocol === publicUrl.protocol && url.host === publicUrl.host
-      ? publicUrl
-      : url
-  )
-  if (parsed.protocol === 'https:') {
-    const own = proxyEnvSlot(env, 'https_proxy')
-    if (own.present) return upgradePublicBridge(parseHttpProxy(own.raw))
-  }
-  const httpSlot = proxyEnvSlot(env, 'http_proxy')
-  if (httpSlot.present) return upgradePublicBridge(parseHttpProxy(httpSlot.raw))
-  const allSlot = proxyEnvSlot(env, 'all_proxy')
-  if (allSlot.present) return upgradePublicBridge(parseHttpProxy(allSlot.raw))
-  const hasExplicitHttpsProxy = env.https_proxy !== undefined || env.HTTPS_PROXY !== undefined
-  if (parsed.protocol === 'https:' && !hasExplicitHttpsProxy && publicUrl) {
-    return publicUrl
-  }
-  return null
+  return resolveExplicitHttpProxyUrl(urlText, env, { allowHttpTarget: true })
 }
 
 function collectHttpsResponse(res, maxBytes, finish) {
@@ -1091,14 +930,6 @@ function collectHttpsResponse(res, maxBytes, finish) {
     finish(null, { status, location: null, text: Buffer.concat(chunks, total).toString('utf8') })
   })
   res.on('error', err => finish(err))
-}
-
-function safeDecodeUriComponent(value) {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
 }
 
 function raceWithSignal(promise, signal) {
@@ -1162,14 +993,8 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
     }
   }
   const servername = isLiteralIp ? undefined : normalizedHost
-  const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '')
-  const normalizedProxyHost = proxyHost.toLowerCase().replace(/\.+$/u, '')
-  const proxyPort = Number(proxyUrl.port) || (proxyUrl.protocol === 'https:' ? 443 : 80)
-  const proxyAuth = (proxyUrl.username || proxyUrl.password)
-    ? `Basic ${Buffer.from(`${safeDecodeUriComponent(proxyUrl.username)}:${safeDecodeUriComponent(proxyUrl.password)}`).toString('base64')}`
-    : null
+  const { hostname: connectProxyHost, port: proxyPort, proxyAuth, caOption, proxyTlsOptions } = buildProxyConnectConfig(proxyUrl, tlsOptions)
   const connectImpl = proxyUrl.protocol === 'https:' ? httpsRequest : httpRequest
-  const caOption = tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -1202,7 +1027,7 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
 
     try {
       connectReq = connectImpl({
-        hostname: normalizedProxyHost,
+        hostname: connectProxyHost,
         port: proxyPort,
         method: 'CONNECT',
         path: targetAuthority,
@@ -1212,15 +1037,7 @@ async function httpsGetViaProxy(urlText, proxyUrl, { dnsLookup = lookup, signal,
           ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
         },
         signal,
-        ...(proxyUrl.protocol === 'https:'
-          ? {
-            rejectUnauthorized: true,
-            ...caOption,
-            ...(isIP(normalizedProxyHost) === 0
-              ? { servername: normalizedProxyHost }
-              : { servername: '', checkServerIdentity: (_h, cert) => checkServerIdentity(normalizedProxyHost, cert) }),
-          }
-          : {}),
+        ...proxyTlsOptions,
       })
     } catch (err) {
       finish(err)
