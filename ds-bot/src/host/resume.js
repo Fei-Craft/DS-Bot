@@ -771,6 +771,7 @@ export function install(rt) {
       rt.refreshCoordDb?.()
       await rt.adoptLiveTurnMaps?.()
       if (disposed) return
+      rt.syncScopedTools?.({ resetRetries: true })
 
       if (rt.readOnly?.() !== undefined) return
       if (lazy && typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) {
