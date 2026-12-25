@@ -32,8 +32,19 @@ import { NoiseIkSession, createNoisePrologue } from './noise.ts'
 import { BINARY_RPC_FEATURE, decodeHandshakeHello, encodeHandshakeHello, type HandshakeHello } from './pairing.ts'
 import type { DeviceIdentity } from './secure-transport.ts'
 import { closeSocketWithHardDeadline } from './socket-close.ts'
+import {
+  extractSocketCloseDetails,
+  extractSocketErrorDetails,
+  formatSocketCloseMessage,
+  formatSocketErrorMessage,
+  isNormalSocketClose,
+  sanitizeRelayUrl,
+  sanitizeSocketDiagnosticText,
+  type HostLinkDiagnostic,
+} from './socket-diagnostics.ts'
 
 export type { HostLinkStatus, HostRequest } from './host-tunnels.ts'
+export type { HostLinkDiagnostic } from './socket-diagnostics.ts'
 
 export interface HostLinkOptions {
   url: string
@@ -58,6 +69,8 @@ export interface HostLinkOptions {
   handshakeTimeoutMs?: number
   retryMs?: readonly [number, number]
   onStatus?: (status: HostLinkStatus) => void
+  /** Called with sanitized diagnostics when a relay socket error, abnormal close, or timeout occurs. */
+  onError?: (diagnostic: HostLinkDiagnostic) => void
   /** How many phones hold a ready tunnel, fired on each change. */
   onReadyCount?: (count: number) => void
 }
@@ -95,6 +108,7 @@ export class HostLink {
   private endAttempt?: () => void
   private currentStatus: HostLinkStatus = 'stopped'
   private lastError?: string
+  private lastDiagnostic?: HostLinkDiagnostic
   private lastAuthError?: string
   private forceRefreshNext = false
   private immediateReconnect = false
@@ -123,6 +137,9 @@ export class HostLink {
 
   /** Why the last connect attempt failed, kept for surfaces that show 'offline'. */
   get error(): string | undefined { return this.lastError }
+
+  /** Structured sanitized details for the latest relay connection error or abnormal close. */
+  get diagnostic(): HostLinkDiagnostic | undefined { return this.lastDiagnostic }
 
   /** Set when the Server rejected the cloud account token (e.g. ACCOUNT_AUTH_REQUIRED). */
   get authError(): string | undefined { return this.lastAuthError }
@@ -194,6 +211,12 @@ export class HostLink {
     transitionHostStatus(this.currentStatus, status, next => { this.currentStatus = next }, this.statusWaiters, this.options.onStatus)
   }
 
+  private reportDiagnostic(entry: Omit<HostLinkDiagnostic, 'at'>): void {
+    const diagnostic: HostLinkDiagnostic = { ...entry, at: Date.now() }
+    this.lastDiagnostic = diagnostic
+    try { this.options.onError?.(diagnostic) } catch {}
+  }
+
   private async loop(): Promise<void> {
     const [min, max] = this.options.retryMs ?? [1_000, 60_000]
     let delay = min
@@ -262,10 +285,12 @@ export class HostLink {
     return await new Promise(resolve => {
       let accepted = false
       let ended = false
+      let attemptReported = false
       let lastHeard = Date.now()
       let lastTick = lastHeard
       let probeAt = 0
       let suspendGraceUsed = false
+      const sanitizedUrl = sanitizeRelayUrl(this.options.url)
       const socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url)
       socket.binaryType = 'arraybuffer'
       this.socket = socket
@@ -297,7 +322,19 @@ export class HostLink {
         probeAt = now
         try {
           this.sendControl('ping', { nonce: now })
-        } catch {
+        } catch (error) {
+          const info = extractSocketErrorDetails(error)
+          const message = info.detail ? `The Server connection failed (${info.detail}).` : 'The Server connection failed.'
+          this.lastError = message
+          attemptReported = true
+          this.reportDiagnostic({
+            kind: 'error',
+            message,
+            ...(info.code !== undefined ? { code: info.code } : {}),
+            ...(info.detail !== undefined ? { detail: info.detail } : {}),
+            accepted,
+            url: sanitizedUrl,
+          })
           closeAndEnd()
         }
       }
@@ -306,7 +343,13 @@ export class HostLink {
         const tickGap = now - lastTick
         lastTick = now
         if (!accepted) {
-          if (now - lastHeard > SERVER_SILENCE_MS) closeAndEnd()
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            const message = 'The Server did not answer in time.'
+            this.lastError = message
+            attemptReported = true
+            this.reportDiagnostic({ kind: 'watchdog', code: 'HANDSHAKE_TIMEOUT', message, accepted: false, url: sanitizedUrl })
+            closeAndEnd()
+          }
           return
         }
         if (tickGap >= HOST_WATCHDOG_INTERVAL_MS * 3 && !suspendGraceUsed) {
@@ -315,7 +358,13 @@ export class HostLink {
           return
         }
         if (probeAt > 0) {
-          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) closeAndEnd()
+          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) {
+            const message = 'The Server stopped answering.'
+            this.lastError = message
+            attemptReported = true
+            this.reportDiagnostic({ kind: 'watchdog', code: 'PING_TIMEOUT', message, accepted: true, url: sanitizedUrl })
+            closeAndEnd()
+          }
           return
         }
         if (now - lastHeard >= HOST_PROBE_SILENCE_MS) probeServer(now)
@@ -334,7 +383,18 @@ export class HostLink {
             capabilities: [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY],
           } satisfies HelloPayload)
         } catch (error) {
-          this.lastError = error instanceof Error ? error.message : String(error)
+          const info = extractSocketErrorDetails(error)
+          const message = info.detail || 'Failed to send hello frame.'
+          this.lastError = message
+          attemptReported = true
+          this.reportDiagnostic({
+            kind: 'error',
+            message,
+            ...(info.code !== undefined ? { code: info.code } : {}),
+            ...(info.detail !== undefined ? { detail: info.detail } : {}),
+            accepted: false,
+            url: sanitizedUrl,
+          })
           closeAndEnd()
         }
       }
@@ -355,6 +415,7 @@ export class HostLink {
             this.acceptHello(frame.payload as Partial<HelloAckPayload>)
             accepted = true
             this.lastError = undefined
+            this.lastDiagnostic = undefined
             this.lastAuthError = undefined
             this.forceRefreshNext = false
             this.setStatus('online')
@@ -381,22 +442,79 @@ export class HostLink {
           }
           this.handleFrame(frame)
         } catch (error) {
-          this.lastError = error instanceof Error ? error.message : String(error)
+          const rawMessage = error instanceof Error ? error.message : String(error)
+          const message = sanitizeSocketDiagnosticText(rawMessage) || rawMessage
+          this.lastError = message
+          attemptReported = true
+          this.reportDiagnostic({
+            kind: 'protocol',
+            message,
+            accepted,
+            url: sanitizedUrl,
+          })
           closeAndEnd()
         }
       }
       // An error ends the attempt here: on Node 22's WebSocket, close() on a socket that
       // failed while connecting fires error again and no close, so it is called once.
       let closing = false
-      socket.onerror = () => {
-        this.lastError = 'The Server did not answer the connection.'
+      socket.onerror = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end()
+          return
+        }
         if (closing) return
         closing = true
+        const info = extractSocketErrorDetails(event)
+        const message = formatSocketErrorMessage(info)
+        this.lastError = message
+        attemptReported = true
+        this.reportDiagnostic({
+          kind: 'error',
+          message,
+          ...(info.code !== undefined ? { code: info.code } : {}),
+          ...(info.detail !== undefined ? { detail: info.detail } : {}),
+          accepted,
+          url: sanitizedUrl,
+        })
         closeSocketWithHardDeadline(socket, 1000, 'error', SOCKET_CLOSE_DEADLINE_MS)
         end()
       }
-      socket.onclose = () => {
-        if (!accepted && this.lastError === undefined) this.lastError = 'The Server closed the connection.'
+      socket.onclose = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end()
+          return
+        }
+        const closeInfo = extractSocketCloseDetails(event)
+        if (!attemptReported && !accepted) {
+          const message = formatSocketCloseMessage(closeInfo)
+          this.lastError = message
+          attemptReported = true
+          this.reportDiagnostic({
+            kind: 'close',
+            message,
+            ...(closeInfo.closeCode !== undefined ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {}),
+            ...(closeInfo.closeCode !== undefined ? { closeCode: closeInfo.closeCode } : {}),
+            ...(closeInfo.closeReason !== undefined ? { closeReason: closeInfo.closeReason } : {}),
+            ...(closeInfo.wasClean !== undefined ? { wasClean: closeInfo.wasClean } : {}),
+            accepted: false,
+            url: sanitizedUrl,
+          })
+        } else if (!attemptReported && accepted && !isNormalSocketClose(true, closeInfo)) {
+          const message = formatSocketCloseMessage(closeInfo)
+          this.lastError = message
+          attemptReported = true
+          this.reportDiagnostic({
+            kind: 'close',
+            message,
+            ...(closeInfo.closeCode !== undefined ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {}),
+            ...(closeInfo.closeCode !== undefined ? { closeCode: closeInfo.closeCode } : {}),
+            ...(closeInfo.closeReason !== undefined ? { closeReason: closeInfo.closeReason } : {}),
+            ...(closeInfo.wasClean !== undefined ? { wasClean: closeInfo.wasClean } : {}),
+            accepted: true,
+            url: sanitizedUrl,
+          })
+        }
         end()
       }
     })

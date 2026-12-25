@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { PROTOCOL_VERSION, createControlFrame } from '../link.js'
+import { install as installDiagnostics } from '../src/host/diagnostics.js'
+import { install as installPhone, remoteState } from '../src/host/phone.js'
+
+function fakeContext() {
+  const cleanups = []
+  return {
+    logger: { warn() {} },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    },
+    async dispose() {
+      for (const cleanup of cleanups.reverse()) await cleanup()
+    },
+  }
+}
+
+class MockSocket {
+  constructor() {
+    this.readyState = 0
+    this.binaryType = 'arraybuffer'
+    this.sent = []
+    this.onopen = null
+    this.onmessage = null
+    this.onerror = null
+    this.onclose = null
+  }
+  send(data) { this.sent.push(data) }
+  close() { this.readyState = 3 }
+}
+
+function acceptHello(socket) {
+  socket.readyState = 1
+  socket.onopen?.()
+  socket.onmessage?.({
+    data: JSON.stringify(createControlFrame('hello.ack', {
+      protocol: PROTOCOL_VERSION,
+      serverVersion: '1',
+      connectionSessionId: 'phone-diag',
+      heartbeatIntervalMs: 30_000,
+      maxControlFrameBytes: 65536,
+      maxRelayFrameBytes: 1048576,
+      capabilities: ['transport.relay'],
+    })),
+  })
+}
+
+async function waitFor(predicate, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+function makeHarness(t, phoneOpts = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-diag-'))
+  const ctx = fakeContext()
+  const sockets = []
+  let liveNotifications = 0
+  const rt = {
+    home,
+    ctx,
+    config: { diagnosticsFile: false },
+    state: { bots: {}, rooms: {}, mainBotIds: [], revision: 1 },
+    redactSecrets: text => text,
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => { liveNotifications += 1 },
+  }
+  installDiagnostics(rt)
+  installPhone(rt, {
+    relayRetryMs: [20, 40],
+    relayDiagCooldownMs: 60_000,
+    createSocketFn: () => {
+      const s = new MockSocket()
+      sockets.push(s)
+      return s
+    },
+    ...phoneOpts,
+  })
+  rt.phoneServe(async () => ({ ok: true, value: null }))
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  return { rt, sockets, liveCount: () => liveNotifications }
+}
+
+test('phone relay socket onerror writes sanitized diagnostics to host report and phoneView, and strips diagnostic from remoteState', async (t) => {
+  const { rt, sockets } = makeHarness(t)
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+  await waitFor(() => sockets.length === 1)
+
+  const err = Object.assign(
+    new Error('connect ECONNREFUSED 198.51.100.10:443 via https://proxyuser:fake-proxy-pass@proxy.example.test/?token=fake-secret-token'),
+    { code: 'ECONNREFUSED', syscall: 'connect' },
+  )
+  sockets[0].onerror?.({ error: err })
+
+  const view = rt.phoneView()
+  assert.ok(view.error?.includes('ECONNREFUSED'), view.error)
+  assert.equal(view.error?.includes('fake-proxy-pass'), false)
+  assert.equal(view.error?.includes('fake-secret-token'), false)
+  assert.equal(view.diagnostic?.kind, 'error')
+  assert.equal(view.diagnostic?.code, 'ECONNREFUSED')
+  assert.equal(view.diagnostic?.accepted, false)
+
+  // Remote clients must never receive local transport diagnostic metadata.
+  const remoteView = remoteState({ phone: view })
+  assert.equal(Object.hasOwn(remoteView.phone, 'diagnostic'), false)
+
+  const report = await rt.diagnostics.report()
+  assert.equal(report.markdown.includes('No host errors recorded.'), false, report.markdown)
+  assert.ok(report.markdown.includes('phone-relay'), report.markdown)
+  assert.ok(report.markdown.includes('[ECONNREFUSED]'), report.markdown)
+  assert.ok(report.markdown.includes('wss://relay.dsbot.app/v1/link'), report.markdown)
+  assert.equal(report.markdown.includes('fake-proxy-pass'), false)
+  assert.equal(report.markdown.includes('fake-secret-token'), false)
+})
+
+test('custom relay hostname is redacted in public host diagnostics while preserved in local phoneView', async (t) => {
+  const { rt, sockets } = makeHarness(t)
+  await rt.phoneEndpoint('phone-set', { server: 'wss://my-private-relay.corp.example/v1/link', on: true })
+  await waitFor(() => sockets.length === 1)
+
+  const err = Object.assign(
+    new Error('getaddrinfo ENOTFOUND my-private-relay.corp.example'),
+    { code: 'ENOTFOUND' },
+  )
+  sockets[0].onerror?.({ error: err })
+
+  const view = rt.phoneView()
+  assert.ok(view.error?.includes('my-private-relay.corp.example'), view.error)
+
+  const report = await rt.diagnostics.report()
+  assert.ok(report.markdown.includes('[ENOTFOUND]'), report.markdown)
+  assert.ok(report.markdown.includes('custom relay (wss)'), report.markdown)
+  assert.ok(report.markdown.includes('[custom-relay]'), report.markdown)
+  assert.equal(report.markdown.includes('my-private-relay.corp.example'), false, 'private custom relay host must not leak into public diagnostics')
+})
+
+test('phone relay deduplicates identical failures during cooldown, logs changed errors, resets on online, and ignores clean close', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+
+  // Attempt 1 & 2: identical ECONNREFUSED within cooldown -> logged once.
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({ error: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }) })
+  await waitFor(() => sockets.length === 2)
+  sockets[1].onerror?.({ error: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }) })
+
+  let entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 1, 'identical repeated relay failure within cooldown must be deduplicated')
+  assert.equal(entries[0].code, 'ECONNREFUSED')
+
+  // Attempt 3: different close error (1008) -> logged immediately.
+  await waitFor(() => sockets.length === 3)
+  sockets[2].onclose?.({ code: 1008, reason: 'policy violation: Authorization: Bearer fake-bearer-tok', wasClean: true })
+
+  entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 2)
+  assert.equal(entries[1].code, 'WS_CLOSE_1008')
+  assert.equal(entries[1].closeCode, 1008)
+  assert.equal(entries[1].closeReason, 'policy violation: Authorization: Bearer [hidden]')
+  assert.equal(entries[1].text.includes('fake-bearer-tok'), false)
+
+  // Attempt 4: comes online (clears error + resets dedup), then clean normal close (1000) -> no new error logged.
+  await waitFor(() => sockets.length === 4)
+  acceptHello(sockets[3])
+  assert.equal(rt.phoneView().status, 'online')
+  assert.equal(rt.phoneView().error, undefined)
+  assert.equal(rt.phoneView().diagnostic, undefined)
+
+  sockets[3].onclose?.({ code: 1000, reason: '', wasClean: true })
+  entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 2, 'clean close 1000 must not record a host error')
+  assert.equal(rt.phoneView().error, undefined)
+
+  // Attempt 5: same 1008 error after recovery -> dedup was reset, so it logs again immediately.
+  await waitFor(() => sockets.length === 5)
+  sockets[4].onclose?.({ code: 1008, reason: 'policy violation: Authorization: Bearer fake-bearer-tok', wasClean: true })
+  entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 3, 'returning online must reset relay diagnostic deduplication')
+})

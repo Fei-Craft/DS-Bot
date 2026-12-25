@@ -11894,6 +11894,319 @@ function closeSocketWithHardDeadline(socket, code, reason, timeoutMs) {
   }
 }
 
+// src/socket-diagnostics.ts
+var DEFAULT_MAX_DIAGNOSTIC_LENGTH = 320;
+var MAX_CAUSE_DEPTH = 6;
+var MAX_AGGREGATE_ERRORS = 3;
+var PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
+var URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]{1,30}:\/\/)[^\s/@?#]+@/gi;
+var CREDENTIAL_PATTERNS = [
+  [/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "[hidden]"],
+  [/\bsk-[A-Za-z0-9_*.-]{6,}/g, "[hidden]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}/g, "[hidden]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{16,}/g, "[hidden]"],
+  [/\bglpat-[A-Za-z0-9_-]{12,}/g, "[hidden]"],
+  [/\bnpm_[A-Za-z0-9]{20,}/g, "[hidden]"],
+  [/\bhf_[A-Za-z0-9]{20,}/g, "[hidden]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[hidden]"],
+  [/\bLTAI[A-Za-z0-9]{12,20}\b/g, "[hidden]"],
+  [/\bAKID[A-Za-z0-9]{28,36}\b/g, "[hidden]"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{8,}/g, "[hidden]"],
+  [/\bAIza[A-Za-z0-9_-]{20,}/g, "[hidden]"],
+  [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, "[hidden]"],
+  [/\bwhsec_[A-Za-z0-9]{16,}/g, "[hidden]"],
+  [/\b(Bearer|Basic)((?:[ \t]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, "$1$2[hidden]"]
+];
+var SENSITIVE_QUERY_KEYS = /* @__PURE__ */ new Set([
+  "token",
+  "access_token",
+  "accesstoken",
+  "refresh_token",
+  "refreshtoken",
+  "id_token",
+  "idtoken",
+  "session_token",
+  "sessiontoken",
+  "account_token",
+  "accounttoken",
+  "api_key",
+  "apikey",
+  "api-key",
+  "key",
+  "secret",
+  "client_secret",
+  "clientsecret",
+  "auth",
+  "authorization",
+  "password",
+  "passwd",
+  "pwd",
+  "x-api-key",
+  "sig",
+  "signature",
+  "x-amz-signature",
+  "x-amz-security-token",
+  "x-amz-credential",
+  "jwt",
+  "code",
+  "pairing_code",
+  "pairingcode",
+  "cookie",
+  "credential",
+  "session",
+  "sid"
+]);
+var QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/;
+var QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/;
+var KEY_VALUE_CREDENTIAL_RE = /(?<![A-Za-z0-9_?&#[-])(["']?(?:api[_-]?key|apikey|authorization|x-api-key|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|account[_-]?token|session[_-]?token|id[_-]?token|cookie|set-cookie|pairing[_-]?code)["']?\s*[:=]\s*["']?)(?!\[hidden\]|(?:Bearer|Basic)(?:[ \t]|%20|\+)+\[hidden\])(?:(?:Bearer|Basic)[ \t]+[^\s"',;})]+|[^\s"',;})]+)/gi;
+function stripControlChars(raw) {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 10 || code === 13 || code === 9) {
+      out += " ";
+    } else if (code >= 32 && code !== 127) {
+      out += raw[i];
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+function scanQueryValueEnd(text, valueStart) {
+  let valueEnd = valueStart;
+  let parenDepth = 0;
+  while (valueEnd < text.length) {
+    const ch = text[valueEnd];
+    if (QUERY_VALUE_BREAK.test(ch)) break;
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) {
+        const after = text[valueEnd + 1];
+        if (after === void 0 || /[\s"'`<>{}.,;:]/.test(after)) break;
+      } else {
+        parenDepth -= 1;
+      }
+    }
+    valueEnd += 1;
+  }
+  return valueEnd;
+}
+function redactQueryCredentials(text) {
+  let out = "";
+  let copied = 0;
+  let i = 0;
+  const keySpans = [];
+  const outPos = (index) => out.length + (index - copied);
+  while (i < text.length) {
+    const boundary = text[i];
+    if (boundary !== "?" && boundary !== "&" && boundary !== "#") {
+      i += 1;
+      continue;
+    }
+    let keyEnd = i + 1;
+    while (keyEnd < text.length && !QUERY_KEY_BREAK.test(text[keyEnd])) keyEnd += 1;
+    if (keyEnd === i + 1 || text[keyEnd] !== "=") {
+      i += 1;
+      continue;
+    }
+    keySpans.push([outPos(i), outPos(keyEnd + 1)]);
+    const rawKey = text.slice(i + 1, keyEnd);
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+    }
+    if (!SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+      i = keyEnd + 1;
+      continue;
+    }
+    const valueStart = keyEnd + 1;
+    let valueEnd = scanQueryValueEnd(text, valueStart);
+    const firstWord = text.slice(valueStart, valueEnd).toLowerCase();
+    if ((firstWord === "bearer" || firstWord === "basic") && (text[valueEnd] === " " || text[valueEnd] === "	")) {
+      let afterSpace = valueEnd;
+      while (text[afterSpace] === " " || text[afterSpace] === "	") afterSpace += 1;
+      const nextEnd = scanQueryValueEnd(text, afterSpace);
+      if (nextEnd > afterSpace) valueEnd = nextEnd;
+    }
+    if (valueEnd > valueStart) {
+      out += text.slice(copied, valueStart) + "[hidden]";
+      copied = valueEnd;
+    }
+    i = valueEnd;
+  }
+  return { text: copied === 0 ? text : out + text.slice(copied), keySpans };
+}
+function insideAnySpan(spans, offset) {
+  for (const [start, end] of spans) {
+    if (offset >= start && offset < end) return true;
+  }
+  return false;
+}
+function sanitizeSocketDiagnosticText(input, maxLength = DEFAULT_MAX_DIAGNOSTIC_LENGTH) {
+  if (typeof input !== "string") return "";
+  let out = stripControlChars(input);
+  if (out === "") return "";
+  out = out.replace(PEM_BLOCK_RE, "[hidden]");
+  out = out.replace(URL_USERINFO_RE, "$1[hidden]@");
+  for (const [pattern, replacement] of CREDENTIAL_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  const queryCleaned = redactQueryCredentials(out);
+  out = queryCleaned.text;
+  if (queryCleaned.keySpans.length === 0) {
+    out = out.replace(KEY_VALUE_CREDENTIAL_RE, "$1[hidden]");
+  } else {
+    out = out.replace(KEY_VALUE_CREDENTIAL_RE, (match, prefix, offset) => insideAnySpan(queryCleaned.keySpans, offset) ? match : `${prefix}[hidden]`);
+  }
+  if (Number.isFinite(maxLength) && out.length > maxLength) {
+    return `${out.slice(0, Math.max(1, maxLength - 1))}…`;
+  }
+  return out;
+}
+function sanitizeRelayUrl(rawUrl) {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (trimmed === "") return "";
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return sanitizeSocketDiagnosticText(trimmed);
+  }
+}
+function normalizeErrorCode(raw) {
+  if (typeof raw !== "string") return void 0;
+  const clean5 = stripControlChars(raw);
+  if (clean5 === "" || clean5.length > 64) return void 0;
+  if (!/^[A-Za-z0-9_.:-]+$/.test(clean5)) return void 0;
+  return clean5;
+}
+function normalizeHttpStatus(raw) {
+  if (typeof raw !== "number" || !Number.isInteger(raw)) return void 0;
+  if (raw < 100 || raw > 599) return void 0;
+  return raw;
+}
+function addDistinctMessage(messages, raw) {
+  const clean5 = sanitizeSocketDiagnosticText(raw);
+  if (clean5 === "") return;
+  const lower = clean5.toLowerCase();
+  for (let i = 0; i < messages.length; i += 1) {
+    const existingLower = messages[i].toLowerCase();
+    if (existingLower === lower || existingLower.includes(lower)) return;
+    if (lower.includes(existingLower)) {
+      messages[i] = clean5;
+      return;
+    }
+  }
+  messages.push(clean5);
+}
+function extractSocketErrorDetails(event) {
+  if (event === null || event === void 0) return {};
+  if (typeof event === "string") {
+    const detail2 = sanitizeSocketDiagnosticText(event);
+    return detail2 ? { detail: detail2 } : {};
+  }
+  if (typeof event !== "object") return {};
+  const messages = [];
+  const codes = [];
+  let statusCode;
+  let fallbackSyscall;
+  let fallbackErrno;
+  const seen = /* @__PURE__ */ new WeakSet();
+  const pushCode = (raw) => {
+    const code2 = normalizeErrorCode(raw);
+    if (code2 !== void 0 && !codes.includes(code2)) codes.push(code2);
+  };
+  const visit = (value, depth) => {
+    if (depth > MAX_CAUSE_DEPTH || value === null || value === void 0) return;
+    if (typeof value === "string") {
+      addDistinctMessage(messages, value);
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    const record = value;
+    if (typeof record.message === "string") addDistinctMessage(messages, record.message);
+    pushCode(record.code);
+    if (statusCode === void 0) {
+      statusCode = normalizeHttpStatus(record.statusCode) ?? normalizeHttpStatus(record.status) ?? (record.response && typeof record.response === "object" ? normalizeHttpStatus(record.response.statusCode ?? record.response.status) : void 0);
+    }
+    if (fallbackSyscall === void 0 && typeof record.syscall === "string") {
+      const syscall = normalizeErrorCode(record.syscall);
+      if (syscall !== void 0) fallbackSyscall = syscall;
+    }
+    if (fallbackErrno === void 0 && (typeof record.errno === "number" || typeof record.errno === "string")) {
+      fallbackErrno = record.errno;
+    }
+    if (record.error !== void 0) visit(record.error, depth + 1);
+    if (record.cause !== void 0) visit(record.cause, depth + 1);
+    if (Array.isArray(record.errors)) {
+      let taken = 0;
+      for (const child of record.errors) {
+        if (taken >= MAX_AGGREGATE_ERRORS) break;
+        const beforeCount = messages.length + codes.length;
+        visit(child, depth + 1);
+        if (messages.length + codes.length > beforeCount) taken += 1;
+      }
+    }
+  };
+  visit(event, 0);
+  const code = codes.length > 0 ? codes[codes.length - 1] : void 0;
+  let detail = messages.join("; ");
+  if (statusCode !== void 0 && !detail.includes(String(statusCode))) {
+    detail = detail ? `${detail} (HTTP ${statusCode})` : `HTTP ${statusCode}`;
+  }
+  if (code !== void 0) {
+    if (detail === "") {
+      detail = code;
+    } else if (!detail.toLowerCase().includes(code.toLowerCase())) {
+      detail = `${code}: ${detail}`;
+    }
+  } else if (detail === "" && fallbackSyscall !== void 0) {
+    detail = fallbackErrno !== void 0 ? `${fallbackSyscall} (errno ${fallbackErrno})` : fallbackSyscall;
+  }
+  const sanitizedDetail = detail ? sanitizeSocketDiagnosticText(detail) : "";
+  return {
+    ...code !== void 0 ? { code } : {},
+    ...sanitizedDetail !== "" ? { detail: sanitizedDetail } : {}
+  };
+}
+function extractSocketCloseDetails(event) {
+  if (event === null || event === void 0 || typeof event !== "object") return {};
+  const record = event;
+  const closeCode = typeof record.code === "number" && Number.isInteger(record.code) && record.code >= 0 && record.code <= 65535 ? record.code : void 0;
+  const rawReason = typeof record.reason === "string" ? sanitizeSocketDiagnosticText(record.reason) : "";
+  const closeReason = rawReason !== "" ? rawReason : void 0;
+  const wasClean = typeof record.wasClean === "boolean" ? record.wasClean : void 0;
+  return {
+    ...closeCode !== void 0 ? { closeCode } : {},
+    ...closeReason !== void 0 ? { closeReason } : {},
+    ...wasClean !== void 0 ? { wasClean } : {}
+  };
+}
+function formatSocketErrorMessage(info) {
+  return info.detail ? `The Server did not answer the connection (${info.detail}).` : "The Server did not answer the connection.";
+}
+function formatSocketCloseMessage(info) {
+  if (info.closeCode !== void 0 && info.closeReason !== void 0) {
+    return `The Server closed the connection (code ${info.closeCode}: ${info.closeReason}).`;
+  }
+  if (info.closeCode !== void 0) {
+    return `The Server closed the connection (code ${info.closeCode}).`;
+  }
+  if (info.closeReason !== void 0) {
+    return `The Server closed the connection (${info.closeReason}).`;
+  }
+  return "The Server closed the connection.";
+}
+function isNormalSocketClose(accepted, info) {
+  if (!accepted) return false;
+  if (info.closeCode === 1e3 && info.wasClean !== false) return true;
+  if (info.closeCode === void 0 && info.closeReason === void 0 && info.wasClean !== false) return true;
+  return false;
+}
+
 // src/host.ts
 var SERVER_SILENCE_MS = 75e3;
 var HOST_WATCHDOG_INTERVAL_MS = 1e4;
@@ -11921,6 +12234,7 @@ var HostLink = class {
   endAttempt;
   currentStatus = "stopped";
   lastError;
+  lastDiagnostic;
   lastAuthError;
   forceRefreshNext = false;
   immediateReconnect = false;
@@ -11949,6 +12263,10 @@ var HostLink = class {
   /** Why the last connect attempt failed, kept for surfaces that show 'offline'. */
   get error() {
     return this.lastError;
+  }
+  /** Structured sanitized details for the latest relay connection error or abnormal close. */
+  get diagnostic() {
+    return this.lastDiagnostic;
   }
   /** Set when the Server rejected the cloud account token (e.g. ACCOUNT_AUTH_REQUIRED). */
   get authError() {
@@ -12013,6 +12331,14 @@ var HostLink = class {
       this.currentStatus = next;
     }, this.statusWaiters, this.options.onStatus);
   }
+  reportDiagnostic(entry) {
+    const diagnostic = { ...entry, at: Date.now() };
+    this.lastDiagnostic = diagnostic;
+    try {
+      this.options.onError?.(diagnostic);
+    } catch {
+    }
+  }
   async loop() {
     const [min, max] = this.options.retryMs ?? [1e3, 6e4];
     let delay = min;
@@ -12071,10 +12397,12 @@ var HostLink = class {
     return await new Promise((resolve) => {
       let accepted = false;
       let ended = false;
+      let attemptReported = false;
       let lastHeard = Date.now();
       let lastTick = lastHeard;
       let probeAt = 0;
       let suspendGraceUsed = false;
+      const sanitizedUrl = sanitizeRelayUrl(this.options.url);
       const socket = this.options.createSocket?.(this.options.url) ?? new WebSocket(this.options.url);
       socket.binaryType = "arraybuffer";
       this.socket = socket;
@@ -12106,7 +12434,19 @@ var HostLink = class {
         probeAt = now;
         try {
           this.sendControl("ping", { nonce: now });
-        } catch {
+        } catch (error) {
+          const info = extractSocketErrorDetails(error);
+          const message = info.detail ? `The Server connection failed (${info.detail}).` : "The Server connection failed.";
+          this.lastError = message;
+          attemptReported = true;
+          this.reportDiagnostic({
+            kind: "error",
+            message,
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...info.detail !== void 0 ? { detail: info.detail } : {},
+            accepted,
+            url: sanitizedUrl
+          });
           closeAndEnd();
         }
       };
@@ -12115,7 +12455,13 @@ var HostLink = class {
         const tickGap = now - lastTick;
         lastTick = now;
         if (!accepted) {
-          if (now - lastHeard > SERVER_SILENCE_MS) closeAndEnd();
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            const message = "The Server did not answer in time.";
+            this.lastError = message;
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "HANDSHAKE_TIMEOUT", message, accepted: false, url: sanitizedUrl });
+            closeAndEnd();
+          }
           return;
         }
         if (tickGap >= HOST_WATCHDOG_INTERVAL_MS * 3 && !suspendGraceUsed) {
@@ -12124,7 +12470,13 @@ var HostLink = class {
           return;
         }
         if (probeAt > 0) {
-          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) closeAndEnd();
+          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) {
+            const message = "The Server stopped answering.";
+            this.lastError = message;
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "PING_TIMEOUT", message, accepted: true, url: sanitizedUrl });
+            closeAndEnd();
+          }
           return;
         }
         if (now - lastHeard >= HOST_PROBE_SILENCE_MS) probeServer(now);
@@ -12143,7 +12495,18 @@ var HostLink = class {
             capabilities: [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY]
           });
         } catch (error) {
-          this.lastError = error instanceof Error ? error.message : String(error);
+          const info = extractSocketErrorDetails(error);
+          const message = info.detail || "Failed to send hello frame.";
+          this.lastError = message;
+          attemptReported = true;
+          this.reportDiagnostic({
+            kind: "error",
+            message,
+            ...info.code !== void 0 ? { code: info.code } : {},
+            ...info.detail !== void 0 ? { detail: info.detail } : {},
+            accepted: false,
+            url: sanitizedUrl
+          });
           closeAndEnd();
         }
       };
@@ -12164,6 +12527,7 @@ var HostLink = class {
             this.acceptHello(frame.payload);
             accepted = true;
             this.lastError = void 0;
+            this.lastDiagnostic = void 0;
             this.lastAuthError = void 0;
             this.forceRefreshNext = false;
             this.setStatus("online");
@@ -12190,20 +12554,77 @@ var HostLink = class {
           }
           this.handleFrame(frame);
         } catch (error) {
-          this.lastError = error instanceof Error ? error.message : String(error);
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          const message = sanitizeSocketDiagnosticText(rawMessage) || rawMessage;
+          this.lastError = message;
+          attemptReported = true;
+          this.reportDiagnostic({
+            kind: "protocol",
+            message,
+            accepted,
+            url: sanitizedUrl
+          });
           closeAndEnd();
         }
       };
       let closing = false;
-      socket.onerror = () => {
-        this.lastError = "The Server did not answer the connection.";
+      socket.onerror = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
         if (closing) return;
         closing = true;
+        const info = extractSocketErrorDetails(event);
+        const message = formatSocketErrorMessage(info);
+        this.lastError = message;
+        attemptReported = true;
+        this.reportDiagnostic({
+          kind: "error",
+          message,
+          ...info.code !== void 0 ? { code: info.code } : {},
+          ...info.detail !== void 0 ? { detail: info.detail } : {},
+          accepted,
+          url: sanitizedUrl
+        });
         closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
         end();
       };
-      socket.onclose = () => {
-        if (!accepted && this.lastError === void 0) this.lastError = "The Server closed the connection.";
+      socket.onclose = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        const closeInfo = extractSocketCloseDetails(event);
+        if (!attemptReported && !accepted) {
+          const message = formatSocketCloseMessage(closeInfo);
+          this.lastError = message;
+          attemptReported = true;
+          this.reportDiagnostic({
+            kind: "close",
+            message,
+            ...closeInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
+            ...closeInfo.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+            ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+            ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+            accepted: false,
+            url: sanitizedUrl
+          });
+        } else if (!attemptReported && accepted && !isNormalSocketClose(true, closeInfo)) {
+          const message = formatSocketCloseMessage(closeInfo);
+          this.lastError = message;
+          attemptReported = true;
+          this.reportDiagnostic({
+            kind: "close",
+            message,
+            ...closeInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}` } : {},
+            ...closeInfo.closeCode !== void 0 ? { closeCode: closeInfo.closeCode } : {},
+            ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+            ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+            accepted: true,
+            url: sanitizedUrl
+          });
+        }
         end();
       };
     });
@@ -15014,9 +15435,14 @@ export {
   encodeControlFrame,
   encodeHandshakeHello,
   encodeMessage,
+  extractSocketCloseDetails,
+  extractSocketErrorDetails,
+  formatSocketCloseMessage,
+  formatSocketErrorMessage,
   fromBase64Url,
   generateKeyPair,
   isBinaryReply,
+  isNormalSocketClose,
   isPublicIpAddress,
   isUrgentNoticeKind,
   isValidPushEndpoint,
@@ -15026,6 +15452,8 @@ export {
   parsePairingUri,
   parsePushEnvelope,
   randomToken,
+  sanitizeRelayUrl,
+  sanitizeSocketDiagnosticText,
   sealPushEnvelope,
   toBase64Url,
   utf8ByteLength,

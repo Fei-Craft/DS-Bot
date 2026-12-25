@@ -69,6 +69,7 @@ const PUSH_TIMEOUT_MS = 5_000
 const PUSH_TEXT_MAX_BYTES = 600
 const PUSH_NAME_MAX_BYTES = 120
 const PUSH_HOST_MAX_BYTES = 80
+const RELAY_DIAG_COOLDOWN_MS = 5 * 60_000
 export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
 export { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
 
@@ -271,7 +272,7 @@ const REMOTE_LOCAL_FIELDS = [
   'corruptSessions',
   'cloudAuth',
 ]
-const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
+const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic']
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
@@ -645,6 +646,9 @@ export function install(rt, {
   execFileFn,
   spawnFn,
   sshReadyGraceMs,
+  createSocketFn,
+  relayRetryMs,
+  relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
 } = {}) {
   const path = join(rt.home, FILE)
   let data
@@ -1535,9 +1539,96 @@ export function install(rt, {
     directRetryTimer.unref?.()
   }
   const authInfoCache = new Map()
+  let lastRelayDiagKey = null
+  let lastRelayDiagAt = 0
+  let suppressedRelayDiagCount = 0
+  const resetRelayDiagDedup = () => {
+    lastRelayDiagKey = null
+    lastRelayDiagAt = 0
+    suppressedRelayDiagCount = 0
+  }
+  const redactCustomRelayHost = (text, rawUrl) => {
+    if (typeof text !== 'string' || text === '' || isOfficialRelayUrl(rawUrl)) return text
+    try {
+      const parsed = new URL(rawUrl)
+      const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      if (hostBare === '' || hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') return text
+      const escapedHost = parsed.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const escapedHostname = parsed.hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      let out = text.replace(new RegExp(escapedHost, 'gi'), '[custom-relay]')
+      if (escapedHostname !== escapedHost) {
+        out = out.replace(new RegExp(escapedHostname, 'gi'), '[custom-relay]')
+      }
+      return out
+    } catch {
+      return text
+    }
+  }
+  const relayTargetLabel = (rawUrl, fallbackUrl) => {
+    const candidate = rawUrl || fallbackUrl || ''
+    if (isOfficialRelayUrl(candidate)) return fallbackUrl || DEFAULT_SERVER
+    try {
+      const parsed = new URL(candidate)
+      const hostBare = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      if (hostBare === 'localhost' || hostBare === '127.0.0.1' || hostBare === '::1') {
+        return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+      }
+      return `custom relay (${parsed.protocol.replace(/:$/, '')})`
+    } catch {
+      return 'custom relay'
+    }
+  }
+  const recordRelayDiagnostic = (diagnostic, targetServer) => {
+    if (!diagnostic || typeof diagnostic !== 'object') return
+    const now = Date.now()
+    const key = [
+      diagnostic.kind,
+      diagnostic.code ?? '',
+      diagnostic.closeCode ?? '',
+      diagnostic.closeReason ?? '',
+      diagnostic.accepted ? '1' : '0',
+      diagnostic.message ?? '',
+    ].join('|')
+    if (key === lastRelayDiagKey && now - lastRelayDiagAt < relayDiagCooldownMs) {
+      suppressedRelayDiagCount += 1
+      return
+    }
+    const repeatSuffix = key === lastRelayDiagKey && suppressedRelayDiagCount > 0
+      ? ` (repeated ${suppressedRelayDiagCount + 1} times)`
+      : ''
+    lastRelayDiagKey = key
+    lastRelayDiagAt = now
+    suppressedRelayDiagCount = 0
+
+    const stage = diagnostic.accepted ? 'connected' : 'handshake'
+    const target = relayTargetLabel(targetServer, diagnostic.url)
+    const message = redactCustomRelayHost(diagnostic.message, targetServer)
+    const meta = [target]
+    if (diagnostic.closeCode !== undefined) meta.push(`code=${diagnostic.closeCode}`)
+    if (diagnostic.wasClean !== undefined) meta.push(`clean=${diagnostic.wasClean}`)
+    const action = diagnostic.kind === 'close' ? 'closed' : 'failed'
+    const text = `relay ${stage} ${action} (${meta.join(', ')}): ${message}${repeatSuffix}`
+    const code = diagnostic.code
+      ?? (diagnostic.closeCode !== undefined ? `WS_CLOSE_${diagnostic.closeCode}` : 'RELAY_CONNECT_FAILED')
+    const closeReason = diagnostic.closeReason !== undefined
+      ? redactCustomRelayHost(diagnostic.closeReason, targetServer)
+      : undefined
+    rt.noteFailure?.({
+      level: 'warn',
+      source: 'host',
+      where: 'phone-relay',
+      code,
+      text,
+      stage,
+      ...(diagnostic.closeCode !== undefined ? { closeCode: diagnostic.closeCode } : {}),
+      ...(closeReason !== undefined ? { closeReason } : {}),
+      ...(diagnostic.wasClean !== undefined ? { wasClean: diagnostic.wasClean } : {}),
+    })
+  }
   const stop = ({ resetRetry = true } = {}) => {
     runGen += 1
     clearDirectRetry()
+    resetRelayDiagDedup()
     if (resetRetry) directRetryDelayMs = 5_000
     const running = link
     const runningServe = serveBridge
@@ -1584,8 +1675,9 @@ export function install(rt, {
       if (count <= 0) clearStreamBuffers()
       reconcileFeed(joined)
     },
-    onStatus: () => {
+    onStatus: (status) => {
       if (myGen !== runGen) return
+      if (status === 'online') resetRelayDiagDedup()
       rt.notifyLive?.()
     },
   })
@@ -1602,6 +1694,8 @@ export function install(rt, {
       ...commonHandlers(myGen),
       url: targetServer,
       accessToken: data.accessToken,
+      ...(createSocketFn ? { createSocket: createSocketFn } : {}),
+      ...(relayRetryMs ? { retryMs: relayRetryMs } : {}),
       ...(allowCloudToken ? {
         getAccountToken: async (opts) => {
           const view = rt.cloudAuthView?.()
@@ -1616,6 +1710,11 @@ export function install(rt, {
           return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
         },
       } : {}),
+      onError: (diagnostic) => {
+        if (myGen !== runGen) return
+        recordRelayDiagnostic(diagnostic, targetServer)
+        rt.notifyLive?.()
+      },
       onAuthError: () => {
         if (myGen !== runGen) return
         authInfoCache.clear()
@@ -1911,6 +2010,17 @@ export function install(rt, {
     const authError = link?.authError
     const authRequired = authError === 'ACCOUNT_AUTH_REQUIRED' || authError === 'ACCOUNT_AUTH_INVALID'
     const reason = blocked ?? transportError ?? link?.error
+    const rawDiag = blocked === undefined && transportError === undefined ? link?.diagnostic : undefined
+    const diagnostic = rawDiag ? {
+      kind: rawDiag.kind,
+      accepted: rawDiag.accepted,
+      at: rawDiag.at,
+      ...(rawDiag.code !== undefined ? { code: rawDiag.code } : {}),
+      ...(rawDiag.detail !== undefined ? { detail: rawDiag.detail } : {}),
+      ...(rawDiag.closeCode !== undefined ? { closeCode: rawDiag.closeCode } : {}),
+      ...(rawDiag.closeReason !== undefined ? { closeReason: rawDiag.closeReason } : {}),
+      ...(rawDiag.wasClean !== undefined ? { wasClean: rawDiag.wasClean } : {}),
+    } : undefined
     const effectivePort = link?.listeningPort ?? ssh.localPort
     return {
       mode,
@@ -1939,6 +2049,7 @@ export function install(rt, {
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
       ...(reason === undefined ? {} : { error: reason }),
+      ...(diagnostic === undefined ? {} : { diagnostic }),
       phones: [
         ...registry.list().map(({ deviceId, name, pairedAt, kind, push }) => ({
           id: deviceId,
