@@ -164,7 +164,14 @@ const sidebarQuotaNeedsWarm = (route) => {
 export function warmSidebarQuotas(routes = null) {
   const list = sidebarQuotaRouteList(routes).filter(sidebarQuotaNeedsWarm)
   if (list.length === 0 || isSidebarQuotaBlocked()) return Promise.resolve(null)
-  if (sidebarWarmInFlight !== null) return sidebarWarmInFlight
+  const key = list.slice().sort().join('\u0000')
+  if (sidebarWarmInFlight !== null) {
+    if (sidebarWarmInFlight.key === key) return sidebarWarmInFlight.promise
+    // Queue routes added mid-warm behind the active batch instead of dropping
+    // them until the next interval or overlapping host probe batches. Re-filter
+    // `needsWarm` after the active batch lands so already-warmed routes drop out.
+    return sidebarWarmInFlight.promise.catch(() => {}).then(() => warmSidebarQuotas(list))
+  }
   const since = sidebarQuotaCheckpoint()
   let pending
   pending = call('local-agent-quotas', { routes: list, sidebarWarm: true })
@@ -172,8 +179,8 @@ export function warmSidebarQuotas(routes = null) {
       absorbSidebarQuotaWarm(response, since)
       return response
     })
-    .finally(() => { if (sidebarWarmInFlight === pending) sidebarWarmInFlight = null })
-  sidebarWarmInFlight = pending
+    .finally(() => { if (sidebarWarmInFlight?.promise === pending) sidebarWarmInFlight = null })
+  sidebarWarmInFlight = { key, promise: pending }
   return pending
 }
 
@@ -195,7 +202,13 @@ export function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = 
   const warmTimer = autoWarm ? setInterval(() => { tick(() => warmSidebarQuotas()) }, warmMs) : undefined
   const firstWarmTimer = autoWarm ? setTimeout(() => { tick(() => warmSidebarQuotas()) }, warmDelayMs) : undefined
   const reconcileTimer = setInterval(() => { tick(() => reconcileSidebarQuotas()) }, reconcileMs)
-  const onVisibility = () => { if (!document.hidden) tick(() => reconcileSidebarQuotas()) }
+  // Reconcile refreshes meta before warm decides what still needs a probe; if
+  // the window was hidden over firstWarmTimer, returning to it warms right away.
+  const onVisibility = () => {
+    if (document.hidden) return
+    if (autoWarm) tick(() => reconcileSidebarQuotas().catch(() => {}).then(() => warmSidebarQuotas()))
+    else tick(() => reconcileSidebarQuotas())
+  }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
   return () => {
     stopped = true

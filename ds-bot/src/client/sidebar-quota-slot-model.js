@@ -25,7 +25,7 @@ export const SIDEBAR_QUOTA_MUTED = { tone: 'muted', text: '—', width: 0, aria:
 export function sidebarQuotaSlotModel(state) {
   const view = state?.view ?? null
   const meta = state?.meta ?? null
-  if (view === null || view.status === 'unsupported' || meta?.exists === false || meta?.reason === 'no-capability') return null
+  if (view === null || view.status === 'unsupported' || meta?.exists === false || meta?.reason === 'no-capability' || meta?.reason === 'not-signed-in') return null
   if (view.status === 'error') return SIDEBAR_QUOTA_MUTED
   if (view.status !== 'ok') return null
   const best = tightestSidebarQuotaWindow(view)

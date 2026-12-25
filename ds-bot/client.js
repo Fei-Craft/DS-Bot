@@ -29114,7 +29114,7 @@ function tightestSidebarQuotaWindow(view) {
 function sidebarQuotaSlotModel(state) {
   const view = state?.view ?? null;
   const meta = state?.meta ?? null;
-  if (view === null || view.status === "unsupported" || meta?.exists === false || meta?.reason === "no-capability") return null;
+  if (view === null || view.status === "unsupported" || meta?.exists === false || meta?.reason === "no-capability" || meta?.reason === "not-signed-in") return null;
   if (view.status === "error") return SIDEBAR_QUOTA_MUTED;
   if (view.status !== "ok") return null;
   const best = tightestSidebarQuotaWindow(view);
@@ -29295,16 +29295,21 @@ function reconcileSidebarQuotas(routes = null) {
 function warmSidebarQuotas(routes = null) {
   const list = sidebarQuotaRouteList(routes).filter(sidebarQuotaNeedsWarm);
   if (list.length === 0 || isSidebarQuotaBlocked()) return Promise.resolve(null);
-  if (sidebarWarmInFlight !== null) return sidebarWarmInFlight;
+  const key = list.slice().sort().join("\0");
+  if (sidebarWarmInFlight !== null) {
+    if (sidebarWarmInFlight.key === key) return sidebarWarmInFlight.promise;
+    return sidebarWarmInFlight.promise.catch(() => {
+    }).then(() => warmSidebarQuotas(list));
+  }
   const since = sidebarQuotaCheckpoint();
   let pending;
   pending = call("local-agent-quotas", { routes: list, sidebarWarm: true }).then((response) => {
     absorbSidebarQuotaWarm(response, since);
     return response;
   }).finally(() => {
-    if (sidebarWarmInFlight === pending) sidebarWarmInFlight = null;
+    if (sidebarWarmInFlight?.promise === pending) sidebarWarmInFlight = null;
   });
-  sidebarWarmInFlight = pending;
+  sidebarWarmInFlight = { key, promise: pending };
   return pending;
 }
 function sidebarQuotaVisible() {
@@ -29330,7 +29335,10 @@ function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = SIDEBAR
     tick(() => reconcileSidebarQuotas());
   }, reconcileMs);
   const onVisibility2 = () => {
-    if (!document.hidden) tick(() => reconcileSidebarQuotas());
+    if (document.hidden) return;
+    if (autoWarm) tick(() => reconcileSidebarQuotas().catch(() => {
+    }).then(() => warmSidebarQuotas()));
+    else tick(() => reconcileSidebarQuotas());
   };
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVisibility2);
   return () => {

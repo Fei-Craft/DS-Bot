@@ -777,3 +777,99 @@ test('blur and pointer leave cancel their separate deferred opens after the quot
   assert.equal(timers.size, 0, 'leaving also cancels the independent pointer open')
   harness.unmount()
 })
+
+test('sidebarQuotaSlotModel hides a stale ok view when meta reports not-signed-in', () => {
+  assert.equal(sidebarQuotaSlotModel({
+    view: okView(0.42),
+    meta: { exists: true, warmable: false, reason: 'not-signed-in' },
+  }), null)
+})
+
+test('warmSidebarQuotas queues newly added routes behind an in-flight warm without overlapping or dropping them', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const warmCalls = []
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(init.body)
+    if (request.endpoint !== 'local-agent-quotas' || request.payload.sidebarWarm !== true) {
+      throw new Error(`unexpected request ${JSON.stringify(request)}`)
+    }
+    warmCalls.push(request.payload.routes)
+    if (warmCalls.length === 1) {
+      started.resolve()
+      await gate.promise
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': okView(0.6) }, skipped: {} } }) }
+    }
+    return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-claude-code': okView(0.4) }, skipped: {} } }) }
+  }
+  try {
+    absorbSidebarQuotaSnapshot({
+      quotas: { 'local-codex-cli': null, 'local-claude-code': null },
+      meta: {
+        'local-codex-cli': { exists: true, warmable: true, reason: null },
+        'local-claude-code': { exists: true, warmable: true, reason: null },
+      },
+    })
+    const first = warmSidebarQuotas(['local-codex-cli'])
+    await started.promise
+    const second = warmSidebarQuotas(['local-codex-cli', 'local-claude-code'])
+    const duplicate = warmSidebarQuotas(['local-claude-code', 'local-codex-cli'])
+    assert.equal(warmCalls.length, 1, 'the second warm must not overlap the in-flight host batch')
+    gate.resolve()
+    await Promise.all([first, second, duplicate])
+    assert.equal(warmCalls.length, 2, 'a follow-up warm runs once for the newly added route')
+    assert.deepEqual(warmCalls[1], ['local-claude-code'], 'the route already warmed by the first batch drops out of the follow-up')
+    assert.equal(getSidebarQuotaState('local-claude-code').view?.groups?.[0]?.windows?.[0]?.remainingFraction, 0.4)
+  } finally {
+    globalThis.fetch = savedFetch
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  }
+})
+
+test('returning to a visible window warms skipped first-warm routes when autoWarm is enabled', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const calls = []
+  let visibilityHandler = null
+  const savedFetch = globalThis.fetch
+  const savedDocument = globalThis.document
+  globalThis.document = {
+    hidden: true,
+    visibilityState: 'hidden',
+    addEventListener(type, fn) { if (type === 'visibilitychange') visibilityHandler = fn },
+    removeEventListener(type, fn) { if (type === 'visibilitychange' && visibilityHandler === fn) visibilityHandler = null },
+  }
+  globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(init.body)
+    calls.push(request)
+    if (request.payload.cachedOnly === true) {
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': null }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } } }) }
+    }
+    if (request.payload.sidebarWarm === true) {
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': okView(0.55) }, skipped: {} } }) }
+    }
+    throw new Error(`unexpected request ${JSON.stringify(request)}`)
+  }
+  let stop = () => {}
+  try {
+    stop = startSidebarQuotaSync(['local-codex-cli'], { autoWarm: true, reconcileMs: 60_000, warmMs: 300_000, warmDelayMs: 20 })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(calls.some(request => request.payload.sidebarWarm === true), false, 'hidden window skips the deferred first warm')
+
+    document.hidden = false
+    document.visibilityState = 'visible'
+    assert.equal(typeof visibilityHandler, 'function')
+    visibilityHandler()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(calls.some(request => request.payload.cachedOnly === true), true)
+    assert.equal(calls.some(request => request.payload.sidebarWarm === true), true, 'becoming visible runs the skipped warm')
+    assert.equal(getSidebarQuotaState('local-codex-cli').view?.groups?.[0]?.windows?.[0]?.remainingFraction, 0.55)
+  } finally {
+    stop()
+    globalThis.fetch = savedFetch
+    if (savedDocument === undefined) delete globalThis.document
+    else globalThis.document = savedDocument
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  }
+})

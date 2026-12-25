@@ -687,3 +687,96 @@ test('profile routes stay isolated in cache: distinct readings never cross accou
   assert.notStrictEqual(entries[0], entries[1])
   assert.notStrictEqual(entries[1], entries[2])
 })
+
+// Fake `codex` binary answering the read-only app-server rateLimits RPC with ok.
+function fakeCodex(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-quota-codex-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const body = `import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+rl.on('line', (line) => {
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }))
+  else if (msg.method.endsWith('/rateLimits/read')) {
+    console.log(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: 1_796_000_000 } } },
+    }))
+  }
+})`
+  const script = join(dir, 'codex.mjs')
+  writeFileSync(script, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 })
+  if (process.platform !== 'win32') return script
+  const wrapper = join(dir, 'codex.cmd')
+  writeFileSync(wrapper, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
+  return wrapper
+}
+
+test('external sign-out invalidates cached ok quota and hides it from cachedOnly and sidebarWarm', async (t) => {
+  const route = 'local-codex-cli'
+  const { rt, localFeedEvents } = makeRt(t)
+  let signedIn = true
+  let now = 1_000_000
+  const codex = fakeCodex(t)
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? codex : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => signedIn,
+    refreshSearchDirs: async () => {},
+    now: () => now,
+  })
+
+  // Seed a real status:'ok' reading and confirm cachedOnly serves it.
+  await rt.localAgentsEndpoint('local-agent-quotas', { routes: [route] })
+  const seeded = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [route] })
+  assert.equal(seeded.quotas[route]?.status, 'ok')
+  assert.equal(seeded.quotas[route]?.groups[0].windows[0].remainingFraction, 0.7)
+
+  // Sign out outside DS Bot, then let the sign-in TTL lapse so freshList re-probes.
+  signedIn = false
+  now += 61_000
+  await rt.localAgentsEndpoint('local-agents', {})
+  await sleep(150) // let the coalesced local-agent-quota-changed batch flush
+
+  const snap = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [route] })
+  assert.equal(snap.meta[route].reason, 'not-signed-in')
+  assert.equal(snap.quotas[route], null, 'cachedOnly never returns stale ok quota for a signed-out route')
+
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: [route] })
+  assert.equal(warm.skipped[route]?.reason, 'not-signed-in')
+  assert.equal(warm.skipped[route]?.view, null, 'sidebarWarm skipped entry carries no stale ok view')
+  assert.deepEqual(warm.quotas, {})
+
+  const cleared = localFeedEvents.filter(entry => entry.event === 'local-agent-quota-changed' && entry.data?.quotas?.[route] && entry.data.quotas[route].view === null)
+  assert.ok(cleared.length >= 1, 'the sidebar receives a live quota-cleared event on sign-out')
+})
+
+test('sidebarWarm sign-in recheck invalidates a signed-out profile cached quota', async (t) => {
+  const profileRoute = 'local-codex-cli@work'
+  const { rt } = makeRt(t, { profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }] })
+  let signedIn = true
+  let now = 1_000_000
+  const codex = fakeCodex(t)
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? codex : undefined),
+    probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+    probeSignIn: async () => signedIn,
+    refreshSearchDirs: async () => {},
+    now: () => now,
+  })
+
+  await rt.localAgentsEndpoint('local-agent-quotas', { routes: [profileRoute] })
+  const seeded = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [profileRoute] })
+  assert.equal(seeded.quotas[profileRoute]?.status, 'ok')
+
+  signedIn = false
+  now += 61_000
+  // After SIGNED_IN_TTL_MS meta reports unknown-signin, so sidebarWarm re-probes
+  // the profile sign-in itself before deciding warmability.
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: [profileRoute] })
+  assert.equal(warm.skipped[profileRoute]?.reason, 'not-signed-in')
+  assert.equal(warm.skipped[profileRoute]?.view, null)
+  const snap = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: [profileRoute] })
+  assert.equal(snap.quotas[profileRoute], null)
+})

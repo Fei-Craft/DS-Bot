@@ -397,6 +397,8 @@ export function install(rt, {
           if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
           entry.signedIn = result
           entry.signedInAt = now()
+          // A signed-out profile must not leave its previous account's quota cached.
+          if (result === false) quotaProbes.invalidate(route, { dropLastGood: true })
         })
         .finally(() => {
           if (entry.signInProbe === probe) {
@@ -445,6 +447,7 @@ export function install(rt, {
           if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
           entry.signedIn = result
           entry.signedInAt = now()
+          if (result === false) quotaProbes.invalidate(entry.route, { dropLastGood: true })
         })
         .finally(() => {
           if (entry.signInProbe === probe) {
@@ -1130,7 +1133,9 @@ export function install(rt, {
       return { exists: true, warmable: false, reason: versionKnown ? 'version' : 'unknown-version' }
     }
     if (!versionKnown) return { exists: true, warmable: false, reason: 'unknown-version' }
-    if (signedIn !== true) return { exists: true, warmable: false, reason: 'unknown-signin' }
+    // An expired positive sign-in is rechecked by sidebarWarm's controlled queue
+    // (which allows unknown-signin) before warming quota for a signed-out CLI.
+    if (signedIn !== true || now() - (signIn?.signedInAt ?? 0) >= SIGNED_IN_TTL_MS) return { exists: true, warmable: false, reason: 'unknown-signin' }
     return { exists: true, warmable: true, reason: null }
   }
 
@@ -1207,8 +1212,8 @@ export function install(rt, {
           const meta = {}
           const generations = {}
           for (const route of routes) {
-            quotas[route] = quotaProbes.peek(route)
             meta[route] = quotaRouteMeta(route)
+            quotas[route] = meta[route].reason === 'not-signed-in' ? null : quotaProbes.peek(route)
             // The probe counter restarts at 0 with the host. Clients keep the
             // previous process's generation until this snapshot replaces it.
             generations[route] = quotaProbes.generationOf(route)
@@ -1271,7 +1276,7 @@ export function install(rt, {
           const generations = {}
           for (const route of routes) {
             const info = sidebarWarmMeta(route)
-            const view = info.exists ? quotaProbes.peek(route) : null
+            const view = info.exists && info.reason !== 'not-signed-in' ? quotaProbes.peek(route) : null
             generations[route] = quotaProbes.generationOf(route)
             if (!info.warmable || !probed.has(route)) {
               skipped[route] = { ...info, view }
