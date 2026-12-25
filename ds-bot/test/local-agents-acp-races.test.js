@@ -1077,3 +1077,15 @@ test('a thinking-only reply from an older session never reverts newly discovered
     }
   }
 })
+
+test('AcpEngine.cancel keeps buffered completed compaction events and drops started ones', () => {
+  const engine = new AcpEngine('local-acp-fake', {}, {})
+  const session = engine.sessionFor('s-compact-cancel')
+  let replied = false
+  session.push({ type: 'permission', reply: () => { replied = true } })
+  session.push({ type: 'compaction', status: 'completed' })
+  session.push({ type: 'compaction', status: 'started' })
+  engine.cancel(session)
+  assert.equal(replied, true)
+  assert.deepEqual(session.drainQueue(), [{ type: 'compaction', status: 'completed' }])
+})

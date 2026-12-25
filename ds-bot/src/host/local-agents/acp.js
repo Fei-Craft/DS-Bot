@@ -1965,9 +1965,14 @@ export class AcpEngine {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.cancel(session); return }
     if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    const completedCompaction = []
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)
+      else if (event?.type === 'compaction' && event.status === 'completed') completedCompaction.push(event)
     }
+    // onNotice lets a completed compaction reach live.push after cancel; one already
+    // buffered in this queue must not be dropped by cancel's queue drain either.
+    for (const event of completedCompaction) session?.push?.(event)
     if (session?.acpSessionId !== undefined && this.isSessionPeerCurrent(session)) {
       this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }
