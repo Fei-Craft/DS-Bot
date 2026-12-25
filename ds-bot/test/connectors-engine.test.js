@@ -4270,3 +4270,74 @@ test('saved non-MCP skill named like a new catalog ID does not block the built-i
   await assert.rejects(rt.connectorsInternals.configFor('feishu'), err => err?.code === 'bot/conflict')
   assert.equal(readFileSync(join(home, 'state.json'), 'utf8'), diskBefore, 'collision guard never mutates state.json in read-only mode')
 })
+
+test('pre-existing custom connectors keep entries and connectorOffFor behavior even when sharing an ID with a saved MCP capability', async (t) => {
+  const home = teamHome()
+  const seededState = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  seededState.capabilities = {
+    items: {
+      shared: {
+        name: 'shared',
+        kind: 'mcp',
+        description: 'Legacy shared MCP capability',
+        transport: 'stdio',
+        command: 'node',
+        args: [],
+        env: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 10,
+        updatedAt: 10,
+      },
+      gitlab: {
+        name: 'gitlab',
+        kind: 'mcp',
+        description: 'Legacy GitLab MCP capability',
+        transport: 'streamable-http',
+        url: 'https://gitlab-cap.corp.internal/mcp',
+        headers: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 11,
+        updatedAt: 11,
+      },
+      jina: {
+        name: 'jina',
+        kind: 'mcp',
+        description: 'Saved Jina MCP capability without a custom connector',
+        transport: 'stdio',
+        command: 'node',
+        args: [],
+        env: {},
+        approved: true,
+        createdBy: 'm1',
+        createdAt: 12,
+        updatedAt: 12,
+      },
+    },
+  }
+  seededState.connectors = {
+    shared: { custom: { name: 'Shared', url: 'https://shared.example.invalid/mcp', headers: {} }, connectedAt: 100, offFor: ['m1'] },
+    gitlab: { custom: { name: 'Corp GitLab', url: 'https://gitlab-custom.corp.internal/mcp', headers: {} }, connectedAt: 101, offFor: ['m1'] },
+    jina: { connectedAt: 102, offFor: ['m1'] },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seededState))
+
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await rt.load()
+
+  const view = rt.connectorsView().connectors
+  const sharedRow = view.find(c => c.id === 'shared')
+  const gitlabRow = view.find(c => c.id === 'gitlab')
+  assert.equal(sharedRow?.custom, true, 'pre-existing non-catalog custom connector stays visible')
+  assert.equal(gitlabRow?.custom, true, 'pre-existing catalog-named custom connector stays visible instead of being treated as a built-in collision')
+  assert.equal(view.some(c => c.id === 'jina'), false, 'built-in catalog connector without a custom row remains blocked by saved MCP capability')
+  assert.deepEqual([...rt.connectorOffFor('m1')].sort(), ['mcp__gitlab__', 'mcp__shared__'])
+
+  await rt.connectorEndpoint('connector-set', { id: 'shared', offFor: [] })
+  assert.deepEqual(rt.connectorOffFor('m1'), ['mcp__gitlab__'])
+  await rt.connectorEndpoint('connector-set', { id: 'shared', offFor: ['m1'] })
+  assert.deepEqual([...rt.connectorOffFor('m1')].sort(), ['mcp__gitlab__', 'mcp__shared__'])
+})
