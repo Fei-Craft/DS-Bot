@@ -9,7 +9,7 @@ import { useEscape } from './overlay-hooks.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewDiff, useCardAction } from './ui/deep-view-blocks.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
-import { clearFailedAnswer, failedAnswerError, failedAnswers, recordFailedAnswer, usePendingLearning } from './learning-state.js'
+import { clearFailedAnswer, failedAnswerError, failedAnswers, recordFailedAnswer, useFailedAnswersVersion, usePendingLearning } from './learning-state.js'
 export { usePendingLearning }
 
 // Learning proposals rendered as a native pod + panel inside DynamicIsland.
@@ -150,6 +150,7 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
 function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }) {
   const roster = useRoster(value => value)
   const facts = useTurnFacts(sessionId, actions)
+  useFailedAnswersVersion()
   const [failed, setFailed] = useState({})
   const bot = roster.byId?.[sessionId]
   // A proposal answered in another window or turn takes its failure with it, so this map

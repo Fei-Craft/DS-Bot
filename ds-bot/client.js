@@ -116673,6 +116673,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
 function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }) {
   const roster = useRoster((value) => value);
   const facts2 = useTurnFacts(sessionId, actions);
+  useFailedAnswersVersion();
   const [failed, setFailed] = (0, import_react123.useState)({});
   const bot = roster.byId?.[sessionId];
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);

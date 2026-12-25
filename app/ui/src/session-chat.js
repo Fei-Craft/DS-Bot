@@ -1964,6 +1964,11 @@ export function resolveVirtualRowHeight(row, real, ctx) {
   if (est === 0) {
     return isDynamicallySelfMeasuringRow(row, Boolean(ctx?.classic)) && real !== undefined ? real : 0
   }
+  // An expected-visible `turn-tail` (card present in `visibleTurnTails`) must never collapse
+  // to a stale `0px` cache entry or a transient pre-effect / Suspense `0px` measurement.
+  if (row?.kind === 'turn-tail') {
+    return real !== undefined && real > 0 ? real : est
+  }
   return real !== undefined ? real : est
 }
 
@@ -2262,6 +2267,20 @@ export function SessionTranscript({
   const failedLearningVersion = useFailedAnswersVersion()
   const hasChatNodeSlot = useSlotEntries(registry, CHAT_NODE_SLOT).length > 0
   const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId, classic }), [log?.events, roster, sessionId, classic])
+  const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
+  const turnFactsRef = useRef(turnFacts)
+  turnFactsRef.current = turnFacts
+  // Sync turn facts (`{ turns, openTurn }`) during layout before paint so `BtwTurnTail` /
+  // `LearningTurnTail` read fresh turn boundaries without racing `measureMountedSlice()`,
+  // keyed on `turnSig` so non-turn streaming chunks never fan out re-renders.
+  useLayoutEffect(() => {
+    if (typeof actions?.noteTurnFacts !== 'function' || !sessionId) return undefined
+    actions.noteTurnFacts(sessionId, turnFactsRef.current)
+    return undefined
+  }, [turnSig, sessionId, actions])
+  useLayoutEffect(() => () => {
+    if (typeof actions?.noteTurnFacts === 'function' && sessionId) actions.noteTurnFacts(sessionId, null)
+  }, [sessionId, actions])
   const rowParts = useMemo(() => {
     const parts = buildSessionRowParts(log, { roster, sessionId, classic })
     if (classic) return parts
@@ -2694,12 +2713,17 @@ export function SessionTranscript({
     scroller.setAttribute('data-bt-virtual', '')
     return () => { scroller.removeAttribute('data-bt-virtual') }
   }, [scrollerRef, virtualActive])
+  const visibleTurnTails = useMemo(
+    () => (virtualActive ? visibleTurnTailSet(displayCommitted, roster, sessionId, turnFacts.turns) : null),
+    [virtualActive, displayCommitted, roster, sessionId, turnFacts.turns, failedLearningVersion],
+  )
+  const visibleTurnTailsRef = useRef(visibleTurnTails)
+  visibleTurnTailsRef.current = visibleTurnTails
   const virtualLayout = useMemo(() => {
     if (!virtualActive) return null
     const rows = displayCommitted
     const n = rows.length
     const measured = measuredHeightsRef.current.map
-    const visibleTurnTails = visibleTurnTailSet(rows, roster, sessionId, turnFacts.turns)
     const rowHeightCtx = { classic, showThinking, roster, sessionId, rooms: roster?.rooms, visibleTurnTails }
     const offsets = new Float64Array(n + 1)
     let acc = 0
@@ -2708,11 +2732,13 @@ export function SessionTranscript({
       if (skipLeadingPartStartKey !== null && rows[i].key === skipLeadingPartStartKey) continue
       const real = measured.get(rows[i].key)
       // Structurally hidden rows and dismissed off-screen `turn-tail` rows collapse to 0
-      // (clearing any stale cached height); visible `turn-tail` cards and unsettled non-Bot
-      // tool rows keep measured heights.
+      // (pruning stale `real > 0`); newly visible `turn-tail` rows prune stale `real === 0`
+      // so cached empty measurements never override the non-zero estimate.
       const resolvedH = resolveVirtualRowHeight(rows[i], real, rowHeightCtx)
-      if (resolvedH === 0 && rows[i].kind === 'turn-tail' && real !== undefined && real > 0) {
-        measured.delete(rows[i].key)
+      if (rows[i].kind === 'turn-tail' && real !== undefined) {
+        if ((resolvedH === 0 && real > 0) || (resolvedH > 0 && real === 0)) {
+          measured.delete(rows[i].key)
+        }
       }
       acc += resolvedH
     }
@@ -2823,7 +2849,7 @@ export function SessionTranscript({
       livePrependDelta,
       offsets,
     }
-  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, turnFacts.turns, failedLearningVersion, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
+  }, [sessionId, virtualActive, displayCommitted, skipLeadingPartStartKey, classic, showThinking, roster, visibleTurnTails, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, following, heightTick, forceEarlierParts])
   // Resolve a persisted scroll anchor to a scrollTop inside the current virtual row
   // list. The anchor row may be in `displayCommitted` while far outside the mounted
   // window, so callers cannot rely on finding it in the DOM until we position there.
@@ -2916,11 +2942,18 @@ export function SessionTranscript({
       }
       bucket.width = width
     }
+    const vTails = visibleTurnTailsRef.current
     for (let el = flow.firstElementChild; el; el = el.nextElementSibling) {
       const key = el.getAttribute('data-bt-vrow')
       if (!key) continue
       const hPx = el.getBoundingClientRect().height
       const nextH = hPx > 0 ? hPx + VIRTUAL_ROW_GAP_PX : 0
+      // Do not cache a transient 0px measurement for a `turn-tail` that is expected visible
+      // (e.g. while `LearningTurnTail` suspends on its lazy chunk or before turnFacts render).
+      if (nextH === 0 && vTails !== null && key.startsWith('turn-tail:')) {
+        const turnNum = Number(key.slice(10))
+        if (vTails === 'all' || (Number.isInteger(turnNum) && vTails.has(turnNum))) continue
+      }
       const prevH = map.get(key)
       // Do not overwrite a previously measured full height with a smaller loading-placeholder
       // height while async images inside this remounted row are still loading; retain only
@@ -3134,9 +3167,6 @@ export function SessionTranscript({
     (attachmentId, options) => loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: options?.preview ?? true }),
     [sessionId, parent, mode, ancestors],
   )
-  const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
-  const turnFactsRef = useRef(turnFacts)
-  turnFactsRef.current = turnFacts
   const safeRoster = useMemo(() => ({
     bots: [], rooms: [], byId: {}, roomsById: {}, exchangeTurns: {}, ...roster,
   }), [roster])
@@ -3148,16 +3178,6 @@ export function SessionTranscript({
   const resolvedUseBrowserTabs = fnOr(useBrowserTabs, NO_OBJECT_HOOK)
   const resolvedUseBrowserPages = fnOr(useBrowserPages, NO_OBJECT_HOOK)
   const resolvedUseComputer = fnOr(useComputer, NO_OBJECT_HOOK)
-  // Sync turn facts (`{ turns, openTurn }`) only when turn boundaries actually change so
-  // non-turn streaming events do not fan out re-renders across every turn tail.
-  useEffect(() => {
-    if (typeof actions?.noteTurnFacts !== 'function' || !sessionId) return undefined
-    actions.noteTurnFacts(sessionId, turnFactsRef.current)
-    return undefined
-  }, [turnSig, sessionId, actions])
-  useEffect(() => () => {
-    if (typeof actions?.noteTurnFacts === 'function' && sessionId) actions.noteTurnFacts(sessionId, null)
-  }, [sessionId, actions])
   // Sync turn start/end timestamps straight from `log.events` so `FailureCell` settles as
   // soon as a Retry turn starts, even before the new turn emits any assistant text. A
   // stream chunk replaces neither the events array nor any committed row (the cache in

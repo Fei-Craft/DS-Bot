@@ -96,6 +96,7 @@ const entryCode = `
   } from './ui/src/chat-transcript.js'
   export { applyFrame, emptyLog } from '../ds-bot/src/client/session-log.js'
   export { clearFailedAnswer, recordFailedAnswer } from '../ds-bot/src/client/learning-state.js'
+  export { LearningTurnTail } from '../ds-bot/src/client/learning-card.js'
 `
 
 const { outputFiles } = await build({
@@ -147,6 +148,7 @@ const {
   emptyLog,
   clearFailedAnswer,
   recordFailedAnswer,
+  LearningTurnTail,
 } = await import(pathToFileURL(bundlePath).href)
 
 globalThis.__vsFixCall = async () => ({})
@@ -1627,5 +1629,164 @@ test('PR #4710 R2 review: clearRestorePending prevents scrollTop=0 deadlock afte
   } finally {
     flushSync(() => { rootB.unmount() })
     domB.cleanup()
+  }
+})
+
+test('PR #4710 R3 review: visible turn-tail ignores stale/transient 0px measurements, and LearningTurnTail reacts to failedAnswers without roster change', async () => {
+  // Part A [P1]: resolveVirtualRowHeight never returns 0 for an expected-visible turn-tail.
+  const turnTailRow = {
+    kind: 'turn-tail',
+    key: 'turn-tail:1',
+    turn: 1,
+    turnInfo: { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 3, time: 1020 } },
+  }
+  const visCtx = { classic: false, showThinking: false, roster: {}, sessionId: 's-r3', rooms: [], visibleTurnTails: new Set([1]) }
+  const est = resolveVirtualRowHeight(turnTailRow, undefined, visCtx)
+  assert.ok(est > 0)
+  assert.equal(resolveVirtualRowHeight(turnTailRow, 0, visCtx), est, 'stale/transient 0px real height must fall back to non-zero estimate when turn-tail is visible')
+  assert.equal(resolveVirtualRowHeight(turnTailRow, 240, visCtx), 240)
+
+  // Path (b): empty turn-tail:1 mounts and caches 0px, then scrolls off-screen, then a BTW card attaches.
+  const dom = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const root = createRoot(dom.flow)
+  const resolveRef = { current: null }
+  const log = makeTurnLog(35, { sessionId: 's-r3' })
+  const bot = { id: 's-r3', name: 'Bot', sessionId: 's-r3', parts: [] }
+  const rosterEmpty = { ready: true, bots: [bot], byId: { 's-r3': bot }, rooms: [], roomsById: {}, prefs: {}, btwCards: {} }
+  const rosterWithBtw = {
+    ...rosterEmpty,
+    btwCards: { 's-r3': [{ id: 'btw-r3', partId: 's-r3', anchorSeq: 2, status: 'done', question: 'Later?', answer: 'Attached' }] },
+  }
+  try {
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-r3',
+        bot,
+        roster: rosterEmpty,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef: { current: dom.scroller },
+        following: false,
+        followRef: { current: false },
+        resolveAnchorRef: resolveRef,
+      }))
+    })
+    dom.runRafs()
+    await flushPassive()
+    // turn-tail:1 mounted empty -> measured 0px -> collapsed.
+    assert.equal(resolveRef.current?.({ kind: 'vrow', key: 'turn-tail:1', rowSession: 's-r3', offset: 0 })?.collapsed, true)
+
+    // Scroll to bottom so turn-tail:1 unmounts off-screen, then attach BTW card while off-screen.
+    dom.scroller.scrollTop = dom.scroller.scrollHeight - 600
+    dom.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom.runRafs()
+    await flushPassive()
+    assert.equal(Boolean(dom.flow.querySelector('[data-bt-vrow="turn-tail:1"]')), false, 'turn-tail:1 unmounted off-screen')
+
+    flushSync(() => {
+      root.render(h(SessionTranscript, {
+        log,
+        sessionId: 's-r3',
+        bot,
+        roster: rosterWithBtw,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef: { current: dom.scroller },
+        following: false,
+        followRef: { current: false },
+        resolveAnchorRef: resolveRef,
+      }))
+    })
+    await flushPassive()
+    const resolvedOffscreen = resolveRef.current?.({ kind: 'vrow', key: 'turn-tail:1', rowSession: 's-r3', offset: 0 })
+    assert.equal(resolvedOffscreen?.found, true, `newly visible off-screen turn-tail must clear stale 0px and resolve: ${JSON.stringify(resolvedOffscreen)}`)
+  } finally {
+    flushSync(() => { root.unmount() })
+    dom.cleanup()
+  }
+
+  // Path (a): transient 0px DOM height on commit 1 (e.g. Suspense fallback: null) must NOT cache 0
+  // or cause commit 2's resolveRestoreAnchor to abort as collapsed.
+  const domS = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120, rowHeights: new Map([['turn-tail:1', 0]]) })
+  const rootS = createRoot(domS.flow)
+  const resolveS = { current: null }
+  const logS = makeTurnLog(35, { sessionId: 's-r3-suspense' })
+  const botS = { id: 's-r3-suspense', name: 'Bot', sessionId: 's-r3-suspense', parts: [] }
+  const rosterS = {
+    ready: true,
+    bots: [botS],
+    byId: { 's-r3-suspense': botS },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    btwCards: { 's-r3-suspense': [{ id: 'btw-s', partId: 's-r3-suspense', anchorSeq: 2, status: 'done', question: 'Q?', answer: 'A!' }] },
+  }
+  try {
+    const renderS = () => flushSync(() => {
+      rootS.render(h(SessionTranscript, {
+        log: logS,
+        sessionId: 's-r3-suspense',
+        bot: botS,
+        roster: rosterS,
+        actions: { openSession() {}, noteTurnTime() {} },
+        scrollerRef: { current: domS.scroller },
+        following: false,
+        followRef: { current: false },
+        resolveAnchorRef: resolveS,
+      }))
+    })
+    renderS()
+    domS.runRafs()
+    await flushPassive()
+    // Trigger a second commit while turn-tail:1 is still measuring 0px (Suspense still pending).
+    renderS()
+    domS.runRafs()
+    await flushPassive()
+    const resolvedSuspense = resolveS.current?.({ kind: 'vrow', key: 'turn-tail:1', rowSession: 's-r3-suspense', offset: 0 })
+    assert.equal(resolvedSuspense?.found, true, `transient 0px during Suspense/pre-effect must never abort restore as collapsed: ${JSON.stringify(resolvedSuspense)}`)
+  } finally {
+    flushSync(() => { rootS.unmount() })
+    domS.cleanup()
+  }
+
+  // Part B [P2]: LearningProposals (LearningTurnTail in ds-bot/src/client/learning-card.js) subscribes
+  // to useFailedAnswersVersion() and re-renders immediately on recordFailedAnswer / clearFailedAnswer
+  // without any roster change.
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const rootL = createRoot(host)
+  const botL = { id: 's-r3-learn', name: 'Bot', sessionId: 's-r3-learn', parts: [] }
+  const staticRoster = { ready: true, bots: [botL], byId: { 's-r3-learn': botL }, rooms: [], roomsById: {}, learning: {}, learningSettled: {} }
+  const turnInfo = { turn: 1, status: 'closed', start: { seq: 1, time: 1000 }, end: { seq: 3, time: 1020 } }
+  const facts = { turns: new Map([[1, turnInfo]]), openTurn: undefined }
+  const proposal = { id: 'lp-r3-sibling', botId: 's-r3-learn', at: 1500, name: 'sibling-retry-skill', kind: 'skill', action: 'create', content: 'Verify fixes' }
+  try {
+    flushSync(() => {
+      rootL.render(h(LearningTurnTail, {
+        turn: turnInfo,
+        sessionId: 's-r3-learn',
+        rowKey: 'turn-tail:1',
+        useRoster: sel => sel(staticRoster),
+        actions: { turnFacts: () => facts, watchTurns: () => () => {}, learningAnswer: async () => ({}) },
+      }))
+    })
+    assert.equal(Boolean(host.querySelector('.bt-learning-stack')), false, 'initially renders nothing when roster and failedAnswers are empty')
+
+    flushSync(() => {
+      recordFailedAnswer(proposal, Object.assign(new Error('network failure'), { code: 'NETWORK' }))
+    })
+    const stack = host.querySelector('.bt-learning-stack')
+    assert.ok(stack, 'LearningTurnTail must re-render immediately when sibling calls recordFailedAnswer without roster change')
+    assert.equal(stack.getAttribute('data-bt-row-key'), 'turn-tail:1')
+    assert.equal(stack.getAttribute('data-bt-row-session'), 's-r3-learn')
+    assert.ok(stack.textContent.includes('sibling-retry-skill'))
+
+    flushSync(() => {
+      clearFailedAnswer(proposal.id)
+    })
+    assert.equal(Boolean(host.querySelector('.bt-learning-stack')), false, 'LearningTurnTail must unmount immediately when clearFailedAnswer runs')
+  } finally {
+    clearFailedAnswer(proposal.id)
+    flushSync(() => { rootL.unmount() })
+    host.remove()
   }
 })
