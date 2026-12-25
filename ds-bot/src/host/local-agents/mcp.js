@@ -504,6 +504,24 @@ export class LoopbackMcp {
     return Array.isArray(listed) ? listed : []
   }
 
+  // Tool names currently exposed by this loopback server (live team tools plus
+  // progressive-disclosure meta tools when the schema budget defers entries).
+  exposedToolNames() {
+    const listed = this.liveTools()
+    const names = new Set()
+    for (const tool of listed) {
+      if (typeof tool?.name === 'string' && tool.name !== '') names.add(tool.name)
+    }
+    if (this.schemaBudget !== undefined && names.size > 0) {
+      const { deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+      if (deferred.length > 0) {
+        names.add(META_LIST_TOOLS)
+        names.add(META_CALL_TOOL)
+      }
+    }
+    return names
+  }
+
   handleListTools(rawArgs) {
     const listed = this.liveTools()
     const { deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })

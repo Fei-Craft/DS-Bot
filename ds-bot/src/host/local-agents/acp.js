@@ -184,7 +184,7 @@ export class AcpEngine {
   }
 
   activeWorker() {
-    if (this.engine.sessionPerProcess) return undefined
+    if (this.engine?.sessionPerProcess) return undefined
     let fallback
     for (const worker of this.workers.values()) {
       if (worker.retired || worker.secretIsolated || worker.peer === undefined) continue
@@ -952,7 +952,10 @@ export class AcpEngine {
           }
         }
         if (call.status !== 'pending' && !['read', 'search', 'think'].includes(call.kind)) session.cwd = undefined
-        const team = ownToolCall(call)
+        const ownOpts = this.ownToolOptions(session)
+        const team = ownToolCall(call, ownOpts)
+        const nonTeamMarked = !team && hasExplicitExternalServer(call)
+        const teamTag = team ? { team: true } : nonTeamMarked ? { team: false } : {}
         const asyncSubagent = !team && isAsyncSubagentCall(call)
         if (!team && session.promptTurn !== undefined) {
           if (asyncSubagent && id !== undefined) {
@@ -983,21 +986,21 @@ export class AcpEngine {
         if (!reported) {
           if (update.status === 'failed' && !alreadyFailed) {
             markReported()
-            session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
-          } else if (id === undefined || !isAnonymousMcpPlaceholder(call)) {
+            session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...teamTag })
+          } else if (id === undefined || !isAnonymousMcpPlaceholder(call, ownOpts)) {
             markReported()
             // A demoted meta call gets a generic transient: its described line still
             // names the query and target, which is exactly the leak this demotion
             // exists to hide. Failures above keep the real line as the diagnostic.
-            session.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${described}`, ...(team ? { team: true } : {}) })
+            session.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${described}`, ...teamTag })
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
-          session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
+          session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...teamTag })
         } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known)) {
           // A follow-up update can complete the call's input (the query arrives
           // with the second in_progress, not the first). A meta call's refresh
           // stays generic for the same reason its first line is.
-          session.push({ type: 'status', text: meta ? 'Working…' : described, ...(team ? { team: true } : {}) })
+          session.push({ type: 'status', text: meta ? 'Working…' : described, ...teamTag })
         }
         // The CLI can resume thinking without another activity event; once the
         // last tracked call ends, the live indicator must stop naming that call.
@@ -1102,6 +1105,15 @@ export class AcpEngine {
     }
   }
 
+  ownToolOptions(session) {
+    if (this.engine?.fingerprintedMcpAlias !== true || session?.mcpAttached !== true || session?._mcp === undefined) {
+      return undefined
+    }
+    const allowedTools = session._mcp.exposedToolNames?.()
+    if (allowedTools === undefined || allowedTools.size === 0) return undefined
+    return { allowFingerprintedAlias: true, allowedTools }
+  }
+
   // Agent → client requests: permission prompts bridge to the approval tool;
   // the rest are refused — we hold no editor or terminal of our own.
   onRequest(method, params, peer = this.peer) {
@@ -1115,7 +1127,7 @@ export class AcpEngine {
       // Cursor, Devin and Antigravity ask before MCP tool calls. A call to DS Bot's
       // own server is approved once here: toolsFor() already narrowed what the Bot
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
-      const once = ownToolCall(call) ? options.find(option => option.kind === 'allow_once') : undefined
+      const once = ownToolCall(call, this.ownToolOptions(session)) ? options.find(option => option.kind === 'allow_once') : undefined
       if (once !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } })
       const action = describeCall(call)
       const evidence = JSON.stringify(call)
@@ -1401,6 +1413,8 @@ export class AcpEngine {
       session = this.sessionFor(dshSessionId)
       this.sessionOwner.delete(session)
       session._peer = peer
+      session.mcpAttached = false
+      session._mcp = undefined
       const readConfigOrder = captureConfigOrder(session)
       let reply
       let loaded = false
@@ -1436,6 +1450,7 @@ export class AcpEngine {
       }
       session.acpSessionId = reply?.sessionId ?? resumeId
       session.mcpAttached = mcpAttached === true
+      session._mcp = session.mcpAttached ? mcp : undefined
       if (session.acpSessionId !== undefined && (resumeId === undefined || session.acpSessionId !== resumeId)) {
         session._generation = this.bumpSessionGeneration(peer, session.acpSessionId)
       }
@@ -3413,31 +3428,82 @@ function serversFor(mcp, mode = 'http') {
 // ACP has no standard field for the MCP server of a call, so each CLI marks it
 // differently: provider/server fields in input/_meta, permissionRule, or name prefixes.
 // Antigravity suffixes duplicate `dsbot` server configs with an 8-hex fingerprint
-// (`dsbot_<8hex>`), so match both the bare server name and its fingerprinted alias.
-const OWN_SERVER_PATTERN = `${MCP_SERVER}(?:_[0-9a-fA-F]{8})?`
-const OWN_SERVER_RE = new RegExp(`^${OWN_SERVER_PATTERN}$`)
-const OWN_COGNITION_PREFIX_RE = new RegExp(`^mcp__${OWN_SERVER_PATTERN}__[^\\r\\n]+$`)
-const OWN_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__${OWN_SERVER_PATTERN}__|mcp_${OWN_SERVER_PATTERN}_|${OWN_SERVER_PATTERN}(?:__|:|/))[^\\r\\n]+$`)
-const isOwnServer = value => typeof value === 'string' && OWN_SERVER_RE.test(value)
-export const ownToolCall = (call) => {
+// (`dsbot_<8hex>`). Fingerprinted aliases are strictly opt-in for Antigravity
+// sessions with an attached LoopbackMcp and fail closed unless the extracted tool
+// name belongs to that session's currently exposed DS Bot tool set (#2786).
+const LITERAL_COGNITION_PREFIX_RE = new RegExp(`^mcp__${MCP_SERVER}__[^\\r\\n]+$`)
+const LITERAL_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__${MCP_SERVER}__|mcp_${MCP_SERVER}_(?![0-9a-fA-F]{8}_)|${MCP_SERVER}(?:__|:|/))[^\\r\\n]+$`)
+const FINGERPRINTED_SERVER_PATTERN = `${MCP_SERVER}_[0-9a-fA-F]{8}`
+const FINGERPRINTED_SERVER_RE = new RegExp(`^${FINGERPRINTED_SERVER_PATTERN}$`)
+const FINGERPRINTED_TOOL_PREFIX_RE = new RegExp(`^(?:mcp__${FINGERPRINTED_SERVER_PATTERN}__|mcp_${FINGERPRINTED_SERVER_PATTERN}_|${FINGERPRINTED_SERVER_PATTERN}(?:__|:|/))([^\\r\\n]+)$`)
+const isFingerprintedServer = value => typeof value === 'string' && FINGERPRINTED_SERVER_RE.test(value)
+const hasAllowedTool = (allowedTools, toolName) => {
+  if (typeof toolName !== 'string' || toolName === '') return false
+  if (allowedTools instanceof Set) return allowedTools.has(toolName)
+  if (Array.isArray(allowedTools)) return allowedTools.includes(toolName)
+  return false
+}
+const isLiteralOwnCall = (call, input, args, name) => input.providerIdentifier === MCP_SERVER
+  || input.serverName === MCP_SERVER
+  || input.mcpServer === MCP_SERVER
+  || call?._meta?.mcpServer === MCP_SERVER
+  || call?._meta?.serverName === MCP_SERVER
+  || LITERAL_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/toolName'] ?? ''))
+  || LITERAL_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/permissionRule'] ?? ''))
+  || LITERAL_TOOL_PREFIX_RE.test(name)
+  || (name === 'call_mcp_tool' && (input.ServerName === MCP_SERVER || args.ServerName === MCP_SERVER))
+
+const isFingerprintedOwnCall = (call, input, args, name, allowedTools) => {
+  const prefixed = FINGERPRINTED_TOOL_PREFIX_RE.exec(name)
+  if (prefixed !== null) return hasAllowedTool(allowedTools, prefixed[1])
+  if (name === 'call_mcp_tool' && (isFingerprintedServer(input.ServerName) || isFingerprintedServer(args.ServerName))) {
+    const target = firstText(input.ToolName, input.toolName, args.ToolName, args.toolName)
+    return hasAllowedTool(allowedTools, target)
+  }
+  const hasFingerprintedServer = isFingerprintedServer(input.providerIdentifier)
+    || isFingerprintedServer(input.serverName)
+    || isFingerprintedServer(input.mcpServer)
+    || isFingerprintedServer(call?._meta?.mcpServer)
+    || isFingerprintedServer(call?._meta?.serverName)
+  if (!hasFingerprintedServer) return false
+  const target = name === 'call_mcp_tool'
+    ? firstText(input.ToolName, input.toolName, args.ToolName, args.toolName)
+    : firstText(input.toolName, input.ToolName, name)
+  return hasAllowedTool(allowedTools, target)
+}
+
+// A non-team call carrying an explicit server identity (e.g. a third-party MCP
+// server named `dsbot_deadbeef` or `dsbot_evil`) must emit `team: false` so
+// adapter.js's text-based `localTeamCall()` fallback never hides its activity.
+const EXPLICIT_SERVER_PREFIX_RE = new RegExp(`^(?:mcp__[^\\s:/]+__|mcp_${FINGERPRINTED_SERVER_PATTERN}_|[^\\s:/]+(?:__|:|/))`)
+const hasExplicitExternalServer = (call) => {
   const input = inputOf(call)
   const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
   const name = String(call?.name ?? call?.toolName ?? '')
-  return isOwnServer(input.providerIdentifier)
-    || isOwnServer(input.serverName)
-    || isOwnServer(input.mcpServer)
-    || isOwnServer(call?._meta?.mcpServer)
-    || isOwnServer(call?._meta?.serverName)
-    || OWN_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/toolName'] ?? ''))
-    || OWN_COGNITION_PREFIX_RE.test(String(call?._meta?.['cognition.ai/permissionRule'] ?? ''))
-    || OWN_TOOL_PREFIX_RE.test(name)
-    || (name === 'call_mcp_tool' && (isOwnServer(input.ServerName) || isOwnServer(args.ServerName)))
+  return EXPLICIT_SERVER_PREFIX_RE.test(name)
+    || firstText(
+      input.providerIdentifier,
+      input.serverName,
+      input.mcpServer,
+      call?._meta?.mcpServer,
+      call?._meta?.serverName,
+    ) !== undefined
+    || (name === 'call_mcp_tool' && firstText(input.ServerName, args.ServerName) !== undefined)
+}
+
+export const ownToolCall = (call, { allowFingerprintedAlias = false, allowedTools } = {}) => {
+  const input = inputOf(call)
+  const args = call?.args !== null && typeof call?.args === 'object' ? call.args : {}
+  const name = String(call?.name ?? call?.toolName ?? '')
+  if (isLiteralOwnCall(call, input, args, name)) return true
+  if (!allowFingerprintedAlias) return false
+  return isFingerprintedOwnCall(call, input, args, name, allowedTools)
 }
 const ANONYMOUS_MCP_TITLE = /^mcp(?:\s*:\s*tool)?$/i
 // Cursor opens an MCP call as an empty placeholder (`MCP: tool`) and names the
 // provider only in a follow-up tool_call_update; defer activity until identity arrives.
-const isAnonymousMcpPlaceholder = (call) => {
-  if (ownToolCall(call)) return false
+const isAnonymousMcpPlaceholder = (call, ownOpts) => {
+  if (ownToolCall(call, ownOpts)) return false
   const title = typeof call?.title === 'string' ? call.title.trim() : ''
   if (!ANONYMOUS_MCP_TITLE.test(title)) return false
   if (call?.name !== undefined || call?.toolName !== undefined) return false

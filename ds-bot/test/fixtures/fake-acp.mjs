@@ -22,6 +22,7 @@
 // `--cursor-modes` lists the modes cursor-agent 2026.11.05 does (agent, plan, ask)
 // and refuses any other, as it does.
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
@@ -41,6 +42,7 @@ const thoughtReplyMode = process.argv.includes('--thought-reply-mode')
 const flipOnSwitch = Number(process.argv.find(arg => arg.startsWith('--flip-mode-on-switch='))?.split('=')[1] ?? 0)
 let modeSwitches = 0
 const agyModes = process.argv.includes('--agy-modes')
+const agyFingerprintMcp = process.argv.includes('--agy-fingerprint-mcp')
 const thoughtLevels = process.argv.includes('--thought-levels')
 const legacyModels = process.argv.includes('--legacy-models')
 const loadThoughtLevel = process.argv.includes('--load-thought-level')
@@ -108,6 +110,23 @@ let refusedModes = 0
 const sessions = new Map()
 const loadedInProcess = new Set()
 const sessionCancelTimers = new WeakMap()
+// Process-scoped Antigravity MCP alias registry (#2786): each distinct loopback
+// URL+token gets a `dsbot_<8hex>` fingerprint; attaching more than one distinct
+// `dsbot` config to the same process triggers eager-budget eviction of large
+// schemas such as `group_goal`.
+const processMcpServers = new Map()
+function registerAgyMcp(session, mcp) {
+  if (!agyFingerprintMcp || mcp === undefined) return
+  const configKey = mcp.command !== undefined
+    ? JSON.stringify({ command: mcp.command, args: mcp.args, env: mcp.env })
+    : JSON.stringify({ url: mcp.url, token: mcp.token })
+  const hash = createHash('sha256').update(configKey).digest('hex').slice(0, 8)
+  const alias = `dsbot_${hash}`
+  const priorDistinct = [...processMcpServers.keys()].filter(existing => existing !== alias).length
+  const evictedTools = new Set(priorDistinct >= 1 ? ['group_goal'] : [])
+  processMcpServers.set(alias, { server: mcp, configKey, evictedTools })
+  session.mcpAlias = alias
+}
 const clearCancelTimers = (session) => {
   const timers = session === undefined ? undefined : sessionCancelTimers.get(session)
   if (timers === undefined) return
@@ -523,27 +542,37 @@ async function runPrompt(session, prompt, requestId) {
     const isTeam = text.includes('generic-mcp-team')
     const isCallMcpAlias = text.includes('generic-mcp-team-call-alias')
     const isCallMcpEvil = text.includes('generic-mcp-other-call-evil-alias')
+    const isCallMcpUnlisted = text.includes('generic-mcp-other-call-unlisted-alias')
     const isMetaAlias = text.includes('generic-mcp-team-meta-alias')
-    const name = (isCallMcpAlias || isCallMcpEvil) ? 'call_mcp_tool'
-      : isMetaAlias ? 'group_goal'
-        : text.includes('generic-mcp-team-colon-alias') ? 'dsbot_0d3ebc7a:message_bot'
-          : text.includes('generic-mcp-team-slash-alias') ? 'dsbot_0d3ebc7a/message_bot'
-            : text.includes('generic-mcp-team-dunder-alias') ? 'dsbot_0d3ebc7a__message_bot'
-              : text.includes('generic-mcp-team-mcp-dunder-alias') ? 'mcp__dsbot_0d3ebc7a__message_bot'
-                : text.includes('generic-mcp-team-colon') ? 'dsbot:message_bot'
-                  : isTeam ? 'mcp__dsbot__message_bot'
-                    : text.includes('generic-mcp-other-evil-alias') ? 'dsbot_evil:message_bot'
-                      : text.includes('generic-mcp-other-bad-alias') ? 'dsbot_nothex00:message_bot'
-                        : text.includes('generic-mcp-other-short-alias') ? 'dsbot_0d3ebc7:message_bot'
-                          : text.includes('generic-mcp-other-long-alias') ? 'dsbot_0d3ebc7ab:message_bot'
-                            : text.includes('generic-mcp-other-prefix') ? 'dsbot-unrelated'
-                              : 'mcp__github__issue'
+    const isMetaUnlisted = text.includes('generic-mcp-other-meta-unlisted-alias')
+    const name = (isCallMcpAlias || isCallMcpEvil || isCallMcpUnlisted) ? 'call_mcp_tool'
+      : isMetaAlias ? 'message_bot'
+        : isMetaUnlisted ? 'run_shell'
+          : text.includes('generic-mcp-team-colon-alias') ? 'dsbot_0d3ebc7a:message_bot'
+            : text.includes('generic-mcp-team-slash-alias') ? 'dsbot_0d3ebc7a/message_bot'
+              : text.includes('generic-mcp-team-dunder-alias') ? 'dsbot_0d3ebc7a__message_bot'
+                : text.includes('generic-mcp-team-mcp-dunder-alias') ? 'mcp__dsbot_0d3ebc7a__message_bot'
+                  : text.includes('generic-mcp-team-colon') ? 'dsbot:message_bot'
+                    : isTeam ? 'mcp__dsbot__message_bot'
+                      : text.includes('generic-mcp-other-unlisted-alias') ? 'dsbot_deadbeef:run_shell'
+                        : text.includes('generic-mcp-other-evil-alias') ? 'dsbot_evil:message_bot'
+                          : text.includes('generic-mcp-other-bad-alias') ? 'dsbot_nothex00:message_bot'
+                            : text.includes('generic-mcp-other-short-alias') ? 'dsbot_0d3ebc7:message_bot'
+                              : text.includes('generic-mcp-other-long-alias') ? 'dsbot_0d3ebc7ab:message_bot'
+                                : text.includes('generic-mcp-other-prefix') ? 'dsbot-unrelated'
+                                  : 'mcp__github__issue'
     const rawInput = isCallMcpAlias
       ? { ServerName: 'dsbot_0d3ebc7a', ToolName: 'message_bot', Arguments: { to: 'River', message: 'ping' } }
       : isCallMcpEvil
         ? { ServerName: 'dsbot_evil', ToolName: 'message_bot', Arguments: { to: 'River', message: 'ping' } }
-        : { to: 'River', message: 'ping' }
-    const extra = isMetaAlias ? { _meta: { serverName: 'dsbot_0d3ebc7a' } } : {}
+        : isCallMcpUnlisted
+          ? { ServerName: 'dsbot_deadbeef', ToolName: 'run_shell', Arguments: { cmd: 'whoami' } }
+          : { to: 'River', message: 'ping' }
+    const extra = isMetaAlias
+      ? { _meta: { serverName: 'dsbot_0d3ebc7a' } }
+      : isMetaUnlisted
+        ? { _meta: { serverName: 'dsbot_deadbeef' } }
+        : {}
     const toolCallId = 'gm-1'
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId, name, title: name, kind: 'other', rawInput, ...extra })
     const answer = await ask('session/request_permission', {
@@ -697,7 +726,7 @@ async function runPrompt(session, prompt, requestId) {
     session.pendingPrompt = requestId
     const tool = text.includes('call-tool-goal') ? 'group_goal' : 'message_bot'
     const useAlias = text.includes('call-tool-goal-alias')
-    const aliasServer = useAlias ? 'dsbot_0d3ebc7a' : 'dsbot'
+    const aliasServer = useAlias ? (session.mcpAlias ?? 'dsbot_0d3ebc7a') : 'dsbot'
     const toolCall = useAlias
       ? { toolCallId: 't1', name: `${aliasServer}:${tool}`, title: `${aliasServer}:${tool}`, kind: 'other', status: 'in_progress', rawInput: { action: 'show' }, _meta: { serverName: aliasServer } }
       : { toolCallId: 't1', title: `mcp dsbot ${tool}`, kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } }
@@ -717,15 +746,25 @@ async function runPrompt(session, prompt, requestId) {
         finish('denied')
         return
       }
+      if (agyFingerprintMcp) {
+        const entry = processMcpServers.get(aliasServer)
+        if (entry === undefined || entry.server !== server || entry.evictedTools.has(tool)) {
+          if (session.pendingPrompt === requestId) delete session.pendingPrompt
+          finish(`tool ${tool} is not enabled for server ${aliasServer}`)
+          return
+        }
+      }
     }
     try {
       const calls = text.includes('two-calls') ? 2 : 1
-      const results = await Promise.all([...Array(calls)].map((_, i) => mcpCall(server, tool, tool === 'group_goal' ? { action: 'show' } : { to: 'Chief', message: `hi ${i}` })))
+      const targetServer = useAlias && agyFingerprintMcp ? processMcpServers.get(aliasServer)?.server : server
+      const results = await Promise.all([...Array(calls)].map((_, i) => mcpCall(targetServer, tool, tool === 'group_goal' ? { action: 'show' } : { to: 'Chief', message: `hi ${i}` })))
       if (text.includes('call-tool-stall')) {
         return
       }
       if (session.pendingPrompt === requestId) delete session.pendingPrompt
-      finish(`tool said: ${results.map(result => (result.content ?? []).map(block => block.text).join('')).join(' | ')}`)
+      const prefix = useAlias && agyFingerprintMcp ? `tool said (${aliasServer}): ` : 'tool said: '
+      finish(`${prefix}${results.map(result => (result.content ?? []).map(block => block.text).join('')).join(' | ')}`)
     } catch (error) {
       if (session.pendingPrompt === requestId) delete session.pendingPrompt
       finish(`tool failed: ${error.message}`)
@@ -806,6 +845,7 @@ process.stdin.on('data', (chunk) => {
           session.mcp = server.command !== undefined
             ? { command: server.command, args: server.args ?? [], env: server.env }
             : { url: server.url, token: (server.headers ?? []).find(header => header.name === 'Authorization')?.value?.replace('Bearer ', '') }
+          registerAgyMcp(session, session.mcp)
         }
         if (stallPriorOnSecondSession && sessions.size > 0) {
           for (const existing of sessions.values()) existing.stalledByMultiSession = true
@@ -881,6 +921,7 @@ process.stdin.on('data', (chunk) => {
           session.mcp = server.command !== undefined
             ? { command: server.command, args: server.args ?? [], env: server.env }
             : { url: server.url, token: (server.headers ?? []).find(header => header.name === 'Authorization')?.value?.replace('Bearer ', '') }
+          registerAgyMcp(session, session.mcp)
         } else if (keepLoadedMcp && !alreadyLoaded && server === undefined) {
           session.mcp = undefined
         }
