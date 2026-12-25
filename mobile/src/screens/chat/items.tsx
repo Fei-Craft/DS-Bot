@@ -425,8 +425,13 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
   // after layout/content measurement and never reset back to `open.index` after user swipes.
   const alignedOpenRef = useRef<typeof open>(null)
   const prevWidthRef = useRef(width)
+  const openRef = useRef(open)
+  openRef.current = open
+  const widthRef = useRef(width)
+  widthRef.current = width
   const atRef = useRef(at)
   atRef.current = at
+  const resizeAlignedRef = useRef<{ open: NonNullable<typeof open>; at: number } | null>(null)
 
   const alignInitial = () => {
     if (open === null || width <= 0 || alignedOpenRef.current === open || pagerRef.current === null) return
@@ -437,10 +442,12 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
   useEffect(() => {
     if (open === null) {
       alignedOpenRef.current = null
+      resizeAlignedRef.current = null
       return
     }
     if (alignedOpenRef.current !== null && alignedOpenRef.current !== open && width > 0 && pagerRef.current !== null) {
       alignedOpenRef.current = open
+      resizeAlignedRef.current = null
       pagerRef.current.scrollTo({ x: open.index * width, y: 0, animated: false })
     }
   }, [open, width])
@@ -450,7 +457,9 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
     prevWidthRef.current = width
     if (open === null || width <= 0 || prevWidth === width || pagerRef.current === null) return
     alignedOpenRef.current = open
-    pagerRef.current.scrollTo({ x: atRef.current * width, y: 0, animated: false })
+    const target = atRef.current
+    resizeAlignedRef.current = prevWidth > 0 ? { open, at: target } : null
+    pagerRef.current.scrollTo({ x: target * width, y: 0, animated: false })
   }, [width, open])
 
   return (
@@ -468,10 +477,22 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
               if (contentWidth !== undefined && contentWidth <= 0) return
               alignInitial()
             }}
+            onScrollBeginDrag={() => {
+              resizeAlignedRef.current = null
+            }}
             onMomentumScrollEnd={event => {
-              if (width <= 0 || refs.length === 0) return
+              if (width <= 0 || refs.length === 0 || openRef.current !== open) return
               const next = Math.max(0, Math.min(refs.length - 1, Math.round(event.nativeEvent.contentOffset.x / width)))
+              atRef.current = next
               setSwiped({ open, at: next })
+              const resized = resizeAlignedRef.current
+              if (resized !== null) {
+                resizeAlignedRef.current = null
+                const currentWidth = widthRef.current
+                if (resized.open === open && resized.at !== next && currentWidth > 0) {
+                  pagerRef.current?.scrollTo({ x: next * currentWidth, y: 0, animated: false })
+                }
+              }
             }}>
             {refs.map((ref, index) => {
               const uri = (index === at ? whole?.uri : undefined) ?? states[index]?.uri

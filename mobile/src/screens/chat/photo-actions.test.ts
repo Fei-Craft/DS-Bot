@@ -306,6 +306,8 @@ function mountViewer() {
   let activeStoreKeys = new Set<string>()
   let current: { store: ComponentStore; cursor: number; memoCursor: number; effectCursor: number; pending: (() => void)[] } | undefined
   let frozen = false
+  let deferEffects = false
+  let deferredPending: (() => void)[] = []
   const hooks = {
     useState(init: unknown) {
       const store = current!.store
@@ -373,7 +375,8 @@ function mountViewer() {
     current = before
     const rendered = renderNode(out)
     if (name === 'PhotoViewer' && !sawScrollView && scrollRef !== undefined) scrollRef.current = null
-    if (!frozen) for (const run of pending.splice(0)) run()
+    if (deferEffects) deferredPending.push(...pending.splice(0))
+    else if (!frozen) for (const run of pending.splice(0)) run()
     return rendered
   }
   const screen = runInNewContext(`${compile(bar)}\n${compile(viewer)}\n({ PhotoActions, PhotoViewer })`, {
@@ -432,6 +435,18 @@ function mountViewer() {
       }
       frozen = false
       return tree
+    },
+    renderDeferred: (open: unknown) => {
+      frozen = false
+      deferEffects = true
+      sawScrollView = false
+      activeStoreKeys = new Set<string>()
+      const tree = renderNode(createElement(screen.PhotoViewer, { open, onClose: () => {} }))
+      deferEffects = false
+      return tree
+    },
+    flushEffects: () => {
+      for (const run of deferredPending.splice(0)) run()
     },
   }
 }
@@ -559,4 +574,66 @@ test('momentum scroll offsets clamp to valid page bounds', () => {
 
   scroll.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 9999 } } })
   assert.ok(textsOf(viewer.frame(openFirst)).includes('2 / 2'))
+})
+
+const D = { attachmentId: 'd', name: 'fourth.jpg' }
+
+test('mid-momentum viewport resize converges pager offset and active photo regardless of event/effect order', async () => {
+  // Order A: width-change effect runs before the in-flight momentum scroll end arrives.
+  const viewerA = mountViewer()
+  viewerA.originals.set('s1:b', { uri: 'data:image/jpeg;base64,BBB', mime: 'image/jpeg', bytes: 3, objectUrl: false, at: 2 })
+  viewerA.originals.set('s1:c', { uri: 'data:image/png;base64,CCC', mime: 'image/png', bytes: 3, objectUrl: false, at: 3 })
+  const openA = { sessionId: 's1', refs: [A, B, C, D], index: 0 }
+  const initialA = viewerA.frame(openA)
+  const scrollA = pressablesOf(initialA).find(node => node.type === 'ScrollView')!
+  scrollA.props.onLayout({ nativeEvent: { layout: { width: 400 } } })
+  // User is on page 2 (index 2, x = 800) and starts swiping back toward page 1.
+  scrollA.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } })
+  assert.ok(textsOf(viewerA.frame(openA)).includes('3 / 4'))
+
+  // Viewport widens to 800 and passive width effect runs first (scrolling to 2 * 800 = 1600).
+  viewerA.setWidth(800)
+  const resizedA = viewerA.frame(openA)
+  assert.deepEqual(viewerA.scrolls.at(-1), { x: 1600, y: 0, animated: false })
+
+  // In-flight momentum scroll settles on page 1 (x = 800 at new width): pager must realign to 800.
+  const resizedScrollA = pressablesOf(resizedA).find(node => node.type === 'ScrollView')!
+  resizedScrollA.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } })
+  const settledA = viewerA.frame(openA)
+  assert.ok(textsOf(settledA).includes('2 / 4'))
+  assert.deepEqual(viewerA.scrolls.at(-1), { x: 800, y: 0, animated: false })
+  await button(settledA, 'Save to gallery')!.props.onPress()
+  assert.deepEqual(plain(viewerA.saved), [{ mime: 'image/jpeg', data: 'BBB', name: 'second.jpg' }])
+
+  // A subsequent normal user swipe after resize clears resize tracking on drag start and does not emit extra scrollTo.
+  const scrollsBeforeDrag = viewerA.scrolls.length
+  const settledScrollA = pressablesOf(settledA).find(node => node.type === 'ScrollView')!
+  settledScrollA.props.onScrollBeginDrag()
+  settledScrollA.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 1600 } } })
+  assert.ok(textsOf(viewerA.frame(openA)).includes('3 / 4'))
+  assert.equal(viewerA.scrolls.length, scrollsBeforeDrag)
+
+  // Order B: momentum scroll end fires after the resized render commits but before its passive width effect flushes.
+  const viewerB = mountViewer()
+  viewerB.originals.set('s1:b', { uri: 'data:image/jpeg;base64,BBB', mime: 'image/jpeg', bytes: 3, objectUrl: false, at: 2 })
+  viewerB.originals.set('s1:c', { uri: 'data:image/png;base64,CCC', mime: 'image/png', bytes: 3, objectUrl: false, at: 3 })
+  const openB = { sessionId: 's1', refs: [A, B, C, D], index: 0 }
+  const initialB = viewerB.frame(openB)
+  const scrollB = pressablesOf(initialB).find(node => node.type === 'ScrollView')!
+  scrollB.props.onLayout({ nativeEvent: { layout: { width: 400 } } })
+  scrollB.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } })
+  assert.ok(textsOf(viewerB.frame(openB)).includes('3 / 4'))
+
+  // Viewport widens to 800; render commits with passive effects still queued.
+  viewerB.setWidth(800)
+  const deferredB = viewerB.renderDeferred(openB)
+  const deferredScrollB = pressablesOf(deferredB).find(node => node.type === 'ScrollView')!
+  // Momentum scroll end arrives before the pending width effect flushes.
+  deferredScrollB.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 800 } } })
+  viewerB.flushEffects()
+  const settledB = viewerB.frame(openB)
+  assert.ok(textsOf(settledB).includes('2 / 4'))
+  assert.deepEqual(viewerB.scrolls.at(-1), { x: 800, y: 0, animated: false })
+  await button(settledB, 'Share')!.props.onPress()
+  assert.deepEqual(plain(viewerB.shared), [{ mime: 'image/jpeg', data: 'BBB', name: 'second.jpg' }])
 })
