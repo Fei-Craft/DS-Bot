@@ -148,7 +148,7 @@ function createApiHarness({ config, holdListen = false, holdClose = false } = {}
     home,
     ctx,
     rt,
-    emitStoreSync: () => { for (const fn of [...syncListeners]) fn() },
+    emitStoreSync: () => { for (const fn of Array.from(syncListeners)) fn() },
     servers,
     endpointPath: join(home, ENDPOINT_FILE),
     gates: { load: loadGate },
