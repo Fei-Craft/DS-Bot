@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -96,6 +96,29 @@ async function disposeTrackedHosts(t, home = null) {
   if (firstError !== null) throw firstError
 }
 
+async function cleanupHomeDirs(t, home, wRoot = null) {
+  let firstError = null
+  try {
+    await disposeTrackedHosts(t, home)
+  } catch (error) {
+    firstError = error
+  } finally {
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    } catch (error) {
+      firstError ??= error
+    }
+    if (wRoot) {
+      try {
+        rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+  }
+  if (firstError !== null) throw firstError
+}
+
 function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = false } = {}) {
   const ownsHome = !home
   const dir = home ?? mkdtempSync(join(tmpdir(), 'dsb-watch-core-'))
@@ -159,17 +182,37 @@ function createHost(t, { home, workRoot, seed, eventsConfig = {}, readOnly = fal
   const disposeHost = registerHostDisposer(t, dir, async () => {
     if (disposed) return
     disposed = true
-    await rt.ledger?.flush?.()
-    await ctx.dispose()
+    let firstError = null
+    try {
+      await rt.ledger?.flush?.()
+    } catch (error) {
+      firstError = error
+    } finally {
+      try {
+        await ctx.dispose()
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+    if (firstError !== null) throw firstError
   })
   const dispose = async () => {
-    await disposeHost()
-    if (ownsHome) {
-      // Dispose any secondary hosts sharing this home (e.g., read-only shadow host) before rmSync on Windows.
-      await disposeTrackedHosts(t, dir)
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-      if (!workRoot) rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    let firstError = null
+    try {
+      await disposeHost()
+    } catch (error) {
+      firstError = error
+    } finally {
+      if (ownsHome) {
+        try {
+          // Dispose any secondary hosts sharing this home (e.g., read-only shadow host) before rmSync on Windows.
+          await cleanupHomeDirs(t, dir, workRoot ? null : wRoot)
+        } catch (error) {
+          firstError ??= error
+        }
+      }
     }
+    if (firstError !== null) throw firstError
   }
   t.after(dispose)
 
@@ -227,11 +270,7 @@ async function startHttpServer(t, handler) {
 test('frozen Watch channel contract CRUD, summary, events-read, and legacy subscriptions.json migration', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-migrate-ws-'))
-  t.after(async () => {
-    await disposeTrackedHosts(t, home)
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  t.after(() => cleanupHomeDirs(t, home, wRoot))
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -541,11 +580,7 @@ test('internal Watchdog alerts once when a Bot turn or #W work stalls and resets
 test('mode: context persists across restart and silently injects into agent/pre-step; mode: notify writes Inbox without LLM wake', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-modes-ws-'))
-  t.after(async () => {
-    await disposeTrackedHosts(t, home)
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  t.after(() => cleanupHomeDirs(t, home, wRoot))
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -825,11 +860,7 @@ test('Bot tools enforce ownership, private Bot isolation (including privacy.js g
 test('Watchdog on #W work, rate-limit pause + DLQ + resume + full restart persistence', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-'))
   const wRoot = mkdtempSync(join(tmpdir(), 'dsb-watch-persist-ws-'))
-  t.after(async () => {
-    await disposeTrackedHosts(t, home)
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  })
+  t.after(() => cleanupHomeDirs(t, home, wRoot))
   const team = makeBaseTeam(wRoot)
   const clean = { ...team }
   delete clean._dirs
@@ -1055,4 +1086,24 @@ test('disposeTrackedHosts isolates hosts by home: manual disposal of one indepen
   assert.equal(emitted, 1, 'h2 runtime must still process session signals after h1 disposal')
   const h2Events = h2.rt.events.ledger.listEvents({ watchId: h2Save.value.watch.id })
   assert.equal(h2Events.length, 1, 'h2 ledger must still record events after h1 disposal')
+})
+
+test('disposeHost and cleanupHomeDirs run ctx.dispose and rmSync even when ledger.flush rejects', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  let ctxDisposed = false
+  const origDispose = h.ctx.dispose
+  h.ctx.dispose = async (...args) => {
+    ctxDisposed = true
+    return await origDispose.apply(h.ctx, args)
+  }
+  h.rt.ledger.flush = async () => {
+    throw new Error('simulated flush failure')
+  }
+
+  await assert.rejects(() => h.dispose(), /simulated flush failure/)
+  assert.equal(ctxDisposed, true, 'ctx.dispose must still run when ledger.flush rejects')
+  assert.equal(existsSync(h.home), false, 'temp home directory must still be removed when ledger.flush rejects')
+  assert.equal(existsSync(h.workRoot), false, 'temp workRoot directory must still be removed when ledger.flush rejects')
 })

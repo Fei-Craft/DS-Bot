@@ -8432,11 +8432,11 @@ test('R22-P1c: swap-and-restore between descent checkpoints is caught by pre-des
   writeFileSync(join(privDir, 'aaa-src', 'vault-secret.txt'), 'TOPSECRET')
   writeFileSync(join(privDir, 'zzz-docs', 'vault-notes.txt'), 'TOPSECRET')
 
-  // Flip-flop discrimination design: the FIRST descent swaps the approved root for the
-  // private tree, the SECOND descent swaps it back. Without continuous pre-descent
-  // verification the foreign tree is traversed in between while the final post-walk check
-  // passes on the restored root — the exact residual window the P1 fix closes. With the fix,
-  // the very first pre-descent verification catches the swap and the whole walk fails closed.
+  // Cross-checkpoint flip-flop design: the FIRST descent hook swaps the approved root for
+  // the private tree, and if pre-descent verification were absent the SECOND descent hook
+  // would restore the original root so that the final post-walk check would pass on the
+  // restored object. With pre-descent verification enabled, the first checkpoint catches
+  // the swap immediately and fails closed.
   const awayDir = join(realB1, 'r22-flip-away')
   const foreignDir = join(realB1, 'r22-flip-foreign')
   let hookCalls = 0
@@ -8546,5 +8546,143 @@ test('R22-P2b: probeFolder throws on unreadable root — snapshot preserved, err
   assert.equal(failedPoll2.ok, false)
   const afterRuntime2 = h.rt.events.probes.readRuntime(watchId)
   assert.equal(afterRuntime2.errorCount, 2)
+})
+
+// =============================================================================
+// R23: PR #4589 round-4 review follow-ups — pre/post-policy dual-lstat root
+// identity verification in assertSafeFolderPath (Devin P1 #1) and surfacing
+// root verification failures as errors instead of silent healthy no-ops (P2).
+// =============================================================================
+test('R23-P1: rename swap during async policy validation is rejected by dual lstat dev/ino verification', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r23-policy-swap-root')
+  const awayDir = join(realB1, 'r23-policy-swap-away')
+  const foreignDir = join(realB1, 'r23-policy-swap-foreign')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDir) && existsSync(awayDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R23 policy-window swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  assert.equal(h.rt.events.probes.readRuntime(watchId).folderSnapshot?.['public.txt']?.size, 6)
+  const baselineFollowups = h.followups.length
+
+  // Hook the real async policy checkpoint (rt.guarded): assertSafeFolderPath invokes
+  // checkFolderPolicy twice (preStat=true on absPath, then preStat=false on realPath).
+  // Swapping on the second invocation simulates a real-directory rename swap landing
+  // inside async policy validation — AFTER stat/realpath/prePolicyLst captured the benign
+  // root identity, BEFORE postPolicyLst re-verifies it.
+  let armed = true
+  let guardedCalls = 0
+  const origGuarded = h.rt.guarded
+  h.rt.guarded = async (candidatePath) => {
+    const res = typeof origGuarded === 'function' ? await origGuarded(candidatePath) : false
+    if (armed) {
+      guardedCalls += 1
+      if (guardedCalls === 2) {
+        armed = false
+        renameSync(watchDir, awayDir)
+        renameSync(privDir, watchDir)
+      }
+    }
+    return res
+  }
+
+  const swapPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(guardedCalls, 2, 'swap must have executed during the post-realpath policy check')
+  assert.equal(swapPoll.ok, false, 'policy-window swap must fail validation instead of blessing the foreign root')
+  assert.match(String(swapPoll.error ?? ''), /changed during validation|cannot be verified/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).some(n => n.includes('vault-secret')),
+    false,
+    'the foreign private tree must never enter folderSnapshot after a policy-window swap',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['public.txt']?.size,
+    6,
+    'the prior baseline snapshot must remain intact',
+  )
+  assert.equal(afterRuntime.errorCount, 1, 'validation rejection must increment errorCount')
+  assert.equal(h.followups.slice(baselineFollowups).length, 0, 'no events may be emitted from a policy-window swap')
+})
+
+test('R23-P2: repeated root verification failure surfaces as poll error and increments errorCount instead of resetting it', async (t) => {
+  let armed = false
+  let watchDirRef = null
+  let awayDirRef = null
+  let privDirRef = null
+  let foreignDirRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeChildDescend: () => {
+        if (!armed || !watchDirRef || !privDirRef) return
+        armed = false
+        renameSync(watchDirRef, awayDirRef)
+        renameSync(privDirRef, watchDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  watchDirRef = join(realB1, 'r23-unverified-root')
+  awayDirRef = join(realB1, 'r23-unverified-away')
+  foreignDirRef = join(realB1, 'r23-unverified-foreign')
+  privDirRef = privDir
+  mkdirSync(join(watchDirRef, 'src'), { recursive: true })
+  writeFileSync(join(watchDirRef, 'src', 'public.txt'), 'public')
+  mkdirSync(join(privDir, 'src'), { recursive: true })
+  writeFileSync(join(privDir, 'src', 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDirRef) && existsSync(awayDirRef)) renameSync(watchDirRef, foreignDirRef)
+      if (existsSync(awayDirRef)) renameSync(awayDirRef, watchDirRef)
+      if (existsSync(foreignDirRef)) renameSync(foreignDirRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R23 unverified-root error tracking watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDirRef, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true)
+  assert.equal(h.rt.events.probes.readRuntime(watchId).errorCount, 0)
+
+  armed = true
+  const failedPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(failedPoll.ok, false, 'mid-walk root verification failure must not report ok:true')
+  assert.match(String(failedPoll.error ?? ''), /root verification failed/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(afterRuntime.errorCount, 1, 'root verification failure must increment errorCount instead of resetting it to 0')
+  assert.match(String(afterRuntime.lastError ?? ''), /root verification failed/i)
+  assert.equal(afterRuntime.folderSnapshot?.['src/public.txt']?.size, 6, 'baseline snapshot must survive untouched')
 })
 
