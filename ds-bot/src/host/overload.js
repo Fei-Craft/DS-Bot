@@ -292,7 +292,8 @@ const CONTEXT_WINDOW_LIMIT_PATTERNS = [
   { regex: /\bcontext(?:\s+tokens?)?\s+limit\s*(?:is|of|:|=|\()\s*[\d,]+\s*\+\s*[\d,]+\s*>\s*([\d,]+)/gi, contextAnchored: true },
   // Combined input+output ceilings (e.g. "accepts at most 1048576 combined input and output tokens").
   { regex: new RegExp(String.raw`\b(?:accepts?|allows?|supports?)\s+(?:at\s+most|up\s+to)\s+([\d,]+)\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'gi'), contextAnchored: true },
-  { regex: new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}\s*(?:limit|cap|maximum|max)?\s*(?:is|of|:|=|\(|at\s+most|up\s+to)\s*([\d,]+)`, 'gi'), contextAnchored: true },
+  { regex: new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}\s+(?:limit|cap|maximum|max)\s*(?:is|of|:|=|\()\s*([\d,]+)`, 'gi'), contextAnchored: true },
+  { regex: new RegExp(String.raw`${COMBINED_IO_TOKENS_SOURCE}\s*(?:is\s+)?(?:at\s+most|up\s+to)\s*([\d,]+)`, 'gi'), contextAnchored: true },
   { regex: new RegExp(String.raw`\b(?:limit|maximum|max|cap)\s*(?:is|of|:|=)\s*([\d,]+)\s+(?:combined|total)\s+${COMBINED_IO_PAIR}\s+tokens?\b`, 'gi'), contextAnchored: true },
   { regex: /(?:max(?:imum)?\s+)?context\s+(?:length|window|size)\s*(?:limit)?\s*(?:is|of|:|=|\()\s*([\d,]+)/gi, contextAnchored: true },
   { regex: /\btokens?\s*>\s*([\d,]+)\s*(?:max(?:imum)?|limit|tokens?)/gi, contextAnchored: false },

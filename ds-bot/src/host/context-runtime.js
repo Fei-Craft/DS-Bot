@@ -575,6 +575,17 @@ export function install(rt) {
         const prevExplicit = nextExplicitInputCeilings.get(explicitRouteMaxTokens)
         nextExplicitInputCeilings.set(explicitRouteMaxTokens, prevExplicit !== undefined ? Math.min(prevExplicit, inferred) : inferred)
       }
+    } else if (explicitRouteMaxTokens !== undefined && parsed !== undefined && parsedReserve !== undefined
+      && parsedReserve > explicitRouteMaxTokens && parsed - parsedReserve >= MIN_LEARNED_WINDOW) {
+      // Gateway enforced/added a larger output reservation than the session's
+      // explicit route.maxTokens: record the proven input ceiling scoped strictly
+      // to that explicit maxTokens setting without polluting default sessions.
+      const enforcedCeiling = Math.max(MIN_LEARNED_WINDOW, parsed - parsedReserve)
+      if (enforcedCeiling < next) {
+        if (nextExplicitInputCeilings === undefined) nextExplicitInputCeilings = new Map()
+        const prevExplicit = nextExplicitInputCeilings.get(explicitRouteMaxTokens)
+        nextExplicitInputCeilings.set(explicitRouteMaxTokens, prevExplicit !== undefined ? Math.min(prevExplicit, enforcedCeiling) : enforcedCeiling)
+      }
     }
 
     learnedCeilings.set(key, {
@@ -847,6 +858,7 @@ export function install(rt) {
         && learnedInputBudget >= MIN_LEARNED_WINDOW
         && learnedInputBudget < currentUsable
       const tightenReserve = tightenByCombinedBudget
+        && learnedWindow <= nextWindow
         && learnedDefaultReserve > currentReserve
         && learnedDefaultReserve < nextWindow
         && nextWindow - learnedDefaultReserve >= MIN_LEARNED_WINDOW

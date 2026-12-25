@@ -1568,13 +1568,13 @@ test('#3491 combined input+output 400 classifies as overflow, recovers via parts
   assert.equal(rt.liveOf('s1').switched, true, 'parts.js must auto-switch on combined 400 overflow instead of staying deadlocked')
   const afterWin = await rt.contextRuntime.resolveWindow(fresh.session)
   assert.equal(afterWin.window, 1_000_000)
-  assert.equal(afterWin.reserve, 384_000)
+  assert.equal(afterWin.inputCeiling, 664_576, 'when learnedWindow (1,048,576) > declared (1,000,000), apply exact combined inputCeiling without double-subtracting')
   assert.equal(afterWin.source, 'learned')
 
   const afterLines = await rt.contextRuntime.linesForSession(fresh.session)
-  assert.equal(afterLines.usable, 616_000)
-  assert.equal(afterLines.hard, 585_200)
-  assert.equal(afterLines.check, 529_760)
+  assert.equal(afterLines.usable, 664_576)
+  assert.equal(afterLines.hard, 631_347)
+  assert.equal(afterLines.check, 571_535)
   assert.ok(afterLines.check < afterLines.hard && afterLines.hard < 664_576, 'learned thresholds stay strictly below the 664,576 real input cliff')
 })
 
@@ -1618,10 +1618,32 @@ test('combined overflow parsers handle Anthropic, OpenAI/OpenRouter/DeepSeek, an
     const route = { provider: 'gw', model: 'm' }
     assert.equal(cr.learnWindowCeiling(route, { code: 'INVALID_REQUEST', status: 400, message: c.msg, lastInputTokens: c.input }), c.limit)
     const resolved = await cr.resolveWindow({ id: 's', requestHeader: () => ({ config: route }) })
-    assert.equal(resolved.reserve, c.reserve, `${c.name}: learned reserve`)
-    assert.equal(resolved.window, Math.min(1_000_000, c.limit), `${c.name}: resolved window`)
+    const expectedWindow = Math.min(1_000_000, c.limit)
+    assert.equal(resolved.window, expectedWindow, `${c.name}: resolved window`)
     assert.equal(resolved.source, 'learned')
+    const lines = await cr.linesForSession({ id: 's', requestHeader: () => ({ config: route }) })
+    if (c.limit <= expectedWindow) {
+      assert.equal(resolved.reserve, c.reserve, `${c.name}: learned reserve`)
+      assert.equal(lines.usable, expectedWindow - c.reserve, `${c.name}: usable`)
+    } else {
+      assert.equal(resolved.inputCeiling, c.limit - c.reserve, `${c.name}: learned combined inputCeiling`)
+      assert.equal(lines.usable, c.limit - c.reserve, `${c.name}: usable`)
+    }
   }
+
+  // Oversized combined request totals before the real model limit must never be misread as the window ceiling.
+  assert.equal(
+    parseContextWindowLimit('Total input and output tokens: 150000 exceeds maximum context length of 65536 tokens'),
+    65_536,
+  )
+  assert.equal(
+    parseContextWindowLimit('Combined input and output tokens (150000) exceeded the maximum context length of 128000'),
+    128_000,
+  )
+  assert.equal(
+    parseContextWindowLimit('Combined input and output tokens at most 200000'),
+    200_000,
+  )
 })
 
 test('combined overflow without explicit output-reserve number infers conservative inputCeiling below failed input size', async () => {
@@ -1848,10 +1870,11 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
       lastInputTokens: 804_619,
     })
     const defaultWinAfterGateway = await cr.resolveWindow({ id: 's-def2', requestHeader: () => ({ config: defaultRoute }) })
-    assert.equal(defaultWinAfterGateway.reserve, 384_000)
+    assert.equal(defaultWinAfterGateway.inputCeiling, 664_576)
     assert.equal(defaultWinAfterGateway.source, 'learned')
     const smallWin = await cr.resolveWindow({ id: 's-small', requestHeader: () => ({ config: smallRoute }) })
     assert.equal(smallWin.reserve, 16_384, 'explicit smaller route.maxTokens must not be overridden by gateway default reserve')
+    assert.equal(smallWin.inputCeiling, undefined, 'explicit smaller route.maxTokens must not inherit gateway default inputCeiling')
 
     // Tightening window to 200k with explicit route.maxTokens: 128k produces usable = 72k (below cliff).
     cr.learnWindowCeiling(defaultRoute, {
@@ -1868,6 +1891,55 @@ test('learned reserves preserve invariants, isolate explicit route.maxTokens ses
     assert.equal(explicitLargeLines.usable, 72_000)
     assert.equal(explicitLargeLines.hard, 68_400)
     assert.equal(explicitLargeLines.check, 61_920)
+  }
+
+  // 3b) When learnedWindow > baseWindow (e.g. DEFAULT_WINDOW=128k vs upstream 200k with 120k reserve -> 80k usable),
+  //     applyLearned must apply inputCeiling=80k directly instead of subtracting 120k from 128k (which would collapse usable to 8k).
+  {
+    const ctx = fakeContext()
+    ctx.llm = { resolveModelInfo: async () => ({}) }
+    const cr = installContextRuntime({ ctx, config: { checkRatio: 0.8 }, state: {} })
+    const route = { provider: 'custom-gw', model: 'm-200k' }
+    const session = { id: 's-200k', requestHeader: () => ({ config: route }) }
+    cr.learnWindowCeiling(route, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'input length and `max_tokens` exceed context limit: 85000 + 120000 > 200000',
+      lastInputTokens: 85_000,
+    })
+    const win = await cr.resolveWindow(session)
+    assert.equal(win.window, 128_000)
+    assert.equal(win.reserve, 0)
+    assert.equal(win.inputCeiling, 80_000)
+    assert.equal(win.source, 'learned')
+    const lines = await cr.linesForSession(session)
+    assert.equal(lines.usable, 80_000)
+    assert.equal(lines.hard, 76_000)
+    assert.equal(lines.check, 64_000)
+  }
+
+  // 3c) When a gateway enforces a larger output reservation than a session's explicit route.maxTokens,
+  //     record the proven input ceiling scoped to that explicit maxTokens setting without polluting default sessions.
+  {
+    const ctx = fakeContext()
+    ctx.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 200_000 }, defaultMaxTokens: 4_000 }) }
+    const cr = installContextRuntime({ ctx, config: { checkRatio: 0.86 }, state: {} })
+    const explicitRoute = { provider: 'proxy-gw', model: 'm', maxTokens: 8_192 }
+    const defaultRoute = { provider: 'proxy-gw', model: 'm' }
+    cr.learnWindowCeiling(explicitRoute, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'input length and `max_tokens` exceed context limit: 140000 + 65536 > 200000',
+      lastInputTokens: 140_000,
+    })
+    const explicitLines = await cr.linesForSession({ id: 's-exp', requestHeader: () => ({ config: explicitRoute }) })
+    assert.equal(explicitLines.usable, 134_464)
+    assert.equal(explicitLines.hard, Math.floor(134_464 * 0.95))
+    assert.equal(explicitLines.source, 'learned')
+    const defaultWin = await cr.resolveWindow({ id: 's-def', requestHeader: () => ({ config: defaultRoute }) })
+    assert.equal(defaultWin.reserve, 4_000, 'default sibling session stays isolated from explicit-maxTokens override')
+    assert.equal(defaultWin.inputCeiling, undefined)
+    assert.equal(defaultWin.source, 'model-declared')
   }
 
   // 4) Updating defaultMaxTokens in settings invalidates the learned entry for that provider without wiping siblings.
