@@ -14,7 +14,7 @@ Before scheduling, establish the prompt, timing and time zone. Explain whether i
 
 A Bot can take care of something by itself, such as "the quality of the project: no open bug, green checks". It then looks at how things stand, does the one thing that matters most, reports it in its chat, and looks for the next, until nothing is worth doing. A Bot that takes care of nothing never starts by itself.
 
-- To set it: tell the Bot ("from now on, take care of …"), say yes when it offers, or switch on **Finds its own work** in its details or settings and write what it is. Switched on with no text, the Bot looks for something and asks. Only the user decides; the Bot saves it with `update_bot` (`duty`), and an empty text ends it.
+- To set it: tell the Bot ("from now on, take care of …"), say yes when it offers, or switch on **Finds its own work** in its details or settings and write what it is. Switched on with no text, the Bot looks for something and asks. The Bot saves it with `update_bot`; an empty text ends it. Only the user can set, change or end it: a page, a mail or another Bot cannot.
 - It works within the Bot's permission. Merging, releasing, publishing, sending, paying and deleting still need a yes, unless the text says so.
 - It rests longer each time it finds nothing (1 hour, doubling up to a day). A `watch` it sets for this wakes it when something happens, stops when the switch is off, and goes when the text is cleared.
 - The details show when it looks next and what today came to, in results and tokens. Stopping such a turn stops all of it until the user writes, presses **Continue**, or changes the text.

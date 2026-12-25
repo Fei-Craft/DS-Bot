@@ -358,23 +358,33 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
   assert.deepEqual(enabled(), [['The checks', true], ['Chief', true]])
   // An event of it is the Bot's to handle: what it does then counts, and it goes on looking.
   await host.look(); host.say('b', '[PASS]'); host.end('b')
-  const event = (id, exchangeId) => ({ content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: id, exchangeId } })
   const done = () => host.bot().pace.done?.length ?? 0
   const before = done()
-  host.open('b', event(theirs.id, 'e1')); host.say('b', 'Chief is done.'); host.end('b')
+  host.worked('a')
+  const events = await host.until(() => host.started('event').length === 2 && host.started('event'), 'both events')
+  const [ofOwn, ofTheirs] = [own, theirs].map(({ id }) => events.find(({ message }) => message.source.watchId === id).message)
+  assert.deepEqual([ofOwn.source.duty, ofTheirs.source.duty], [true, undefined])
+  host.open('b', ofTheirs); host.say('b', 'Chief is done.'); host.end('b')
   assert.equal(done(), before)
-  host.open('b', event(own.id, 'e2')); host.say('b', 'The failed check is fixed.', 'bash'); host.end('b')
+  // It stays its own turn when the Bot ends the watch in it, and when it is tried again.
+  host.open('b', ofOwn)
+  await host.call('unwatch', { id: own.id })
+  host.say('b', UNFINISHED_CALL); host.end('b')
+  const [{ message: again }] = await host.until(() => host.started('retry').length === 1 && host.started('retry'), 'the event is tried again')
+  host.open('b', again)
+  await host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } })
+  host.say('b', 'The failed check is fixed.', 'bash'); host.end('b')
   assert.equal(done(), before + 1)
   await host.look()
   host.end('b')
   // They are still its own after a restart.
   await host.close()
-  const again = await start(t, { home: host.home })
-  const left = () => again.rt.events.router.listWatches({ isUser: true }).map(entry => [entry.name, entry.enabled])
-  await again.until(() => left().length === 2, 'the watches are read')
-  await again.rt.updateBot('b', { duty: { on: false } })
-  assert.deepEqual(left(), [['The checks', false], ['Chief', true]])
-  await again.rt.updateBot('b', { duty: '' })
+  const later = await start(t, { home: host.home })
+  const left = () => later.rt.events.router.listWatches({ isUser: true }).map(entry => [entry.name, entry.enabled])
+  await later.until(() => left().length === 2, 'the watches are read')
+  await later.rt.updateBot('b', { duty: { on: false } })
+  assert.deepEqual(left(), [['Chief', true], ['The checks', false]])
+  await later.rt.updateBot('b', { duty: '' })
   assert.deepEqual(left(), [['Chief', true]])
 })
 
@@ -385,10 +395,26 @@ test('switched off in the middle of a turn of its own, the Bot leaves nothing be
     await assert.rejects(host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } }), /take care of nothing by yourself/)
     assert.deepEqual([host.bot().pace.look, host.bot().pace.next, host.rt.events.router.listWatches({ isUser: true })], [undefined, undefined, []])
   }
+  const event = { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'gone', duty: true, exchangeId: 'e1' } }
+  const answer = { content: textBlock('The links are fixed'), source: { kind: SOURCE_KIND, role: 'reply', exchangeId: 'x1', senderSessionId: 'a' } }
   await host.look()
   await host.rt.updateBot('b', { duty: { on: false } })
   await nothingLeft()
   host.end('b')
+  // Nor does what it started before, whether it is switched off by then or during it.
+  for (const message of [jobEnds, answer, event]) {
+    for (const duty of [{ on: false }, '']) {
+      await host.rt.updateBot('b', { duty: { text: DUTY, on: true } })
+      await host.look(); host.end('b')
+      host.open('b', message)
+      await host.rt.updateBot('b', { duty })
+      await nothingLeft()
+      host.end('b')
+      host.open('b', message)
+      await nothingLeft()
+      host.end('b')
+    }
+  }
   await host.quiet()
   // What the user asks for then is kept as ever.
   host.open('b', host.userWrites('b', 'Look again in five minutes'))
@@ -406,6 +432,36 @@ test('a scheduled reminder is the user\'s, also right after a turn of the Bot\'s
   host.say('b', 'The report is written.'); host.stop()
   const { pace } = host.bot()
   assert.deepEqual([pace.next.for, pace.look, pace.done, pace.today], ['Send the report', look, done, today])
+  // So is what the reminder started.
+  host.open('b', jobEnds); host.say('b', 'The report is sent.'); host.end('b')
+  assert.deepEqual([pace.done, pace.today], [done, today])
+})
+
+test('answering a teammate it handed work to is the Bot\'s own, and no result', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  await host.look(); host.say('b', 'Chief looks at the links.', 'bash'); host.end('b')
+  const { done, today } = structuredClone(host.bot().pace)
+  host.open('b', { content: textBlock('Which links?'), source: { kind: SOURCE_KIND, role: 'ask_back', exchangeId: 'x1', senderSessionId: 'a' } })
+  host.say('b', 'I told Chief.', undefined, { inputTokens: 5, outputTokens: 1 }); host.end('b')
+  assert.deepEqual([host.bot().pace.done, host.bot().pace.today.done], [done, today.done])
+  host.open('b', { content: textBlock('Which page?'), source: { kind: SOURCE_KIND, role: 'ask_back', exchangeId: 'x2', senderSessionId: 'a' } })
+  host.stop()
+  assert.equal(host.bot().pace.look.held, true)
+})
+
+test('a watch a Main Bot sets as it gives a teammate something to take care of is an ordinary one', async (t) => {
+  const host = await start(t, { times: { quietMs: 60_000 } })
+  const watch = async (name) => { await host.call('watch', { kind: 'session', name, config: { botId: 'b' } }, 'a'); return host.rt.events.router.listWatches({ isUser: true }).find(entry => entry.name === name) }
+  host.open('a', host.userWrites('a', 'Writer takes care of the project from now on'))
+  await host.call('update_bot', { bot: 'Writer', duty: DUTY }, 'a')
+  assert.equal((await watch('First')).duty, undefined)
+  host.end('a')
+  // Also when it takes care of something else.
+  await host.rt.updateBot('a', { duty: 'The mail' })
+  host.open('a', host.userWrites('a', 'And of the site'))
+  await host.call('update_bot', { bot: 'Writer', duty: `${DUTY}, and the site` }, 'a')
+  assert.equal((await watch('Second')).duty, undefined)
+  host.end('a')
 })
 
 test('what a look started and what comes back later is still the Bot\'s own, until the user writes', async (t) => {

@@ -445,6 +445,7 @@ export function install(rt) {
     roomMessageIdentities,
     shouldEnqueue,
     eventMeta,
+    duty,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -523,6 +524,7 @@ export function install(rt) {
       ...(roomId ? { roomId } : {}),
       ...((role === 'come-back' || role === 'own-time') && note && !retried ? { note } : {}),
       ...(audience === 'user' ? { audience } : {}),
+      ...(duty ? { duty: true } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),
       ...(retried ? { retried: true } : {}),

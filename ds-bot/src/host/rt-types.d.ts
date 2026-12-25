@@ -922,8 +922,6 @@ export interface HostRuntime {
   isDeepseekAsrDisabled: any
   /** @owner src/host/bot-tasks.js */
   isDurableProofStillValid: any
-  /** @owner src/host/events/index.js */
-  isDutyWatch: any
   /** @owner src/host/models.js */
   isEffortReplayDiscard: any
   /** @owner src/host/folders.js */
@@ -1294,8 +1292,6 @@ export interface HostRuntime {
   ownRequest: any
   /** @owner src/host/handoffs.js */
   ownsWork: any
-  /** @owner src/host/initiative.js */
-  ownTurn: any
   /** @owner src/host/threads.js */
   parseLogicalAddress: any
   /** @owner src/host/chat-index.js */
@@ -1826,6 +1822,8 @@ export interface HostRuntime {
   slimAvatars: any
   /** @owner src/host/bot-tasks.js */
   spawnBotHandoffTask: any
+  /** @owner src/host/initiative.js */
+  startedItself: any
   /** @owner src/host/bot-tasks.js */
   startTask: any
   /** @owner src/host/resume.js */

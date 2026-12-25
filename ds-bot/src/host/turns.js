@@ -294,7 +294,7 @@ export function install(rt) {
 
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
-  const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
+  const retryTurn = (id, info, note, text, { retryDeliveryKey, byItself } = {}) => {
     // A turn the Bot started itself stays that turn: its return and, until the user joins, its
     // silence and its messaging chat hang on it.
     const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
@@ -314,6 +314,7 @@ export function install(rt) {
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
       ...(alone && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...(byItself ? { duty: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -3667,7 +3668,7 @@ export function install(rt) {
         const workToolCount = entry.workToolCount ?? 0
         const uiToolCount = entry.uiToolCount ?? 0
         const changedFiles = entry.changedFiles === true
-        const own = rt.ownTurn?.(id) === true
+        const byItself = rt.startedItself?.(id) === true
         const tokens = entry.tokens ?? 0
         const suppressedSubagent = entry.suppressedSubagent === true
         const suppressedToolJobs = entry.suppressedToolJobs === true
@@ -3922,9 +3923,9 @@ export function install(rt) {
             if ((carryRoomSteps && shown) || opening.length > 0) rememberStopped(promisedOpenings, info.exchangeId)
             if (opening.length > 0) void rt.roomStepText?.(id, info, opening, !shown, { local: carryRoomSteps })?.catch(() => {})
             roomWaiters.get(info.exchangeId)?.touch()
-            void retryPromisedWork(id, info, { retryDeliveryKey }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
+            void retryPromisedWork(id, info, { retryDeliveryKey, byItself }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
           } else {
-            void retryWrittenCall(id, info, { retryDeliveryKey }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
+            void retryWrittenCall(id, info, { retryDeliveryKey, byItself }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
           }
         }
         const replyText = () => {
@@ -4053,7 +4054,7 @@ export function install(rt) {
             id,
             info,
             userTurn,
-            own,
+            byItself,
             worked,
             silent: isSilentTurnText(silentReply),
             reply: silentReply,

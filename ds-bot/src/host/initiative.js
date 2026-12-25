@@ -45,9 +45,9 @@ export const INITIATIVE = {
   lostMs: 5 * 60_000,
 }
 
-// How work that a look handed on comes back: a Bot's answer, a task's report. The end of a
-// background command has no sender at all.
-const FOLLOW_UP = new Set(['answer', 'reply', 'report', 'task-report'])
+// How work that a look handed on comes back: a Bot's answer or question, a task's report. The
+// end of a background command has no sender at all.
+const FOLLOW_UP = new Set(['answer', 'reply', 'report', 'task-report', 'ask_back'])
 // Whoever switches it on without saying for what may still be typing it.
 const TYPING_MS = 60_000
 const DONE_KEPT = 8
@@ -130,7 +130,7 @@ export function install(rt) {
   const bootAt = Date.now()
   // When the user and each Bot last talked.
   const talkedAt = new Map()
-  // Bots that have worked by themselves since the user last wrote.
+  // Bots that have worked by themselves since they were last asked for something.
   const alone = new Set()
   // The turn in which a Bot was given what it takes care of, by Session.
   const givenIn = new Map()
@@ -147,14 +147,14 @@ export function install(rt) {
   const takesCare = bot => bot?.duty?.on === true && bot.duty.text !== ''
 
   // Whether the Bot does by itself what this chat is doing, and the user is not in it: a look,
-  // an event from a watch it set for what it takes care of, or what a look started coming back.
+  // an event from a watch it set for what it takes care of (`duty` on the message, which holds
+  // when the watch or the duty is gone by then), or what a look started coming back.
   function startedItself(id) {
     const bot = ownChatOf(id)
     const entry = rt.live?.get(id)
     if (bot === undefined || entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
     const { info } = entry
-    if (info?.role === OWN_TIME) return true
-    if (info?.role === 'event') return rt.isDutyWatch?.(info.watchId) === true
+    if (info?.role === OWN_TIME || info?.duty === true) return true
     // A scheduled reminder has no sender either, but it opens its turn.
     return alone.has(bot.id) && (info === undefined ? entry.opened !== true : FOLLOW_UP.has(info.role))
   }
@@ -171,7 +171,7 @@ export function install(rt) {
   // A watch set here goes with the duty: it stops when that does.
   const watchesForDuty = (id) => {
     const turn = rt.live?.get(id)?.turn
-    return turn !== undefined && (ownTurn(id) || givenIn.get(id) === turn)
+    return turn !== undefined && (ownTurn(id) || (givenIn.get(id) === turn && ownChatOf(id)?.duty?.on === true))
   }
 
   // `resumed`: the user switched it on, said what it is, or pressed Go on.
@@ -180,10 +180,9 @@ export function install(rt) {
     if (bot.duty?.on === true) {
       if (resumed) pace.look = { at: Date.now() + (bot.duty.text === '' ? TYPING_MS : 0), soon: true }
       const turn = sessionId === undefined ? undefined : rt.live?.get(sessionId)?.turn
-      if (turn !== undefined) givenIn.set(sessionId, turn)
+      if (turn !== undefined && ownChatOf(sessionId) === bot) givenIn.set(sessionId, turn)
     } else {
       delete pace.look
-      alone.delete(bot.id)
       if (bot.duty === undefined) delete pace.done
     }
     rt.dutyWatches?.(bot.id, bot.duty?.on === true ? 'on' : bot.duty === undefined ? 'drop' : 'off')
@@ -243,8 +242,8 @@ export function install(rt) {
   }
 
   // `userTurn`: the user asked for it or wrote in it. `worked`: it used tools that do something.
-  // `silent`: it had nothing to tell. `own`: `ownTurn`, read before the turn was over.
-  function initiativeTurnEnded({ id, info, userTurn, own, worked, silent, reply = '', tokens = 0, stoppedByUser, failed, hostStopped }) {
+  // `silent`: it had nothing to tell. `byItself`: `startedItself`, read before the turn was over.
+  function initiativeTurnEnded({ id, info, userTurn, byItself, worked, silent, reply = '', tokens = 0, stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
     const now = Date.now()
@@ -263,10 +262,14 @@ export function install(rt) {
       if (imOrigin === undefined) delete pace.imOrigin
       else pace.imOrigin = imOrigin
     }
+    // Somebody asked for this turn, so what it started is not the Bot's own.
+    if (!byItself && info?.handoff !== true) alone.delete(bot.id)
     if (takesCare(bot)) {
       const look = pace.look ??= {}
-      if (own) {
+      if (byItself) {
         const looked = info?.role === OWN_TIME
+        // Answering a teammate hands nothing over.
+        if (info?.role === 'ask_back') silent = true
         count(pace, { tokens, done: !silent && !failed && !stoppedByUser }, now)
         if (stoppedByUser) pace.look = { held: true }
         else if (failed) { if (looked) rest(bot, look, now) }
@@ -529,5 +532,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownTurn, dutyOver, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { startedItself, dutyOver, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }
