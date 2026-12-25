@@ -4885,13 +4885,32 @@ test('brace-alternation glob and grep patterns are enforced across all four guar
   assert.match((await run('glob', { path: project, pattern: `{ok.txt,${posixHome}/secret-*/**}` }, 'b', agent)).error, /secret reference files/)
   assert.match((await run('grep', { path: project, pattern: 'x', include: `{ok.txt,${posixHome}/secret-*/**}` }, 'b', agent)).error, /secret reference files/)
 
-  // Safe brace alternation remains allowed.
+  // Safe brace alternation remains allowed (even when > 64 strictly relative variants).
   assert.deepEqual(await run('glob', { path: project, pattern: 'src/{a,b}/*.{ts,js}' }, 'b', agent), { ran: true })
-  // Excessive brace expansion (> 64 variants) fails closed as indeterminate.
-  const bomb = '{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}'
+  const relOverflow = '{src,app,lib,pkg,test,docs,scripts}/{a,b,c,d,e}/*.{ts,tsx,js,jsx}'
+  assert.deepEqual(await run('glob', { path: project, pattern: relOverflow }, 'b', agent), { ran: true })
+  // Overflow with traversal/rooted/var syntax still fails closed to /**.
+  const bomb = '../{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/{m,n}'
   const bombRes = await run('glob', { path: project, pattern: bomb }, 'b', agent)
   assert.equal(bombRes.ran, false)
   assert.match(bombRes.error, /API token, audit, or telemetry consent|secret reference files|host state/)
+
+  // Non-comma brace ranges, literal {brace} symlinks, and ${VAR...} must keep their braces intact.
+  assert.match((await run('glob', { path: team, pattern: '../{a..b}pi-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  // Because `{...}` is preserved, fail-closed glob matching catches parent-dir ranges at guardApiFiles (which runs first).
+  assert.match((await run('glob', { path: team, pattern: '../{r..t}ecrets.json' }, 'b', agent)).error, /API token, audit, or telemetry consent|host state, secret store, credential, or database/)
+  assert.match((await run('glob', { path: team, pattern: '../{r..t}ecret-refs/*' }, 'b', agent)).error, /API token, audit, or telemetry consent|secret reference files/)
+  assert.match((await run('glob', { path: team, pattern: '${UNSET:-' + posixHome + '}/api-tokens.json' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  rt.state.bots[P].private = true
+  assert.match((await run('glob', { path: project, pattern: '{' + relDiary + ',ok.txt}/notes.txt' }, 'b', agent)).error, CLOSED)
+  if (process.platform !== 'win32') {
+    const braceLink = join(project, '{link}')
+    symlinkSync(diary, braceLink)
+    assert.match((await run('glob', { path: project, pattern: '{link}/*' }, 'b', agent)).error, CLOSED)
+    const relBraceDiary = join(project, 'd-sib')
+    symlinkSync(diary, relBraceDiary)
+    assert.match((await run('glob', { path: project, pattern: '{d..e}-sib/*' }, 'b', agent)).error, CLOSED)
+  }
 })
 
 test('guardSecretFiles preserves all tracked terminal_send cwds even with multiple cwds or decoy cwd/workdir', async (t) => {

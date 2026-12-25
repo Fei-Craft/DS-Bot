@@ -1528,35 +1528,63 @@ function extractToolTarget(exec) {
 
 const MAX_SEARCH_BRACE_VARIANTS = 64
 
+function findExpandableBraceSpan(cur) {
+  let i = 0
+  while (i < cur.length) {
+    if (cur[i] !== '{') {
+      i += 1
+      continue
+    }
+    let depth = 1
+    let j = i + 1
+    const parts = []
+    let partStart = j
+    while (j < cur.length && depth > 0) {
+      if (cur[j] === '{') depth += 1
+      else if (cur[j] === '}') {
+        depth -= 1
+        if (depth === 0) {
+          parts.push(cur.slice(partStart, j))
+          break
+        }
+      } else if (cur[j] === ',' && depth === 1) {
+        parts.push(cur.slice(partStart, j))
+        partStart = j + 1
+      }
+      j += 1
+    }
+    if (depth !== 0) {
+      i += 1
+      continue
+    }
+    // Preserve `${...}` for shell-variable expansion and single-element `{...}`
+    // (brace ranges like `{a..b}` or literal `{dir}` names) for fail-closed glob matching.
+    if (cur[i - 1] !== '$' && parts.length > 1) {
+      return { open: i, close: j, parts }
+    }
+    // Skip `${...}` intact; step inside non-comma `{...}` in case it wraps `{x,y}`.
+    i = cur[i - 1] === '$' ? j + 1 : i + 1
+  }
+  return null
+}
+
 function expandSearchBracePatterns(input) {
-  if (!input.includes('{') || !input.includes('}')) {
+  if (!input.includes('{') || !input.includes('}') || !input.includes(',')) {
     return { values: [input], indeterminate: false }
   }
   const work = [input]
   const out = new Set()
   while (work.length > 0) {
     const cur = work.pop()
-    // Expand innermost balanced `{...}` first so nested alternations flatten cleanly.
-    let open = -1
-    let close = -1
-    for (let i = 0; i < cur.length; i += 1) {
-      if (cur[i] === '{') open = i
-      else if (cur[i] === '}' && open !== -1) { close = i; break }
-    }
-    if (open === -1 || close === -1) {
+    const span = findExpandableBraceSpan(cur)
+    if (span === null) {
       out.add(cur)
       if (out.size > MAX_SEARCH_BRACE_VARIANTS) return { values: [...out], indeterminate: true }
       continue
     }
-    const before = cur.slice(0, open)
-    const body = cur.slice(open + 1, close)
-    const after = cur.slice(close + 1)
-    const parts = body.split(',')
-    if (parts.length === 1) {
-      work.push(`${before}${parts[0]}${after}`)
-      continue
-    }
-    for (const part of parts) {
+    const before = cur.slice(0, span.open)
+    const after = cur.slice(span.close + 1)
+    for (const part of span.parts) {
       work.push(`${before}${part}${after}`)
       if (work.length + out.size > MAX_SEARCH_BRACE_VARIANTS) {
         return { values: [...out, ...work].slice(0, MAX_SEARCH_BRACE_VARIANTS), indeterminate: true }
@@ -1566,6 +1594,10 @@ function expandSearchBracePatterns(input) {
   return { values: [...out], indeterminate: false }
 }
 
+const searchPatternCanEscapeBase = raw => /(?:^|[/{,])\.\.(?:$|[/},])/.test(raw)
+  || /(?:^|[{,])\s*(?:\/|~|[a-z]:)/i.test(raw)
+  || /[$%]/.test(raw)
+
 function buildSearchContext(target, base, cache) {
   const { where, rawPatterns } = target
   const searchBase = resolveBaseStep(where, base, { alwaysResolve: false })
@@ -1574,11 +1606,14 @@ function buildSearchContext(target, base, cache) {
   for (const raw of rawPatterns) {
     const normalizedRaw = raw.replace(/\\/g, '/')
     const brace = expandSearchBracePatterns(normalizedRaw)
+    const overflowWildcard = brace.indeterminate
+      ? (searchPatternCanEscapeBase(normalizedRaw) ? '/**' : '**')
+      : undefined
     for (const normalizedPat of brace.values) {
       const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
       if (brace.indeterminate) {
         patMeta.indeterminate = true
-        patMeta.indeterminateWildcard = '/**'
+        patMeta.indeterminateWildcard = overflowWildcard
       }
       const expandedPat = patMeta.values[0] ?? normalizedPat
       const isGlob = SHELL_GLOB_RE.test(expandedPat)
