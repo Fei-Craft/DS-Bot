@@ -231,7 +231,7 @@ test('#3871 Nit-1: corrupt far-future persisted `at` clamps dueAt to now + holdM
     dueAt: 9e15,
   }
 
-  host.trigger('load')
+  host.trigger('adopted')
   const [timer] = clock.live()
   assert.ok(timer, 'clamped hold arms a room timer')
   assert.equal(timer.ms, 60_000, 'remaining delay is bounded by holdMs from now')

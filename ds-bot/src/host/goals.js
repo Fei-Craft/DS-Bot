@@ -1419,8 +1419,12 @@ export function install(rt) {
     goalTaskReset: (roomId, botId, note, options) => mark(roomId, botId, 'working', 'pending', note, options),
   })
 
-  const offLoad = rt.onLoad?.(() => { hydrateGoalFailures() })
+  // Prefer `onAdopted` (which fires synchronously inside `baseLoad()`, reclaim, and
+  // refresh) so `goals` does not register an extra `loadHooks` entry ahead of
+  // `connectors`' install-time `rt.load()` call; fall back to `onLoad` only for
+  // minimal unit-test harnesses without `onAdopted`.
   const offAdopted = rt.onAdopted?.(() => { hydrateGoalFailures() })
+  const offLoad = typeof rt.onAdopted === 'function' ? undefined : rt.onLoad?.(() => { hydrateGoalFailures() })
   const offRefresh = rt.onRefresh?.(() => { hydrateGoalFailures() })
   if (rt.hasLoaded?.() === true) hydrateGoalFailures()
 
