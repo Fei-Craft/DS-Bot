@@ -680,6 +680,17 @@ export function install(rt) {
     if (rt.readOnly?.() === undefined) void rt.save().catch(() => {})
   }
 
+  const forgetStoppedDispatched = (childSessionId) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return
+    stoppedDispatchedSessions.delete(childSessionId)
+    const bag = state.stoppedDispatchedSessions
+    if (bag && typeof bag === 'object' && Object.hasOwn(bag, childSessionId)) {
+      delete bag[childSessionId]
+      if (Object.keys(bag).length === 0) delete state.stoppedDispatchedSessions
+      if (rt.readOnly?.() === undefined) void rt.save().catch(() => {})
+    }
+  }
+
   const isStoppedDispatchedSession = (childSessionId) => {
     if (typeof childSessionId !== 'string' || childSessionId === '') return false
     if (stoppedDispatchedSessions.has(childSessionId)) return true
@@ -988,7 +999,7 @@ export function install(rt) {
       : undefined
     const childKey = cleanChildId ?? (rawChildId === undefined && typeof callId === 'string' && callId !== '' ? `call:${callId}` : undefined)
     if (childKey === undefined) return undefined
-    if (cleanChildId !== undefined) stoppedDispatchedSessions.delete(cleanChildId)
+    if (cleanChildId !== undefined) forgetStoppedDispatched(cleanChildId)
     // Check if a local DSH child already finished between `tool/call` and `tool/result`.
     const earlyOutcome = detectEndedLocalChildOutcome(cleanChildId, since)
     if (earlyOutcome === 'error' || earlyOutcome === 'aborted') {
@@ -1253,6 +1264,7 @@ export function install(rt) {
     const workId = pending?.workId ?? existingSynthetic?.workId ?? resolveActiveWorkId(parentSessionId, parentEntry)
     if (typeof workId !== 'string' || workId === '' || workId.startsWith('fg:')) {
       if (typeof childSessionId === 'string' && childSessionId !== '') {
+        forgetStoppedDispatched(childSessionId)
         rememberStopped(foregroundDispatchedSessions, childSessionId)
       } else {
         foregroundOpaqueDispatches.set(parentSessionId, Date.now())
@@ -4371,7 +4383,7 @@ export function install(rt) {
             }
           }
           const stoppedSender = extractReceiptSenderId(source)
-          if (stoppedSender !== undefined && isStoppedDispatchedSession(stoppedSender)) {
+          if (stoppedSender !== undefined && !dispatchedSessionsByParent.get(id)?.has(stoppedSender) && isStoppedDispatchedSession(stoppedSender)) {
             suppressIdleDispatchedTurn()
             break
           }
@@ -4807,7 +4819,7 @@ export function install(rt) {
         }
         for (const inserted of insertedList) {
           const stoppedSender = extractReceiptSenderId(inserted?.source)
-          if (stoppedSender !== undefined && isStoppedDispatchedSession(stoppedSender)) {
+          if (stoppedSender !== undefined && !dispatchedSessionsByParent.get(id)?.has(stoppedSender) && isStoppedDispatchedSession(stoppedSender)) {
             const liveAgent = liveAgentInMemory(id)
             if (liveAgent !== undefined) liveAgent.inbox?.remove(inserted.id)
             else void (rt.resolveLiveAgent ?? rt.resolveAgent)(id).then(agent => agent?.inbox?.remove(inserted.id)).catch(() => {})

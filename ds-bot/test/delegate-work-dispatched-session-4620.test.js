@@ -2139,4 +2139,44 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   })
   assert.ok((host2.rt.state.exchangeTurns?.b ?? []).includes(2), 'late receipt after restart must stay hidden')
   assert.ok(host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length > cancelsBeforeLate, 'late receipt after restart must be cancelled')
+
+  // 3) Re-dispatching the same reusable childSessionId (`ext-late-restart-1`) on a new `#W2` must clear
+  //    `state.stoppedDispatchedSessions` so `agent/inbox/spliced` does NOT delete the live receipt!
+  await host2.tool('delegate_work', { to: 'Writer', goal: 'Reuse previously stopped worker ID', deliver_to: 'me' }, 'a')
+  const h2Followups = () => (host2.agents.get('b')?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
+  await settled(() => h2Followups().length >= 1)
+  const wReuseMsg = h2Followups().at(-1)
+  const wReuseId = wReuseMsg.source.coordWorkId
+  host2.emit('b', 'turn/start', { turn: 3 })
+  host2.emit('b', 'user/message', { content: wReuseMsg.content, source: wReuseMsg.source })
+  host2.emit('b', 'tool/call', { callId: 'c-reuse', name: 'create_session', arguments: '{"title":"reuse"}' })
+  host2.emit('b', 'tool/result', { message: { toolCallId: 'c-reuse', content: [{ type: 'text', text: '{"session_id":"ext-late-restart-1"}' }] } })
+  host2.emit('b', 'assistant/message', assistantText('Waiting on reused ext-late-restart-1.'))
+  host2.emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(host2.rt.state.stoppedDispatchedSessions?.['ext-late-restart-1'], undefined, 're-dispatching must clear persisted tombstone')
+
+  // Simulate `agent/inbox/spliced` for the reused child's live receipt -> must NOT remove it from inbox.
+  host2.agentOf('b').inbox.nextTurn.push({
+    id: 'live-reused-receipt',
+    content: [{ type: 'text', text: 'Reused worker-1 real receipt.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'ext-late-restart-1' },
+  })
+  host2.emit('b', 'agent/inbox/spliced', {
+    inserted: [{
+      id: 'live-reused-receipt',
+      content: [{ type: 'text', text: 'Reused worker-1 real receipt.' }],
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: 'ext-late-restart-1' },
+    }],
+  })
+  assert.equal(host2.agentOf('b').inbox.nextTurn.length, 1, 'live receipt for reused childSessionId must NOT be dropped on inbox splice')
+  host2.agentOf('b').inbox.nextTurn.length = 0
+  host2.emit('b', 'turn/start', { turn: 4 })
+  host2.emit('b', 'user/message', {
+    content: [{ type: 'text', text: 'Reused worker-1 real receipt.' }],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'ext-late-restart-1' },
+  })
+  assert.equal(host2.rt.coordDb.getWork(wReuseId).status, 'running')
+  host2.emit('b', 'assistant/message', assistantText('Completed reused worker work cleanly.'))
+  host2.emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await settled(() => host2.rt.coordDb.getWork(wReuseId).status === 'done')
 })
