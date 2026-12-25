@@ -720,8 +720,7 @@ export function install(rt, {
       }
     }
     const route = splitRef(ref)?.provider ?? null
-    const baseRoute = route ? (splitProfileRoute(route)?.baseRoute ?? route) : null
-    const spec = baseRoute ? engineSpecOf(baseRoute, customAgents()) : undefined
+    const spec = route ? engineSpecOf(route, customAgents(), store().profiles, { home: rt.home }) : undefined
     const engineKind = spec?.kind ?? null
     // Codex (`turn/steer`) and Claude Code (`stream-json` stdin) accept mid-turn steer;
     // ACP engines process one prompt at a time and queue follow-ups as the next turn.

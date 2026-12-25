@@ -1,29 +1,62 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createRuntime } from '../index.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { install } from '../src/host/prompt.js'
+import { install as installContextRuntime } from '../src/host/context-runtime.js'
 import { fakeContext } from './fake-ctx.js'
 import { install as installBuiltinPacks, BUILTIN_PACKS } from '../src/host/builtin-packs.js'
+
+// The engine capabilities a local route can have. The capability contract (`supportsSecretEnv`)
+// decides whether the CLI receives per-session secrets (#3755).
+const LOCAL_CAPABILITIES = new Map([
+  ['local-claude-code', { engineKind: 'claude', supportsSecretEnv: true }],
+  ['local-antigravity', { engineKind: 'acp', supportsSecretEnv: true }],
+  ['local-codex-cli', { engineKind: 'codex', supportsSecretEnv: true }],
+  ['local-acp-0', { engineKind: 'acp', supportsSecretEnv: false }],
+])
 
 function start() {
   const ctx = fakeContext()
   const bots = new Map([
     ['main', { name: 'Chief' }],
     ['worker', { name: 'Dev', instructions: 'Check files.' }],
+    ['cli', { name: 'Cli', model: 'local-claude-code/opus' }],
+    ['antigravity', { name: 'Agy', model: 'local-antigravity/gemini-4-neon' }],
+    ['codex', { name: 'Coder', model: 'local-codex-cli/gpt' }],
+    ['acp', { name: 'Acp', model: 'local-acp-0/x' }],
+    ['gone', { name: 'Gone', model: 'local-codex-cli@work/gpt' }],
   ])
+  const capabilityOf = (bot) => {
+    const route = String(bot?.model ?? bot?.appliedModel ?? '').split('/')[0]
+    const cap = LOCAL_CAPABILITIES.get(route)
+    if (cap !== undefined) return { isLocalAgent: true, ...cap }
+    if (route.startsWith('local-')) return { isLocalAgent: true, engineKind: null, supportsSecretEnv: false }
+    return { isLocalAgent: false, engineKind: null, supportsSecretEnv: true }
+  }
+  const selfOf = id => (String(id).startsWith('group-') ? String(id).slice('group-'.length) : id)
   install({
     ctx,
-    selfOf: id => id === 'group-worker' ? 'worker' : id,
+    selfOf,
     botOf: id => bots.get(id),
     roomOf: id => id === 'room' ? {} : undefined,
     isMain: id => id === 'main',
+    isGroupSession: id => String(id).startsWith('group-'),
+    isLocalAgentRef: ref => String(ref ?? '').startsWith('local-'),
+    localAgentCapability: bot => capabilityOf(bot),
+    contextRuntime: {
+      capabilitiesFor: ({ bot }) => ({ kind: capabilityOf(bot).engineKind ?? 'model' }),
+    },
   })
+  const identity = id => ctx.sections.get('bot-identity').text({ agent: { id } }) ?? ''
   const prompt = id => [
     ctx.sections.get('bot-team-rules').text({ agent: { id } }),
-    ctx.sections.get('bot-identity').text({ agent: { id } }),
+    identity(id),
   ].filter(Boolean).join('\n\n')
-  return { ctx, prompt }
+  return { ctx, prompt, identity }
 }
 
 test('Bots get a scoped progress rule without changing the private/group prompt prefix', (t) => {
@@ -43,6 +76,200 @@ test('Bots get a scoped progress rule without changing the private/group prompt 
   assert.equal(prompt('group-worker'), prompt('worker'))
 })
 
+// #3755: a Bot on a local CLI is told to read `$DSH_SECRET_<NAME>`, but that variable only exists
+// in DS Bot's own shell tools. It has to be pointed at a channel that actually works.
+// #3755: a Bot on a local CLI is told to read `$DSH_SECRET_<NAME>`, but that variable only exists
+// in DS Bot's own shell tools. The shared team rules keep the general sentence (their byte-identical
+// prefix is what keeps caching across Bots), so the correction has to ride in the per-Bot section.
+test('a local CLI Bot whose engine receives no secrets is told its shell lacks the variables (#3755)', (t) => {
+  const { ctx, identity } = start()
+  t.after(() => ctx.dispose())
+  for (const id of ['acp', 'group-acp']) {
+    const text = identity(id)
+    assert.match(text, /never set in it/, `${id}: the reason is stated`)
+    assert.match(text, /delivery="file"/, `${id}: it is pointed at a channel that works`)
+    assert.match(text, /delivery="ref"/, `${id}: the host-tool handle is named too`)
+    // A key the user saved earlier is not readable this way, and the note must not suggest it is.
+    assert.doesNotMatch(text, /To use a saved key/, `${id}: a saved key is not promised back`)
+    assert.match(text, /the user enters the value again/, `${id}: file delivery is described as a new entry`)
+    assert.match(text, /Vault delivery does not change that/, `${id}: vault delivery is ruled out too`)
+    assert.doesNotMatch(text, /Use it as \$DSH_SECRET/, `${id}: no positive shell instruction`)
+  }
+})
+
+test('a model-backed Bot gets no such note, because its shell tools do receive the keys (#3755)', (t) => {
+  const { ctx, identity, prompt } = start()
+  t.after(() => ctx.dispose())
+  for (const id of ['main', 'worker']) {
+    assert.doesNotMatch(identity(id), /never set in it/, `${id}: no misleading note`)
+    assert.doesNotMatch(identity(id), /Keys in a group chat/, `${id}: no group boundary note`)
+    assert.match(prompt(id), /\$DSH_SECRET_<NAME>/, `${id}: the shared sentence still applies`)
+  }
+})
+
+test('a local engine that receives per-session secrets keeps the shared wording in its own chat (#3755)', (t) => {
+  const { ctx, identity, prompt } = start()
+  t.after(() => ctx.dispose())
+  // Claude, Antigravity and codex all receive the per-session keys from the host, so telling
+  // them the shell variable is never set contradicts list_secrets and the adapter.
+  for (const id of ['cli', 'antigravity', 'codex']) {
+    const text = identity(id)
+    assert.doesNotMatch(text, /never set in it/, `${id}: not told its shell lacks the keys`)
+    assert.doesNotMatch(text, /Keys in your shell/, `${id}: no unavailable-shell note`)
+    assert.doesNotMatch(text, /Keys in a group chat/, `${id}: no group note in its own chat`)
+    assert.match(prompt(id), /\$DSH_SECRET_<NAME>/, `${id}: the shared sentence still applies`)
+  }
+})
+
+test('a local engine that receives secrets is told group chats get none (#3755)', (t) => {
+  const { ctx, identity } = start()
+  t.after(() => ctx.dispose())
+  for (const id of ['group-codex', 'group-cli', 'group-antigravity']) {
+    const text = identity(id)
+    assert.doesNotMatch(text, /never set in it/, `${id}: not told its own shell lacks the keys`)
+    assert.doesNotMatch(text, /Keys in your shell/, `${id}: no unavailable-shell note`)
+    assert.match(text, /Keys in a group chat/, `${id}: group boundary note`)
+    assert.match(text, /In a group chat they are never set/, `${id}: the group boundary is stated`)
+    assert.match(text, /ask for a key in your own chat/)
+  }
+})
+
+test('an unresolved local route keeps the shared wording without any key note (#3755)', (t) => {
+  const { ctx, identity, prompt } = start()
+  t.after(() => ctx.dispose())
+  for (const id of ['gone', 'group-gone']) {
+    const text = identity(id)
+    assert.doesNotMatch(text, /never set in it/, `${id}: no false claim`)
+    assert.doesNotMatch(text, /Keys in your shell/, `${id}: no unavailable-shell note`)
+    assert.doesNotMatch(text, /Keys in a group chat/, `${id}: no group note`)
+    assert.match(prompt(id), /\$DSH_SECRET_<NAME>/, `${id}: the shared sentence stays`)
+  }
+})
+// #3755 P1: `local-codex-cli@work` is a supported profile route, and the codex driver really does
+// merge the saved keys into the process it spawns. Resolving it needs the profile list, or it
+// falls back to `acp` and the Bot is told a falsehood. This goes through the real ContextRuntime
+// so the missing argument is what the test catches.
+test('a codex profile route is resolved as codex, so its Bot keeps the shell wording (#3755)', (t) => {
+  const ctx = fakeContext()
+  const state = {
+    bots: { coder: { id: 'coder', name: 'Coder', model: 'local-codex-cli@work/gpt-5.1-codex' } },
+    localAgents: { custom: [], profiles: [{ baseRoute: 'local-codex-cli', id: 'work', name: 'Work' }] },
+  }
+  const rt = { ctx, state, config: {} }
+  installContextRuntime(rt)
+  install({
+    ...rt,
+    selfOf: id => id,
+    botOf: id => state.bots[id],
+    roomOf: () => undefined,
+    isMain: () => false,
+    isLocalAgentRef: ref => String(ref ?? '').startsWith('local-'),
+    localAgentCapability: (bot) => {
+      const kind = rt.contextRuntime.capabilitiesFor({ bot }).kind
+      return kind === 'model'
+        ? { isLocalAgent: false, engineKind: null, supportsSecretEnv: true }
+        : { isLocalAgent: true, engineKind: kind, supportsSecretEnv: true }
+    },
+    contextRuntime: rt.contextRuntime,
+  })
+  t.after(() => ctx.dispose())
+  const bot = state.bots.coder
+  assert.equal(rt.contextRuntime.capabilitiesFor({ bot }).kind, 'codex', 'the profile route runs the codex driver')
+  assert.doesNotMatch(
+    ctx.sections.get('bot-identity').text({ agent: { id: 'coder' } }),
+    /never set in it/,
+    'a codex profile Bot does receive the keys, so it keeps the shell wording',
+  )
+})
+// #3755 P2: `capabilitiesFor` has a second branch for a Session whose provider is not on the Bot
+// record — it asks the local-agent resolver instead. That branch needs the profile list too, or a
+// codex profile Session is read as `acp` again.
+test('a session-level target with no provider still resolves a codex profile route (#3755)', (t) => {
+  const ctx = fakeContext()
+  const state = {
+    bots: { coder: { id: 'coder', name: 'Coder' } },
+    localAgents: { custom: [], profiles: [{ baseRoute: 'local-codex-cli', id: 'work', name: 'Work' }] },
+  }
+  const rt = {
+    ctx,
+    state,
+    config: {},
+    selfOf: id => (id === 'sess' ? 'coder' : id),
+    botOf: id => state.bots[id],
+    localAgentOf: () => 'local-codex-cli@work/gpt-5.1-codex',
+    isLocalAgentSession: id => id === 'sess',
+    isLocalAgentRef: ref => String(ref ?? '').startsWith('local-'),
+  }
+  installContextRuntime(rt)
+  install({ ...rt, roomOf: () => undefined, isMain: () => false, contextRuntime: rt.contextRuntime })
+  t.after(() => ctx.dispose())
+  assert.equal(rt.contextRuntime.capabilitiesFor('sess').kind, 'codex')
+})
+
+test('prompt and list_secrets agree on the engines that receive $DSH_SECRET_* (#3755)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-3755-prompt-secrets-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['main'],
+    revision: 1,
+    rooms: { r1: { id: 'r1', name: 'Room', members: ['claude', 'codex', 'grok', 'profile'], sessions: { claude: 'g-claude', codex: 'g-codex', grok: 'g-grok', profile: 'g-profile' } } },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    localAgents: { custom: [], profiles: [{ baseRoute: 'local-codex-cli', id: 'work', name: 'Work' }] },
+    bots: {
+      main: { id: 'main', sessionId: 'main', name: 'Chief', createdAt: 1 },
+      claude: { id: 'claude', sessionId: 'claude', name: 'Claude', model: 'local-claude-code/opus', createdAt: 2 },
+      agy: { id: 'agy', sessionId: 'agy', name: 'Agy', model: 'local-antigravity/gemini-4-neon', createdAt: 3 },
+      codex: { id: 'codex', sessionId: 'codex', name: 'Codex', model: 'local-codex-cli/gpt-5.1-codex', createdAt: 4 },
+      profile: { id: 'profile', sessionId: 'profile', name: 'Profile', model: 'local-codex-cli@work/gpt-5.1-codex', createdAt: 5 },
+      grok: { id: 'grok', sessionId: 'grok', name: 'Grok', model: 'local-grok-cli/grok-4', createdAt: 6 },
+    },
+  }))
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  for (const [id, botId] of [['g-claude', 'claude'], ['g-codex', 'codex'], ['g-grok', 'grok'], ['g-profile', 'profile']]) {
+    rt.groupOwners.set(id, { botId, roomId: 'r1' })
+  }
+  await rt.secretEndpoint('secret-set', {
+    name: 'MY_TOKEN',
+    value: ['sk', 'live', 'fixture-value'].join('-'),
+    scope: 'all',
+    purpose: 'API',
+  })
+  const list = rt.teamTools.find(tool => tool.name === 'list_secrets')
+  const identity = id => ctx.sections.get('bot-identity').text({ agent: { id } }) ?? ''
+  const listed = id => list.execute({}, { agent: { id, session: { id } } })
+  for (const id of ['claude', 'agy', 'codex', 'profile']) {
+    const text = await listed(id)
+    assert.match(text, /\$DSH_SECRET_MY_TOKEN/, `${id}: list_secrets promises the shell variable`)
+    assert.doesNotMatch(identity(id), /never set in it/, `${id}: prompt agrees the shell has the keys`)
+    assert.doesNotMatch(identity(id), /Keys in a group chat/, `${id}: own chat has no group note`)
+  }
+  assert.equal(rt.localAgentCapability('profile').engineKind, 'codex', 'an existing codex profile resolves')
+  assert.equal(rt.localAgentCapability('profile').supportsSecretEnv, true)
+  for (const id of ['g-claude', 'g-codex']) {
+    const text = await listed(id)
+    assert.match(text, /unavailable for local agents in group sessions/i, `${id}: group shell has no keys`)
+    assert.match(identity(id), /Keys in a group chat/, `${id}: prompt states the group boundary`)
+    assert.doesNotMatch(identity(id), /never set in it/, `${id}: own chat still has the keys`)
+  }
+  const grokList = await listed('grok')
+  assert.match(grokList, /unavailable on this local agent/i, 'grok: no shell injection')
+  assert.match(identity('grok'), /never set in it/, 'grok: prompt states the shell has no keys')
+  assert.match(identity('g-grok'), /never set in it/, 'grok group: same unavailable-shell note')
+  // Deleting the profile leaves an unresolved route: no engine capability, and no key note.
+  rt.state.localAgents.profiles = []
+  assert.equal(rt.localAgentCapability('profile').engineKind, null, 'a deleted profile no longer resolves')
+  assert.equal(rt.localAgentCapability('profile').supportsSecretEnv, false)
+  for (const id of ['profile', 'g-profile']) {
+    const text = identity(id)
+    assert.doesNotMatch(text, /Keys in your shell|Keys in a group chat|never set in it/, `${id}: unresolved route adds no key note`)
+  }
+})
 test('the shared Bot prompt distinguishes user mentions from same-group delegation', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())

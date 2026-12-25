@@ -52,6 +52,25 @@ const MAIN_RULES = [
   '- While delegated work that returns to you, or a group request that reports back, is running, end your turn instead of polling list_bots or read_group_chat in a loop; its result returns automatically (a single status check when a Bot appears stalled is fine).',
 ].join('\n')
 
+// A local CLI whose engine does not receive per-session secrets (`supportsSecretEnv` false)
+// never has the variables DS Bot sets for its own shell tools. Telling that Bot to read
+// `$DSH_SECRET_<NAME>` sends it after a variable that is never set (#3755). This says what
+// to use instead, without naming how the host wires secrets.
+const CLI_SECRETS_NOTE = [
+  '## Keys in your shell',
+  '- This overrides the team rule above and request_secret\'s description: your shell is the agent CLI\'s own process, not DS Bot\'s, so `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>` are never set in it. Vault delivery does not change that, and a key the user saved earlier cannot be read from your shell.',
+  '- To use a key in a command, call request_secret with delivery="file": the user enters the value again in a secure card, and you get a private 0600 temporary file path to read in the command (delete it afterwards). delivery="ref" gives a one-time handle for a host tool that accepts secret-ref handles. list_secrets shows which keys exist. Never print, echo, or log the value.',
+  '- In a group chat only vault delivery is allowed, and you cannot open one there, so ask for a key in your own chat.',
+].join('\n')
+
+// Engines that do receive per-session secrets (`supportsSecretEnv` true) get them only in
+// the Bot's own chat: a group Session keeps them out of every local CLI, because the vault
+// there is reachable only through the host shell tool, which local agents cannot use (#3755).
+const GROUP_SECRETS_NOTE = [
+  '## Keys in a group chat',
+  '- Your own chat\'s shell receives `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>`. In a group chat they are never set, and only vault delivery is allowed there, which you cannot open: ask for a key in your own chat.',
+].join('\n')
+
 export function install(rt) {
   const { ctx } = rt
 
@@ -66,15 +85,36 @@ export function install(rt) {
   // Per-Bot identity (and Main Bot authority rules) sits after DSH static sections (>10200)
   // so per-Bot or role-specific text never busts shared static prefix caching across Bots.
   // A group Session renders exactly its Bot's text, so both share one cached prefix.
+  // The engine capability contract (engines.js supportsSecretEnv, exposed through
+  // localAgentCapability) is the only judge of whether this Bot's CLI receives per-session
+  // secrets. An unresolved local route keeps the shared wording rather than claiming
+  // something we cannot check.
+  const sessionIsGroup = (id) => {
+    if (typeof rt.isGroupSession === 'function') return rt.isGroupSession(id) === true
+    return rt.groupOwners?.has(id) === true || rt.roomOwners?.has(id) === true
+      || rt.taskOwners?.get(id)?.roomId !== undefined || rt.pastOwners?.get(id)?.roomId !== undefined
+  }
+  const secretChannelFor = (bot, sessionId) => {
+    const ref = bot?.model ?? bot?.appliedModel
+    if (typeof rt.isLocalAgentRef !== 'function' || rt.isLocalAgentRef(ref) !== true) return 'shared'
+    const cap = rt.localAgentCapability?.(bot)
+    if (cap?.isLocalAgent !== true) return 'shared'
+    if (cap.engineKind === null || cap.engineKind === undefined) return 'shared'
+    if (cap.supportsSecretEnv !== true) return 'none'
+    return sessionIsGroup(sessionId) ? 'group' : 'shared'
+  }
+
   const identityFor = (id) => {
     const self = rt.selfOf(id)
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const channel = secretChannelFor(bot, id)
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        ...(channel === 'none' ? ['', CLI_SECRETS_NOTE] : channel === 'group' ? ['', GROUP_SECRETS_NOTE] : []),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

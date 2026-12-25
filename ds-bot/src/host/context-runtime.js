@@ -669,7 +669,7 @@ export function install(rt) {
   function capabilitiesFor(target, route) {
     const provider = providerOf(target, route)
     if (provider !== undefined && isLocalProvider(provider)) {
-      const spec = engineOf(provider, state?.localAgents?.custom)
+      const spec = engineOf(provider, state?.localAgents?.custom, state?.localAgents?.profiles)
       const base = capabilitiesForKind(spec?.kind ?? 'acp')
       return { ...base, canFork: rt.localAgentSupportsFork?.(provider) === true }
     }
@@ -679,7 +679,7 @@ export function install(rt) {
         const bot = rt.botOf?.(rt.selfOf?.(sid))
         const ref = rt.localAgentOf?.(bot) ?? bot?.model ?? bot?.appliedModel
         const parsed = splitRef(ref)
-        const spec = parsed?.provider ? engineOf(parsed.provider, state?.localAgents?.custom) : undefined
+        const spec = parsed?.provider ? engineOf(parsed.provider, state?.localAgents?.custom, state?.localAgents?.profiles) : undefined
         const base = capabilitiesForKind(spec?.kind ?? 'acp')
         return { ...base, canFork: parsed?.provider ? rt.localAgentSupportsFork?.(parsed.provider) === true : false }
       }
