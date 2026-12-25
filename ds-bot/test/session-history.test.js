@@ -355,6 +355,10 @@ describe('mouseSideButtonDirection, modal blocking, and deduplication', () => {
       classList: { contains: name => name === 'bt-ib-page' },
       closest: sel => (sel === '.bt-ib-pane' ? {} : null),
     }
+    const nestedInboxDialog = {
+      classList: { contains: () => false },
+      closest: sel => (sel === '.bt-ib-pane' ? {} : null),
+    }
     const leavingModal = {
       classList: { contains: () => false },
       closest: sel => (sel === '[data-leaving]' ? {} : null),
@@ -366,6 +370,7 @@ describe('mouseSideButtonDirection, modal blocking, and deduplication', () => {
     const docWith = nodes => ({ querySelectorAll: () => nodes })
 
     assert.equal(isSessionNavigationBlocked({ ui: { inbox: true }, doc: docWith([inboxModal]) }), false)
+    assert.equal(isSessionNavigationBlocked({ ui: { inbox: true }, doc: docWith([inboxModal, nestedInboxDialog]) }), true)
     assert.equal(isSessionNavigationBlocked({ ui: {}, doc: docWith([leavingModal]) }), false)
     assert.equal(isSessionNavigationBlocked({ ui: {}, doc: docWith([lightboxModal]) }), true)
     assert.equal(isSessionNavigationBlocked({ ui: { settings: { page: 'overview' } }, doc: docWith([]) }), true)

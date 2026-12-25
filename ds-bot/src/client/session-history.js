@@ -71,9 +71,7 @@ export function hasBlockingModal(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return false
   for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
     if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
-    if (modal.classList?.contains('bt-ib-page') || (typeof modal.closest === 'function' && modal.closest('.bt-ib-pane'))) {
-      continue
-    }
+    if (modal.classList?.contains('bt-ib-page')) continue
     return true
   }
   return false
