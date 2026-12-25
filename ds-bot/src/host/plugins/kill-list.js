@@ -198,10 +198,11 @@ export function createKillListStore({
     return { schemaVersion: 1, sources }
   }
 
+  const NO_LEASE_ARG = Symbol('no-lease')
   const hasLeaseFence = typeof captureWriteLease === 'function' && typeof assertWriteLease === 'function'
   const isWritable = () => (typeof writable === 'function' ? Boolean(writable()) : writable !== false)
 
-  async function persist(capturedLease) {
+  async function persist(capturedLease = NO_LEASE_ARG) {
     // Read-only windows share the team directory and must never write into it; their
     // kill evaluation is in-memory for the session, and the writable window owns the
     // cache. When lease callbacks are provided, assert the captured write lease at
@@ -210,7 +211,7 @@ export function createKillListStore({
     if (!cachePath) return
     let lease = capturedLease
     if (hasLeaseFence) {
-      if (lease === undefined) lease = captureWriteLease()
+      if (lease === NO_LEASE_ARG) lease = captureWriteLease()
       if (!lease) return
     } else if (!isWritable()) {
       return
@@ -231,7 +232,7 @@ export function createKillListStore({
         ensureWritable()
         await writeFile(temp, payload, 'utf8')
         ensureWritable()
-        await replaceFile(temp, cachePath, ensureWritable)
+        await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
       } catch {
         await unlink(temp).catch(() => {})
         /* cache write is best-effort; evaluation is in-memory anyway */
@@ -246,7 +247,7 @@ export function createKillListStore({
    * @returns {Promise<{ removed: boolean }>}
    */
   async function removeSource(sourceId) {
-    const lease = hasLeaseFence ? captureWriteLease() : undefined
+    const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim()
     if (!id || !perSource.has(id)) return { removed: false }
@@ -261,7 +262,7 @@ export function createKillListStore({
    * @returns {Promise<{ removed: boolean, removedCount: number }>}
    */
   async function pruneSources(activeSourceIds) {
-    const lease = hasLeaseFence ? captureWriteLease() : undefined
+    const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
     const keep = new Set(
       Array.isArray(activeSourceIds) || activeSourceIds instanceof Set
@@ -287,7 +288,7 @@ export function createKillListStore({
    * @returns {{ applied: boolean, reason?: string }}
    */
   async function updateFromSource(sourceId, rawDoc) {
-    const lease = hasLeaseFence ? captureWriteLease() : undefined
+    const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
     const id = String(sourceId ?? '').trim() || 'unknown'
     let doc

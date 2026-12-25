@@ -287,7 +287,7 @@ export function install(rt) {
         ensureWritable()
         await writeFile(temp, text, 'utf8')
         ensureWritable()
-        await replaceFile(temp, target, ensureWritable)
+        await replaceFile(temp, target, ensureWritable, { sync: true })
         // Confirmed write replacement: clear any prior tombstone/negative entry unless a
         // newer write or delete was queued after us; only populate cache while lease holds.
         if (noteSeq.get(sid) === seq) {

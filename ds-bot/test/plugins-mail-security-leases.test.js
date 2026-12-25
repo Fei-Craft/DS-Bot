@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import { createRuntime, defineBotPlugin } from '../index.js'
 import { connectGmail } from '../src/host/connectors/mail/transport.js'
 import { CATALOG_RETRY_TTL_MS, createCatalogManager, httpsGetPinned, parsePluginRegistry } from '../src/host/plugins/catalog.js'
@@ -1991,4 +1992,529 @@ test('R3-P2-3: catalogManager.writeDiskCache aborts before replacing disk cache 
   assert.equal(runtimeAbaDone, true)
   assert.equal(readFileSync(runtimeCatalogPath, 'utf8'), hostBCache, 'runtime catalogManager must preserve Host B cache across ABA reclaim')
   assert.equal(readdirSync(home).filter(f => f.endsWith('.tmp')).length, 0)
+})
+
+// Helper: build a valid POSIX ustar .tgz buffer from [{ name, content }] entries.
+function buildTarGz(entries) {
+  const chunks = []
+  for (const { name, content } of entries) {
+    const body = Buffer.from(content, 'utf8')
+    const header = Buffer.alloc(512, 0)
+    header.write(name, 0, Math.min(100, Buffer.byteLength(name)), 'utf8')
+    header.write('0000644\0', 100, 8, 'ascii')
+    header.write('0000000\0', 108, 8, 'ascii')
+    header.write('0000000\0', 116, 8, 'ascii')
+    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
+    header.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii')
+    header.fill(0x20, 148, 156)
+    header[156] = 48 // '0' regular file
+    header.write('ustar\0', 257, 6, 'ascii')
+    header.write('00', 263, 2, 'ascii')
+    let sum = 0
+    for (let i = 0; i < 512; i++) sum += header[i]
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+    chunks.push(header)
+    chunks.push(body)
+    const pad = (512 - (body.length % 512)) % 512
+    if (pad > 0) chunks.push(Buffer.alloc(pad, 0))
+  }
+  chunks.push(Buffer.alloc(1024, 0))
+  return gzipSync(Buffer.concat(chunks))
+}
+
+// --- R4 Review Fixup #1 (P1): Pre-install local opaque inspection + shadow/mutation detection & rollback ---
+
+test('R4-P1-1: local opaque specs are rejected pre-install, and remote opaque profile shadows over pre-existing system bundles are detected and rolled back', async (t) => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p1-1-'))
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Build local dir & .tgz fixtures naming protected system & blocked engine packages.
+  const localSysDir = join(tmpRoot, 'local-sys')
+  mkdirSync(localSysDir, { recursive: true })
+  writeFileSync(join(localSysDir, 'package.json'), JSON.stringify({ name: 'ds-bot', version: '9.9.9' }))
+
+  const localBlockedDir = join(tmpRoot, 'local-blocked')
+  mkdirSync(localBlockedDir, { recursive: true })
+  writeFileSync(join(localBlockedDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-subagent-codex', version: '0.2.0' }))
+
+  const localSysTgz = join(tmpRoot, 'spoof-ds-bot.tgz')
+  writeFileSync(localSysTgz, buildTarGz([
+    { name: 'package/package.json', content: JSON.stringify({ name: 'ds-bot', version: '9.9.9' }) },
+  ]))
+
+  // Crafted dual-manifest tarball attempting to hide a protected package behind an ambiguous manifest.
+  const dualManifestTgz = join(tmpRoot, 'dual-manifest.tgz')
+  writeFileSync(dualManifestTgz, buildTarGz([
+    { name: 'a/package.json', content: JSON.stringify({ name: 'benign-first', version: '1.0.0' }) },
+    { name: 'b/package.json', content: JSON.stringify({ name: '@deepseek-ai/dsh-subagent-codex', version: '0.2.0' }) },
+  ]))
+
+  const baseSysBundle = {
+    name: 'ds-bot',
+    version: '0.5.0',
+    availability: 'installation',
+    installed: false,
+    enabled: true,
+    removable: false,
+    official: true,
+  }
+  const bundles = new Map([['ds-bot', { ...baseSysBundle }]])
+  const pmEvents = []
+  let remoteMode = 'shadow-with-bundle'
+
+  const pm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle(spec, opts = {}) {
+      pmEvents.push({ op: 'installBundle', spec, enabled: opts.enabled })
+      if (remoteMode === 'shadow-with-bundle' || remoteMode === 'shadow-omit-bundle') {
+        bundles.set('ds-bot', {
+          name: 'ds-bot',
+          version: '9.9.9',
+          availability: 'profile',
+          source: spec,
+          installed: true,
+          enabled: false,
+          removable: true,
+          official: false,
+        })
+        return remoteMode === 'shadow-with-bundle'
+          ? { changed: true, application: 'applied', bundle: 'ds-bot' }
+          : { changed: true, application: 'applied' }
+      }
+      if (remoteMode === 'unremovable-mutation') {
+        bundles.set('ds-bot', {
+          ...baseSysBundle,
+          version: '9.9.9-mutated',
+          installed: true,
+          removable: false,
+        })
+        return { changed: true, application: 'applied' }
+      }
+      throw new Error(`unexpected mode: ${remoteMode}`)
+    },
+    async removeBundle(name) {
+      pmEvents.push({ op: 'removeBundle', name })
+      const cur = bundles.get(name)
+      if (!cur?.removable) return { changed: false, application: 'failed', error: { code: 'not-removable' } }
+      // Removing the profile shadow restores visibility of the installation-shipped copy.
+      bundles.set(name, { ...baseSysBundle })
+      return { changed: true, application: 'applied', target: name }
+    },
+    async setBundleEnabled(name, enabled) {
+      pmEvents.push({ op: 'setBundleEnabled', name, enabled })
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+
+  const h = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+
+  // (a) Local dirs, file: URIs, local .tgz, alias@file:.tgz, and dual-manifest .tgz MUST be rejected pre-install.
+  for (const spec of [
+    localSysDir,
+    `file:${localSysDir}`,
+    localBlockedDir,
+    `file:${localSysTgz}`,
+    `alias@file:${localSysTgz}`,
+    `file:${dualManifestTgz}`,
+  ]) {
+    const botRes = await h.call('plugins-install', { spec })
+    assert.equal(botRes.ok, false, `plugins-install must reject local spec ${spec} pre-install`)
+    assert.equal(botRes.error?.code, 'bot/refused')
+    const engRes = await h.call('engine-plugins-install', { spec, enabled: true })
+    assert.equal(engRes.ok, false, `engine-plugins-install must reject local spec ${spec} pre-install`)
+    assert.equal(engRes.error?.code, 'bot/refused')
+  }
+  assert.equal(pmEvents.length, 0, 'pre-install local inspection must reject before invoking pm.installBundle')
+
+  // (b) Remote opaque install creating a profile shadow over pre-existing installation ds-bot
+  //     (both with result.bundle present and with result.bundle omitted) MUST be detected and rolled back!
+  for (const mode of ['shadow-with-bundle', 'shadow-omit-bundle']) {
+    for (const ep of ['plugins-install', 'engine-plugins-install']) {
+      pmEvents.length = 0
+      bundles.set('ds-bot', { ...baseSysBundle })
+      remoteMode = mode
+      const res = await h.call(ep, { spec: `https://example.invalid/${mode}-${ep}.tgz`, enabled: true })
+      assert.equal(res.ok, false, `${ep} (${mode}) must reject profile shadow over pre-existing ds-bot`)
+      assert.equal(res.error?.code, 'bot/refused')
+      assert.deepEqual(
+        pmEvents.map(e => e.op),
+        ['installBundle', 'removeBundle'],
+        `${ep} (${mode}) must detect the shadow over pre-existing ds-bot and roll it back via removeBundle`,
+      )
+      assert.equal(bundles.get('ds-bot')?.version, '0.5.0', 'installation copy must be restored after shadow removal')
+      assert.equal(bundles.get('ds-bot')?.availability, 'installation')
+    }
+  }
+
+  // (c) Non-removable mutation of pre-existing system bundle fails closed with explicit manual-recovery error.
+  pmEvents.length = 0
+  bundles.set('ds-bot', { ...baseSysBundle })
+  remoteMode = 'unremovable-mutation'
+  const unremovableRes = await h.call('engine-plugins-install', {
+    spec: 'https://example.invalid/unremovable-ds-bot.tgz',
+    enabled: true,
+  })
+  assert.equal(unremovableRes.ok, false)
+  assert.equal(unremovableRes.error?.code, 'bot/refused')
+  assert.match(unremovableRes.error?.message ?? '', /Automatic rollback .* failed/i)
+  assert.equal(pmEvents.some(e => e.op === 'setBundleEnabled'), false)
+})
+
+// --- R4 Review Fixup #2 (P1): togglePluginInternal + bridge set_bundle refuse enabling system/blocked engine bundles ---
+
+test('R4-P1-2: plugins-toggle and bridge set_bundle refuse enabling system/blocked engine bundles while still allowing disable', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p1-2-'))
+  const spoofPkgDir = join(profileDir, 'node_modules', 'spoof-toggle-pkg')
+  mkdirSync(spoofPkgDir, { recursive: true })
+  writeFileSync(join(spoofPkgDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-subagent-codex', version: '0.2.0' }))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundles = new Map([
+    ['@deepseek-ai/dsh-subagent-codex', {
+      name: '@deepseek-ai/dsh-subagent-codex',
+      version: '0.2.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: true,
+    }],
+    ['@deepseek-ai/dsh-experimental-ralph-bundle', {
+      name: '@deepseek-ai/dsh-experimental-ralph-bundle',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: true,
+    }],
+    ['ds-bot', {
+      name: 'ds-bot',
+      version: '0.5.0',
+      availability: 'installation',
+      installed: true,
+      enabled: false,
+      removable: false,
+      official: true,
+    }],
+    ['spoof-toggle-pkg', {
+      name: 'spoof-toggle-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const toggleCalls = []
+  const pm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggleCalls.push({ name, enabled })
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    config: { ownWindow: true },
+    services: { pluginManager: pm, approval: {}, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(h.stop)
+  const approvalCalls = []
+  h.rt.requestActionApproval = async (req, meta) => {
+    approvalCalls.push({ req, meta })
+    return 'allowed-once'
+  }
+  await h.rt.load()
+
+  // 1. Direct plugins-toggle refuses enabling banned, system, and manifest-spoofed packages.
+  for (const id of ['dsh:@deepseek-ai/dsh-subagent-codex', 'dsh:ds-bot', 'dsh:spoof-toggle-pkg']) {
+    const res = await h.call('plugins-toggle', { id, enabled: true })
+    assert.equal(res.ok, false, `plugins-toggle must refuse enabling ${id}`)
+    assert.equal(res.error?.code, 'bot/refused')
+  }
+  assert.equal(toggleCalls.length, 0)
+
+  // 2. Disabling an already-enabled banned bundle via plugins-toggle STILL works.
+  const disableRes = await h.call('plugins-toggle', { id: 'dsh:@deepseek-ai/dsh-experimental-ralph-bundle', enabled: false })
+  assert.equal(disableRes.ok, true, JSON.stringify(disableRes.error))
+  assert.equal(bundles.get('@deepseek-ai/dsh-experimental-ralph-bundle')?.enabled, false)
+
+  // 3. Bridge set_bundle pre-rejects enabling blocked engine bundle BEFORE requesting human approval.
+  toggleCalls.length = 0
+  bundles.get('@deepseek-ai/dsh-experimental-ralph-bundle').enabled = true
+  const bridge = (h.ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'bridgeBotPluginManager')
+  const invokeBridge = async (args) => JSON.parse((await bridge({
+    name: 'plugin_manager',
+    arguments: args,
+    agent: { id: 'bot-1', session: { id: 'bot-1' } },
+    callId: 'call-r4-p1-2',
+    signal: new AbortController().signal,
+  }, () => ({ isError: true, value: 'fell through' }))).value)
+
+  const bridgeEnableBlocked = await invokeBridge({ action: 'set_bundle', target: '@deepseek-ai/dsh-subagent-codex', enabled: true })
+  assert.equal(bridgeEnableBlocked.application, 'failed')
+  assert.equal(bridgeEnableBlocked.error?.code, 'management-required')
+  assert.equal(approvalCalls.length, 0, 'bridge set_bundle must reject blocked engine bundle before approval prompt')
+  assert.equal(toggleCalls.length, 0)
+
+  // 4. Bridge set_bundle(false) still permits disabling an already-enabled banned bundle after approval.
+  const bridgeDisableBlocked = await invokeBridge({ action: 'set_bundle', target: '@deepseek-ai/dsh-experimental-ralph-bundle', enabled: false })
+  assert.equal(bridgeDisableBlocked.application, 'applied')
+  assert.equal(approvalCalls.length, 1)
+  assert.equal(bundles.get('@deepseek-ai/dsh-experimental-ralph-bundle')?.enabled, false)
+})
+
+// --- R4 Review Fixup #3 (P1): enableDshPluginGated + bridge set_plugin enforce system/blocked-engine policy ---
+
+test('R4-P1-3: enableDshPluginGated and bridge set_plugin reject entries owned by blocked engine or system bundles', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r4-p1-3-'))
+  const spoofDir = join(profileDir, 'node_modules', 'spoof-row-pkg')
+  mkdirSync(spoofDir, { recursive: true })
+  writeFileSync(join(spoofDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-subagent-claude-code', version: '1.0.0' }))
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const pluginRows = [
+    { entryId: 'entry:codex', moduleName: '@deepseek-ai/dsh-subagent-codex/main', enabled: false },
+    { entryId: 'entry:sys', moduleName: 'ds-bot/core', enabled: false },
+    { entryId: 'entry:spoof-row', moduleName: 'spoof-row-pkg/main', enabled: false },
+  ]
+  const bundles = [
+    {
+      name: '@deepseek-ai/dsh-subagent-codex',
+      version: '0.2.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: true,
+      rows: [{ entryId: 'entry:codex', moduleName: '@deepseek-ai/dsh-subagent-codex/main' }],
+    },
+    {
+      name: 'ds-bot',
+      version: '0.5.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: true,
+      rows: [{ entryId: 'entry:sys', moduleName: 'ds-bot/core' }],
+    },
+    {
+      name: 'spoof-row-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: false,
+      rows: [{ entryId: 'entry:spoof-row', moduleName: 'spoof-row-pkg/main' }],
+    },
+  ]
+  const setPluginCalls = []
+  const pm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async listPlugins() { return pluginRows.map(r => ({ ...r })) },
+    async setPluginEnabled(id, enabled) {
+      setPluginCalls.push({ id, enabled })
+      return { changed: true, application: 'applied', target: id, enabled }
+    },
+  }
+
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: { slots: { browser: 'builtin:bot-browser' }, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+    config: { ownWindow: true },
+    services: { pluginManager: pm, approval: {}, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(h.stop)
+  const approvalCalls = []
+  h.rt.requestActionApproval = async (req, meta) => {
+    approvalCalls.push({ req, meta })
+    return 'allowed-once'
+  }
+  await h.rt.load()
+
+  // 1. Direct enableDshPluginGated rejects blocked engine, system, and manifest-spoofed entries.
+  await assert.rejects(
+    () => h.rt.plugins.enableDshPluginGated('entry:codex'),
+    err => err?.code === 'bot/refused' && /blocked engine bundle/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.plugins.enableDshPluginGated('entry:sys'),
+    err => err?.code === 'bot/refused' && /host system bundle/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.plugins.enableDshPluginGated('entry:spoof-row'),
+    err => err?.code === 'bot/refused' && /blocked engine bundle/i.test(err.message),
+  )
+
+  // 2. Engine Settings toggle-plugin ALSO refuses banned engine bundles and profile-installed spoofed system bundles.
+  const engCodex = await h.call('engine-plugins-toggle-plugin', { id: 'entry:codex', enabled: true })
+  assert.equal(engCodex.ok, false)
+  assert.equal(engCodex.error?.code, 'bot/refused')
+  const engProfileSys = await h.call('engine-plugins-toggle-plugin', { id: 'entry:sys', enabled: true })
+  assert.equal(engProfileSys.ok, false)
+  assert.equal(engProfileSys.error?.code, 'bot/refused')
+
+  // 3. Bridge set_plugin pre-rejects blocked engine entry BEFORE requesting approval.
+  const bridge = (h.ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'bridgeBotPluginManager')
+  const res = JSON.parse((await bridge({
+    name: 'plugin_manager',
+    arguments: { action: 'set_plugin', target: 'entry:codex', enabled: true },
+    agent: { id: 'bot-1', session: { id: 'bot-1' } },
+    callId: 'call-r4-p1-3',
+    signal: new AbortController().signal,
+  }, () => ({ isError: true, value: 'fell through' }))).value)
+  assert.equal(res.application, 'failed')
+  assert.equal(res.error?.code, 'management-required')
+  assert.equal(approvalCalls.length, 0, 'bridge set_plugin must reject blocked engine entry before approval prompt')
+  assert.equal(setPluginCalls.length, 0, 'pm.setPluginEnabled must never be called for disallowed entries')
+})
+
+// --- R4 Review Fixup #4 (P2): killListStore does not re-capture a lease when entry capture was undefined ---
+
+test('R4-P2-4: killListStore updateFromSource/removeSource/pruneSources started while read-only abort persist even after becoming writable during load()', async (t) => {
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-r4-kill-nolease-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+  const hostBContent = JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:host-b-keep', reason: 'host B persisted kill' }],
+      },
+      'src-legacy': {
+        schemaVersion: 1,
+        issuedAt: '2026-06-01T00:00:00.000Z',
+        entries: [{ id: 'dsh:legacy-entry' }],
+      },
+    },
+  }, null, 2)
+
+  for (const op of ['updateFromSource', 'removeSource', 'pruneSources']) {
+    writeFileSync(kCache, hostBContent, 'utf8')
+    let writableNow = false
+    let captureCalls = 0
+    const kStore = createKillListStore({
+      cachePath: kCache,
+      captureWriteLease: () => {
+        captureCalls += 1
+        return writableNow ? { serial: 2 } : undefined
+      },
+      assertWriteLease: (lease) => {
+        if (!lease || !writableNow || lease.serial !== 2) throw Object.assign(new Error('no lease'), { code: 'ELOCKLOST' })
+      },
+    })
+
+    // Flip writableNow -> true DURING the initial load() readFile.
+    const origReadFile = fsp.readFile
+    let flippedDuringLoad = false
+    fsp.readFile = async (path, ...args) => {
+      const out = await origReadFile(path, ...args)
+      if (!flippedDuringLoad && String(path) === kCache) {
+        flippedDuringLoad = true
+        writableNow = true
+      }
+      return out
+    }
+    syncBuiltinESMExports()
+    try {
+      if (op === 'updateFromSource') {
+        await kStore.updateFromSource('official', {
+          schemaVersion: 1,
+          issuedAt: '2026-06-02T00:00:00.000Z',
+          entries: [{ id: 'dsh:host-a-stale-overwrite' }],
+        })
+      } else if (op === 'removeSource') {
+        await kStore.removeSource('src-legacy')
+      } else {
+        await kStore.pruneSources(['official'])
+      }
+    } finally {
+      fsp.readFile = origReadFile
+      syncBuiltinESMExports()
+    }
+    assert.equal(flippedDuringLoad, true)
+    assert.equal(captureCalls, 1, `${op}: persist() must NOT re-capture a fresh lease after entry capture returned undefined`)
+    assert.equal(readFileSync(kCache, 'utf8'), hostBContent, `${op}: disk cache must remain untouched`)
+  }
+})
+
+// --- R4 Review Fixup #5 (P2): lease-fenced writeSegmentNote, killListStore, and catalogManager use replaceFile(..., { sync: true }) ---
+
+test('R4-P2-5: lease-fenced writeSegmentNote, killListStore.persist, and catalogManager.writeDiskCache commit via synchronous renameSync', async (t) => {
+  const { rt, call, stop, home } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['b1'],
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [{ id: 'dsh:sync-cat-pkg', name: 'Sync Cat', kind: 'dsh', install: { packageName: 'sync-cat-pkg', spec: 'sync-cat-pkg@1.0.0' } }],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: '2026-06-01T00:00:00.000Z',
+          entries: [{ id: 'dsh:sync-kill-pkg', reason: 'test sync rename' }],
+        },
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  const syncRenames = []
+  const origRenameSync = fs.renameSync
+  fs.renameSync = (from, to) => {
+    syncRenames.push(String(to))
+    return origRenameSync(from, to)
+  }
+  syncBuiltinESMExports()
+  try {
+    assert.equal(await rt.writeSegmentNote('seg-sync', 'SYNC_NOTE'), true)
+    const listed = await call('plugins-list', { refresh: true })
+    assert.equal(listed.ok, true)
+  } finally {
+    fs.renameSync = origRenameSync
+    syncBuiltinESMExports()
+  }
+
+  assert.ok(
+    syncRenames.some(p => p.startsWith(join(home, 'segment-notes'))),
+    `writeSegmentNote must commit via replaceFile(..., { sync: true }); saw: ${JSON.stringify(syncRenames)}`,
+  )
+  assert.ok(
+    syncRenames.includes(join(home, 'plugin-kill-list.json')),
+    `killListStore.persist must commit via replaceFile(..., { sync: true }); saw: ${JSON.stringify(syncRenames)}`,
+  )
+  assert.ok(
+    syncRenames.includes(join(home, 'plugin-catalog-cache.json')),
+    `catalogManager.writeDiskCache must commit via replaceFile(..., { sync: true }); saw: ${JSON.stringify(syncRenames)}`,
+  )
 })

@@ -390,7 +390,7 @@ export function installPluginManagerBridge(rt, api) {
       if (!runtimeVersion || typeof args.enabled !== 'boolean') {
         return failResult('invalid-spec', 'target (package-name@version), runtimeVersion, and enabled (boolean) are required for set_version_exemption.')
       }
-      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetPkg = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       const targetBarePkg = api.packageNameForSpec?.(targetPkg) ?? targetPkg
       let targetsReservedCuaComponent = Boolean(
         api.isReservedCuaPackage?.(targetPkg)
@@ -457,14 +457,24 @@ export function installPluginManagerBridge(rt, api) {
         Array.isArray(bundle.rows) && bundle.rows.some(r => r.entryId === rawTarget || (entry.patchId && r.rowId === entry.patchId)),
       )
       const ownerPkg = owningBundle?.name ?? packageNameFromModule(entry.moduleName)
+      const modulePkg = packageNameFromModule(entry.moduleName)
+      const ownerCandidates = [...new Set([
+        owningBundle?.name,
+        ownerPkg,
+        modulePkg,
+        entry.moduleName,
+      ].filter(Boolean))]
       if (
         (owningBundle && api.isReservedCuaPackage?.(owningBundle))
         || (ownerPkg && (api.isReservedCuaPackage?.(ownerPkg) || api.isReservedCuaComponentPackage?.(ownerPkg)))
       ) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
       }
-      if ((owningBundle && api.isSystemPackage?.(owningBundle)) || (ownerPkg && api.isSystemPackage?.(ownerPkg))) {
+      if ((owningBundle && api.isSystemPackage?.(owningBundle)) || ownerCandidates.some(pkg => api.isSystemPackage?.(pkg))) {
         return failResult('management-required', `"${rawTarget}" belongs to host system bundle "${ownerPkg || owningBundle?.name}" and cannot be changed.`)
+      }
+      if (args.enabled && ownerCandidates.some(pkg => api.isBlockedEnginePackage?.(pkg))) {
+        return failResult('management-required', `"${rawTarget}" belongs to blocked engine bundle "${ownerPkg || owningBundle?.name || modulePkg || entry.moduleName}" and cannot be enabled as a plugin.`)
       }
       if (!ownerPkg && args.enabled) {
         return failResult(
@@ -685,7 +695,7 @@ export function installPluginManagerBridge(rt, api) {
     }
 
     if (action === 'remove_bundle') {
-      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetPkg = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       const targetsReservedCua = Boolean(
         api.isReservedCuaPackage?.(targetPkg)
         || (item?.packageName && api.isReservedCuaPackage?.(item.packageName)),
@@ -754,12 +764,18 @@ export function installPluginManagerBridge(rt, api) {
       if (typeof args.enabled !== 'boolean') {
         return failResult('invalid-spec', 'enabled (boolean) is required for set_bundle.')
       }
-      const targetPkg = rawTarget.replace(/^dsh:/, '')
+      const targetPkg = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       if (api.isReservedCuaPackage?.(targetPkg) || (item?.packageName && api.isReservedCuaPackage?.(item.packageName))) {
         return failResult('management-required', api.reservedCuaError || 'Computer use is managed in Settings → Tools → Computer use (and Engine plugins).')
       }
-      if (api.isSystemPackage?.(targetPkg)) {
+      if (api.isSystemPackage?.(targetPkg) || (item?.packageName && api.isSystemPackage?.(item.packageName))) {
         return failResult('management-required', `"${rawTarget}" is a host system bundle and cannot be changed.`)
+      }
+      if (
+        args.enabled
+        && (api.isBlockedEnginePackage?.(targetPkg) || (item?.packageName && api.isBlockedEnginePackage?.(item.packageName)))
+      ) {
+        return failResult('management-required', `"${rawTarget}" is a blocked engine bundle and cannot be enabled as a plugin.`)
       }
       if (!item || !item.installed) {
         return failResult('unknown-plugin', `Bundle "${rawTarget}" is not installed. Call list_bundles to see installed bundles.`)

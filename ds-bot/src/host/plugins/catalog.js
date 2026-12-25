@@ -1432,7 +1432,7 @@ export function createCatalogManager({
       // (including ABA lock loss + reclaim). Re-check at the commit boundary so a stale
       // writer never replaces the shared cache.
       ensureWritable()
-      await replaceFile(temp, cachePath, ensureWritable)
+      await replaceFile(temp, cachePath, ensureWritable, { sync: hasLeaseFence })
     } catch {
       await unlink(temp).catch(() => {})
       // cache write is best-effort

@@ -1148,7 +1148,7 @@ export function install(rt) {
             && typeof rt.plugins?.enableDshPluginGated === 'function'
           const beforeTools = body.enabled && !usePreEnableGate && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
           const res = usePreEnableGate
-            ? await rt.plugins.enableDshPluginGated(id, { allowReservedCua: true, deferUnmask: true })
+            ? await rt.plugins.enableDshPluginGated(id, { allowReservedCua: true, allowHostSystemEntry: true, deferUnmask: true })
             : await pm.setPluginEnabled(id, body.enabled)
           const app = res?.application ?? res?.outcome
           if (body.enabled && (app === 'applied' || app === 'restart-required')) {
@@ -1199,8 +1199,13 @@ export function install(rt) {
           : fn => fn()
         return await runSerialized(async () => {
           await rt.plugins?.assertInstallAllowed?.({ spec, allowReservedCua: true })
-          let preInstallBundleNames = null
-          if (typeof pm.listBundles === 'function') {
+          const preInstallState = typeof rt.plugins?.snapshotPreInstallState === 'function'
+            ? await rt.plugins.snapshotPreInstallState(pm)
+            : null
+          let preInstallBundleNames = preInstallState?.bundles instanceof Map
+            ? new Set([...preInstallState.bundles.values()].filter(b => b.installed || b.enabled).map(b => b.name))
+            : null
+          if (preInstallBundleNames === null && typeof pm.listBundles === 'function') {
             try {
               const preBundles = await pm.listBundles()
               if (Array.isArray(preBundles)) {
@@ -1224,9 +1229,9 @@ export function install(rt) {
             if (installApp === 'failed' || installApp === 'cancelled') {
               return res
             }
-            const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames }).catch(() => '') || ''
+            const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames, preInstallState }).catch(() => '') || ''
             try {
-              await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames })
+              await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames, preInstallState })
             } catch (policyError) {
               await rt.reconcilePlugins?.().catch((error) => {
                 rt.warn?.('ds-bot: reconcile after rejected post-install bundle policy failed: %s', error)
@@ -1328,10 +1333,10 @@ export function install(rt) {
           const beforeTools = enableAfterInstall ? rt.plugins?.snapshotHostToolNames?.() : null
           const res = await pm.installBundle(spec, { enabled: enableAfterInstall })
           const app = res?.application ?? res?.outcome
-          const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames }).catch(() => '') || ''
+          const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec, { preInstallBundleNames, preInstallState }).catch(() => '') || ''
           if (app !== 'failed' && app !== 'cancelled') {
             try {
-              await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames })
+              await rt.plugins?.enforcePostInstallPackagePolicy?.(bundleName, spec, { preInstallBundleNames, preInstallState })
             } catch (policyError) {
               await rt.reconcilePlugins?.().catch((error) => {
                 rt.warn?.('ds-bot: reconcile after rejected post-install bundle policy failed: %s', error)
