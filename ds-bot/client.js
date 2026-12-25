@@ -41294,6 +41294,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call2("new-part", {
       botId,
@@ -124075,7 +124077,8 @@ var TAGS = {
   model: "No model",
   paused: "Paused",
   "room-paused": "Paused",
-  learning: "Proposal"
+  learning: "Proposal",
+  "event-alert": "Alert"
 };
 var inboxTag = (item) => TAGS[item?.kind] ?? "Alert";
 function inboxSummary(item, t2, nameOf2 = () => void 0) {
@@ -124107,6 +124110,8 @@ function inboxSummary(item, t2, nameOf2 = () => void 0) {
     }
     case "room-paused":
       return t2("Paused after {count} relays", { count: item.count ?? item.limit ?? 0 });
+    case "event-alert":
+      return text || t2("Alert");
     default:
       return text;
   }
@@ -124174,6 +124179,7 @@ function resolvePayload(item, bot, roster, hooks) {
     }
     case "room-paused":
     case "blocked":
+    case "event-alert":
       return true;
     case "learning":
       return (roster.learning?.[item.botId] ?? NONE4).find((entry) => entry.id === item.ref) ?? null;
@@ -124303,6 +124309,18 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
           } : null
         }
       );
+    case "event-alert":
+      return typeof actions.dismissEventAlert === "function" ? compact2(
+        "Dismiss",
+        () => {
+          if (!readOnly) void run2(() => actions.dismissEventAlert(item.ref, item.at), { outcome: DEFAULT_OUTCOME });
+        },
+        {
+          disabled: busy || readOnly,
+          primary: false,
+          dotTone: item.group === "fix" ? "warn" : null
+        }
+      ) : openFallback();
     case "learning":
       return payload ? (0, import_react140.createElement)(ProposalCard, { proposal: payload, actions, onFailure: () => {
       }, onResolved: () => {
@@ -124343,7 +124361,8 @@ function TriageCard({ item, bot, room: room2, livePayload, generation, leavePhas
   const scrub = locked && SCRUB_ON_LOCK.has(item.kind);
   const frozenMinHeight = scrub && heightRef.current > 0 ? `${heightRef.current}px` : void 0;
   const shownOutcome = outcome ?? DEFAULT_OUTCOME;
-  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null;
+  const hasChatTarget = item.botId !== void 0 || item.roomId !== void 0;
+  const showOpenLink = !locked && !isInboxOnlySecret(roster, item) && livePayload !== null && (item.kind !== "event-alert" || hasChatTarget && typeof actions.dismissEventAlert === "function");
   return (0, import_react140.createElement)(
     "div",
     {
@@ -124738,11 +124757,21 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
     target?.scrollIntoView?.({ block: "nearest" });
   };
   const count = items.length;
-  const dismissAllBlocked = (targets) => {
-    if (readOnly || dismissingAllRef.current || targets.length === 0 || typeof actions.dismissBlocked !== "function") return;
+  const dismissAllItems = (targets) => {
+    if (readOnly || dismissingAllRef.current || targets.length === 0) return;
+    const blockedTargets = targets.filter((item) => item.kind === "blocked");
+    const alertTargets = targets.filter((item) => item.kind === "event-alert");
+    const calls = [];
+    if (blockedTargets.length > 0 && typeof actions.dismissBlocked === "function") {
+      calls.push(() => actions.dismissBlocked(blockedTargets.map((item) => ({ botId: item.botId, at: item.at }))));
+    }
+    if (alertTargets.length > 0 && typeof actions.dismissEventAlert === "function") {
+      calls.push(() => actions.dismissEventAlert(alertTargets.map((item) => ({ ref: item.ref, at: item.at }))));
+    }
+    if (calls.length === 0) return;
     dismissingAllRef.current = true;
     setDismissingAll(true);
-    void Promise.resolve().then(() => actions.dismissBlocked(targets.map((item) => ({ botId: item.botId, at: item.at })))).catch((error) => actions.reportError?.(error, "inbox")).finally(() => {
+    void Promise.all(calls.map((fn2) => Promise.resolve().then(fn2))).catch((error) => actions.reportError?.(error, "inbox")).finally(() => {
       dismissingAllRef.current = false;
       setDismissingAll(false);
     });
@@ -124850,8 +124879,9 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
           tab === "wait" ? shown.length === 0 ? (0, import_react140.createElement)(Empty, { text: t("Nothing waits for you"), soft: softEmpty }) : (0, import_react140.createElement)("div", { className: "bt-ib-sections" }, sections.map(({ group, title, rows: rows2 }) => {
             const left = rows2.filter((item) => !gone.has(item.id)).length;
             const sectionExiting = rows2.length > 0 && rows2.every((item) => gone.get(item.id)?.phase === "exiting");
-            const dismissible = group === "fix" ? rows2.filter((item) => !gone.has(item.id) && item.kind === "blocked") : NONE4;
-            const showDismissAll = dismissible.length >= 2 && typeof actions.dismissBlocked === "function";
+            const canDismissItem = (item) => item.kind === "blocked" && typeof actions.dismissBlocked === "function" || item.kind === "event-alert" && typeof actions.dismissEventAlert === "function";
+            const dismissible = group === "fix" || group === "suggest" ? rows2.filter((item) => !gone.has(item.id) && canDismissItem(item)) : NONE4;
+            const showDismissAll = dismissible.length >= 2;
             return (0, import_react140.createElement)(
               "div",
               { key: group, className: "bt-ib-sec-slot", "data-exiting": sectionExiting || void 0 },
@@ -124878,7 +124908,7 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
                         type: "button",
                         className: "bt-ib-sec-act",
                         disabled: dismissingAll || readOnly,
-                        onClick: () => dismissAllBlocked(dismissible)
+                        onClick: () => dismissAllItems(dismissible)
                       }, t("Dismiss all")) : null
                     )
                   )

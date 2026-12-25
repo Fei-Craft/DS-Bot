@@ -198,7 +198,7 @@ jobs:
             app_update=false
             mobile_ios=false
             mobile_android=false
-            if has '^(app/(package\.json|package-lock\.json|electron-builder\.yml|\.npmrc|build/|engine/|assets/|scripts/((after-pack|before-pack|check-lifecycle|check-packed|check-update|dist|macho-uuid|prepare-runtime|seed-electron-checksums)\.|primary-runtime\.lock\.json$)|src/(update|mac-updater\.mjs))|ds-bot/(package\.json|package-lock\.json|cordis\.patch\.yml|office\.js|src/office/|src/host/computer/))'; then
+            if has '^(app/(package\.json|package-lock\.json|electron-builder\.yml|\.npmrc|build/|engine/|assets/|scripts/((after-pack|before-pack|check-lifecycle|check-packed|check-update|dist|macho-uuid|prepare-runtime|seed-electron-checksums)\.|primary-runtime\.lock\.json$)|src/(update|(mac-updater|main|host|host-process|bot-views|proxy-bridge)\.mjs$))|ds-bot/(package\.json|package-lock\.json|cordis\.patch\.yml|office\.js|src/office/|src/host/(computer/|sandbox-permission\.js$|code-mode/|browser/)))'; then
               app_package_full=true
             fi
             if has '^app/(package\.json|package-lock\.json|electron-builder\.yml|build/|scripts/(after-pack|before-pack|check-update|dist|macho-uuid)\.|src/(update|mac-updater\.mjs))'; then

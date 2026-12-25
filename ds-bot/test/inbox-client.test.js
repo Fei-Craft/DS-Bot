@@ -1062,3 +1062,120 @@ test('Inbox scrubs SecretCard on settle, keeps cards mounted across filter switc
   const manualRow = rowOf(manualTree, 'handoff:bh-9')
   assert.equal(all(manualRow, node => node.type === 'button' && textOf(node) === 'Open in chat').length, 1, 'manual hold without callId falls back to single Open in chat card')
 })
+
+test('event-alert items render Dismiss cleanly, settle via dismiss-event-alert, respect read-only, and support Dismiss all', async (t) => {
+  const { draw, rt, roster, refresh, call } = await openPage(t)
+  const watchRes = await call('events-watch-save', {
+    watch: {
+      name: 'CI Watch',
+      kind: 'push',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'chief' },
+      config: { match: { sourceId: 'ci-alert' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  assert.equal(watchRes.ok, true, JSON.stringify(watchRes.error))
+  const watch = watchRes.value.watch
+
+  // Emit two notify alerts (group: 'suggest') and one pause alert (group: 'fix').
+  const ev1 = await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'ci-alert', name: 'CI' },
+    eventType: 'ci.fail',
+    title: 'Build red',
+    summary: 'Main build failed',
+  })
+  const ev2 = await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'ci-alert', name: 'CI' },
+    eventType: 'ci.warn',
+    title: 'Slow tests',
+    summary: 'Duration exceeded 5m',
+  })
+  rt.events.pauseAlerts.unshift({
+    kind: 'event-alert',
+    group: 'fix',
+    ref: watch.id,
+    at: Date.now(),
+    botId: 'chief',
+    sessionId: 'chief',
+    text: 'Watch "CI Watch" paused: rate_limit',
+  })
+  rt.inboxChanged()
+  await refresh()
+
+  let tree = draw()
+  const pauseRow = rowOf(tree, `event-alert:${watch.id}`)
+  const notifyRow1 = rowOf(tree, `event-alert:${ev1.event.id}`)
+  const notifyRow2 = rowOf(tree, `event-alert:${ev2.event.id}`)
+  assert.ok(pauseRow, 'pause event-alert renders')
+  assert.ok(notifyRow1 && notifyRow2, 'notify event-alerts render')
+  assert.equal(textOf(all(pauseRow, node => hasClass(node, 'bt-ib-kind'))[0]), 'Alert')
+  assert.match(textOf(pauseRow), /Watch "CI Watch" paused: rate_limit/)
+  assert.ok(button(pauseRow, 'Dismiss'), 'event-alert renders a direct Dismiss button')
+  assert.equal(all(pauseRow, node => node.type === 'button' && textOf(node) === 'Open in chat').length, 1, 'header keeps a single Open in chat link')
+
+  // Clicking Dismiss on the pause alert clears it via dismiss-event-alert and transitions to Handled.
+  button(pauseRow, 'Dismiss').props.onClick()
+  for (let tries = 0; roster.getSnapshot().inbox.items.some(item => item.id === `event-alert:${watch.id}`); tries += 1) {
+    assert.ok(tries < 200, 'client roster settled the dismissed pause alert')
+    await sleep(10)
+  }
+  assert.equal(rt.events.pauseAlerts.length, 0)
+  tree = draw()
+  tree = draw()
+  assert.equal(rowOf(tree, `event-alert:${watch.id}`)?.props['data-gone'], true)
+  assert.match(textOf(rowOf(tree, `event-alert:${watch.id}`)), /Handled/)
+
+  // Suggestions section with 2 notify event-alerts renders Dismiss all and clears both in one click.
+  const suggestSection = all(tree, node => hasClass(node, 'bt-ib-sec'))
+    .find(sec => textOf(all(sec, node => node.type === 'h3')[0]).startsWith('Suggestions'))
+  assert.ok(suggestSection)
+  const dismissAllSuggest = button(suggestSection, 'Dismiss all')
+  assert.ok(dismissAllSuggest, 'Suggestions shows Dismiss all for 2+ event-alerts')
+  dismissAllSuggest.props.onClick()
+  for (let tries = 0; roster.getSnapshot().inbox.items.some(item => item.kind === 'event-alert'); tries += 1) {
+    assert.ok(tries < 200, 'Dismiss all cleared all event-alerts')
+    await sleep(10)
+  }
+  assert.equal(rt.events.router.inboxItems().length, 0)
+})
+
+test('read-only windows disable Dismiss on event-alert cards and targetless event-alerts omit Open in chat', async (t) => {
+  const restore = withDom()
+  const { harness, InboxPane } = await load()
+  t.after(() => { harness.unmount(); restore() })
+  const called = []
+  const roTree = harness.render(harness.React.createElement(InboxPane, {
+    paneLeft: 280,
+    roster: {
+      readOnly: 'Opened in another window',
+      bots: [{ id: 'chief', name: 'Chief', sessionId: 'chief', createdAt: 1 }],
+      rooms: [],
+      byId: { chief: { id: 'chief', name: 'Chief', sessionId: 'chief', createdAt: 1 } },
+      roomsById: {},
+      inbox: {
+        count: 2,
+        counts: { decide: 0, fix: 2, suggest: 0 },
+        items: [
+          { id: 'event-alert:w-1', kind: 'event-alert', group: 'fix', ref: 'w-1', at: 10, botId: 'chief', sessionId: 'chief', text: 'Watch paused' },
+          { id: 'event-alert:w-2', kind: 'event-alert', group: 'fix', ref: 'w-2', at: 20, text: 'Global alert' },
+        ],
+      },
+    },
+    actions: {
+      closeInbox: () => {},
+      openSession: () => {},
+      dismissEventAlert: arg => called.push(arg),
+      reportError: (err) => { throw err },
+    },
+    useWork: pick => pick({ approvals: [], paused: [] }),
+    useComputer: pick => pick({ asks: {}, holds: {} }),
+    useBrowserHolds: pick => pick({}),
+    useSessionStatus: pick => pick(new Map()),
+    useBotCompletions: pick => pick({}),
+  }))
+  const roBtn = button(rowOf(roTree, 'event-alert:w-1'), 'Dismiss')
+  assert.equal(roBtn.props.disabled, true)
+  roBtn.props.onClick()
+  assert.deepEqual(called, [])
+  assert.equal(button(rowOf(roTree, 'event-alert:w-2'), 'Open in chat'), undefined, 'targetless event-alert omits Open in chat')
+})

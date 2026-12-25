@@ -107,6 +107,18 @@ export function install(rt) {
   const activeBotCausal = new Map() // botId -> { sessionId, chain }
   let recoveryInFlight = null
 
+  const clearPauseAlerts = (predicate) => {
+    let removed = 0
+    for (let i = pauseAlerts.length - 1; i >= 0; i -= 1) {
+      if (predicate(pauseAlerts[i])) {
+        pauseAlerts.splice(i, 1)
+        removed += 1
+      }
+    }
+    if (removed > 0) rt.inboxChanged?.()
+    return removed
+  }
+
   const pushPauseAlert = async (watch, reason) => {
     const label = watch?.name || watch?.id || 'watch'
     const botId = watch?.target?.kind === 'bot' ? watch.target.botId : undefined
@@ -152,10 +164,19 @@ export function install(rt) {
       await pushPauseAlert(watch, reason)
     },
     onWatchChanged: (watch, action) => {
+      if (watch?.id && (
+        action === 'resumed'
+        || action === 'deleted'
+        || (action === 'toggled' && watch.status !== 'paused')
+        || (action === 'updated' && watch.enabled === true && watch.status === 'active')
+      )) {
+        clearPauseAlerts(a => a.ref === watch.id)
+      }
       probes?.onWatchChanged(watch, action)
       internal?.onWatchChanged(watch, action)
     },
     onWatchResume: (watch) => {
+      if (watch?.id) clearPauseAlerts(a => a.ref === watch.id)
       probes?.onWatchResume(watch)
     },
   })
@@ -997,8 +1018,61 @@ export function install(rt) {
       rt.warn?.('ds-bot: state watch diff failed: %s', err)
     })
   })
-  rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id))
-  rt.onRoomDelete?.(id => router.handleTargetRemoved('room', id))
+  function dismissEventAlert(input) {
+    const token = leaseFence.capture()
+    const list = Array.isArray(input) ? input : [input]
+    const targets = new Map()
+    for (const entry of list) {
+      const ref = typeof entry === 'string'
+        ? entry.trim()
+        : typeof entry?.ref === 'string'
+          ? entry.ref.trim()
+          : ''
+      if (ref === '') continue
+      const at = typeof entry === 'object' && entry !== null && typeof entry.at === 'number' && Number.isFinite(entry.at)
+        ? entry.at
+        : undefined
+      const prev = targets.get(ref)
+      if (prev === undefined) targets.set(ref, at)
+      else if (prev === null || at === undefined) targets.set(ref, null)
+      else targets.set(ref, Math.max(prev, at))
+    }
+    if (targets.size === 0) return { dismissed: [] }
+
+    const dismissedSet = new Set()
+    const routerRes = router.dismissAlerts(
+      [...targets.entries()].map(([ref, at]) => (at === undefined || at === null ? { ref } : { ref, at })),
+      { token },
+    )
+    for (const ref of routerRes.dismissed ?? []) dismissedSet.add(ref)
+
+    const latestPauseAt = new Map()
+    for (const alert of pauseAlerts) {
+      if (!targets.has(alert.ref)) continue
+      const ts = Number.isFinite(alert.at) ? alert.at : 0
+      const cur = latestPauseAt.get(alert.ref)
+      if (cur === undefined || ts > cur) latestPauseAt.set(alert.ref, ts)
+    }
+    clearPauseAlerts((alert) => {
+      if (!targets.has(alert.ref)) return false
+      const maxAt = targets.get(alert.ref)
+      const latest = latestPauseAt.get(alert.ref)
+      if (maxAt !== undefined && maxAt !== null && latest !== undefined && latest > maxAt) return false
+      dismissedSet.add(alert.ref)
+      return true
+    })
+
+    return { dismissed: [...dismissedSet] }
+  }
+
+  rt.onBotDelete?.((id) => {
+    router.handleTargetRemoved('bot', id)
+    clearPauseAlerts(a => (a.botId === id && a.roomId === undefined) || (a.ref && router.getWatch(a.ref)?.pauseReason === 'bot_deleted'))
+  })
+  rt.onRoomDelete?.((id) => {
+    router.handleTargetRemoved('room', id)
+    clearPauseAlerts(a => a.roomId === id || (a.ref && router.getWatch(a.ref)?.pauseReason === 'room_deleted'))
+  })
   rt.addInboxSource?.(() => [...pauseAlerts, ...router.inboxItems()])
 
   // --- Register Bot native tools (`watch`, `unwatch`, `list_watches`, `read_event`) ---
@@ -1254,6 +1328,7 @@ export function install(rt) {
   }, 'ds-bot: events')
 
   Object.assign(rt, {
+    dismissEventAlert,
     eventsIngest,
     eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
     eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
@@ -1268,6 +1343,7 @@ export function install(rt) {
       deleteWatch,
       pollWatch,
       pauseAlerts,
+      dismissAlert: dismissEventAlert,
       syncLease: (opts) => leaseFence.sync(opts),
       leaseGeneration: () => leaseFence.generation(),
       recoverPending: async (opts) => {

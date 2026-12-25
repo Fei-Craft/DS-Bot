@@ -546,3 +546,202 @@ test('dismiss-blocked supports batch dismissal, validates input, and refuses rea
   assert.deepEqual(rest.value, { dismissed: ['writer'] })
   assert.equal(rt.inboxView().items.some(item => item.id === 'blocked:writer'), false)
 })
+
+test('dismiss-event-alert clears notify and pause alerts, persists across restarts, preserves idempotency keys, and rejects invalid/read-only calls', async (t) => {
+  const { createRuntime } = await import('../index.js')
+  const { fakeContext } = await import('./fake-ctx.js')
+  const { rt, call } = openHost(t)
+  await rt.load()
+  const home = rt.home
+
+  const watchRes = await call('events-watch-save', {
+    watch: {
+      name: 'Ops notify',
+      kind: 'push',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'chief' },
+      config: { match: { sourceId: 'ops-notify' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+  assert.equal(watchRes.ok, true, JSON.stringify(watchRes.error))
+  const watch = watchRes.value.watch
+
+  const accepted = await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'ops-notify', name: 'Ops' },
+    eventType: 'ops.disk',
+    title: 'Disk 90%',
+    summary: 'Root volume crossed 90%',
+  })
+  const notifyRef = accepted.event.id
+  const notifyItem = rt.inboxView().items.find(item => item.id === `event-alert:${notifyRef}`)
+  assert.ok(notifyItem, 'notify alert appears in inboxView')
+
+  // Also add an in-memory watch pause alert.
+  rt.events.pauseAlerts.unshift({
+    kind: 'event-alert',
+    group: 'fix',
+    ref: watch.id,
+    at: 500,
+    botId: 'chief',
+    sessionId: 'chief',
+    text: 'Watch "Ops notify" paused: rate_limit',
+  })
+  rt.inboxChanged()
+  assert.ok(rt.inboxView().items.some(item => item.id === `event-alert:${watch.id}`), 'pause alert appears in inboxView')
+
+  // Invalid payloads rejected.
+  for (const badBody of [{}, { ref: '' }, { ref: ['bad'] }, { items: 'not-an-array' }, { items: [{ ref: 42 }] }, { refs: [123] }]) {
+    const bad = await call('dismiss-event-alert', badBody)
+    assert.equal(bad.ok, false, `expected invalid rejection for ${JSON.stringify(badBody)}`)
+    assert.equal(bad.error.code, 'bot/invalid')
+  }
+
+  // Read-only windows cannot dismiss event alerts.
+  const realReadOnly = rt.readOnly
+  rt.readOnly = () => 'Another window holds this team'
+  const ro = await call('dismiss-event-alert', { ref: notifyRef })
+  rt.readOnly = realReadOnly
+  assert.equal(ro.ok, false)
+  assert.equal(ro.error.code, 'bot/read-only')
+  assert.equal(rt.inboxView().items.some(item => item.id === `event-alert:${notifyRef}`), true)
+
+  // Stale timestamp does not swallow a newer alert.
+  const stale = await call('dismiss-event-alert', { ref: watch.id, at: 400 })
+  assert.equal(stale.ok, true)
+  assert.deepEqual(stale.value, { dismissed: [] })
+  assert.equal(rt.inboxView().items.some(item => item.id === `event-alert:${watch.id}`), true)
+
+  // Track inbox change notifications on dismissal.
+  let inboxChanges = 0
+  const offChange = rt.onInboxChanged(() => { inboxChanges += 1 })
+  t.after(offChange)
+
+  // Dismiss both alerts in one batch call.
+  const batch = await call('dismiss-event-alert', {
+    items: [
+      { ref: notifyRef, at: notifyItem.at },
+      { ref: watch.id, at: 500 },
+    ],
+  })
+  assert.equal(batch.ok, true, JSON.stringify(batch.error))
+  assert.deepEqual(batch.value.dismissed.sort(), [notifyRef, watch.id].sort())
+  assert.equal(rt.inboxView().items.some(item => item.kind === 'event-alert'), false)
+  assert.equal(rt.events.pauseAlerts.length, 0)
+  assert.ok(inboxChanges >= 1, 'dismissing alerts emits inbox change notification')
+
+  // Persisted notify alert stays dismissed across runtime restart and preserves deliveryKey idempotency.
+  const ctx2 = fakeContext()
+  const rt2 = createRuntime(ctx2, { home, github: false })
+  try {
+    await rt2.load()
+    assert.equal(rt2.inboxView().items.some(item => item.id === `event-alert:${notifyRef}`), false)
+    // Re-running delivery with the same event/watch deliveryKey must stay deduplicated.
+    const dup = await rt2.events.router.executeDeliveryPlan(accepted.event, [
+      { watch: rt2.events.router.getWatch(watch.id), mode: 'notify', target: { kind: 'bot', botId: 'chief' } },
+    ])
+    assert.equal(rt2.events.router.inboxItems().length, 0, 'dismissed notify alert must not re-appear on duplicate delivery')
+    assert.ok(dup)
+  } finally {
+    await ctx2.dispose()
+  }
+})
+
+test('pauseAlerts auto-clear on watch resume, toggle/enable, update-to-active, delete, and target bot/room deletion', async (t) => {
+  const { ctx, rt, call } = openHost(t)
+  ctx.workspaceRegistry = {
+    archiveSession: async () => {},
+    unarchiveSession: async () => {},
+    renameSession: async () => {},
+  }
+  await rt.load()
+
+  const makeWatch = async (name, target) => {
+    const res = await call('events-watch-save', {
+      watch: {
+        name,
+        kind: 'push',
+        mode: 'notify',
+        target,
+        config: { match: { sourceId: name }, fastPath: { coalesceMs: 0 } },
+      },
+    })
+    assert.equal(res.ok, true, JSON.stringify(res.error))
+    return res.value.watch
+  }
+  const addPause = (watch, at = Date.now()) => {
+    const botId = watch.target?.kind === 'bot' ? watch.target.botId : undefined
+    const roomId = watch.target?.kind === 'room' ? watch.target.roomId : undefined
+    rt.events.pauseAlerts.unshift({
+      kind: 'event-alert',
+      group: 'fix',
+      ref: watch.id,
+      at,
+      ...(botId ? { botId, sessionId: rt.chatOf?.(botId) } : {}),
+      ...(roomId ? { roomId } : {}),
+      text: `Watch "${watch.name}" paused: circuit`,
+    })
+    rt.inboxChanged()
+  }
+
+  // 1. Resume clears pauseAlert.
+  const wResume = await makeWatch('w-resume', { kind: 'bot', botId: 'chief' })
+  addPause(wResume)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wResume.id), true)
+  const resumed = await call('events-watch-resume', { id: wResume.id })
+  assert.equal(resumed.ok, true)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wResume.id), false)
+
+  // 2. Toggle/enable clears pauseAlert.
+  const wToggle = await makeWatch('w-toggle', { kind: 'bot', botId: 'chief' })
+  addPause(wToggle)
+  const toggled = await call('events-watch-toggle', { id: wToggle.id, enabled: true })
+  assert.equal(toggled.ok, true)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wToggle.id), false)
+
+  // 3. Updating a paused (non-circuit) watch back to enabled/active clears pauseAlert.
+  const wEdit = await makeWatch('w-edit', { kind: 'bot', botId: 'chief' })
+  await call('events-watch-toggle', { id: wEdit.id, enabled: false })
+  addPause(wEdit)
+  const edited = await call('events-watch-save', { watch: { id: wEdit.id, enabled: true } })
+  assert.equal(edited.ok, true)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wEdit.id), false)
+
+  // 4. Deleting a watch clears pauseAlert.
+  const wDel = await makeWatch('w-del', { kind: 'bot', botId: 'chief' })
+  addPause(wDel)
+  const deleted = await call('events-watch-delete', { id: wDel.id })
+  assert.equal(deleted.ok, true)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wDel.id), false)
+
+  // 5. Deleting a target Bot clears both pauseAlerts and notifyAlerts for that Bot.
+  const wBot = await makeWatch('w-bot-del', { kind: 'bot', botId: 'writer' })
+  await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'w-bot-del', name: 'Src' },
+    eventType: 'test.bot',
+    title: 'Bot notice',
+    summary: 'Before bot delete',
+  })
+  addPause(wBot)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wBot.id), true)
+  assert.equal(rt.events.router.inboxItems().some(a => a.botId === 'writer'), true)
+  const delBot = await call('delete-bot', { id: 'writer' })
+  assert.equal(delBot.ok, true, JSON.stringify(delBot.error))
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wBot.id), false)
+  assert.equal(rt.events.router.inboxItems().some(a => a.botId === 'writer'), false)
+
+  // 6. Deleting a target Room clears both pauseAlerts and notifyAlerts for that Room.
+  const wRoom = await makeWatch('w-room-del', { kind: 'room', roomId: 'desk' })
+  await rt.events.acceptEvent({
+    source: { kind: 'push', id: 'w-room-del', name: 'Src' },
+    eventType: 'test.room',
+    title: 'Room notice',
+    summary: 'Before room delete',
+  })
+  addPause(wRoom)
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wRoom.id), true)
+  assert.equal(rt.events.router.inboxItems().some(a => a.roomId === 'desk'), true)
+  const delRoom = await call('delete-room', { id: 'desk' })
+  assert.equal(delRoom.ok, true, JSON.stringify(delRoom.error))
+  assert.equal(rt.events.pauseAlerts.some(a => a.ref === wRoom.id), false)
+  assert.equal(rt.events.router.inboxItems().some(a => a.roomId === 'desk'), false)
+})
