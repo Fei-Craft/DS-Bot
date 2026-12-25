@@ -709,6 +709,14 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   return false
 }
 
+const isDotDotSegment = seg => seg === '..' || /(?:^|[{,$])\.\.(?:$|[},])/.test(seg)
+const findLastDotDotIndex = (segs) => {
+  for (let i = segs.length - 1; i >= 0; i -= 1) {
+    if (isDotDotSegment(segs[i])) return i
+  }
+  return -1
+}
+
 // Iterative DP glob path matcher with an explicit cell cap (fails closed if exceeded).
 function globPathCouldMatch(globSegs, targetSegs, { prefixDir = false, allowFileSuffix = false, allowFilePrefix = false, matchAncestor = false } = {}) {
   const gLen = globSegs.length
@@ -5923,21 +5931,21 @@ export function install(rt) {
     return { hit: undefined, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
   }
 
-  async function ownerOfShellGlob(raw, { self, base, search = false, memo = new Map() } = {}) {
-    const bots = protectedBots()
-    if (bots.length === 0) return undefined
-    const normalized = raw.replace(/\\/g, '/')
+  async function ownerOfSingleShellGlob(normalized, { self, base, search = false, memo = new Map(), bots } = {}) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return undefined
     const prefix = normalized.slice(0, metaAt)
-    const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalized)
+    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
-      const lastDotDot = allSegs.lastIndexOf('..')
+      const lastDotDot = findLastDotDotIndex(allSegs)
       const tailSegs = lastDotDot !== -1 ? allSegs.slice(lastDotDot + 1) : []
       if (tailSegs.length === 0) {
-        const parentBot = await ownerOfPath('..', { self, search: true, base, memo })
-        if (parentBot) return parentBot
+        const dotDotCount = Math.max(1, allSegs.filter(isDotDotSegment).length)
+        for (let depth = 1; depth <= dotDotCount; depth += 1) {
+          const parentBot = await ownerOfPath(Array(depth).fill('..').join('/'), { self, search: true, base, memo })
+          if (parentBot) return parentBot
+        }
       } else {
         const wideGlob = ['**', ...tailSegs]
         for (const bot of bots) {
@@ -6054,6 +6062,27 @@ export function install(rt) {
       }
     }
     return undefined
+  }
+
+  async function ownerOfShellGlob(raw, { self, base, search = false, memo = new Map() } = {}) {
+    const bots = protectedBots()
+    if (bots.length === 0) return undefined
+    const normalized = raw.replace(/\\/g, '/')
+    if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
+      const brace = expandSearchBracePatterns(normalized)
+      if (brace.indeterminate) {
+        const overflowBot = await ownerOfSingleShellGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', { self, base, search, memo, bots })
+        if (overflowBot) return overflowBot
+      }
+      for (const branch of brace.values) {
+        const hit = branch !== normalized && !SHELL_GLOB_RE.test(branch)
+          ? await ownerOfPath(branch, { self, search, base, memo })
+          : await ownerOfSingleShellGlob(branch, { self, base, search, memo, bots })
+        if (hit) return hit
+      }
+      return undefined
+    }
+    return ownerOfSingleShellGlob(normalized, { self, base, search, memo, bots })
   }
 
   // Text a shell runs: a closed path anywhere in it closes the command, including
@@ -6616,20 +6645,22 @@ export function install(rt) {
     return false
   }
 
-  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false } = {}) {
-    const normalized = raw.replace(/\\/g, '/')
+  async function matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search = false } = {}) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
     if (metaAt === -1) return false
     const prefix = normalized.slice(0, metaAt)
-    const hasTraversal = /(?:^|[/{,])\.\.(?:$|[/},])/.test(normalized)
+    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized)
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized))) {
       const allSegs = fold(normalized).split('/').filter(Boolean)
-      const lastDotDot = allSegs.lastIndexOf('..')
+      const lastDotDot = findLastDotDotIndex(allSegs)
       const tailSegs = lastDotDot !== -1 ? allSegs.slice(lastDotDot + 1) : []
       if (tailSegs.length === 0) {
-        const parentKeys = await spellings('..', memo, baseDir)
-        if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
-        if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
+        const dotDotCount = Math.max(1, allSegs.filter(isDotDotSegment).length)
+        for (let depth = 1; depth <= dotDotCount; depth += 1) {
+          const parentKeys = await spellings(Array(depth).fill('..').join('/'), memo, baseDir)
+          if (matchesProtectedSet(parentKeys, protectedSet, { search })) return true
+          if (protectedSet.containers?.length > 0 && parentKeys.some(key => protectedSet.containers.some(c => key === c))) return true
+        }
       } else {
         const wideGlob = ['**', ...tailSegs]
         for (const file of protectedSet.files ?? []) {
@@ -6695,6 +6726,28 @@ export function install(rt) {
       }
     }
     return false
+  }
+
+  async function matchesProtectedGlob(raw, baseDir, protectedSet, memo, { search = false } = {}) {
+    const normalized = raw.replace(/\\/g, '/')
+    if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
+      const brace = expandSearchBracePatterns(normalized)
+      if (brace.indeterminate) {
+        if (await matchesProtectedSingleGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', baseDir, protectedSet, memo, { search })) return true
+      }
+      for (const branch of brace.values) {
+        if (branch !== normalized && !SHELL_GLOB_RE.test(branch)) {
+          const expandedBranch = expandHome(branch)
+          const patKeys = await spellings(expandedBranch, memo, isAbsolute(expandedBranch) ? undefined : baseDir)
+          if (matchesProtectedSet(patKeys, protectedSet, { search })) return true
+          if (protectedSet.containers?.length > 0 && patKeys.some(key => protectedSet.containers.some(c => key === c))) return true
+        } else if (await matchesProtectedSingleGlob(branch, baseDir, protectedSet, memo, { search })) {
+          return true
+        }
+      }
+      return false
+    }
+    return matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search })
   }
 
   // Host-owned API credential/audit and telemetry consent files are always off-limits

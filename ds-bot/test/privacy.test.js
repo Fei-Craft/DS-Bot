@@ -4913,6 +4913,47 @@ test('resolveBaseVariants keeps lexical base on symlink/.. and ownerOfShellGlob 
   assert.match((await run('bash', { command: `cat */../../../${diaryName}/notes.txt` }, 'b', agent)).error, CLOSED)
 })
 
+test('shell brace-embedded traversals and slash-shifted sibling branches stay fenced', async (t) => {
+  const { run, rt, home, team, root, project, diary, agentOf, stop } = await start({ privateBot: true })
+  t.after(stop)
+  writeFileSync(join(home, 'secrets.json'), '{"k":"v"}')
+  writeFileSync(join(home, 'api-tokens.json'), '{"tokens":[]}')
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  const agent = agentOf('b')
+
+  // Brace-embedded `..` traversal in shell commands from `team` (sibling of `home` files).
+  rt.state.bots[P].private = false
+  agent.session.header.cwd = team
+  assert.match((await run('bash', { command: 'cat {x,../secrets.json}' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('vault_shell', { command: 'cat {x,../secrets.json}', description: 'read' }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: 'cat {x,../api-tokens.json}' }, 'b', agent)).error, /API token, audit, or telemetry consent/)
+  assert.match((await run('bash', { command: 'cat {x,../secret-refs/foo}' }, 'b', agent)).error, /secret reference files/)
+  assert.match((await run('bash', { command: 'cat {x,..}/secret-r*s/*' }, 'b', agent)).error, /secret reference files/)
+  assert.deepEqual(await run('bash', { command: 'cat {a,b}.txt' }, 'b', agent), { ran: true })
+
+  // Multi-level brace traversal into a Private Bot folder from nested subdirectory.
+  rt.state.bots[P].private = true
+  const sub = join(project, 'sub')
+  mkdirSync(sub, { recursive: true })
+  agent.session.header.cwd = sub
+  const diaryFromRoot = relative(root, diary).replace(/\\/g, '/')
+  const subDepth = relative(root, sub).split(/[/\\]/).filter(Boolean).length
+  const upToRoot = Array(subDepth).fill('..').join('/')
+  assert.match((await run('bash', { command: `cat {x,${upToRoot}}/${diaryFromRoot}/notes.txt` }, 'b', agent)).error, CLOSED)
+
+  // Slash inside decoy sibling brace branch must not shift segment alignment.
+  agent.session.header.cwd = root
+  const secretsFromRoot = relative(root, join(home, 'secrets.json')).replace(/\\/g, '/')
+  const homeFromRoot = relative(root, home).replace(/\\/g, '/')
+  assert.match((await run('bash', { command: `cat {a/b,${diaryFromRoot}/notes.txt}` }, 'b', agent)).error, CLOSED)
+  rt.state.bots[P].private = false
+  assert.match((await run('bash', { command: `cat {a/b,${secretsFromRoot}}` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/}secrets.json` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {${secretsFromRoot},a/b}` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/sec*s.json}` }, 'b', agent)).error, /host state, secret store, credential, or database/)
+  assert.match((await run('bash', { command: `cat {a/b,${homeFromRoot}/}sec*s.json` }, 'b', agent)).error, /host state, secret store, credential, or database|API token, audit, or telemetry consent/)
+})
+
 test('brace-alternation glob and grep patterns are enforced across all four guards', async (t) => {
   const { run, rt, home, team, project, diary, agentOf, stop } = await start({ privateBot: true })
   t.after(stop)
