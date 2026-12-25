@@ -1316,6 +1316,8 @@ export interface HostRuntime {
   plugins: any
   /** @owner src/host/plugins/index.js */
   pluginsSummary: any
+  /** @owner src/host/plugins/index.js */
+  pluginToolBlockerFor: any
   /** @owner src/host/groups.js */
   postRoomStep: any
   /** @owner src/host/groups.js */
