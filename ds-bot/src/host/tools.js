@@ -32,7 +32,7 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { keepViewApart, placeView, savedCallKey, trimSavedCalls } from '../shared/view-in-place.js'
+import { keepViewApart, placeView, placedViewKey, savedCallKey, trimSavedCalls } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
@@ -2255,6 +2255,7 @@ export function install(rt) {
       const call = { turn, step: rt.callStep?.(id, exec.callId), viewId, baseRevision, callId: exec.callId }
       const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
       const inPlace = placeable && !checked.interactive
+      const redrawn = inPlace && rt.own(rt.own(state.resolvedViews, id), placedViewKey(turn, viewId)) !== undefined
       let recordedView = false
       if (placeable || (baseRevision !== undefined && exec.callId)) {
         const saved = rt.own(state.resolvedViews, id)
@@ -2283,7 +2284,7 @@ export function install(rt) {
           await rt.save()
         }
         // A phone drew the call when it started; the card it updated is further up.
-        if (inPlace && baseRevision !== undefined) {
+        if (redrawn || (inPlace && baseRevision !== undefined)) {
           const botId = rt.chatOwners.get(id)
           if (botId !== undefined) rt.publishFeed?.('message', { botId, sessionId: id })
         }

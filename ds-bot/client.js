@@ -56959,6 +56959,7 @@ var markOf = ({ step, baseRevision, callId }) => ({ callId, base: placeOf(baseRe
 var isCall = (mark2, { step, baseRevision, callId }) => mark2.callId === callId && (Number.isInteger(step) && Number.isInteger(mark2.step) ? mark2.step === step : mark2.base === placeOf(baseRevision));
 function savedCall(saved, call2) {
   const { turn, step, callId } = call2;
+  if (call2.baseRevision === void 0) return void 0;
   const key = Number.isInteger(turn) && !Number.isInteger(step) ? Object.keys(saved).findLast((item) => item.startsWith(`${callId}@${turn}.`)) ?? callId : savedCallKey(call2);
   return ownOf(saved, key) ?? ownOf(saved, callId);
 }
@@ -83413,7 +83414,7 @@ init_i18n();
 var useNullUi = () => null;
 var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
-var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards"];
+var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards", "closedCardSeqs"];
 var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "closedCardSeqs", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
 var sameStringList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => item === b2[i]);
 var sameLegacyEntry = (a, b2) => {
@@ -84236,10 +84237,10 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     row.via !== void 0 ? (0, import_react72.createElement)("div", { className: "bt-utime" }, (0, import_react72.createElement)(ViaTag, { via: row.via })) : null
   );
 }
-function earlierClosedKey(botParts, sessionId, closedCards) {
+function earlierClosedKey(botParts, sessionId, closedCards, closedCardSeqs) {
   const parts = Array.isArray(botParts) ? botParts : [];
   const earlierParts = parts.includes(sessionId) ? parts.slice(0, parts.indexOf(sessionId)) : parts;
-  return JSON.stringify(earlierParts.map((part) => [part, closedCards?.[part] ?? null]).filter(([, value]) => value !== null));
+  return JSON.stringify(earlierParts.map((part) => [part, closedCards?.[part] ?? null, closedCardSeqs?.[part] ?? null]).filter(([, byId]) => byId !== null));
 }
 function mergeEarlierPage(pages, page, fallbackPartIndex) {
   const incoming = Array.isArray(page.items) ? page.items : [];
@@ -84301,7 +84302,7 @@ function earlierCursorKey(cursor) {
   }
 }
 function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
+  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards, roster.closedCardSeqs);
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
   const partIndexFor = (cursor) => {
     const room2 = roster.roomsById[sessionId];

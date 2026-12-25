@@ -53,6 +53,7 @@ import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { savedView } from '../shared/view-in-place.js'
+import { closedOutcome } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
@@ -7620,9 +7621,12 @@ export function install(rt) {
           if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = undefined } }
           args = rt.redactGroupVault?.(partId, args) ?? args
           const callId = event.data?.callId ?? null
-          const closed = callId === null ? undefined : rt.own(rt.own(state.closedCards, partId), callId)
+          const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq })
           if (named === 'ask_user') {
-            if (closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
+            const waiting = rt.own(state.questions, partId)
+            const isWaiting = waiting !== undefined && (waiting.callSessionId ?? partId) === partId
+              && waiting.callId === callId && (waiting.callSeq ?? event.seq) === event.seq
+            if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
           const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
@@ -7649,18 +7653,12 @@ export function install(rt) {
             && pendingView.callId === callId
             && pendingHasSeq
             && event.seq === pendingView.callSeq
-          const seqMap = callId === null ? undefined : rt.own(state.closedCardSeqs, partId)
-          const exactClosed = seqMap !== undefined && typeof event.seq === 'number' && Number.isInteger(event.seq)
-            ? rt.own(seqMap, `${callId}@${event.seq}`)
-            : undefined
-          const hasSeqClosedForCall = seqMap !== undefined && Object.keys(seqMap).some(key => key.startsWith(`${callId}@`))
           const legacyPendingSameCall = pendingView !== undefined
             && (pendingView.callSessionId ?? partId) === partId
             && pendingView.callId === callId
             && !pendingHasSeq
-          const closedView = exactClosed !== undefined
-            ? exactClosed
-            : (hasSeqClosedForCall || legacyPendingSameCall ? undefined : closed)
+          const exactClosed = rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`)
+          const closedView = legacyPendingSameCall ? exactClosed : closed
           if (isPendingView) {
             if (!isHidden(event.data?.turn ?? turn, eventIndex)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })

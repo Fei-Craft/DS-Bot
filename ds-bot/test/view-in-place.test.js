@@ -167,3 +167,36 @@ test('a call never draws what another call with its id saved', async (t) => {
   assert.equal(web({ steps: false })[2], '9')
   assert.equal(phone().at(-1), 9)
 })
+
+test('a card in the same turn keeps its own content when an update that asks takes its id', async (t) => {
+  const { rt, show, web } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view: metric(9) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
+  delete rt.state.views.s1
+  rt.state.resolvedViews.s1.call_0 = { title: '', view: metric(4), interactive: false }
+  assert.equal(web()[1], '9')
+  assert.equal(web({ steps: false })[1], '9')
+})
+
+test('a view sent again whole tells the phone that its card changed', async (t) => {
+  const { show, feed } = await bot(t)
+  await show(1, 'a', { view_id: 'report', view: metric(1) })
+  assert.equal(feed.length, 0)
+  await show(1, 'b', { view_id: 'report', view: metric(2) })
+  assert.deepEqual(feed, [['message', { botId: 'b1', sessionId: 's1' }]])
+})
+
+test('questions that share a call id each close on their own on the phone', async (t) => {
+  const { rt } = await bot(t)
+  const closed = () => rt.displayItems('s1', [5, 15].map(seq => (
+    { type: 'tool/call', seq, time: 1000 + seq, data: { name: 'ask_user', turn: seq, step: 1, callId: 'call_0', arguments: { question: `Question ${seq}`, options: ['Yes'] } } }
+  ))).filter(item => item.kind === 'closed').map(item => [item.question.question, item.closed])
+  // The first was answered on its card; the second is dismissed.
+  const second = { id: 'q2', callId: 'call_0', callSeq: 15, question: 'Question 15' }
+  rt.state.questions.s1 = second
+  assert.deepEqual(closed(), [])
+  rt.closeCard('s1', second, 'dismissed')
+  delete rt.state.questions.s1
+  assert.deepEqual(closed(), [['Question 15', 'dismissed']])
+})

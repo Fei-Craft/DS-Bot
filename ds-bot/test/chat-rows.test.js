@@ -346,6 +346,8 @@ test('earlierClosedKey stays stable when newer parts without closed cards append
   // A closed card added to an earlier part still invalidates the key.
   const k4 = earlierClosedKey(['p1', 'p2', 'p3'], 'p3', { ...closed, p2: { c2: true } })
   assert.notEqual(k3, k4)
+  // So does a second card closed the same way under the same call id.
+  assert.notEqual(earlierClosedKey(['p1', 'p2'], 'p2', closed, { p1: { 'c1@5': true } }), earlierClosedKey(['p1', 'p2'], 'p2', closed, { p1: { 'c1@5': true, 'c1@20': true } }))
 })
 
 test('thinkingPreviewLine extracts cleaned first line of the latest reasoning paragraph', () => {

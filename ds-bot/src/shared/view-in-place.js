@@ -22,8 +22,11 @@ const markOf = ({ step, baseRevision, callId }) => ({ callId, base: placeOf(base
 const isCall = (mark, { step, baseRevision, callId }) => mark.callId === callId
   && (Number.isInteger(step) && Number.isInteger(mark.step) ? mark.step === step : mark.base === placeOf(baseRevision))
 
+// Only a call that updates a view is saved by itself; any other one has the whole view in its
+// arguments, and what is saved under its id is about another call.
 function savedCall(saved, call) {
   const { turn, step, callId } = call
+  if (call.baseRevision === undefined) return undefined
   const key = Number.isInteger(turn) && !Number.isInteger(step)
     ? Object.keys(saved).findLast(item => item.startsWith(`${callId}@${turn}.`)) ?? callId
     : savedCallKey(call)
