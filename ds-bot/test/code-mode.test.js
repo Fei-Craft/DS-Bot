@@ -1298,3 +1298,198 @@ test('same-object unregister/re-register and restrict/unrestrict between dispose
   assert.equal(preflightFail.results[0].result.isError, true)
   assert.equal(scopedExecutor.liveToolPruners.size, 0, 'pruner must be released when preflight fails')
 })
+
+test('dispose during dryRunScript keeps tools/change active on hot switch, blocks orphaned runs after manager.disposeAll(), and isolates throwing pruners', async t => {
+  const waitFor = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    throw new Error(`Timed out waiting for ${label}`)
+  }
+
+  const makeTool = (name, execute) => defineTool({
+    name,
+    description: name,
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    execute,
+  })
+
+  // 1. Hot mode switch during async dryRunScript keeps tools/change pruning alive until run settles.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    const dryStarted = Promise.withResolvers()
+    let releaseDry
+    const dryGate = new Promise(resolve => { releaseDry = resolve })
+    const fakePool = {
+      async runDryRun() {
+        dryStarted.resolve()
+        await dryGate
+        return { ok: true }
+      },
+      run() { throw new Error('unexpected workerPool.run call') },
+      dispose() {},
+    }
+    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
+    const { ScriptWorkerPool } = await import('../src/host/code-mode/sandbox-host.js')
+    const realPool = new ScriptWorkerPool({ idleTtlMs: 1_000 })
+    t.after(() => realPool.dispose())
+    fakePool.run = opts => realPool.run(opts)
+    const notices = []
+    const sharedManager = new ScriptRunManager({
+      foregroundWaitMs: 60_000,
+      onBackgroundComplete: payload => { notices.push(payload) },
+    })
+    t.after(() => sharedManager.disposeAll())
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
+      workerPool: fakePool,
+      manager: sharedManager,
+    })
+    const sameDef = makeTool('mcp__dry__flappy', async () => 'flappy-should-not-run')
+    let unregFlappy = ctx.tools.register(sameDef)
+    const unregAlive = ctx.tools.register(makeTool('mcp__dry__alive', async () => 'alive-ok'))
+    t.after(() => { unregFlappy(); unregAlive() })
+    const agent = { id: 'dry-hot', ctx, session: { id: 'dry-hot', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+
+    let settledFlag = false
+    void executor.settled.then(() => { settledFlag = true })
+
+    const execPromise = executor.execute({
+      calls: [call('run_code', {
+        code: [
+          '// @script: {"startInBackground": true}',
+          'const out = {}',
+          'try { out.flappy = { ok: await tools.mcp.dry.flappy({}) } } catch (e) { out.flappy = { err: String(e?.message ?? e) } }',
+          'out.alive = await tools.mcp.dry.alive({})',
+          'text(JSON.stringify(out))',
+        ].join('\n'),
+      }, 'dry-hot-1')],
+      agent,
+      toolSet,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+
+    await dryStarted.promise
+    // Hot switch disposes executor while dryRunScript is suspended and liveApprovalHooks is empty.
+    executor.dispose()
+    assert.equal(settledFlag, false, 'executor.settled must wait for in-flight dry-run script')
+    assert.equal(executor.livePendingRuns.size, 1)
+    assert.equal(executor.liveToolPruners.size, 1)
+
+    // Unregister and re-register the exact same def while tools/change must still be attached.
+    unregFlappy()
+    unregFlappy = ctx.tools.register(sameDef)
+    releaseDry()
+
+    const started = await execPromise
+    assert.equal(started.results[0].result.isError, false, content(started))
+    toolSet.dispose()
+
+    await waitFor(() => notices.length === 1, 'dry-run hot-switch completion notice')
+    assert.equal(notices[0].status, 'completed', notices[0].error ?? '')
+    const parsed = JSON.parse(notices[0].blocks.find(b => b.text?.trim().startsWith('{')).text)
+    assert.equal(typeof parsed.flappy?.err, 'string', `flappy must stay pruned across hot switch: ${JSON.stringify(parsed.flappy)}`)
+    assert.equal(parsed.alive, 'alive-ok')
+    await executor.settled
+    assert.equal(executor.livePendingRuns.size, 0)
+    assert.equal(executor.liveToolPruners.size, 0)
+  }
+
+  // 2. Switching mode -> off (manager.disposeAll()) during dryRunScript prevents launching an orphaned run.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    const dryStarted = Promise.withResolvers()
+    let releaseDry
+    const dryGate = new Promise(resolve => { releaseDry = resolve })
+    const fakePool = {
+      async runDryRun() {
+        dryStarted.resolve()
+        await dryGate
+        return { ok: true }
+      },
+      run() { throw new Error('orphaned script must never start after manager.disposeAll()') },
+      dispose() {},
+    }
+    const { ScriptRunManager } = await import('../src/host/code-mode/manager.js')
+    const manager = new ScriptRunManager({ foregroundWaitMs: 60_000 })
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: true }, {
+      workerPool: fakePool,
+      manager,
+    })
+    ctx.tools.register(makeTool('mcp__dry__alive', async () => 'nope'))
+    const agent = { id: 'dry-off', ctx, session: { id: 'dry-off', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    t.after(() => toolSet.dispose())
+
+    const execPromise = executor.execute({
+      calls: [call('run_code', { code: '// @script: {"startInBackground": true}\nreturn await tools.mcp.dry.alive({})' }, 'dry-off-1')],
+      agent,
+      toolSet,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    })
+    await dryStarted.promise
+    manager.disposeAll()
+    executor.dispose()
+    releaseDry()
+
+    const res = await execPromise
+    assert.equal(res.results[0].result.isError, true)
+    assert.match(content(res), /disposed/)
+    assert.equal(manager.hasRunning('dry-off'), false)
+    await executor.settled
+    assert.equal(executor.livePendingRuns.size, 0)
+    assert.equal(executor.liveToolPruners.size, 0)
+  }
+
+  // 3. Throwing pruner does not block sibling pruners or escape tools/change, and throwing lookup fails closed.
+  {
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await provideWorkingDirectoryFixture(ctx)
+    const executor = new CodeModeExecutor(ctx, { mode: 'hybrid', dryRunPreflight: false })
+    t.after(() => executor.dispose())
+    const boom = () => { throw new Error('pruner boom') }
+    executor.liveToolPruners.add(boom)
+    const sameDef = makeTool('mcp__iso__flappy', async () => 'nope')
+    let unregFlappy = ctx.tools.register(sameDef)
+    const unregAlive = ctx.tools.register(makeTool('mcp__iso__alive', async () => 'ok'))
+    t.after(() => { unregFlappy(); unregAlive() })
+    const agent = { id: 'iso-agent', ctx, session: { id: 'iso-agent', header: { cwd: process.cwd() }, append: () => ({ seq: 0 }) } }
+    const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
+    const pSet = executor.programToolSet({ agent, toolSet }, { mode: 'hybrid' })
+    assert.equal(pSet.view(agent).has('mcp__iso__flappy'), true)
+    toolSet.dispose()
+
+    // unregister emits tools/change; boom runs first and throws, yet pSet must still prune flappy.
+    assert.doesNotThrow(() => unregFlappy())
+    unregFlappy = ctx.tools.register(sameDef)
+    assert.equal(pSet.view(agent).has('mcp__iso__flappy'), false, 'sibling pruner must run even when an earlier pruner throws')
+    assert.equal(pSet.view(agent).has('mcp__iso__alive'), true)
+
+    // Throwing tools.get inside pruneCaptured fails closed.
+    const origGet = ctx.tools.get
+    ctx.tools.get = (name, scope) => {
+      if (name === 'mcp__iso__alive') throw new Error('scope disposed')
+      return origGet.call(ctx.tools, name, scope)
+    }
+    try {
+      assert.equal(pSet.view(agent).has('mcp__iso__alive'), false)
+    } finally {
+      ctx.tools.get = origGet
+      executor.liveToolPruners.delete(boom)
+      pSet.dispose()
+    }
+  }
+})

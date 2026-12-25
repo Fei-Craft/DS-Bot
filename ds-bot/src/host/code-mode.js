@@ -157,14 +157,24 @@ function createProgramToolSet(ctx, input, { mode, filterTools, onRegisterPruner 
   )
   const pruneCaptured = () => {
     if (disposed || captured === undefined || captured.size === 0) return
-    const lookup = lookupLive(input.agent)
+    let lookup
+    try {
+      lookup = lookupLive(input.agent)
+    } catch {
+      captured = new Map()
+      return
+    }
     if (lookup === undefined) {
       captured = new Map()
       return
     }
     const live = new Map()
     for (const [name, tool] of captured) {
-      if (lookup(name) === tool) live.set(name, tool)
+      try {
+        if (lookup(name) === tool) live.set(name, tool)
+      } catch {
+        // Fail closed: drop entries whose live lookup throws (e.g. disposed scope).
+      }
     }
     captured = live
   }
@@ -302,6 +312,7 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
     this.liveToolPruners = new Set()
+    this.livePendingRuns = new Set()
     this._disposed = false
     // Resolves once this executor is disposed and its last script has ended.
     const settled = Promise.withResolvers()
@@ -433,7 +444,9 @@ export class CodeModeExecutor {
         }
       })
       this._disposeToolsChange = ctx.on('tools/change', () => {
-        for (const prune of this.liveToolPruners) prune()
+        for (const prune of Array.from(this.liveToolPruners)) {
+          try { prune() } catch {}
+        }
       })
     }
 
@@ -751,7 +764,19 @@ export class CodeModeExecutor {
         const programToolSet = self.programToolSet({ agent: exec.agent, toolSet: exec.toolSet }, {
           mode: self.config.mode,
         })
+        const pendingRun = {}
+        self.livePendingRuns.add(pendingRun)
         let toolSetOwnedByRun = false
+        let releasedRun = false
+        const releaseRun = () => {
+          if (releasedRun) return
+          releasedRun = true
+          programToolSet.dispose()
+          self.livePendingRuns.delete(pendingRun)
+          if (self._disposed && self.liveApprovalHooks.size === 0 && self.livePendingRuns.size === 0) {
+            self.#finalizeApprovalDisposal()
+          }
+        }
         let snapshot
         try {
         const admittedMap = programToolSet.view(exec.agent)
@@ -807,6 +832,9 @@ export class CodeModeExecutor {
           if (!oracle.ok) {
             throw new Error(oracle.message)
           }
+        }
+        if (self.manager?.disposed === true) {
+          throw new Error('Code Mode was disposed before the script started.')
         }
 
         // 4. Create output ledger and nested dispatcher (honoring parsed @options budgets).
@@ -1123,12 +1151,9 @@ export class CodeModeExecutor {
               set.delete(hook)
               if (set.size === 0) self.activeApprovalHooks.delete(sessionId)
               self.#releaseHookWaits(hook)
-              if (self._disposed && self.liveApprovalHooks.size === 0) {
-                self.#finalizeApprovalDisposal()
-              }
               if (logWork.size > 0) await Promise.allSettled(logWork)
               ledger.close()
-              programToolSet.dispose()
+              releaseRun()
             }
           },
         })
@@ -1136,7 +1161,7 @@ export class CodeModeExecutor {
           steerYield.dispose()
         }
         } finally {
-          if (!toolSetOwnedByRun) programToolSet.dispose()
+          if (!toolSetOwnedByRun) releaseRun()
         }
 
         return self.#formatSnapshotResult(snapshot)
@@ -1395,6 +1420,7 @@ export class CodeModeExecutor {
     this.activeApprovalHooks.clear()
     this.activeCallApprovalHooks.clear()
     this.activeSignalApprovalHooks.clear()
+    this.livePendingRuns.clear()
     this._settle()
   }
 
@@ -1403,10 +1429,10 @@ export class CodeModeExecutor {
     this._disposeToolOrder?.()
     this._disposeToolOrder = undefined
     // If active runs survive a hot mode switch (because the session's ScriptRunManager is
-    // preserved), keep approval pause listeners attached until the last live run settles so
-    // surviving runs never unpause or time out prematurely while awaiting user approval.
+    // preserved), keep approval and tools/change listeners attached until the last live or
+    // dry-running script settles so surviving runs never lose revocations or approval pauses.
     // The listeners belong to the scope of `ctx`, so its owner waits for `settled` as well.
-    if (this.liveApprovalHooks.size === 0) {
+    if (this.liveApprovalHooks.size === 0 && this.livePendingRuns.size === 0) {
       this.#finalizeApprovalDisposal()
     }
     if (this.ownsManager) this.manager.disposeAll()
