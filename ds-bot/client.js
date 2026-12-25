@@ -99743,6 +99743,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     });
   };
   const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null);
     let pendingTriggered = false;
     return exec(busyKey, actions.pluginsInstall(body), {
       onError(failure) {

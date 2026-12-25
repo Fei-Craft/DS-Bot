@@ -177,6 +177,26 @@ test('short saved secrets matching static catalog options or bounds do not lock 
     },
     {
       text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:plugin:dsh:/tmp/hunter2-plugin', kind: 'open', name: 'Plugin: Tools, install, turn on or off' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:provider:corp-hunter2', kind: 'open', name: 'Model provider: Custom Gateway, API key and models' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'go:app:mcp-hunter2', kind: 'open', name: 'Connector: Internal Docs, connect or disconnect' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:hunter2:model', kind: 'model', name: 'Ops: Model', value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
       settings: [...richSpecs, { id: 'go:app:mcp-1', kind: 'open', name: 'Connector: corp-hunter2-mcp, connect or disconnect' }],
       models: MODELS,
     },

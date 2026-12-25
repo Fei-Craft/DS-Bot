@@ -877,6 +877,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }
 
   const runInstall = (body, busyKey, { suppressError = false, onApprovedSuccess = null, onClearError = null } = {}) => {
+    if (!body?.approvedBuilds) setPendingApproval(null)
     let pendingTriggered = false
     return exec(busyKey, actions.pluginsInstall(body), {
       onError(failure) {

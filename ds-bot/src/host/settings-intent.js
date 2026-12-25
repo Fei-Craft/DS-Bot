@@ -67,14 +67,19 @@ const dynamicEntityTextsOf = (spec) => {
     for (const [prefix, pattern] of DYNAMIC_OPEN_PATTERNS) {
       if (spec.id.startsWith(prefix)) {
         const extracted = pattern.exec(spec.name)?.[1]
-        return [extracted || spec.name]
+        const suffix = spec.id.slice(prefix.length)
+        return suffix ? [extracted || spec.name, suffix] : [extracted || spec.name]
       }
     }
     return []
   }
   if (spec.id.startsWith('bot:') || spec.id.startsWith('room:')) {
     const sep = spec.name.lastIndexOf(': ')
-    return [sep > 0 ? spec.name.slice(0, sep) : spec.name]
+    const nameText = sep > 0 ? spec.name.slice(0, sep) : spec.name
+    const firstColon = spec.id.indexOf(':')
+    const secondColon = spec.id.indexOf(':', firstColon + 1)
+    const entityId = secondColon > firstColon + 1 ? spec.id.slice(firstColon + 1, secondColon) : spec.id.slice(firstColon + 1)
+    return entityId ? [nameText, entityId] : [nameText]
   }
   if (spec.id === 'theme-picker' && Array.isArray(spec.options)) {
     const out = []
