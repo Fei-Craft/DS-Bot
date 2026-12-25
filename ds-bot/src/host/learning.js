@@ -518,14 +518,16 @@ export function install(rt) {
   const learnedOf = bot => (data().learned[bot.id] ?? []).filter(name => skillsOf()[name] !== undefined && (bot.capabilities ?? []).includes(name))
   const waitingFor = botId => Object.values(data().proposals).filter(entry => entry.botId === botId)
 
+  const canUpdateSkill = (botId, name) => canBotEditCapability({
+    isMain: id => rt.isMain?.(id) === true,
+    bots: state.bots,
+    savedItems: state.capabilities?.items,
+  }, name, botId)
+
   async function reviewSkill(bot, records, { agentsMd, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
     const learned = learnedOf(bot)
-    const editable = name => canBotEditCapability({
-      isMain: id => rt.isMain?.(id) === true,
-      bots: state.bots,
-      savedItems: state.capabilities?.items,
-    }, name, bot.id)
+    const editable = name => canUpdateSkill(bot.id, name)
     // A learned skill this Bot cannot write (another Bot uses it directly or through a
     // pack, or it is no longer this Bot's own) never leaves the learned list: it still
     // belongs to the Bot and counts toward its limit. But it is not an update candidate,
@@ -1031,12 +1033,21 @@ export function install(rt) {
   }
 
   async function removeLearned(name) {
-    const learned = data().learned
+    const { learned, proposals } = data()
     const deleted = String(name ?? '')
     for (const [botId, names] of Object.entries(learned)) {
       learned[botId] = (Array.isArray(names) ? names : []).filter(entry => entry !== deleted)
     }
+    // A deleted target cannot regain edit access. Retire only its updates,
+    // without treating deletion as a user decision about the suggestion.
+    let retired = false
+    for (const [id, proposal] of Object.entries(proposals)) {
+      if (proposal?.kind !== 'skill' || proposal.action !== 'update' || proposal.name !== deleted) continue
+      delete proposals[id]
+      retired = true
+    }
     await persist()
+    if (retired) rt.inboxChanged?.()
   }
 
   async function dropBot(botId) {
@@ -1094,7 +1105,12 @@ export function install(rt) {
   const learningView = () => {
     const byBot = {}
     for (const entry of Object.values(data().proposals)) {
-      if (rt.botOf(entry.botId) !== undefined) (byBot[entry.botId] ??= []).push(entry)
+      if (rt.botOf(entry.botId) === undefined) continue
+      // Sharing and Main status can change in either direction while the card is open.
+      // Project the current permission only. capabilitySave still checks stale clients.
+      const blocked = entry.kind === 'skill' && entry.action === 'update' && !canUpdateSkill(entry.botId, entry.name)
+      const proposals = byBot[entry.botId] ??= []
+      proposals.push(blocked ? { ...entry, approvalBlocked: true } : entry)
     }
     return byBot
   }
