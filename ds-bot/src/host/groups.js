@@ -10106,8 +10106,9 @@ export function install(rt) {
           if (post?.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
           return false
         })
-        if (queued.length > 0 && filteredQueued.length === 0) {
-          // Every dequeued post was already cancelled by stopGen or ledger cancel.
+        const left = laterPosts.get(room.id) ?? []
+        if (filteredQueued.length === 0 && left.length === 0) {
+          // Every dequeued post was already cancelled and nothing is waiting in laterPosts.
         } else if (filteredQueued.length > 0 && filteredQueued.every(post => isPreStopPost(room, post))) {
           // Pre-stop user/draft posts reached group_relay after stop-room-work; park them
           // until a post-stop message arrives, matching joinRound.
@@ -10118,9 +10119,8 @@ export function install(rt) {
             if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
             return false
           })
-          if (kept.length > 0) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...kept])
+          if (kept.length > 0) laterPosts.set(room.id, [...left, ...kept])
         } else {
-          const left = laterPosts.get(room.id) ?? []
           laterPosts.delete(room.id)
           startRound(room, [...left, ...filteredQueued], exec.agent, exec.callId, anchor)
         }
