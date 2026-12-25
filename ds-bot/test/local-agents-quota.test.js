@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -11,9 +11,11 @@ import {
   createWinSystemDirectoryProbe,
   defaultAntigravityStagingRoot,
   flushStagedHomesOnExit,
+  loadKoffiModule,
   parseClaudeRateLimitEvent,
   parseClaudeUsageResponse,
   parseCodexRateLimits,
+  pendingStagedHomeCount,
   probeAntigravityQuota,
   probeClaudeQuota,
   probeCodexQuota,
@@ -1535,17 +1537,18 @@ test('Antigravity staged HOME that exhausts cleanup retries remains tracked for 
     stagingBaseDir,
     cleanupRm: busyRm,
     cleanupRetryDelayMs: 10,
+    cleanupBackoffBaseMs: 60_000,
   })
   assert.equal(view.status, 'ok')
   const stagedHome = readCapture(cli).home
   const stagedToken = join(stagedHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
 
-  // Wait until the initial call plus all 5 background retries have been exhausted.
+  // Wait until the initial call plus all 5 fast background retries have run.
   await t.waitFor(() => {
-    assert.equal(recursiveAttempts, 6, 'initial attempt + 5 background retries must all run')
+    assert.equal(recursiveAttempts, 6, 'initial attempt + 5 fast background retries must all run')
   }, { timeout: 5_000, interval: 15 })
   await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal(recursiveAttempts, 6, 'no further background retries after retry budget is exhausted')
+  assert.equal(recursiveAttempts, 6, 'fast retry cadence stops after 5 retries and transitions to backed-off cleanup')
   assert.equal(existsSync(stagedHome), true, 'staged HOME still exists while lock held')
   assert.equal(existsSync(stagedToken), true, 'staged credential still exists while lock held')
 
@@ -1581,6 +1584,7 @@ test('Antigravity staged HOME that exhausts cleanup retries remains tracked for 
     stagingBaseDir,
     cleanupRm: partialFailRm,
     cleanupRetryDelayMs: 10,
+    cleanupBackoffBaseMs: 60_000,
   })
   assert.equal(view2.status, 'ok')
   const stagedHome2 = readCapture(cli).home
@@ -1614,6 +1618,7 @@ test('Antigravity staged HOME that exhausts cleanup retries remains tracked for 
       stagingBaseDir,
       cleanupRm: alwaysBusySwap,
       cleanupRetryDelayMs: 10,
+      cleanupBackoffBaseMs: 60_000,
     })
     assert.equal(viewSwap.status, 'ok')
     const swappedHome = readCapture(cli).home
@@ -1633,7 +1638,6 @@ test('Antigravity staged HOME that exhausts cleanup retries remains tracked for 
   const childBase = mkdtempSync(join(tmpdir(), 'dsbot-agy-child-exit-'))
   t.after(() => rmSync(childBase, { recursive: true, force: true }))
   const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
-  const harnessResolveUrl = new URL('./harness-resolve.mjs', import.meta.url).href
   const childScript = `
     import assert from 'node:assert/strict'
     import { existsSync, readdirSync } from 'node:fs'
@@ -1651,6 +1655,7 @@ test('Antigravity staged HOME that exhausts cleanup retries remains tracked for 
       stagingBaseDir: ${JSON.stringify(childBase)},
       cleanupRm: alwaysBusy,
       cleanupRetryDelayMs: 10,
+      cleanupBackoffBaseMs: 60_000,
     })
     assert.equal(res.status, 'ok')
     const deadline = Date.now() + 5_000
@@ -1663,7 +1668,7 @@ test('Antigravity staged HOME that exhausts cleanup retries remains tracked for 
     assert.equal(existsSync(${JSON.stringify(childBase)} + '/' + dirs[0]), true)
     // Normal exit: registered process.once('exit') handler must remove the remaining dir.
   `
-  execFileSync(process.execPath, ['--import', harnessResolveUrl, '--input-type=module', '-e', childScript], {
+  execFileSync(process.execPath, ['--input-type=module', '-e', childScript], {
     stdio: 'pipe',
     timeout: 15_000,
   })
@@ -1675,4 +1680,345 @@ test('probeStagedProcessStart on win32 uses only native kernel32 probe without P
   assert.equal(probeStagedProcessStart(101, { platform: 'win32', winNative: () => null }), null)
   assert.equal(probeStagedProcessStart(101, { platform: 'win32', winNative: () => undefined }), undefined)
   assert.equal(probeStagedProcessStart(0, { platform: 'win32', winNative: () => '133820577300000000' }), undefined)
+})
+
+test('koffi resolves natively from ds-bot optionalDependencies without harness-resolve hook and fails closed on MODULE_NOT_FOUND (P1)', async t => {
+  t.after(() => resetQuotaLatches())
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(typeof pkg.optionalDependencies?.koffi, 'string', 'ds-bot/package.json must declare koffi in optionalDependencies')
+
+  // Verify real module resolution in a fresh child Node process WITHOUT --import harness-resolve.mjs.
+  const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
+  const resolvedCheck = execFileSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import assert from 'node:assert/strict'
+     import { loadKoffiModule } from ${JSON.stringify(quotaModuleUrl)}
+     const koffi = loadKoffiModule()
+     assert.ok(koffi !== null && typeof koffi.load === 'function', 'koffi must resolve directly from ds-bot without test hooks')
+     console.log('ok')`,
+  ], { encoding: 'utf8', timeout: 15_000 })
+  assert.equal(resolvedCheck.trim(), 'ok')
+
+  // Secondary trusted host-entry fallback works when primary throws MODULE_NOT_FOUND,
+  // while relative/untrusted hostEntry values are ignored (never consulting process.cwd()).
+  const moduleNotFound = () => Object.assign(new Error("Cannot find module 'koffi'"), { code: 'MODULE_NOT_FOUND' })
+  const hostFakeKoffi = { load: () => ({ func: () => () => 0 }) }
+  const absoluteHost = process.platform === 'win32' ? 'C:\\app\\host.mjs' : '/app/host.mjs'
+  let seenHostEntry = null
+  assert.equal(
+    loadKoffiModule({
+      requirePrimary: () => { throw moduleNotFound() },
+      hostEntry: absoluteHost,
+      requireFromHost: (entry) => {
+        seenHostEntry = entry
+        return hostFakeKoffi
+      },
+    }),
+    hostFakeKoffi,
+  )
+  assert.equal(seenHostEntry, absoluteHost)
+
+  let relativeCalled = false
+  assert.equal(
+    loadKoffiModule({
+      requirePrimary: () => { throw moduleNotFound() },
+      hostEntry: './relative-host.mjs',
+      requireFromHost: () => {
+        relativeCalled = true
+        return hostFakeKoffi
+      },
+    }),
+    null,
+  )
+  assert.equal(relativeCalled, false, 'relative hostEntry must never be consulted')
+
+  assert.equal(
+    loadKoffiModule({
+      requirePrimary: () => { throw moduleNotFound() },
+      hostEntry: absoluteHost,
+      requireFromHost: () => { throw moduleNotFound() },
+    }),
+    null,
+  )
+
+  // End-to-end Win32 tool & process-start resolution via injected loadKoffi:
+  // succeeds with a valid koffi module and fails closed (never trusting SystemRoot/windir/PATH)
+  // when koffi throws MODULE_NOT_FOUND.
+  const prevSystemRoot = process.env.SystemRoot
+  const prevWindir = process.env.windir
+  process.env.SystemRoot = 'C:\\EvilSystemRoot'
+  process.env.windir = 'C:\\EvilWindir'
+  t.after(() => {
+    if (prevSystemRoot === undefined) delete process.env.SystemRoot
+    else process.env.SystemRoot = prevSystemRoot
+    if (prevWindir === undefined) delete process.env.windir
+    else process.env.windir = prevWindir
+  })
+
+  const profileDir = agyProfileDir(t)
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-koffi-p1-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const cli = capturingAgy(t)
+
+  const fakeWinKoffi = {
+    load(dll) {
+      assert.equal(dll, 'kernel32.dll')
+      return {
+        func(sig) {
+          if (/\bGetSystemDirectoryW\b/.test(sig)) {
+            return (buf, size) => {
+              const dir = 'E:\\Windows\\System32'
+              if (dir.length >= size) return dir.length + 1
+              for (let i = 0; i < dir.length; i += 1) buf[i] = dir.charCodeAt(i)
+              buf[dir.length] = 0
+              return dir.length
+            }
+          }
+          if (/\bOpenProcess\b/.test(sig)) return () => 1
+          if (/\bWaitForSingleObject\b/.test(sig)) return () => 0x00000102
+          if (/\bGetProcessTimes\b/.test(sig)) {
+            return (_h, creation) => {
+              const ft = 133820577300000000n
+              creation[0] = Number(ft & 0xffffffffn)
+              creation[1] = Number((ft >> 32n) & 0xffffffffn)
+              return 1
+            }
+          }
+          if (/\bCloseHandle\b/.test(sig)) return () => 1
+          if (/\bGetLastError\b/.test(sig)) return () => 0
+          return () => 0
+        },
+      }
+    },
+  }
+
+  const okCalls = []
+  const okView = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    platform: 'win32',
+    stagingBaseDir,
+    loadKoffi: () => fakeWinKoffi,
+    hardenCommand: async (file, args) => {
+      okCalls.push({ file, args })
+      if (/whoami\.exe$/i.test(file)) return { stdout: '"CORP\\alice","S-1-5-21-100-200-300-1001"\r\n', stderr: '' }
+      if (/icacls\.exe$/i.test(file)) return { stdout: 'processed 1 files\r\n', stderr: '' }
+      throw new Error(`unexpected tool: ${file}`)
+    },
+  })
+  assert.equal(okView.status, 'ok')
+  assert.equal(okCalls[0].file, 'E:\\Windows\\System32\\whoami.exe')
+  assert.equal(okCalls[1].file, 'E:\\Windows\\System32\\icacls.exe')
+  assert.equal(probeStagedProcessStart(101, { platform: 'win32', loadKoffi: () => fakeWinKoffi }), 'win:133820577300000000')
+
+  rmSync(cli.capture, { force: true })
+  let commandCalledOnMissingKoffi = false
+  const missingView = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    platform: 'win32',
+    stagingBaseDir,
+    loadKoffi: () => { throw moduleNotFound() },
+    hardenCommand: async () => {
+      commandCalledOnMissingKoffi = true
+      return { stdout: '', stderr: '' }
+    },
+  })
+  assert.deepEqual(missingView, { status: 'error', error: 'probe-failed' })
+  assert.equal(commandCalledOnMissingKoffi, false, 'missing koffi must fail closed without trusting SystemRoot/windir/PATH')
+  assert.equal(existsSync(cli.capture), false)
+  assert.deepEqual(readdirSync(stagingBaseDir), [])
+  assert.equal(probeStagedProcessStart(101, { platform: 'win32', loadKoffi: () => { throw moduleNotFound() } }), undefined)
+})
+
+test('Antigravity profile probe preserves lastGood on transient token read errors instead of collapsing to not-signed-in (P2-1)', async t => {
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+  let now = 1_000_000
+  const probes = new QuotaProbes(() => now)
+  const route = 'local-antigravity@work'
+
+  const seeded = await probes.read(route, {
+    probe: signal => probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.6.4', signal }),
+  })
+  assert.equal(seeded.status, 'ok')
+  assert.equal(seeded.groups[0].windows[0].remainingFraction, 0.8)
+
+  const transientErrors = [
+    ['concurrent file change (safe-file changed)', Object.assign(new Error('File changed while reading'), { safeFileReason: 'changed' })],
+    ['EBUSY lock', Object.assign(new Error('resource busy'), { code: 'EBUSY' })],
+    ['EPERM lock', Object.assign(new Error('operation not permitted'), { code: 'EPERM' })],
+    ['EACCES permission', Object.assign(new Error('permission denied'), { code: 'EACCES' })],
+    ['EIO read error', Object.assign(new Error('i/o error'), { code: 'EIO' })],
+    ['safe-file not-found while regular file still exists', Object.assign(new Error('File not found'), { safeFileReason: 'not-found' })],
+    ['safe-file outside during concurrent atomic rename', Object.assign(new Error('File outside workspace'), { safeFileReason: 'outside' })],
+  ]
+
+  for (const [label, err] of transientErrors) {
+    now += 70_000
+    rmSync(cli.capture, { force: true })
+    const direct = await probeAntigravityQuota(cli.path, {
+      profileDir,
+      version: 'agy 1.6.4',
+      readTokenFile: async () => { throw err },
+    })
+    assert.deepEqual(direct, { status: 'error', error: 'probe-failed' }, `${label} must return probe-failed, not not-signed-in`)
+    assert.equal(existsSync(cli.capture), false, `${label} must not spawn agy`)
+
+    const cached = await probes.read(route, {
+      refresh: true,
+      probe: signal => probeAntigravityQuota(cli.path, {
+        profileDir,
+        version: 'agy 1.6.4',
+        signal,
+        readTokenFile: async () => { throw err },
+      }),
+    })
+    assert.equal(cached.status, 'ok', `${label} must preserve lastGood reading`)
+    assert.equal(cached.stale, true)
+    assert.equal(cached.staleError, 'probe-failed')
+    assert.equal(cached.groups[0].windows[0].remainingFraction, 0.8)
+  }
+
+  // Real filesystem EACCES through real readFileWithinRoot on non-root POSIX.
+  if (process.platform !== 'win32' && typeof process.geteuid === 'function' && process.geteuid() !== 0) {
+    const tokenPath = join(profileDir, 'antigravity-acp', 'antigravity-oauth-token')
+    chmodSync(tokenPath, 0o000)
+    t.after(() => { try { chmodSync(tokenPath, 0o600) } catch {} })
+    now += 70_000
+    rmSync(cli.capture, { force: true })
+    const deniedView = await probes.read(route, {
+      refresh: true,
+      probe: signal => probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.6.4', signal }),
+    })
+    assert.equal(deniedView.status, 'ok', 'real EACCES must preserve lastGood')
+    assert.equal(deniedView.stale, true)
+    assert.equal(deniedView.staleError, 'probe-failed')
+    assert.equal(existsSync(cli.capture), false)
+    chmodSync(tokenPath, 0o600)
+  }
+
+  // Contrast: blank/empty profileDir fails closed to not-signed-in without spawning agy (P2-2 defense-in-depth).
+  for (const blank of ['', '   ']) {
+    rmSync(cli.capture, { force: true })
+    assert.deepEqual(
+      await probeAntigravityQuota(cli.path, { profileDir: blank, version: 'agy 1.6.4' }),
+      { status: 'unsupported', unsupportedReason: 'not-signed-in' },
+    )
+    assert.equal(existsSync(cli.capture), false)
+  }
+
+  // Contrast: genuine deletion (ENOENT) transitions to not-signed-in and drops lastGood.
+  rmSync(join(profileDir, 'antigravity-acp', 'antigravity-oauth-token'))
+  now += 70_000
+  const signedOut = await probes.read(route, {
+    refresh: true,
+    probe: signal => probeAntigravityQuota(cli.path, { profileDir, version: 'agy 1.6.4', signal }),
+  })
+  assert.equal(signedOut.status, 'unsupported')
+  assert.equal(signedOut.unsupportedReason, 'not-signed-in')
+})
+
+test('Antigravity staged HOME continues retrying with exponential backoff after fast retries fail and stops once cleaned (P2-3)', async t => {
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-backoff-'))
+  t.after(() => {
+    flushStagedHomesOnExit()
+    rmSync(stagingBaseDir, { recursive: true, force: true })
+  })
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+
+  let locked = true
+  let recursiveAttempts = 0
+  const retryMaxOptions = []
+  const backoffRm = (target, options) => {
+    if (options?.recursive === true) {
+      recursiveAttempts += 1
+      retryMaxOptions.push(options.maxRetries ?? 0)
+    }
+    if (locked) {
+      const error = new Error('locked by AV scanner')
+      error.code = 'EBUSY'
+      throw error
+    }
+    return rmSync(target, options)
+  }
+
+  const view = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.6.4',
+    stagingBaseDir,
+    cleanupRm: backoffRm,
+    cleanupRetryDelayMs: 10,
+    cleanupBackoffBaseMs: 25,
+    cleanupBackoffMaxMs: 60,
+  })
+  assert.equal(view.status, 'ok')
+  const stagedHome = readCapture(cli).home
+  const stagedToken = join(stagedHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+
+  // Must continue past the 6th attempt (initial + 5 fast retries) into long-tail backoff.
+  await t.waitFor(() => {
+    assert.ok(recursiveAttempts >= 8, `expected backoff retries past 6 fast attempts, got ${recursiveAttempts}`)
+  }, { timeout: 5_000, interval: 15 })
+  assert.equal(retryMaxOptions.slice(6).every(value => value === 0), true, 'long-tail backoff ticks must not block the event loop with sync maxRetries')
+  assert.equal(existsSync(stagedHome), true)
+  assert.equal(existsSync(stagedToken), true)
+  assert.ok(pendingStagedHomeCount() >= 1)
+
+  // Release the lock with NO new probe, NO manual sweep, and NO process exit:
+  // the unref'd exponential-backoff sweeper must clean up automatically and stop.
+  locked = false
+  await t.waitFor(() => {
+    assert.equal(existsSync(stagedHome), false, 'backoff sweeper must remove staged HOME once lock clears')
+    assert.equal(existsSync(stagedToken), false, 'backoff sweeper must remove staged token copy once lock clears')
+    assert.equal(pendingStagedHomeCount(), 0, 'pending cleanup set must drain automatically')
+  }, { timeout: 5_000, interval: 15 })
+
+  const settledAttempts = recursiveAttempts
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(recursiveAttempts, settledAttempts, 'backoff timer must stop automatically once cleaned')
+
+  // Symlink swap during backoff phase must still fail safe and stop retrying immediately.
+  if (process.platform !== 'win32') {
+    rmSync(cli.capture, { force: true })
+    const victimDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-backoff-victim-'))
+    t.after(() => rmSync(victimDir, { recursive: true, force: true }))
+    writeFileSync(join(victimDir, 'secret.txt'), 'keep-safe')
+    let swapLocked = true
+    let swapAttempts = 0
+    const swapRm = (_target, options) => {
+      if (options?.recursive === true) swapAttempts += 1
+      if (swapLocked) {
+        const err = new Error('locked')
+        err.code = 'EBUSY'
+        throw err
+      }
+      return rmSync(_target, options)
+    }
+    const swapView = await probeAntigravityQuota(cli.path, {
+      profileDir,
+      version: 'agy 1.6.4',
+      stagingBaseDir,
+      cleanupRm: swapRm,
+      cleanupRetryDelayMs: 10,
+      cleanupBackoffBaseMs: 25,
+      cleanupBackoffMaxMs: 60,
+    })
+    assert.equal(swapView.status, 'ok')
+    const swapHome = readCapture(cli).home
+    await t.waitFor(() => {
+      assert.ok(swapAttempts >= 7, 'wait until long-tail backoff phase starts')
+    }, { timeout: 5_000, interval: 15 })
+    rmSync(swapHome, { recursive: true, force: true })
+    symlinkSync(victimDir, swapHome)
+    swapLocked = false
+    await t.waitFor(() => {
+      assert.equal(pendingStagedHomeCount(), 0, 'symlink swap must cancel backoff tracking')
+    }, { timeout: 5_000, interval: 15 })
+    assert.equal(readFileSync(join(victimDir, 'secret.txt'), 'utf8'), 'keep-safe')
+    assert.ok(lstatSync(swapHome).isSymbolicLink())
+    rmSync(swapHome, { force: true })
+  }
 })

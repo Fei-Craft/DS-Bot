@@ -1050,6 +1050,10 @@ export function install(rt, {
           }
           detectedVersion = version.version
         }
+        if (target.spec.profile === true && target.spec.id === 'antigravity'
+          && (typeof target.spec.profileDir !== 'string' || target.spec.profileDir.trim() === '')) {
+          return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+        }
         return quota.probe(entry.path, {
           signal,
           env: target.spec.env ?? {},
@@ -1057,8 +1061,10 @@ export function install(rt, {
           // A named account's probe must never see the global credential store:
           // engines.js keeps profileDir on the profile spec, and the probe stages
           // exactly that account's token into a throwaway HOME (Antigravity) or
-          // binds the isolated socket dir (Grok).
-          ...(target.spec.profile === true && target.spec.profileDir ? { profileDir: target.spec.profileDir } : {}),
+          // binds the isolated socket dir (Grok). Always pass profileDir for
+          // named profiles so an empty/missing path fails closed instead of
+          // falling back to the global account.
+          ...(target.spec.profile === true ? { profileDir: typeof target.spec.profileDir === 'string' ? target.spec.profileDir : '' } : {}),
           ...(target.spec.socketDir ? { socketDir: target.spec.socketDir } : {}),
           readLive: target.spec.kind === 'codex'
             ? (sig) => adapter.readLiveQuota(route, { signal: sig })

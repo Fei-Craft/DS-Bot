@@ -33,7 +33,7 @@ import {
 import { lstat, readlink, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve, win32 } from 'node:path'
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
@@ -77,6 +77,11 @@ export function resetQuotaLatches() {
   latchedUnsupportedAgy.clear()
   latchedUnsupportedGrok.clear()
   cachedWindowsPrincipal = undefined
+  cachedKoffi = undefined
+  cachedWinSystemDirProbe = undefined
+  cachedWinSystemDir = undefined
+  cachedWinProcessTimeProbe = undefined
+  cachedSelfStartTag = undefined
 }
 
 function resetTimeIso(value) {
@@ -243,10 +248,17 @@ const pendingCleanupStagedHomes = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
+let cachedKoffi
 let cachedWinSystemDirProbe
 let cachedWinSystemDir
 let cachedWinProcessTimeProbe
 let cachedSelfStartTag
+
+const isMissingFsError = error => error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+
+export function pendingStagedHomeCount() {
+  return pendingCleanupStagedHomes.size
+}
 
 function currentEffectiveUid() {
   if (typeof process.geteuid === 'function') return process.geteuid()
@@ -276,52 +288,108 @@ async function isWindowsReparsePoint(target) {
 }
 
 async function verifiedRealDir(dir) {
-  if (dir.includes('\0')) return null
+  if (dir.includes('\0')) return { status: 'missing' }
   const resolved = resolve(dir)
-  const stat = await lstat(resolved).catch(() => undefined)
-  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null
-  if (await isWindowsReparsePoint(resolved)) return null
-  const real = await realpath(resolved).catch(() => undefined)
-  if (typeof real !== 'string' || real === '') return null
+  let stat
+  try {
+    stat = await lstat(resolved)
+  } catch (error) {
+    return isMissingFsError(error) ? { status: 'missing' } : { status: 'error' }
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return { status: 'missing' }
+  if (await isWindowsReparsePoint(resolved)) return { status: 'missing' }
+  let real
+  try {
+    real = await realpath(resolved)
+  } catch (error) {
+    return isMissingFsError(error) ? { status: 'missing' } : { status: 'error' }
+  }
+  if (typeof real !== 'string' || real === '') return { status: 'error' }
   // Re-verify the canonical path matches the same non-link directory inode we
   // inspected before realpath(), closing the swap window between lstat and realpath.
-  const realStat = await lstat(real).catch(() => undefined)
-  if (realStat === undefined || realStat.isSymbolicLink() || !realStat.isDirectory()) return null
-  if (await isWindowsReparsePoint(real)) return null
-  if (realStat.dev !== stat.dev || realStat.ino !== stat.ino) return null
-  return real
+  let realStat
+  try {
+    realStat = await lstat(real)
+  } catch (error) {
+    return isMissingFsError(error) ? { status: 'missing' } : { status: 'error' }
+  }
+  if (realStat.isSymbolicLink() || !realStat.isDirectory()) return { status: 'missing' }
+  if (await isWindowsReparsePoint(real)) return { status: 'missing' }
+  if (realStat.dev !== stat.dev || realStat.ino !== stat.ino) return { status: 'error' }
+  return { status: 'ok', path: real }
 }
 
-async function stagedAntigravityToken(profileDir) {
-  if (typeof profileDir !== 'string' || profileDir.trim() === '' || profileDir.includes('\0')) return undefined
-  const profileReal = await verifiedRealDir(profileDir)
-  if (profileReal === null) return undefined
+async function stagedAntigravityToken(profileDir, { readTokenFile = readFileWithinRoot } = {}) {
+  if (typeof profileDir !== 'string' || profileDir.trim() === '' || profileDir.includes('\0')) {
+    return { status: 'missing' }
+  }
+  const profileCheck = await verifiedRealDir(profileDir)
+  if (profileCheck.status !== 'ok') return profileCheck
+  const profileReal = profileCheck.path
   const appDir = join(profileReal, 'antigravity-acp')
-  const appStat = await lstat(appDir).catch(() => undefined)
-  if (appStat === undefined || appStat.isSymbolicLink() || !appStat.isDirectory()) return undefined
-  if (await isWindowsReparsePoint(appDir)) return undefined
+  let appStat
+  try {
+    appStat = await lstat(appDir)
+  } catch (error) {
+    return isMissingFsError(error) ? { status: 'missing' } : { status: 'error' }
+  }
+  if (appStat.isSymbolicLink() || !appStat.isDirectory()) return { status: 'missing' }
+  if (await isWindowsReparsePoint(appDir)) return { status: 'missing' }
   for (const name of ANTIGRAVITY_TOKEN_CANDIDATES) {
     const file = join(appDir, name)
     // A missing candidate falls through to the next name; a present-but-invalid
     // one (symlink, FIFO, directory, oversized, empty) disqualifies the profile
-    // before open() is ever attempted.
+    // before open() is ever attempted. Transient read/permission/concurrent-change
+    // failures return `{ status: 'error' }` so QuotaProbes preserves lastGood.
     let entryStat
     try {
       entryStat = await lstat(file)
     } catch (error) {
-      if (error?.code === 'ENOENT') continue
-      return undefined
+      if (isMissingFsError(error)) continue
+      return { status: 'error' }
     }
-    if (entryStat.isSymbolicLink() || !entryStat.isFile()) return undefined
-    if (await isWindowsReparsePoint(file)) return undefined
+    if (entryStat.isSymbolicLink() || !entryStat.isFile()) return { status: 'missing' }
+    if (await isWindowsReparsePoint(file)) return { status: 'missing' }
     try {
-      const bytes = await readFileWithinRoot(profileReal, file, ANTIGRAVITY_TOKEN_MAX_BYTES)
-      return bytes.length === 0 ? undefined : bytes
-    } catch {
-      return undefined
+      const bytes = await readTokenFile(profileReal, file, ANTIGRAVITY_TOKEN_MAX_BYTES)
+      return bytes.length === 0 ? { status: 'missing' } : { status: 'ok', bytes }
+    } catch (error) {
+      if (error?.safeFileReason === 'too-large') return { status: 'missing' }
+      if (error?.safeFileReason === 'changed') return { status: 'error' }
+      if (error?.safeFileReason === 'not-found' || error?.safeFileReason === 'outside') {
+        // safe-file.js maps open() EACCES/EBUSY/EPERM to 'not-found' and concurrent
+        // atomic rename inode swaps to 'outside'. Re-check appDir and file via lstat
+        // to tell a genuinely removed or symlink-swapped path apart from a transient
+        // lock, permission, or token-rotation race.
+        let postAppStat
+        try {
+          postAppStat = await lstat(appDir)
+        } catch (statError) {
+          return isMissingFsError(statError) ? { status: 'missing' } : { status: 'error' }
+        }
+        if (postAppStat.isSymbolicLink() || !postAppStat.isDirectory() || await isWindowsReparsePoint(appDir)) {
+          return { status: 'missing' }
+        }
+        let postStat
+        try {
+          postStat = await lstat(file)
+        } catch (statError) {
+          if (isMissingFsError(statError)) {
+            if (error?.safeFileReason === 'not-found') continue
+            return { status: 'missing' }
+          }
+          return { status: 'error' }
+        }
+        if (postStat.isSymbolicLink() || !postStat.isFile() || await isWindowsReparsePoint(file)) {
+          return { status: 'missing' }
+        }
+        return { status: 'error' }
+      }
+      if (isMissingFsError(error)) continue
+      return { status: 'error' }
     }
   }
-  return undefined
+  return { status: 'missing' }
 }
 
 function isProcessAlive(pid) {
@@ -370,21 +438,58 @@ export function createWinSystemDirectoryProbe(koffi) {
   }
 }
 
-function nativeWinSystemDir() {
-  if (process.platform !== 'win32') return null
-  if (cachedWinSystemDir !== undefined) return cachedWinSystemDir
-  if (cachedWinSystemDirProbe === undefined) {
+// Loads `koffi` from ds-bot's own declared optionalDependencies first, falling
+// back only to the trusted host entrypoint (`process.argv[1]` when absolute,
+// e.g. DS Bot Desktop / DSH CLI when ds-bot is loaded via a dev symlink or
+// `--omit=optional`). Never consults `process.cwd()`, which can be untrusted.
+export function loadKoffiModule(options) {
+  const isDefault = options === undefined
+  if (isDefault && cachedKoffi !== undefined) return cachedKoffi
+  const requirePrimary = options?.requirePrimary ?? (() => createRequire(import.meta.url)('koffi'))
+  const hostEntry = options !== undefined && Object.hasOwn(options, 'hostEntry') ? options.hostEntry : process.argv[1]
+  const requireFromHost = options?.requireFromHost ?? ((entry) => createRequire(entry)('koffi'))
+  try {
+    const mod = requirePrimary()
+    if (isDefault) cachedKoffi = mod
+    return mod
+  } catch {}
+  if (typeof hostEntry === 'string' && isAbsolute(hostEntry)) {
     try {
-      cachedWinSystemDirProbe = createWinSystemDirectoryProbe(createRequire(import.meta.url)('koffi'))
+      const mod = requireFromHost(hostEntry)
+      if (isDefault) cachedKoffi = mod
+      return mod
+    } catch {}
+  }
+  if (isDefault) cachedKoffi = null
+  return null
+}
+
+function nativeWinSystemDir({ loadKoffi } = {}) {
+  const useDefault = loadKoffi === undefined
+  if (useDefault && process.platform !== 'win32') return null
+  if (useDefault && cachedWinSystemDir !== undefined) return cachedWinSystemDir
+  let probe = useDefault ? cachedWinSystemDirProbe : undefined
+  if (probe === undefined) {
+    let koffi
+    try {
+      koffi = useDefault ? loadKoffiModule() : loadKoffi()
     } catch {
       return null
     }
+    if (koffi === null || koffi === undefined) return null
+    try {
+      probe = createWinSystemDirectoryProbe(koffi)
+    } catch {
+      return null
+    }
+    if (useDefault) cachedWinSystemDirProbe = probe
   }
   try {
-    const dir = cachedWinSystemDirProbe()
+    const dir = probe()
     if (typeof dir === 'string' && isValidWindowsSystemDir(dir)) {
-      cachedWinSystemDir = dir.replace(/[\\/]+$/, '')
-      return cachedWinSystemDir
+      const normalized = dir.replace(/[\\/]+$/, '')
+      if (useDefault) cachedWinSystemDir = normalized
+      return normalized
     }
   } catch {}
   return null
@@ -396,12 +501,13 @@ function nativeWinSystemDir() {
 // from that kernel-reported system directory. Fails closed on any missing/invalid state.
 function resolveWindowsSystemTool(name, {
   systemDirProbe,
-  verifyRealFs = process.platform === 'win32' && systemDirProbe === undefined,
+  loadKoffi,
+  verifyRealFs = process.platform === 'win32' && systemDirProbe === undefined && loadKoffi === undefined,
 } = {}) {
   if (!WINDOWS_SYSTEM_TOOL_NAMES.has(name)) {
     throw new Error(`disallowed Windows system tool: ${name}`)
   }
-  const rawDir = systemDirProbe !== undefined ? systemDirProbe() : nativeWinSystemDir()
+  const rawDir = systemDirProbe !== undefined ? systemDirProbe() : nativeWinSystemDir({ loadKoffi })
   if (typeof rawDir !== 'string' || !isValidWindowsSystemDir(rawDir)) {
     throw new Error(`trusted Windows System32 directory is unavailable for ${name}`)
   }
@@ -435,17 +541,27 @@ function processStartTag(startIdentity) {
   return createHash('sha256').update(startIdentity).digest('hex').slice(0, 12)
 }
 
-function nativeWinProcessStart(pid) {
-  if (process.platform !== 'win32') return undefined
-  if (cachedWinProcessTimeProbe === undefined) {
+function nativeWinProcessStart(pid, { loadKoffi } = {}) {
+  const useDefault = loadKoffi === undefined
+  if (useDefault && process.platform !== 'win32') return undefined
+  let probe = useDefault ? cachedWinProcessTimeProbe : undefined
+  if (probe === undefined) {
+    let koffi
     try {
-      cachedWinProcessTimeProbe = createWinProcessTimeProbe(createRequire(import.meta.url)('koffi'))
+      koffi = useDefault ? loadKoffiModule() : loadKoffi()
     } catch {
       return undefined
     }
+    if (koffi === null || koffi === undefined) return undefined
+    try {
+      probe = createWinProcessTimeProbe(koffi)
+    } catch {
+      return undefined
+    }
+    if (useDefault) cachedWinProcessTimeProbe = probe
   }
   try {
-    const value = cachedWinProcessTimeProbe(pid)
+    const value = probe(pid)
     return typeof value === 'string' ? `win:${value}` : value
   } catch {
     return undefined
@@ -461,7 +577,7 @@ function nativeWinProcessStart(pid) {
 // Returns a non-empty string for a live process, `null` when the kernel confirms the
 // process exited (zombie / ENOENT / Access Denied to higher-privilege PID), or
 // `undefined` when identity cannot be proven (callers stay conservative).
-export function probeStagedProcessStart(pid, { platform = process.platform, winNative, execFile: execFileFn = execFileSync } = {}) {
+export function probeStagedProcessStart(pid, { platform = process.platform, winNative, loadKoffi, execFile: execFileFn = execFileSync } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined
   try {
     if (platform === 'linux' || platform === 'android') {
@@ -483,7 +599,7 @@ export function probeStagedProcessStart(pid, { platform = process.platform, winN
       return psLstart(output)
     }
     if (platform === 'win32') {
-      const value = (winNative ?? nativeWinProcessStart)(pid)
+      const value = winNative !== undefined ? winNative(pid) : nativeWinProcessStart(pid, { loadKoffi })
       if (value === null || value === undefined) return value
       return typeof value === 'string' ? (value.startsWith('win:') ? value : `win:${value}`) : undefined
     }
@@ -563,11 +679,12 @@ async function resolveWindowsAclPrincipal({
   signal,
   runCommand = execFileAsync,
   systemDirProbe,
+  loadKoffi,
 } = {}) {
-  const useCache = runCommand === execFileAsync && systemDirProbe === undefined
+  const useCache = runCommand === execFileAsync && systemDirProbe === undefined && loadKoffi === undefined
   if (useCache && cachedWindowsPrincipal !== undefined) return cachedWindowsPrincipal
   if (signal?.aborted) throw new Error('aborted while resolving Windows ACL principal')
-  const { toolPath, env: toolEnv } = resolveWindowsSystemTool('whoami.exe', { systemDirProbe })
+  const { toolPath, env: toolEnv } = resolveWindowsSystemTool('whoami.exe', { systemDirProbe, loadKoffi })
   const { stdout } = await runCommand(toolPath, ['/user', '/fo', 'csv', '/nh'], {
     timeout: WINDOWS_ACL_TIMEOUT_MS,
     maxBuffer: 16 * 1024,
@@ -596,15 +713,16 @@ async function hardenStagedDirectory(tmpHome, {
   runCommand = execFileAsync,
   resolvePrincipal,
   systemDirProbe,
+  loadKoffi,
 } = {}) {
   if (platform === 'win32') {
     const principal = resolvePrincipal !== undefined
       ? await resolvePrincipal()
-      : await resolveWindowsAclPrincipal({ signal, runCommand, systemDirProbe })
+      : await resolveWindowsAclPrincipal({ signal, runCommand, systemDirProbe, loadKoffi })
     if (typeof principal !== 'string' || !WINDOWS_SID_PRINCIPAL_RE.test(principal)) {
       throw new Error('invalid Windows SID principal for staged ACL')
     }
-    const { toolPath, env: toolEnv } = resolveWindowsSystemTool('icacls.exe', { systemDirProbe })
+    const { toolPath, env: toolEnv } = resolveWindowsSystemTool('icacls.exe', { systemDirProbe, loadKoffi })
     await runCommand(toolPath, [
       tmpHome,
       '/inheritance:r',
@@ -876,13 +994,13 @@ function unlinkStagedTokenIfSafe(tmpHome, rm, { platform = process.platform, uid
 // Deletes the staged copy of a credential best-effort before dropping the
 // throwaway HOME itself. A sync failure (Windows AV/indexer holding the tree,
 // EBUSY/EPERM) must never mask the probe's own result or error: the outer catch
-// swallows it and a bounded, unref'd retry loop finishes the cleanup in the
-// background without keeping the host alive. If retries are exhausted while the
-// verified directory still exists on disk, it remains tracked in
-// `pendingCleanupStagedHomes` so later sweeps and normal process exit still
-// clean it once file locks release.
+// swallows it and an unref'd retry loop runs fast retries (5 x 200ms) followed
+// by exponential backoff (1s -> 2s -> ... capped at 5 min) until the directory
+// is cleaned, disappears, fails safety checks, is swept, or the process exits.
 const STAGED_CLEANUP_RETRIES = 5
 const STAGED_CLEANUP_RETRY_DELAY_MS = 200
+const STAGED_CLEANUP_BACKOFF_BASE_MS = 1_000
+const STAGED_CLEANUP_BACKOFF_MAX_MS = 5 * 60_000
 
 function tryCleanupStagedHomeOnce(tmpHome, {
   rm = rmSync,
@@ -921,16 +1039,18 @@ function scheduleStagedHomeCleanup(entry, {
   rm = rmSync,
   retry = true,
   retryDelayMs = STAGED_CLEANUP_RETRY_DELAY_MS,
+  backoffBaseMs = STAGED_CLEANUP_BACKOFF_BASE_MS,
+  backoffMaxMs = STAGED_CLEANUP_BACKOFF_MAX_MS,
 } = {}) {
-  const attemptOnce = () => tryCleanupStagedHomeOnce(entry.path, {
+  const attemptOnce = (allowSyncRetries) => tryCleanupStagedHomeOnce(entry.path, {
     rm,
-    retry,
+    retry: allowSyncRetries,
     platform: entry.platform ?? process.platform,
     uid: entry.uid ?? currentEffectiveUid(),
     expectedInodeKey: entry.inodeKey,
     emptyOnly: entry.hasMarker !== true,
   })
-  const initialOutcome = attemptOnce()
+  const initialOutcome = attemptOnce(retry)
   if (initialOutcome === 'cleaned' || initialOutcome === 'missing' || initialOutcome === 'unsafe') {
     cancelPendingRetry(entry)
     if (pendingCleanupStagedHomes.get(entry.key) === entry) pendingCleanupStagedHomes.delete(entry.key)
@@ -942,25 +1062,33 @@ function scheduleStagedHomeCleanup(entry, {
     }
     return 'exhausted'
   }
-  let retriesLeft = STAGED_CLEANUP_RETRIES
+  let fastRetriesLeft = STAGED_CLEANUP_RETRIES
+  let nextBackoffMs = Math.max(1, backoffBaseMs)
+  const cappedBackoffMaxMs = Math.max(nextBackoffMs, backoffMaxMs)
   const retryAttempt = () => {
     entry.retryTimer = null
     if (pendingCleanupStagedHomes.get(entry.key) !== entry) return
-    const outcome = attemptOnce()
+    const inFastPhase = fastRetriesLeft > 0
+    // Avoid blocking the event loop with synchronous rmSync maxRetries during long-tail ticks.
+    const outcome = attemptOnce(inFastPhase)
     if (outcome === 'cleaned' || outcome === 'missing' || outcome === 'unsafe') {
-      pendingCleanupStagedHomes.delete(entry.key)
+      if (pendingCleanupStagedHomes.get(entry.key) === entry) pendingCleanupStagedHomes.delete(entry.key)
       return
     }
-    retriesLeft -= 1
-    if (retriesLeft <= 0) {
-      // Keep verified still-present directories in pendingCleanupStagedHomes so
-      // later sweeps and normal process exit still retry cleanup after locks clear.
-      if (!isSafeOwnedEntryStillPresent(entry)) {
-        pendingCleanupStagedHomes.delete(entry.key)
-      }
+    if (!isSafeOwnedEntryStillPresent(entry)) {
+      if (pendingCleanupStagedHomes.get(entry.key) === entry) pendingCleanupStagedHomes.delete(entry.key)
       return
     }
-    const timer = setTimeout(retryAttempt, retryDelayMs)
+    let delayMs
+    if (fastRetriesLeft > 1) {
+      fastRetriesLeft -= 1
+      delayMs = retryDelayMs
+    } else {
+      fastRetriesLeft = 0
+      delayMs = nextBackoffMs
+      nextBackoffMs = Math.min(nextBackoffMs * 2, cappedBackoffMaxMs)
+    }
+    const timer = setTimeout(retryAttempt, delayMs)
     timer.unref?.()
     entry.retryTimer = timer
   }
@@ -1154,13 +1282,17 @@ export async function probeAntigravityQuota(path, {
   env = {},
   version,
   profileDir,
+  readTokenFile,
   cleanupRm,
   cleanupRetryDelayMs,
+  cleanupBackoffBaseMs,
+  cleanupBackoffMaxMs,
   stagingBaseDir,
   platform = process.platform,
   hardenCommand,
   hardenPrincipal,
   winSystemDir,
+  loadKoffi,
   getProcessStart,
 } = {}) {
   if (latchedUnsupportedAgy.has(path)) {
@@ -1171,8 +1303,10 @@ export async function probeAntigravityQuota(path, {
   }
   let token
   if (profileDir !== undefined) {
-    token = await stagedAntigravityToken(profileDir)
-    if (token === undefined) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+    const tokenResult = await stagedAntigravityToken(profileDir, { readTokenFile })
+    if (tokenResult.status === 'missing') return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+    if (tokenResult.status !== 'ok') return { status: 'error', error: 'probe-failed' }
+    token = tokenResult.bytes
     if (signal?.aborted) {
       token.fill(0)
       return { status: 'error', error: 'probe-failed' }
@@ -1209,6 +1343,7 @@ export async function probeAntigravityQuota(path, {
           runCommand: hardenCommand,
           resolvePrincipal: hardenPrincipal,
           systemDirProbe: winSystemDir,
+          loadKoffi,
         })
         if (signal?.aborted) return { status: 'error', error: 'probe-failed' }
         // Confirm tmpHome was not swapped for a symlink/junction during async ACL hardening.
@@ -1294,6 +1429,8 @@ export async function probeAntigravityQuota(path, {
       scheduleStagedHomeCleanup(activeEntry, {
         rm: cleanupRm,
         retryDelayMs: cleanupRetryDelayMs,
+        backoffBaseMs: cleanupBackoffBaseMs,
+        backoffMaxMs: cleanupBackoffMaxMs,
       })
     }
   }

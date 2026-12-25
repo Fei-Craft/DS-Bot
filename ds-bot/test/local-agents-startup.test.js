@@ -374,3 +374,43 @@ test('Antigravity >= 1.5.30 unified Keychain global account coexists with isolat
   assert.equal(profileCall.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'named Antigravity profile must force file token storage')
   assert.equal(profileCall.options.version, 'agy 1.6.4')
 })
+
+test('persisted Antigravity profile with empty or blank configDir fails closed instead of probing the global account (P2-2)', async (t) => {
+  const { rt } = await localHost(t)
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-agy-empty-cfg-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  rt.home = home
+  rt.state.localAgents.profiles = [
+    { id: 'empty', baseRoute: 'local-antigravity', name: 'Empty', configDir: '' },
+    { id: 'spaces', baseRoute: 'local-antigravity', name: 'Spaces', configDir: '   ' },
+  ]
+
+  const seen = []
+  ENGINES['local-antigravity'].quota = {
+    ...ENGINES['local-antigravity'].quota,
+    async probe(path, options) {
+      seen.push({ path, options })
+      return { status: 'ok', groups: [] }
+    },
+  }
+  install(rt, {
+    probeVersion: async () => ({ ok: true, version: 'agy 1.6.4' }),
+    probeSignIn: async () => true,
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  for (const route of ['local-antigravity@empty', 'local-antigravity@spaces']) {
+    const view = await rt.localAgentsEndpoint('local-agent-quota', { route })
+    assert.equal(view.status, 'unsupported', `${route} must fail closed`)
+    assert.equal(seen.length, 0, `${route} must never probe the global Antigravity account`)
+  }
+
+  const batch = await rt.localAgentsEndpoint('local-agent-quotas', {})
+  assert.equal(batch.quotas['local-antigravity@empty'], undefined, 'empty configDir profile must not be quota-eligible')
+  assert.equal(batch.quotas['local-antigravity@spaces'], undefined, 'blank configDir profile must not be quota-eligible')
+  assert.equal(seen.length, 1, 'only the real global route may run in the batch warm')
+  assert.equal(seen[0].options.profileDir, undefined)
+})
