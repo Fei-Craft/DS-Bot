@@ -13,6 +13,7 @@ import { z } from 'zod'
 import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
+import { BOT_TOOLS_RETRY_MAX_ATTEMPTS, retryBotToolsDelayMs } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
@@ -438,8 +439,8 @@ test('a tool another scope already holds does not keep the retry timer running',
   await host.agentCreated('a')
   const initial = attempts
   assert.ok(initial > 0, 'the first pass tried to register')
-  for (let i = 0; i < 10; i++) t.mock.timers.tick(1000)
-  assert.equal(attempts, initial * 2, 'one retry, then the timer stays off')
+  for (let i = 0; i < 10; i++) t.mock.timers.tick(30_000)
+  assert.equal(attempts, initial, 'foreign-held tools never arm the retry timer')
 
   // The next assembly is what picks the tool up once the other scope lets go.
   agent.ctx.tools.register = register
@@ -459,11 +460,13 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   agent.ctx.effect = execute => { agentDisposers.push(execute()) }
   await host.agentCreated('a')
   const initial = attempts
-  for (let i = 0; i < 10; i++) t.mock.timers.tick(1000)
+  for (let i = 0; i < BOT_TOOLS_RETRY_MAX_ATTEMPTS; i++) {
+    t.mock.timers.tick(retryBotToolsDelayMs(i))
+  }
   assert.ok(attempts > initial)
   const exhausted = attempts
-  assert.equal(exhausted, initial * 6)
-  t.mock.timers.tick(60_000)
+  assert.equal(exhausted, initial * (BOT_TOOLS_RETRY_MAX_ATTEMPTS + 1))
+  t.mock.timers.tick(120_000)
   assert.equal(attempts, exhausted)
   for (const dispose of agentDisposers) dispose?.()
   const other = host.agentOf('b')
@@ -473,14 +476,14 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   await host.agentCreated('b')
   for (const dispose of otherDisposers) dispose?.()
   const disposed = attempts
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(60_000)
   assert.equal(attempts, disposed)
   const room = host.agentOf('r1')
   room.ctx.tools.register = () => { attempts++; throw new Error('unavailable') }
   await host.agentCreated('r1')
   await host.unload()
   const unloaded = attempts
-  t.mock.timers.tick(60_000)
+  t.mock.timers.tick(120_000)
   assert.equal(attempts, unloaded)
 })
 

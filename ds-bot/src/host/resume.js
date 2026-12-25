@@ -771,6 +771,7 @@ export function install(rt) {
       rt.refreshCoordDb?.()
       await rt.adoptLiveTurnMaps?.()
       if (disposed) return
+      rt.syncScopedTools?.({ resetRetries: true })
 
       if (rt.readOnly?.() !== undefined) return
       if (lazy && typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) {
@@ -1267,6 +1268,7 @@ export function install(rt) {
       // atomically now, but a database recovered from a crash before those repairs existed
       // (or killed between them) self-heals here instead of deadlocking silently forever.
       try {
+        rt.hydrateDispatchedSessions?.()
         const busySessionIds = new Set()
         const busyWorkIds = new Set()
         const agents = rt.ctx?.get?.('agents')
@@ -1274,7 +1276,12 @@ export function install(rt) {
           const sid = work.sessionId
           const agentStatus = sid ? agents?.get?.(sid)?.status : undefined
           if (agentStatus !== undefined && agentStatus !== 'idle') busySessionIds.add(sid)
-          if (work.kind !== 'foreground' && rt.hasWorkExternalWaits?.(work)) busyWorkIds.add(work.workId)
+          if (work.kind !== 'foreground'
+            && (rt.hasWorkExternalWaits?.(work)
+              || (sid && rt.hasDispatchedSessions?.(sid, work.workId) === true)
+              || rt.hasDispatchedSessions?.(undefined, work.workId) === true)) {
+            busyWorkIds.add(work.workId)
+          }
         }
         const pendingSecretTargetIds = new Set()
         for (const requests of Object.values(rt.state.secretRequests ?? {})) {
