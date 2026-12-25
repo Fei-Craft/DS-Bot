@@ -21,6 +21,7 @@ import {
   minimalWorkerEnv,
   probePermissionFlag,
   resolveWorkerScriptPath,
+  workerSpawnOptions,
 } from '../src/host/code-mode/sandbox-host.js'
 
 const DS_BOT_ROOT = resolve(import.meta.dirname, '..')
@@ -1021,6 +1022,30 @@ describe('code-mode sandbox host and worker', () => {
     assert.equal(electronHost.TZ, 'UTC')
     assert.equal(electronHost.SECRET_KEY, undefined)
     assert.equal(electronHost.ELECTRON_RUN_AS_NODE, '1')
+  })
+
+  it('matches Windows env keys case-insensitively in minimalWorkerEnv and enables windowsHide in workerSpawnOptions', () => {
+    const winEnv = minimalWorkerEnv({
+      windir: 'C:\\Windows',
+      Temp: 'C:\\Users\\Alice\\AppData\\Local\\Temp',
+      Tmp: 'C:\\Users\\Alice\\AppData\\Local\\Temp',
+      SystemRoot: 'C:\\Windows',
+      lc_all: 'en_US.UTF-8',
+      TEMP_TOKEN: 'secret-should-be-dropped',
+      OPENAI_API_KEY: 'sk-secret',
+    }, { node: '24.22.2' })
+    assert.deepEqual(winEnv, {
+      windir: 'C:\\Windows',
+      Temp: 'C:\\Users\\Alice\\AppData\\Local\\Temp',
+      Tmp: 'C:\\Users\\Alice\\AppData\\Local\\Temp',
+      SystemRoot: 'C:\\Windows',
+      lc_all: 'en_US.UTF-8',
+    })
+
+    const opts = workerSpawnOptions({ windir: 'C:\\Windows', SECRET: 'no' }, { node: '24.22.2', electron: '44.7.0' })
+    assert.equal(opts.windowsHide, true)
+    assert.deepEqual(opts.stdio, ['pipe', 'pipe', 'pipe'])
+    assert.deepEqual(opts.env, { windir: 'C:\\Windows', ELECTRON_RUN_AS_NODE: '1' })
   })
 
   it('resolves sandbox-worker.mjs from app.asar.unpacked when unpacked beside app.asar', () => {

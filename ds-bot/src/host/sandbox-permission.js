@@ -3,8 +3,8 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const SELF_PATH = fileURLToPath(import.meta.url)
 const DS_BOT_ROOT = resolve(import.meta.dirname, '..', '..')
@@ -13,29 +13,12 @@ export const QUICKJS_PACKAGES = [
   '@jitl/quickjs-ng-wasmfile-release-sync',
   '@jitl/quickjs-ffi-types',
 ]
-
-function parentDir(filePath) {
-  if (typeof filePath !== 'string' || filePath.length <= 1 || /^[A-Za-z]:[\\/]?$/.test(filePath)) {
-    return filePath
-  }
-  const trimmed = filePath.replace(/[\\/]+$/, '')
-  const lastSlash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
-  if (lastSlash === -1) return dirname(filePath)
-  if (lastSlash === 0) return trimmed.slice(0, 1)
-  if (lastSlash === 2 && /^[A-Za-z]:/.test(trimmed)) return trimmed.slice(0, 3)
-  return trimmed.slice(0, lastSlash)
-}
-
-function joinChild(dir, name) {
-  if (dir.endsWith('/') || dir.endsWith('\\')) return `${dir}${name}`
-  const pathSep = dir.includes('\\') && !dir.includes('/') ? '\\' : sep
-  return `${dir}${pathSep}${name}`
-}
+const MAX_RESOLVED_PACKAGES = 32
 
 function toUnpackedAsarCandidate(filePath) {
   if (typeof filePath !== 'string' || filePath.length === 0) return null
-  // Replace the innermost `/app.asar/` or `\app.asar\` segment so both POSIX and
-  // Windows paths resolve consistently (including cross-platform tests).
+  // Replace the innermost `/app.asar/` or `\app.asar\` segment symmetrically so both
+  // POSIX and Windows paths preserve their separator style (including cross-platform tests).
   let lastMatch = null
   for (const match of filePath.matchAll(/([\\/])app\.asar(?=[\\/])/g)) {
     lastMatch = match
@@ -57,40 +40,16 @@ export function unpackedAsarPath(filePath, { exists = existsSync } = {}) {
 }
 
 function enclosingNodeModules(filePath) {
-  const dir = parentDir(filePath)
-  let lastMatch = null
-  for (const match of dir.matchAll(/[\\/]node_modules(?=$|[\\/])/g)) {
-    lastMatch = match
-  }
-  if (lastMatch) return dir.slice(0, lastMatch.index + lastMatch[0].length)
-  return dir
-}
-
-function findEnclosingPackageJson(filePath, stopDir, exists) {
-  let cur = parentDir(filePath)
-  while (cur) {
-    const pkgPath = joinChild(cur, 'package.json')
-    try {
-      if (exists(pkgPath)) return pkgPath
-    } catch {}
-    if (cur === stopDir) return null
-    const next = parentDir(cur)
-    if (next === cur) return null
-    cur = next
-  }
-  return null
-}
-
-function defaultResolveSpecifier(specifier, parentPath) {
-  const parentUrl = pathToFileURL(parentPath).href
-  try {
-    return fileURLToPath(import.meta.resolve(specifier, parentUrl))
-  } catch {
-    return createRequire(parentPath).resolve(specifier)
+  let cur = dirname(filePath)
+  while (true) {
+    if (basename(cur) === 'node_modules') return cur
+    const parent = dirname(cur)
+    if (parent === cur) return dirname(filePath)
+    cur = parent
   }
 }
 
-function addReadableDir(dirs, dir, realpath = realpathSync) {
+function addReadableDir(dirs, dir) {
   if (!dir) return
   dirs.add(dir)
   // Packaged Electron builds unpack QuickJS WASM and worker modules beside app.asar.
@@ -98,98 +57,234 @@ function addReadableDir(dirs, dir, realpath = realpathSync) {
   if (unpacked) {
     dirs.add(unpacked)
     try {
-      const realUnpacked = realpath(unpacked)
+      const realUnpacked = realpathSync(unpacked)
       if (realUnpacked) dirs.add(realUnpacked)
     } catch {}
   }
 }
 
-export function workerReadAllowArgs({
-  rootDir = DS_BOT_ROOT,
-  packages = QUICKJS_PACKAGES,
-  resolveSpecifier = defaultResolveSpecifier,
-  realpath = realpathSync,
-  exists = existsSync,
-  readFile = readFileSync,
-} = {}) {
-  const dirs = new Set()
-  addReadableDir(dirs, rootDir, realpath)
+function isPackageManifest(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+  if (typeof parsed.name === 'string' && parsed.name.trim() !== '') return true
+  const hasDeps = field => field !== null && typeof field === 'object' && !Array.isArray(field) && Object.keys(field).length > 0
+  return hasDeps(parsed.dependencies) || hasDeps(parsed.optionalDependencies)
+}
+
+export function findEnclosingPackageJson(filePath, { stopDirs } = {}) {
+  let cur = dirname(filePath)
+  let fallback
+  while (true) {
+    if (basename(cur) === 'node_modules') return fallback
+    const candidate = join(cur, 'package.json')
+    if (existsSync(candidate)) {
+      try {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8'))
+        if (isPackageManifest(parsed)) return candidate
+        if (fallback === undefined) fallback = candidate
+      } catch {
+        // Ignore malformed/unreadable stub package.json and continue walking upward.
+      }
+    }
+    if (stopDirs?.has(cur)) return fallback
+    const parent = dirname(cur)
+    if (parent === cur) return fallback
+    cur = parent
+  }
+}
+
+function readPackageRuntimeDeps(pkgJsonPath) {
+  if (!pkgJsonPath) return []
   try {
-    addReadableDir(dirs, realpath(rootDir), realpath)
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
+    const deps = new Set([
+      ...Object.keys(parsed?.dependencies ?? {}),
+      ...Object.keys(parsed?.optionalDependencies ?? {}),
+    ])
+    return [...deps].sort()
+  } catch {
+    return []
+  }
+}
+
+function resolveDependencyFrom(specifier, fromFile) {
+  try {
+    return createRequire(fromFile).resolve(specifier)
+  } catch {}
+  // Fallback for ESM-only packages whose `exports` only define `"import"` (so CJS
+  // `createRequire.resolve` throws ERR_PACKAGE_PATH_NOT_EXPORTED): walk ancestor
+  // `node_modules/<specifier>/package.json` cleanly across POSIX and Windows.
+  const segments = specifier.split('/')
+  let cur = dirname(fromFile)
+  while (true) {
+    const candidate = join(cur, 'node_modules', ...segments, 'package.json')
+    if (existsSync(candidate)) return candidate
+    const parent = dirname(cur)
+    if (parent === cur) return undefined
+    cur = parent
+  }
+}
+
+export function workerReadAllowArgs({ rootDir = DS_BOT_ROOT, packages = QUICKJS_PACKAGES } = {}) {
+  const dirs = new Set()
+  const resolvedRoot = resolve(rootDir)
+  const rootStopDirs = new Set([resolvedRoot])
+  addReadableDir(dirs, resolvedRoot)
+  try {
+    const realRoot = realpathSync(resolvedRoot)
+    rootStopDirs.add(realRoot)
+    addReadableDir(dirs, realRoot)
   } catch {}
 
-  const queue = packages.map(specifier => ({ specifier, parentPath: SELF_PATH }))
-  const seenLookups = new Set()
-  const seenPkgDirs = new Set()
+  const useImportMetaResolve = resolvedRoot === DS_BOT_ROOT
+  const rootAnchor = join(resolvedRoot, 'package.json')
+  const visited = new Set()
+  const queue = []
 
-  while (queue.length > 0) {
-    const { specifier, parentPath } = queue.shift()
-    const lookupKey = `${parentPath}\0${specifier}`
-    if (seenLookups.has(lookupKey)) continue
-    seenLookups.add(lookupKey)
+  const enqueueResolved = (resolvedPath) => {
+    if (!resolvedPath || visited.size >= MAX_RESOLVED_PACKAGES) return
+    addReadableDir(dirs, enclosingNodeModules(resolvedPath))
+    let realPath = resolvedPath
+    try {
+      realPath = realpathSync(resolvedPath)
+      addReadableDir(dirs, enclosingNodeModules(realPath))
+    } catch {}
+    if (visited.has(realPath) || visited.size >= MAX_RESOLVED_PACKAGES) return
+    visited.add(realPath)
+    queue.push({ resolvedPath, realPath })
+  }
 
+  for (const specifier of packages) {
     let resolved
-    try {
-      resolved = resolveSpecifier(specifier, parentPath)
-    } catch {
-      continue
+    if (useImportMetaResolve) {
+      try {
+        resolved = fileURLToPath(import.meta.resolve(specifier))
+      } catch {}
     }
-    if (typeof resolved !== 'string' || resolved.length === 0) continue
+    if (resolved === undefined) {
+      resolved = resolveDependencyFrom(specifier, rootAnchor)
+    }
+    if (resolved !== undefined) enqueueResolved(resolved)
+  }
 
-    const nmDir = enclosingNodeModules(resolved)
-    addReadableDir(dirs, nmDir, realpath)
-
-    let realResolved = resolved
-    try {
-      realResolved = realpath(resolved)
-      addReadableDir(dirs, enclosingNodeModules(realResolved), realpath)
-    } catch {}
-
-    const pkgPath = findEnclosingPackageJson(resolved, nmDir, exists)
-    if (!pkgPath) continue
-    let pkgKey = parentDir(pkgPath)
-    try {
-      pkgKey = realpath(pkgKey)
-    } catch {}
-    if (seenPkgDirs.has(pkgKey)) continue
-    seenPkgDirs.add(pkgKey)
-
-    try {
-      const pkg = JSON.parse(readFile(pkgPath, 'utf8'))
-      const depNames = [
-        ...Object.keys(pkg?.dependencies ?? {}),
-        ...Object.keys(pkg?.optionalDependencies ?? {}),
-      ]
-      for (const dep of depNames) {
-        queue.push({ specifier: dep, parentPath: resolved })
-        if (realResolved !== resolved) {
-          queue.push({ specifier: dep, parentPath: realResolved })
-        }
-      }
-    } catch {}
+  // Walk runtime dependencies of QuickJS packages from their resolved locations so
+  // strict pnpm symlinked store layouts (where transitive deps like @jitl/quickjs-ffi-types
+  // are NOT hoisted into ds-bot/node_modules) still grant read access to their realpath stores.
+  while (queue.length > 0 && visited.size < MAX_RESOLVED_PACKAGES) {
+    const { resolvedPath, realPath } = queue.shift()
+    const realPkg = findEnclosingPackageJson(realPath, { stopDirs: rootStopDirs })
+    const realDeps = readPackageRuntimeDeps(realPkg)
+    const deps = realDeps.length > 0 || realPath === resolvedPath
+      ? realDeps
+      : readPackageRuntimeDeps(findEnclosingPackageJson(resolvedPath, { stopDirs: rootStopDirs }))
+    for (const dep of deps) {
+      if (visited.size >= MAX_RESOLVED_PACKAGES) break
+      const depPath = resolveDependencyFrom(dep, realPath) ?? resolveDependencyFrom(dep, resolvedPath)
+      if (depPath !== undefined) enqueueResolved(depPath)
+    }
   }
 
   return [...dirs].map(dir => `--allow-fs-read=${dir}`)
 }
 
-let cachedPermissionSupport = null
+const permissionSupportCache = new Map()
 
-export function probePermissionFlag(env = {}) {
-  if (cachedPermissionSupport !== null) return cachedPermissionSupport
+function defaultProbeFiles() {
+  const candidates = [
+    unpackedAsarPath(join(DS_BOT_ROOT, 'package.json')),
+    unpackedAsarPath(SELF_PATH),
+  ]
+  const rootAnchor = join(DS_BOT_ROOT, 'package.json')
+  for (const specifier of QUICKJS_PACKAGES) {
+    let resolved
+    try {
+      resolved = fileURLToPath(import.meta.resolve(specifier))
+    } catch {
+      resolved = resolveDependencyFrom(specifier, rootAnchor)
+    }
+    if (resolved) candidates.push(unpackedAsarPath(resolved))
+  }
+  return [...new Set(candidates.filter(file => {
+    try {
+      return existsSync(file)
+    } catch {
+      return false
+    }
+  }))]
+}
+
+export function hasUnsupportedPermissionPath(args) {
+  if (!Array.isArray(args)) return false
+  return args.some(arg => {
+    if (typeof arg !== 'string') return false
+    const value = arg.startsWith('--allow-fs-read=')
+      ? arg.slice('--allow-fs-read='.length)
+      : arg
+    return value.includes(',')
+  })
+}
+
+function summarizeProbeFailure(res) {
+  if (res?.error?.message) return res.error.message
+  const stderr = String(res?.stderr ?? '').trim()
+  if (stderr) {
+    const lines = stderr.split('\n').map(line => line.trim()).filter(Boolean)
+    const errLine = lines.find(line => /(?:Error\b|ERR_[A-Z_]+)/.test(line))
+    if (errLine) return errLine.slice(0, 240)
+    return lines.slice(0, 3).join(' | ').slice(0, 240)
+  }
+  return `exit ${res?.status}`
+}
+
+export function probePermissionFlag(env = {}, options) {
+  const useCache = options === undefined
+  const cacheKey = String(Boolean(env?.ELECTRON_RUN_AS_NODE))
+  if (useCache && permissionSupportCache.has(cacheKey)) {
+    return permissionSupportCache.get(cacheKey)
+  }
+
+  const allowArgs = options?.allowArgs ?? workerReadAllowArgs()
+  const probeFiles = options?.probeFiles ?? defaultProbeFiles()
+  const spawn = options?.spawn ?? spawnSync
+  const warn = options?.warn ?? console.warn
+
+  const record = result => {
+    if (useCache) permissionSupportCache.set(cacheKey, result)
+    return result
+  }
+
+  // Node splits `--allow-fs-read` on ASCII `,` (and warns even on Node 24),
+  // truncating paths such as `C:\Users\Smith, John\...` and causing worker
+  // launches to fail with ERR_ACCESS_DENIED even though `-e ''` exits 0.
+  if (hasUnsupportedPermissionPath(allowArgs) || hasUnsupportedPermissionPath(probeFiles)) {
+    warn('[sandbox-permission] Disabling Node --permission: allowlist path contains a comma (","); running QuickJS WASM sandbox without --permission.')
+    return record(false)
+  }
+
+  const probeCode = probeFiles.length > 0
+    ? `const fs = require('node:fs'); for (const p of ${JSON.stringify(probeFiles)}) fs.readFileSync(p)`
+    : ''
+
+  let supported = false
   try {
-    const res = spawnSync(
+    const res = spawn(
       process.execPath,
-      ['--permission', ...workerReadAllowArgs(), '-e', ''],
+      ['--permission', ...allowArgs, '-e', probeCode],
       {
         env,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'pipe'],
+        encoding: 'utf8',
         timeout: 5000,
         windowsHide: true,
       },
     )
-    cachedPermissionSupport = res.status === 0 && !res.error
-  } catch {
-    cachedPermissionSupport = false
+    supported = res.status === 0 && !res.error
+    if (!supported) {
+      const reason = summarizeProbeFailure(res)
+      warn(`[sandbox-permission] Disabling Node --permission: allowlist read probe failed (${reason}); running QuickJS WASM sandbox without --permission.`)
+    }
+  } catch (err) {
+    warn(`[sandbox-permission] Disabling Node --permission: allowlist read probe threw (${err?.message ?? err}); running QuickJS WASM sandbox without --permission.`)
+    supported = false
   }
-  return cachedPermissionSupport
+  return record(supported)
 }

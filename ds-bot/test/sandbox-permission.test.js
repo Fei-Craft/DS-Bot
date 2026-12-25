@@ -6,6 +6,8 @@ import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   QUICKJS_PACKAGES,
+  hasUnsupportedPermissionPath,
+  probePermissionFlag,
   unpackedAsarPath,
   workerReadAllowArgs,
 } from '../src/host/sandbox-permission.js'
@@ -89,48 +91,53 @@ describe('sandbox-permission', () => {
     )
   })
 
-  it('walks transitive QuickJS dependencies across isolated node_modules and adds app.asar.unpacked read roots', () => {
-    const files = new Map([
-      [
-        '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/.pnpm/quickjs-emscripten-core@0.32.0/node_modules/quickjs-emscripten-core/package.json',
-        JSON.stringify({
-          name: 'quickjs-emscripten-core',
-          dependencies: { '@jitl/quickjs-ffi-types': '0.32.0' },
-        }),
-      ],
-      [
-        '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/.pnpm/@jitl+quickjs-ffi-types@0.32.0/node_modules/@jitl/quickjs-ffi-types/package.json',
-        JSON.stringify({
-          name: '@jitl/quickjs-ffi-types',
-          // Include a cycle back to verify termination.
-          optionalDependencies: { 'quickjs-emscripten-core': '0.32.0', 'missing-optional': '1.0.0' },
-        }),
-      ],
-    ])
+  it('adds app.asar and app.asar.unpacked read roots across transitive QuickJS deps and skips type-module shims', (t) => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-asar-allow-')))
+    t.after(() => rmSync(work, { recursive: true, force: true }))
 
-    const coreEntry = '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/.pnpm/quickjs-emscripten-core@0.32.0/node_modules/quickjs-emscripten-core/dist/index.mjs'
-    const ffiEntry = '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/.pnpm/@jitl+quickjs-ffi-types@0.32.0/node_modules/@jitl/quickjs-ffi-types/dist/index.mjs'
+    const asarNodeModules = join(work, 'Resources', 'app.asar', 'node_modules')
+    const unpackedNodeModules = join(work, 'Resources', 'app.asar.unpacked', 'node_modules')
+    const asarDsBot = join(asarNodeModules, 'ds-bot')
+    const corePkg = join(asarNodeModules, 'quickjs-emscripten-core')
+    const ffiPkg = join(corePkg, 'node_modules', '@jitl', 'quickjs-ffi-types')
 
-    const args = workerReadAllowArgs({
-      rootDir: '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/ds-bot',
+    mkdirSync(asarDsBot, { recursive: true })
+    mkdirSync(join(corePkg, 'dist', 'esm'), { recursive: true })
+    mkdirSync(join(ffiPkg, 'dist'), { recursive: true })
+    mkdirSync(join(unpackedNodeModules, 'ds-bot'), { recursive: true })
+
+    writeFileSync(join(asarDsBot, 'package.json'), JSON.stringify({
+      name: 'ds-bot-fixture',
+      type: 'module',
+      dependencies: { 'quickjs-emscripten-core': '0.32.0' },
+    }))
+    writeFileSync(join(corePkg, 'package.json'), JSON.stringify({
+      name: 'quickjs-emscripten-core',
+      main: './dist/esm/index.js',
+      dependencies: { '@jitl/quickjs-ffi-types': '0.32.0' },
+    }))
+    // Stub package.json inside dist/esm must not hide the real package manifest above it.
+    writeFileSync(join(corePkg, 'dist', 'esm', 'package.json'), JSON.stringify({ type: 'module' }))
+    writeFileSync(join(corePkg, 'dist', 'esm', 'index.js'), 'export {}\n')
+    writeFileSync(join(ffiPkg, 'package.json'), JSON.stringify({
+      name: '@jitl/quickjs-ffi-types',
+      exports: { '.': { import: './dist/index.mjs' } },
+      // Cycle back to verify bounded termination.
+      optionalDependencies: { 'quickjs-emscripten-core': '0.32.0', 'missing-optional': '1.0.0' },
+    }))
+    writeFileSync(join(ffiPkg, 'dist', 'index.mjs'), 'export {}\n')
+
+    const allowed = new Set(workerReadAllowArgs({
+      rootDir: asarDsBot,
       packages: ['quickjs-emscripten-core'],
-      resolveSpecifier: (specifier, parentPath) => {
-        if (specifier === 'quickjs-emscripten-core') return coreEntry
-        if (specifier === '@jitl/quickjs-ffi-types' && parentPath === coreEntry) return ffiEntry
-        throw new Error(`not found: ${specifier} from ${parentPath}`)
-      },
-      realpath: p => p,
-      exists: p => files.has(p),
-      readFile: p => files.get(p),
-    })
+    }))
 
-    const allowed = new Set(args)
-    assert.ok(allowed.has('--allow-fs-read=/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/ds-bot'))
-    assert.ok(allowed.has('--allow-fs-read=/Applications/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/ds-bot'))
-    assert.ok(allowed.has('--allow-fs-read=/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/.pnpm/quickjs-emscripten-core@0.32.0/node_modules'))
-    assert.ok(allowed.has('--allow-fs-read=/Applications/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/.pnpm/quickjs-emscripten-core@0.32.0/node_modules'))
-    assert.ok(allowed.has('--allow-fs-read=/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/.pnpm/@jitl+quickjs-ffi-types@0.32.0/node_modules'))
-    assert.ok(allowed.has('--allow-fs-read=/Applications/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/.pnpm/@jitl+quickjs-ffi-types@0.32.0/node_modules'))
+    assert.ok(allowed.has(`--allow-fs-read=${asarDsBot}`))
+    assert.ok(allowed.has(`--allow-fs-read=${join(unpackedNodeModules, 'ds-bot')}`))
+    assert.ok(allowed.has(`--allow-fs-read=${asarNodeModules}`))
+    assert.ok(allowed.has(`--allow-fs-read=${unpackedNodeModules}`))
+    assert.ok(allowed.has(`--allow-fs-read=${join(corePkg, 'node_modules')}`))
+    assert.ok(allowed.has(`--allow-fs-read=${join(unpackedNodeModules, 'quickjs-emscripten-core', 'node_modules')}`))
   })
 
   it('launches script-runner and sandbox-host from app.asar.unpacked when loaded under an app.asar directory and surfaces bounded stderr', async (t) => {
@@ -181,5 +188,85 @@ describe('sandbox-permission', () => {
       err => /Script stopped before it finished \(exit 1\):/.test(err.message)
         && /simulated unpacked boot failure/.test(err.message),
     )
+  })
+
+  it('detects comma-containing allowlist paths and disables --permission safely with a warning', () => {
+    assert.equal(hasUnsupportedPermissionPath(['--allow-fs-read=/Users/alice/ds-bot']), false)
+    assert.equal(hasUnsupportedPermissionPath(['--allow-fs-read=/Users/Smith, John/ds-bot']), true)
+    assert.equal(hasUnsupportedPermissionPath(['--allow-fs-read=C:\\Users\\Smith, John\\AppData\\Local\\Programs\\DS Bot\\resources\\app.asar.unpacked\\node_modules\\ds-bot']), true)
+    assert.equal(hasUnsupportedPermissionPath(['/Users/Team, Dev/app']), true)
+    assert.equal(hasUnsupportedPermissionPath(null), false)
+
+    const warnings = []
+    let spawnCalled = false
+    const supported = probePermissionFlag({}, {
+      allowArgs: ['--allow-fs-read=C:\\Users\\Smith, John\\ds-bot'],
+      probeFiles: [],
+      spawn: () => {
+        spawnCalled = true
+        return { status: 0 }
+      },
+      warn: msg => warnings.push(msg),
+    })
+    assert.equal(supported, false)
+    assert.equal(spawnCalled, false)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /comma/i)
+
+    // Also refuses when a probe file path itself contains a comma.
+    const fileWarnings = []
+    const supportedFile = probePermissionFlag({}, {
+      allowArgs: ['--allow-fs-read=/Users/clean/ds-bot'],
+      probeFiles: ['/Users/Team, Dev/ds-bot/package.json'],
+      spawn: () => {
+        spawnCalled = true
+        return { status: 0 }
+      },
+      warn: msg => fileWarnings.push(msg),
+    })
+    assert.equal(supportedFile, false)
+    assert.equal(spawnCalled, false)
+    assert.equal(fileWarnings.length, 1)
+  })
+
+  it('probePermissionFlag verifies real file reads under --permission and falls back with a warning when unreadable', (t) => {
+    const probeEnv = process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}
+    // Only test real Node --permission behavior when the runtime supports it.
+    if (!probePermissionFlag(probeEnv)) return
+
+    const work = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-perm-probe-')))
+    t.after(() => rmSync(work, { recursive: true, force: true }))
+    const allowedDir = join(work, 'allowed')
+    const deniedDir = join(work, 'denied')
+    mkdirSync(allowedDir, { recursive: true })
+    mkdirSync(deniedDir, { recursive: true })
+    const allowedFile = join(allowedDir, 'ok.json')
+    const deniedFile = join(deniedDir, 'secret.json')
+    writeFileSync(allowedFile, '{"ok":true}')
+    writeFileSync(deniedFile, '{"secret":true}')
+
+    const okWarnings = []
+    assert.equal(
+      probePermissionFlag(probeEnv, {
+        allowArgs: [`--allow-fs-read=${allowedDir}`],
+        probeFiles: [allowedFile],
+        warn: msg => okWarnings.push(msg),
+      }),
+      true,
+    )
+    assert.deepEqual(okWarnings, [])
+
+    // Unlike `-e ''`, reading a file outside the allowlist fails the probe and logs a warning.
+    const failWarnings = []
+    assert.equal(
+      probePermissionFlag(probeEnv, {
+        allowArgs: [`--allow-fs-read=${allowedDir}`],
+        probeFiles: [deniedFile],
+        warn: msg => failWarnings.push(msg),
+      }),
+      false,
+    )
+    assert.equal(failWarnings.length, 1)
+    assert.match(failWarnings[0], /ERR_ACCESS_DENIED|Access to this API has been restricted/)
   })
 })
