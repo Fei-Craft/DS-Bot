@@ -484,7 +484,46 @@ export function installPluginManagerBridge(rt, api) {
         return failResult('operation-error', error.message)
       }
       try {
-        const result = await enqueueMutation(exec.signal, () => pluginManager.setPluginEnabled(rawTarget, args.enabled))
+        const result = await enqueueMutation(exec.signal, async () => {
+          const usePreEnableGate = args.enabled && typeof rt.plugins?.enableDshPluginGated === 'function'
+          const beforeTools = args.enabled && !usePreEnableGate && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
+          const res = usePreEnableGate
+            ? await rt.plugins.enableDshPluginGated(rawTarget, { row: entry, deferUnmask: true })
+            : await pluginManager.setPluginEnabled(rawTarget, args.enabled)
+          const resApp = res?.application ?? res?.outcome
+          if (args.enabled && (resApp === 'applied' || resApp === 'restart-required')) {
+            if (resApp === 'applied' && !usePreEnableGate && ownerPkg) {
+              await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
+                rt.warn?.('ds-bot: capture tools after set_plugin failed: %s', error)
+              })
+            }
+            const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after set_plugin failed: %s', error)
+            })
+            const synced = await rt.plugins?.syncExternalPluginToggle?.(rawTarget, true, res, {
+              beforeTools: resApp === 'applied' ? beforeTools : null,
+              ownerPkg,
+              enforcementGenBefore: genBefore,
+            }).catch((error) => {
+              rt.warn?.('ds-bot: sync after set_plugin failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after set_plugin failed: %s', error)
+              })
+            }
+          } else {
+            await rt.plugins?.syncExternalPluginToggle?.(rawTarget, args.enabled, res, { beforeTools, ownerPkg }).catch((error) => {
+              rt.warn?.('ds-bot: sync after set_plugin failed: %s', error)
+            })
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after set_plugin failed: %s', error)
+            })
+          }
+          return res
+        })
         return okResult(attachNextStep(result, rawTarget))
       } catch (error) {
         return failResult('operation-error', error?.message || 'Could not update plugin entry state.')
@@ -503,7 +542,8 @@ export function installPluginManagerBridge(rt, api) {
 
     if (action === 'install_bundle') {
       const enableAfterInstall = args.enabled !== false
-      const registry = typeof args.registry === 'string' && args.registry.trim() ? args.registry.trim() : undefined
+      const registry = (typeof args.registry === 'string' && args.registry.trim() ? args.registry.trim() : undefined)
+        || (typeof item?.installRegistry === 'string' && item.installRegistry.trim() ? item.installRegistry.trim() : undefined)
       const approvedBuilds = Array.isArray(args.approvedBuilds)
         ? [...new Set(args.approvedBuilds.map(entry => String(entry ?? '').trim()).filter(Boolean))]
         : []
@@ -535,7 +575,13 @@ export function installPluginManagerBridge(rt, api) {
         }
       }
       if (!api.canInstallBundles()) {
-        return failResult('operation-error', `Plugin installation is unavailable in this environment. Tell the user to install manually via: dsh plugin --profile <profile> add ${installSpec}`)
+        const safeBare = !registry && !installSpec.startsWith('-') && /^[A-Za-z0-9@._/:#+-]+$/.test(installSpec)
+        const safePath = !registry && !installSpec.startsWith('-') && /^[A-Za-z0-9@._/:#+-]+&path:[A-Za-z0-9._/-]+$/.test(installSpec)
+          && installSpec.slice(installSpec.indexOf('&path:') + 6).split('/').every(seg => seg && seg !== '.' && seg !== '..')
+        const hint = safeBare
+          ? ` Tell the user to install manually via: dsh plugin --profile <profile> add ${installSpec}`
+          : (safePath ? ` Tell the user to install manually via: dsh plugin --profile <profile> add "${installSpec}"` : '')
+        return failResult('operation-error', `Plugin installation is unavailable in this environment.${hint}`)
       }
       try {
         await api.assertInstallAllowed({ id: item?.id, spec: installSpec, signal: exec.signal })
@@ -655,8 +701,11 @@ export function installPluginManagerBridge(rt, api) {
             : 'applied'
         const restartReason = pmResult?.restartReason || pending?.reason || undefined
         const slotActive = item.slot ? nextView?.slots?.[item.slot]?.active : undefined
+        const hasMask = Boolean(item.packageName && api.hasToolMaskFor?.(item.packageName))
         const nextStep = application === 'restart-required'
-          ? `Tell the user to restart DS Bot to finish unloading ${item.packageName || item.id}${restartReason ? ` (${restartReason})` : ''}; its tools are hidden until restart.`
+          ? (hasMask
+            ? `Tell the user to restart DS Bot to finish unloading ${item.packageName || item.id}${restartReason ? ` (${restartReason})` : ''}; its tools are hidden until restart.`
+            : `Tell the user to restart DS Bot to finish unloading ${item.packageName || item.id}${restartReason ? ` (${restartReason})` : ''}; any tools it registered remain active until restart.`)
           : application === 'overridden'
             ? 'Saved, but a higher-priority layer such as the agent preset overrides this change; tell the user it is not in effect.'
             : undefined

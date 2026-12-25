@@ -1,7 +1,8 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
@@ -86,8 +87,8 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
   }
 })
 
-export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, items, roster, sessionId, children }) {
-  return h(EventGroup, { groupKey, items, roster, sessionId }, children)
+export const SessionEventGroupRow = memo(function SessionEventGroupRow({ groupKey, items, roster, sessionId, actions, align = 'start', children }) {
+  return h(EventGroup, { groupKey, items, roster, sessionId, actions, align }, children)
 })
 
 function triggerTitle(row) {
@@ -408,12 +409,14 @@ export const SessionChangesRow = memo(function SessionChangesRow({ row, sessionI
     })
     return () => { alive = false }
   }, [cacheKey, sessionId, row.seq])
+  if (!changes) return null
   const hasGroupTime = showGroupTime && Number.isFinite(row.groupTime)
-  if (!changes && !hasGroupTime) return null
   if (!hasGroupTime) return h(ChangesCard, { changes, actions })
-  return h('div', { className: 'dsb-changes-group', 'data-attached': row.attachedToAssistant ? '' : undefined },
-    changes ? h(ChangesCard, { changes, actions }) : null,
-    h('div', { className: 'bt-utime', title: clockLabel(row.groupTime) }, messageClock(row.groupTime)))
+  return h('div', {
+    className: 'dsb-changes-group',
+    title: clockLabel(row.groupTime),
+    'data-attached': row.attachedToAssistant ? '' : undefined,
+  }, h(ChangesCard, { changes, actions }))
 })
 
 export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) {
@@ -446,4 +449,124 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
   h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
   open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
+})
+
+const CLASSIC_TIME_SEPARATOR_GAP_MS = 18e5
+
+function classicRowMeta(row, showThinking) {
+  if (!row || typeof row !== 'object') return null
+  if (row.kind === 'part-start') return { reset: true }
+  // SessionChangesRow returns null until workspace-changes has a non-empty result;
+  // never let an async-empty changes row own or advance the classic timeline.
+  if (row.kind === 'changes') return null
+  if (row.kind === 'assistant') {
+    const visible = (row.texts?.length ?? 0) > 0
+      || (row.images?.length ?? 0) > 0
+      || (showThinking && ((row.activity?.length ?? 0) > 0 || (row.reasoning ?? '') !== ''))
+    if (!visible) return null
+  }
+  const endTime = Number.isFinite(row.endTime) ? row.endTime : row.time
+  return {
+    time: Number.isFinite(row.time) ? row.time : undefined,
+    endTime: Number.isFinite(endTime) ? endTime : undefined,
+  }
+}
+
+function advanceClassicTime(rows, prevTime, showThinking) {
+  let next = prevTime
+  for (const row of rows) {
+    const meta = classicRowMeta(row, showThinking)
+    if (!meta) continue
+    if (meta.reset) { next = undefined; continue }
+    if (meta.endTime !== undefined) next = meta.endTime
+  }
+  return next
+}
+
+function firstClassicTime(rows, showThinking) {
+  for (const row of rows) {
+    const meta = classicRowMeta(row, showThinking)
+    if (meta?.time !== undefined) return meta.time
+  }
+  return undefined
+}
+
+// Classic rows are rendered one segment at a time (TurnProcessBar folds tool steps),
+// so separators are decided here across segments while each segment renders without
+// its own separator. The fallback renderTranscriptRows path handles the ungrouped list.
+function renderClassicGrouped(props, renderRows) {
+  const segments = groupClassicTurnRows(props.rows)
+  let prevTime = props.initialPrevTime
+  const elements = segments.flatMap((seg) => {
+    if (seg.kind === 'turn-process') {
+      const firstTime = firstClassicTime(seg.rows, props.showThinking)
+      const pause = Number.isFinite(firstTime)
+        && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
+      const inner = renderRows({ ...props, rows: seg.rows, inProcess: true, initialPrevTime: prevTime, timeSeparators: false })
+      prevTime = advanceClassicTime(seg.rows, prevTime, props.showThinking)
+      if (inner.length === 0) return []
+      return [
+        ...(pause ? [h('div', { key: `${seg.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime))] : []),
+        h(TurnProcessBar, { key: seg.key, group: seg }, inner),
+      ]
+    }
+    const row = seg.row
+    const rowKey = row?.domKey ?? row?.key ?? ''
+    const firstTime = firstClassicTime([row], props.showThinking)
+    const pause = Number.isFinite(firstTime)
+      && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
+    const rendered = renderRows({ ...props, rows: [row], initialPrevTime: prevTime, timeSeparators: false })
+    prevTime = advanceClassicTime([row], prevTime, props.showThinking)
+    if (rendered.length === 0) return []
+    const separator = pause ? h('div', { key: `${rowKey}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime)) : null
+    if (separator === null) return rendered
+    const first = rendered[0]
+    const firstKey = first?.key ?? first?.props?.key
+    if (typeof firstKey === 'string' && firstKey.endsWith(':new')) return [first, separator, ...rendered.slice(1)]
+    return [separator, ...rendered]
+  })
+  return { elements, prevTime }
+}
+
+export const ClassicGroupedRows = memo(function ClassicGroupedRows({
+  visibleCommitted,
+  live,
+  baseRowProps,
+  rowProps,
+  sliceSpeakers,
+  slicePrevTime,
+  slicePrevWasUser,
+  committedSpeakers,
+  renderRows,
+}) {
+  const settledCacheRef = useRef({ source: null, len: -1, settled: null })
+  const split = useMemo(() => {
+    const next = splitClassicTrailingOpenTurn(visibleCommitted, live)
+    const cache = settledCacheRef.current
+    if (cache.source === visibleCommitted && cache.len === next.settled.length && cache.settled !== null) {
+      return { settled: cache.settled, trailing: next.trailing }
+    }
+    settledCacheRef.current = { source: visibleCommitted, len: next.settled.length, settled: next.settled }
+    return next
+  }, [visibleCommitted, live])
+  const committedResult = useMemo(() => renderClassicGrouped({
+    ...baseRowProps,
+    thinkingAt: undefined,
+    rows: split.settled,
+    initialSpeakers: sliceSpeakers,
+    initialPrevTime: slicePrevTime,
+    initialPrevWasUser: slicePrevWasUser,
+    wrapVirtualRow: null,
+    skipLeadingPartStartKey: null,
+  }, renderRows), [baseRowProps, split.settled, sliceSpeakers, slicePrevTime, slicePrevWasUser, renderRows])
+  const committedElements = committedResult.elements
+  const liveElements = split.trailing.length === 0 && live.length === 0
+    ? []
+    : renderClassicGrouped({
+      ...rowProps,
+      rows: [...split.trailing, ...live],
+      initialSpeakers: committedSpeakers,
+      initialPrevTime: committedResult.prevTime,
+    }, renderRows).elements
+  return h(Fragment, null, ...committedElements, ...liveElements)
 })

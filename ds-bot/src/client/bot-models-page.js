@@ -3,7 +3,7 @@ import { BotAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { CheckIcon } from './icons.js'
 import { ModelMenu, modelOf } from './model-menu.js'
-import { isLocalRoute, routeOf } from './agent-routes.js'
+import { isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { SKIP_LOCAL_AGENT, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
 import { t } from './i18n.js'
 

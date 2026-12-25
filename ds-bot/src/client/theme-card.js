@@ -1,7 +1,7 @@
 // What a theme and an accent look like wherever they are picked: Settings → Appearance and
 // the Settings input (settings-intent.js) draw the same cards and swatches.
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { ACCENT_INKS, INKS } from './inks.js'
+import { ACCENT_INKS, INKS } from '../shared/inks.js'
 import { t } from './i18n.js'
 import { SPRING_TAP } from './motion.js'
 

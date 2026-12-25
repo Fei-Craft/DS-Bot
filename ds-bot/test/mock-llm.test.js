@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { buildFullSkillCatalogText, buildSkillCatalogDiffText } from '../src/host/skill-catalog-diff.js'
 
 const MOCK = fileURLToPath(new URL('../dev/mock-llm.mjs', import.meta.url))
 
@@ -21,10 +22,11 @@ async function call(url, messages, names = ['list_bots']) {
   let text = ''
   const tools = []
   for (const event of events) {
-    if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') tools.push({ id: event.content_block.id, name: event.content_block.name })
+    if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') tools.push({ id: event.content_block.id, name: event.content_block.name, json: '' })
+    if (event.type === 'content_block_delta' && event.delta.type === 'input_json_delta') tools.at(-1).json += event.delta.partial_json
     if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') text += event.delta.text
   }
-  return { text, tools }
+  return { text, tools: tools.map(({ json, ...used }) => ({ ...used, input: JSON.parse(json || '{}') })) }
 }
 
 // Append the reply and its tool results, as the next model request would carry them.
@@ -64,6 +66,25 @@ test('code-mode smoke calls run_code only when offered and reports its result', 
   assert.equal((await call(url, messages, ['run_code'])).text, 'Code-mode ok: CODE_MODE_OK')
   messages.at(-1).content[0].is_error = true
   assert.equal((await call(url, messages, ['run_code'])).text, 'Code-mode failed: CODE_MODE_OK')
+})
+
+test('a tool that Code Mode keeps for scripts is called in one, and its result read as usual', async t => {
+  const { renderScriptSdk } = await import('../src/host/code-mode/sdk-gen.js')
+  const url = await startMock(t)
+  const parameters = { type: 'object', properties: { query: { type: 'string' } } }
+  const sdk = renderScriptSdk([{ name: 'bot_recall', description: 'Search the memory.', parameters }], { mode: 'layered', includeGuidance: true })
+  const messages = [{ role: 'system', content: sdk }, { role: 'user', content: '回忆 out' }]
+  // Offered directly, it is called directly.
+  assert.deepEqual((await call(url, messages, ['bot_recall', 'run_code'])).tools.map(used => used.name), ['bot_recall'])
+  const out = await call(url, messages, ['run_code'])
+  assert.deepEqual(out.tools.map(used => used.name), ['run_code'])
+  const code = out.tools[0].input.code
+  assert.equal(code, 'return await tools.bot_recall({"query":"out"})')
+  messages.push(
+    { role: 'assistant', content: [{ type: 'tool_use', id: out.tools[0].id, name: 'run_code', input: { code } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: out.tools[0].id, content: 'Ship on Friday\n[Script completed · 0.1 s · 1 call · no log]' }] },
+  )
+  assert.equal((await call(url, messages, ['run_code'])).text, '记忆里有：\nShip on Friday')
 })
 
 // "长任务 N [K]" adds about K×1000 characters per step, defaulting to 4. A missing K once
@@ -149,4 +170,23 @@ test('mock-llm strips conversation-layer memory blocks and reads latest group Me
     { role: 'user', content: '[Group chat "Dev"]\n\nThis round so far:\nUser: 记住 产物放 out 目录' },
   ], ['bot_remember', 'list_bots'])
   assert.deepEqual(groupAdmin.tools.map(used => used.name), ['bot_remember'])
+})
+
+// The texts come from the code that writes them for a Bot, so a new wording there fails here.
+test('查能力 reports the skills of the last full catalog with the later changes applied', async t => {
+  const url = await startMock(t)
+  const skill = (name, description) => ({ name, description })
+  const first = [skill('demo-a', 'First'), skill('demo-b', 'Second'), skill('other', 'Not asked for')]
+  const second = [skill('demo-a', 'First, rewritten'), skill('demo-c', 'Third'), skill('other', 'Not asked for')]
+  const seen = async (...catalogs) => {
+    const messages = [...catalogs, '查能力 demo'].map(text => ({ role: 'user', content: [{ type: 'text', text }] }))
+    return (await call(url, messages)).text.split('；技能 ')[1]
+  }
+  const full = buildFullSkillCatalogText(first)
+  const changes = buildSkillCatalogDiffText(first, second)
+  assert.match(changes, /Added skills:[\s\S]*Updated skills:[\s\S]*Removed skills/)
+  assert.equal(await seen(full), 'demo-a（First）, demo-b（Second）')
+  assert.equal(await seen(full, changes), 'demo-a（First, rewritten）, demo-c（Third）')
+  assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
+  assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
 })

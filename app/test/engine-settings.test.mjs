@@ -33,6 +33,10 @@ const entryCode = `
     DefaultPermissionPresetItem,
   } from './ui/src/engine-settings.js'
   export {
+    createEngineSettingsHandlers,
+    engineCaches,
+  } from './ui/src/engine-settings/state.js'
+  export {
     publishDesktopAccountState,
     createDesktopAccountBridge,
   } from './ui/src/deepseek-account.js'
@@ -3010,4 +3014,154 @@ test('Engine PluginsSettingsPage keeps switch enabled to turn off an already-ena
     toggled.map(item => ({ name: item.name, enabled: item.enabled })),
     [{ name: '@deepseek-ai/dsh-cua-bundle', enabled: false }],
   )
+})
+
+test('PluginsSettingsPage shares engine settings handlers with cache sync, combined bot/stale reload, and busyKey locking', async () => {
+  let rev = 1
+  let timeoutMs = 30000
+  let secretSet = false
+  let rejectStale = false
+  let holdMutate = null
+  const calls = []
+  const { mod } = loadMod(async (endpoint, payload) => {
+    calls.push([endpoint, payload])
+    if (endpoint === 'engine-plugins-list') return { available: true, bundles: [], plugins: [] }
+    if (endpoint === 'engine-settings-list') {
+      return {
+        available: true,
+        writable: true,
+        documentPath: '/tmp/profile/cordis.patch.yml',
+        namespaces: [{
+          ns: 'custom-plugin',
+          autoGenerate: true,
+          revision: rev,
+          value: { timeoutMs },
+          base: { timeoutMs: 30000 },
+          user: timeoutMs === 30000 ? {} : { timeoutMs },
+          secrets: [{ path: ['apiKey'], set: secretSet }],
+          schema: {
+            type: 'object',
+            dict: {
+              timeoutMs: { type: 'number', meta: { default: 30000 } },
+              apiKey: { type: 'string', meta: { role: 'secret' } },
+            },
+          },
+        }],
+      }
+    }
+    if (endpoint === 'engine-settings-mutate') {
+      if (holdMutate) {
+        await holdMutate
+      }
+      if (rejectStale) {
+        const err = new Error('stale revision')
+        err.code = 'bot/stale'
+        rev += 1
+        timeoutMs = 90000
+        throw err
+      }
+      rev += 1
+      for (const op of payload.ops) {
+        if (op.path[0] === 'timeoutMs' && op.op === 'set') timeoutMs = op.value
+        if (op.path[0] === 'apiKey' && op.op === 'set') secretSet = true
+      }
+      return {
+        ns: 'custom-plugin',
+        autoGenerate: true,
+        revision: rev,
+        value: { timeoutMs },
+        base: { timeoutMs: 30000 },
+        user: timeoutMs === 30000 ? {} : { timeoutMs },
+        secrets: [{ path: ['apiKey'], set: secretSet }],
+        schema: {
+          type: 'object',
+          dict: {
+            timeoutMs: { type: 'number', meta: { default: 30000 } },
+            apiKey: { type: 'string', meta: { role: 'secret' } },
+          },
+        },
+      }
+    }
+    return {}
+  })
+
+  const props = { readOnly: false, subTarget: 'custom-plugin' }
+  const harness = createHarness(mod.PluginsSettingsPage, props)
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  let tree = harness.render(props)
+
+  // 1. Staged settings save mutates namespace and synchronizes engineCaches.settings.
+  const numberInput = () => findAll(tree, n => n.type === 'input' && n.props?.type === 'number')[0]
+  numberInput().props.onChange({ target: { value: '45000' } })
+  tree = harness.render(props)
+  const formSaveBtn = () => findAll(tree, n => n.type === 'button' && textOf(n) === 'Save').at(-1)
+  assert.equal(formSaveBtn().props.disabled, false)
+  formSaveBtn().props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 2, 'saveNamespaces updates engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].value.timeoutMs, 45000, 'saveNamespaces updates engineCaches.settings value')
+
+  // 2. Secret field mutation (mutateField) synchronizes engineCaches.settings and sets shared busyKey while in-flight.
+  let releaseMutate
+  holdMutate = new Promise((resolve) => { releaseMutate = resolve })
+  const secretInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'password')[0]
+  secretInput.props.onChange({ target: { value: 'sk-plugin-key' } })
+  tree = harness.render(props)
+  const secretSaveBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Save')[0]
+  secretSaveBtn.props.onClick()
+  tree = harness.render(props)
+  assert.equal(numberInput().props.disabled, true, 'in-flight mutateField disables sibling controls via shared busyKey')
+  releaseMutate()
+  holdMutate = null
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 3, 'mutateField updates engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].secrets[0].set, true, 'mutateField updates engineCaches.settings secrets')
+  assert.equal(numberInput().props.disabled, false, 'controls re-enable after mutateField settles')
+
+  // 3. bot/stale error in PluginsSettingsPage triggers combined load (both engine-plugins-list and engine-settings-list).
+  const callsBeforeStale = calls.length
+  rejectStale = true
+  numberInput().props.onChange({ target: { value: '50000' } })
+  tree = harness.render(props)
+  formSaveBtn().props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  const staleCalls = calls.slice(callsBeforeStale).map(([ep]) => ep)
+  assert.ok(staleCalls.includes('engine-settings-mutate'), 'attempted settings mutation')
+  assert.ok(staleCalls.includes('engine-plugins-list'), 'bot/stale in PluginsSettingsPage reloads plugins list via combined load')
+  assert.ok(staleCalls.includes('engine-settings-list'), 'bot/stale in PluginsSettingsPage reloads settings list via combined load')
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 4, 'combined reload refreshes engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].value.timeoutMs, 90000, 'combined reload refreshes engineCaches.settings value')
+  assert.equal(numberInput().props.value, '50000', 'preserves unsaved draft across bot/stale reload')
+
+  // Retrying Save after bot/stale reload sends the refreshed revision (4) and succeeds.
+  rejectStale = false
+  formSaveBtn().props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  tree = harness.render(props)
+  const lastMutate = calls.filter(([ep]) => ep === 'engine-settings-mutate').at(-1)
+  assert.equal(lastMutate[1].expectedRevision, 4, 'retry after bot/stale reload uses refreshed revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].revision, 5, 'retry updates engineCaches.settings revision')
+  assert.equal(mod.engineCaches.settings.namespaces[0].value.timeoutMs, 50000, 'retry updates engineCaches.settings value')
+
+  // 4. Shared busyKey lock blocks all handlers returned by createEngineSettingsHandlers.
+  const callsBeforeBusy = calls.length
+  const locked = mod.createEngineSettingsHandlers({
+    readOnly: false,
+    settingsData: mod.engineCaches.settings,
+    busyKey: 'bundle:demo',
+    setBusyKey: () => {},
+    setError: () => {},
+    setSettingsData: () => {},
+    mounted: { current: true },
+    load: async () => {},
+  })
+  await locked.mutateField(mod.engineCaches.settings.namespaces[0], { op: 'set', path: ['apiKey'], value: 'blocked' })
+  const batchRes = await locked.saveNamespaces([{ descriptor: mod.engineCaches.settings.namespaces[0], ops: [{ op: 'set', path: ['timeoutMs'], value: 1234 }] }])
+  await locked.openConfigFile()
+  assert.deepEqual(structuredClone(batchRes), { ok: false, saved: [] })
+  assert.equal(calls.length, callsBeforeBusy, 'non-empty busyKey blocks mutateField, saveNamespaces, and openConfigFile RPCs')
 })

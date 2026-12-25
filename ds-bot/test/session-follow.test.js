@@ -930,6 +930,10 @@ test('session follow emits retryable bot/unavailable error when opening snapshot
       }
     },
   })
+  // openingTimer is .unref()'d in session-follow.js; without a real HTTP socket
+  // in this in-process harness, Node 22 drains the event loop before the 40ms timer fires.
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
   t.after(stop)
   const response = await open('id=m1')
   assert.equal(response.status, 200)
@@ -954,6 +958,9 @@ test('session follow bounds reconnect gapBefore paging under the opening snapsho
       }, { once: true })
     }),
   })
+  // openingTimer is .unref()'d in session-follow.js; keep Node 22's event loop alive in-process.
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
   t.after(stop)
   const response = await open('id=m1&after=1')
   assert.equal(response.status, 200)
