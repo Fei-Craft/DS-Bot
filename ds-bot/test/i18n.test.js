@@ -187,6 +187,17 @@ test('every literal the client translates has an entry in all supported locales'
   assert.deepEqual(missing, [])
 })
 
+test('dynamic learning diff state labels exist in all supported locales', async () => {
+  await loadAllLocales()
+  const required = ['Added', 'Modified', 'Updated', 'Removed', 'Retire skill']
+  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
+  for (const key of required) {
+    for (const loc of locales) {
+      assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `missing ${loc}: ${key}`)
+    }
+  }
+})
+
 test('every DICTIONARY.zh key exists in all other supported locales with 100% bidirectional parity', async () => {
   await loadAllLocales()
   const missing = []

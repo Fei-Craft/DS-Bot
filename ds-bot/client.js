@@ -250,6 +250,7 @@ var init_bots = __esm({
       "Remove its extra folders first.": "请先移除它的额外工作文件夹。",
       "Remove photo": "移除照片",
       "Remove photo from the library": "从头像库移除这张照片",
+      Removed: "已移除",
       "Removed from team memory: {text}": "已从团队记忆删除：{text}",
       "Removed: {text}": "已删除：{text}",
       "Rename section": "重命名分组",
@@ -264,6 +265,7 @@ var init_bots = __esm({
       "Restart DSH to start using DS Bot {version}.": "重启 DSH 后开始使用 DS Bot {version}。",
       "Restart DSH to start using DSH {version}.": "重启 DSH 后开始使用 DSH {version}。",
       "Resume task": "恢复任务",
+      "Retire skill": "停用技能",
       "Run check now": "立即检查",
       "Say what the Bot should do": "写下 Bot 要做什么",
       "Scheduled tasks": "定时任务",
@@ -4645,6 +4647,7 @@ var init_bots2 = __esm({
       "Remove its extra folders first.": "先に追加フォルダをすべて外してください。",
       "Remove photo": "写真を削除",
       "Remove photo from the library": "ライブラリから写真を削除",
+      Removed: "削除済み",
       "Removed from team memory: {text}": "チームメモリから削除: {text}",
       "Removed: {text}": "削除: {text}",
       "Rename section": "セクション名を変更",
@@ -4659,6 +4662,7 @@ var init_bots2 = __esm({
       "Restart DSH to start using DS Bot {version}.": "DSH を再起動して DS Bot {version} の使用を開始してください。",
       "Restart DSH to start using DSH {version}.": "DSH を再起動して DSH {version} の使用を開始してください。",
       "Resume task": "タスクを再開",
+      "Retire skill": "スキルの削除",
       "Run check now": "今すぐチェック",
       "Say what the Bot should do": "Bot に実行させる内容を入力してください",
       "Scheduled tasks": "定期タスク",
@@ -9497,6 +9501,7 @@ var init_bots3 = __esm({
       "Remove its extra folders first.": "먼저 추가 폴더를 모두 제거하세요.",
       "Remove photo": "사진 제거",
       "Remove photo from the library": "라이브러리에서 이 사진 제거",
+      Removed: "제거됨",
       "Removed from team memory: {text}": "팀 메모리에서 삭제됨: {text}",
       "Removed: {text}": "삭제됨: {text}",
       "Rename section": "섹션 이름 변경",
@@ -9511,6 +9516,7 @@ var init_bots3 = __esm({
       "Restart DSH to start using DS Bot {version}.": "DS Bot {version} 사용을 시작하려면 DSH를 재시작하세요.",
       "Restart DSH to start using DSH {version}.": "DSH {version} 사용을 시작하려면 DSH를 재시작하세요.",
       "Resume task": "작업 재개",
+      "Retire skill": "스킬 제거",
       "Run check now": "지금 검사 실행",
       "Say what the Bot should do": "Bot이 수행할 작업을 입력하세요",
       "Scheduled tasks": "예약 작업",
@@ -14350,6 +14356,7 @@ var init_bots4 = __esm({
       "Remove its extra folders first.": "Quita primero sus carpetas adicionales.",
       "Remove photo": "Quitar foto",
       "Remove photo from the library": "Quitar foto de la biblioteca",
+      Removed: "Eliminado",
       "Removed from team memory: {text}": "Eliminado de la memoria del equipo: {text}",
       "Removed: {text}": "Eliminado: {text}",
       "Rename section": "Renombrar sección",
@@ -14364,6 +14371,7 @@ var init_bots4 = __esm({
       "Restart DSH to start using DS Bot {version}.": "Reinicia DSH para empezar a usar DS Bot {version}.",
       "Restart DSH to start using DSH {version}.": "Reinicia DSH para empezar a usar DSH {version}.",
       "Resume task": "Reanudar tarea",
+      "Retire skill": "Retirar habilidad",
       "Run check now": "Comprobar ahora",
       "Say what the Bot should do": "Indica qué debe hacer el Bot",
       "Scheduled tasks": "Tareas programadas",
@@ -19203,6 +19211,7 @@ var init_bots5 = __esm({
       "Remove its extra folders first.": "Retirez d’abord ses dossiers supplémentaires.",
       "Remove photo": "Supprimer la photo",
       "Remove photo from the library": "Retirer la photo de la bibliothèque",
+      Removed: "Supprimé",
       "Removed from team memory: {text}": "Supprimé de la mémoire d’équipe : {text}",
       "Removed: {text}": "Supprimé : {text}",
       "Rename section": "Renommer la section",
@@ -19217,6 +19226,7 @@ var init_bots5 = __esm({
       "Restart DSH to start using DS Bot {version}.": "Redémarrez DSH pour commencer à utiliser DS Bot {version}.",
       "Restart DSH to start using DSH {version}.": "Redémarrez DSH pour commencer à utiliser DSH {version}.",
       "Resume task": "Reprendre la tâche",
+      "Retire skill": "Retirer la compétence",
       "Run check now": "Lancer le contrôle",
       "Say what the Bot should do": "Indiquez ce que le Bot doit faire",
       "Scheduled tasks": "Tâches planifiées",
@@ -24055,6 +24065,7 @@ var init_bots6 = __esm({
       "Remove its extra folders first.": "Entferne zuerst die zusätzlichen Ordner.",
       "Remove photo": "Foto entfernen",
       "Remove photo from the library": "Foto aus der Mediathek entfernen",
+      Removed: "Entfernt",
       "Removed from team memory: {text}": "Aus dem Teamgedächtnis entfernt: {text}",
       "Removed: {text}": "Entfernt: {text}",
       "Rename section": "Abschnitt umbenennen",
@@ -24069,6 +24080,7 @@ var init_bots6 = __esm({
       "Restart DSH to start using DS Bot {version}.": "Starte DSH neu, um DS Bot {version} zu verwenden.",
       "Restart DSH to start using DSH {version}.": "Starte DSH neu, um DSH {version} zu verwenden.",
       "Resume task": "Aufgabe fortsetzen",
+      "Retire skill": "Skill entfernen",
       "Run check now": "Jetzt prüfen",
       "Say what the Bot should do": "Beschreibe, was der Bot tun soll",
       "Scheduled tasks": "Geplante Aufgaben",
@@ -117816,8 +117828,9 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     }
   );
   const update = proposal.action === "update";
+  const retire = proposal.action === "retire";
   const agents = proposal.kind === "agents";
-  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update ? proposal.previous?.content : "", proposal.content), [update, proposal.previous?.content, proposal.content]);
+  const rows2 = (0, import_react123.useMemo)(() => lineDiff(update || retire ? proposal.previous?.content : "", retire ? "" : proposal.content), [update, retire, proposal.previous?.content, proposal.content]);
   const diffFiles = agents ? [{
     key: "agents",
     name: "AGENTS.md",
@@ -117829,12 +117842,12 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     key: "skill",
     name: "SKILL.md",
     path: `skills/${proposal.name}`,
-    state: update ? "Updated" : "Added",
+    state: retire ? "Removed" : update ? "Updated" : "Added",
     blocks: [rows2],
     why: proposal.why || null
   }];
   const change = (0, import_react123.createElement)(DeepViewDiff, { files: diffFiles });
-  const kind = t(agents ? "AGENTS.md update" : update ? "Skill update" : "New skill");
+  const kind = t(agents ? "AGENTS.md update" : retire ? "Retire skill" : update ? "Skill update" : "New skill");
   if (outcome) {
     const what = agents ? proposal.folder : proposal.name;
     return (0, import_react123.createElement)(DeepView, {
@@ -117865,7 +117878,7 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? (0, import_react123.createElement)("p", { key: "old", className: "bt-learning-description bt-learning-old" }, (0, import_react123.createElement)("del", null, oldDetail)) : null,
-      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: "bt-learning-description" }, proposal.description) : null,
+      proposal.description ? (0, import_react123.createElement)("p", { key: "desc", className: retire ? "bt-learning-description bt-learning-old" : "bt-learning-description" }, retire ? (0, import_react123.createElement)("del", null, proposal.description) : proposal.description) : null,
       blocked ? (0, import_react123.createElement)("p", { key: "blocked", className: "bt-learning-description" }, t("This Bot cannot edit this skill. Decline the update or retry after access is restored.")) : null
     ],
     badge: (0, import_react123.createElement)("span", { className: "bt-q-badge bt-learning-status" }, (0, import_react123.createElement)("span", { className: "bt-learning-dot", "aria-hidden": true }), blocked ? t("Read-only") : t("Awaiting approval")),
