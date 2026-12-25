@@ -442,19 +442,24 @@ describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () 
     const { work: w2 } = createStrandedRunningWork(rt.coordDb, { botId: 'b2', sessionId: 'sess-2', deliveryKey: 'dk-2' })
 
     let callCount = 0
+    let invariantsCalled = 0
     const origGetWork = rt.coordDb.getWork.bind(rt.coordDb)
     rt.coordDb.getWork = () => {
       callCount += 1
       throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
     }
-    // Stub reconcileRuntimeInvariants so it does not throw independently on lease loss.
-    rt.coordDb.reconcileRuntimeInvariants = () => ({ swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] })
+    rt.coordDb.reconcileRuntimeInvariants = () => {
+      invariantsCalled += 1
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
 
-    rt.reconcileScheduler({ reason: 'test_lease_loss', kick: false })
+    const res = rt.reconcileScheduler({ reason: 'test_lease_loss', kick: false })
     rt.coordDb.getWork = origGetWork
+    assert.deepEqual(res, { swept: 0, kicked: false })
     assert.equal(rt.coordDb.getWork(w1.workId).status, 'running')
     assert.equal(rt.coordDb.getWork(w2.workId).status, 'running')
-    assert.equal(callCount, 1, 'ELOCKLOST must break out of the running-work recovery loop immediately')
+    assert.equal(callCount, 1, 'ELOCKLOST must return early out of the running-work recovery loop immediately')
+    assert.equal(invariantsCalled, 0, 'ELOCKLOST must not fall through to reconcileRuntimeInvariants')
     assert.equal(warnings.length, 0, `expected zero warnings on write-lease loss, got: ${JSON.stringify(warnings)}`)
   })
 
