@@ -137,7 +137,7 @@ function makeHarness({ agents = new Map(), overrides = {} } = {}) {
   return { home, ctx, rt, agents, warnings }
 }
 
-function createStrandedRunningWork(coordDb, { botId, sessionId, logicalAddress, deliveryKey = `dk-${botId}`, claimToken = `ct-${botId}` }) {
+function createStrandedRunningWork(coordDb, { botId, sessionId, logicalAddress, deliveryKey = `dk-${botId}`, claimToken = `ct-${botId}`, withUnreadFollowUp = true }) {
   const { work } = coordDb.createWork({
     botId,
     kind: 'task',
@@ -160,15 +160,17 @@ function createStrandedRunningWork(coordDb, { botId, sessionId, logicalAddress, 
     idempotencyKey: deliveryKey,
     sessionId,
   })
-  // Newer unread waking input arriving after the claimed watermark lets
-  // `recoverStrandedRunningWork` synchronously requeue an idle stranded work.
-  coordDb.receiveMessage({
-    workId: work.workId,
-    kind: 'request',
-    bodyPreview: 'follow-up answer',
-    payload: { text: 'follow-up answer' },
-    wake: true,
-  })
+  if (withUnreadFollowUp) {
+    // Newer unread waking input arriving after the claimed watermark lets
+    // `recoverStrandedRunningWork` synchronously requeue an idle stranded work.
+    coordDb.receiveMessage({
+      workId: work.workId,
+      kind: 'request',
+      bodyPreview: 'follow-up answer',
+      payload: { text: 'follow-up answer' },
+      wake: true,
+    })
+  }
   const row = coordDb.getWork(work.workId)
   assert.equal(row.status, 'running')
   return { work: row, claimToken: claim.claimToken ?? claimToken, deliveryKey }
@@ -397,6 +399,257 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     assert.equal(resolveAttempts, attemptsBeforeRelease, 'permanent release must cancel heldAdoptionRetryTimers so no delayed retry fires')
     assert.notEqual(rt.recoverStrandedRunningWork(work.workId).reason, 'in_flight', 'permanent release must clear held adoption recovery')
   })
+
+  it('does not resurrect timers or adopt when a queued retryHeldAdoptions microtask crosses permanent release', async () => {
+    const resolveCallsBySession = new Map()
+    const agent = makeFakeAgent('sess-qrace', { status: 'idle' })
+    const agents = new Map([['sess-qrace', agent]])
+    const { rt, warnings } = makeHarness({
+      agents,
+      overrides: {
+        schedulerRetryInitialMs: 20,
+        schedulerRetryMaxMs: 20,
+        async resolveAgent(id) {
+          resolveCallsBySession.set(id, (resolveCallsBySession.get(id) ?? 0) + 1)
+          return agents.get(id)
+        },
+      },
+    })
+
+    // 1. Queued retryHeldAdoptions microtask triggered by turn/ended crosses permanent release.
+    const { work: wOcc } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-occ',
+      sessionId: 'sess-qrace',
+      deliveryKey: 'dk-qrace-occ',
+      withUnreadFollowUp: false,
+    })
+    const { work: wHeld } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-held',
+      sessionId: 'sess-qrace',
+      deliveryKey: 'dk-qrace-held',
+    })
+    assert.equal((await rt.adoptActiveDelivery(wOcc, 'sess-qrace', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    const heldRes = await rt.adoptActiveDelivery(wHeld, 'sess-qrace', { status: 'queued', consumed: false })
+    assert.equal(heldRes.held, true)
+
+    // turn/ended synchronously deletes activeClaims and queues retryHeldAdoptions('sess-qrace') microtask.
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-qrace', turn: 1, reasonKind: 'completed' })
+    // Permanently release BEFORE the microtask drains.
+    assert.equal(rt.releaseSession('sess-qrace', { reason: 'archived', force: true }), true)
+
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(resolveCallsBySession.get('sess-qrace') ?? 0, 0, 'queued retryHeldAdoptions microtask must not call adoptActiveDelivery after permanent release')
+    assert.equal(rt.hasActiveSessionClaim('sess-qrace'), false)
+    assert.equal(rt.hasActiveWorkClaim(wHeld.workId), false)
+
+    // 2. Queued retryHeldAdoptions microtask hitting SQLITE_BUSY must not arm heldAdoptionRetryTimers after permanent release.
+    const agentBusy = makeFakeAgent('sess-qrace-busy', { status: 'idle' })
+    agents.set('sess-qrace-busy', agentBusy)
+    const { work: wOcc2 } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-occ-2',
+      sessionId: 'sess-qrace-busy',
+      deliveryKey: 'dk-qrace-occ-2',
+      withUnreadFollowUp: false,
+    })
+    const { work: wHeld2 } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-held-2',
+      sessionId: 'sess-qrace-busy',
+      deliveryKey: 'dk-qrace-held-2',
+    })
+    assert.equal((await rt.adoptActiveDelivery(wOcc2, 'sess-qrace-busy', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wHeld2, 'sess-qrace-busy', { status: 'queued', consumed: false })).held, true)
+
+    let busyGetWork = true
+    const origGetWork = rt.coordDb.getWork.bind(rt.coordDb)
+    rt.coordDb.getWork = (id) => {
+      if (busyGetWork && id === wHeld2.workId) {
+        throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
+      }
+      return origGetWork(id)
+    }
+
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-qrace-busy', turn: 1, reasonKind: 'completed' })
+    assert.equal(rt.releaseSession('sess-qrace-busy', { reason: 'archived', force: true }), true)
+
+    await new Promise(resolve => setTimeout(resolve, 40))
+    busyGetWork = false
+    rt.coordDb.getWork = origGetWork
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    assert.equal(resolveCallsBySession.get('sess-qrace-busy') ?? 0, 0, 'no retry timer may be armed by a released microtask')
+    assert.equal(rt.hasActiveSessionClaim('sess-qrace-busy'), false)
+    assert.equal(rt.hasActiveWorkClaim(wHeld2.workId), false)
+    assert.notEqual(rt.recoverStrandedRunningWork(wHeld.workId).reason, 'in_flight', 'adoptionRecoveryClaims must remain empty for sess-qrace')
+    assert.notEqual(rt.recoverStrandedRunningWork(wHeld2.workId).reason, 'in_flight', 'adoptionRecoveryClaims must remain empty for sess-qrace-busy')
+    assert.equal(warnings.length, 0, `expected zero warnings from retired microtask, got: ${JSON.stringify(warnings)}`)
+  })
+
+  it('does not re-arm held-adoption timers when an in-flight retryHeldAdoptions adoption rejects across permanent release', async () => {
+    const resolveCallsBySession = new Map()
+    let resolveDeferred
+    let rejectDeferred
+    let armFallbackTxCrash = false
+    const agents = new Map()
+    const { rt, warnings } = makeHarness({
+      agents,
+      overrides: {
+        schedulerRetryInitialMs: 20,
+        schedulerRetryMaxMs: 20,
+        resolveAgent(id) {
+          resolveCallsBySession.set(id, (resolveCallsBySession.get(id) ?? 0) + 1)
+          if (id === 'sess-inflight-act') {
+            return new Promise((resolve, reject) => {
+              resolveDeferred = resolve
+              rejectDeferred = reject
+            })
+          }
+          if (id === 'sess-inflight-catch') {
+            armFallbackTxCrash = true
+            return Promise.reject(new Error('agent hydration crashed'))
+          }
+          return Promise.resolve(agents.get(id))
+        },
+      },
+    })
+
+    // Case A: in-flight activation timeout crossing permanent release.
+    const { work: wOccA } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-occ-a',
+      sessionId: 'sess-inflight-act',
+      deliveryKey: 'dk-act-occ',
+      withUnreadFollowUp: false,
+    })
+    const { work: wHeldA } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-held-a',
+      sessionId: 'sess-inflight-act',
+      deliveryKey: 'dk-act-held',
+    })
+    assert.equal((await rt.adoptActiveDelivery(wOccA, 'sess-inflight-act', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wHeldA, 'sess-inflight-act', { status: 'queued', consumed: false })).held, true)
+
+    // Free session so retryHeldAdoptions spawns adoptActiveDelivery and parks on resolveAgent.
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-inflight-act', turn: 1, reasonKind: 'completed' })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(resolveCallsBySession.get('sess-inflight-act'), 1, 'retryHeldAdoptions should have started adoptActiveDelivery')
+    assert.equal(typeof rejectDeferred, 'function')
+
+    // Permanently release while resolveAgent is in flight, then reject with activation timeout.
+    assert.equal(rt.releaseSession('sess-inflight-act', { reason: 'task-archived', force: true }), true)
+    rejectDeferred(Object.assign(new Error('activation timed out'), { code: 'session/activation-timeout' }))
+    void resolveDeferred
+
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(resolveCallsBySession.get('sess-inflight-act'), 1, 'activation-timeout rejection after permanent release must not re-arm heldAdoptionRetryTimers')
+    assert.equal(rt.hasActiveSessionClaim('sess-inflight-act'), false)
+    assert.equal(rt.hasActiveWorkClaim(wHeldA.workId), false)
+    assert.equal(warnings.length, 0, `expected zero warnings after permanent release, got: ${JSON.stringify(warnings)}`)
+
+    // Case B: unhandled rejection reaching retryHeldAdoptions .catch(...) after permanent release.
+    const { work: wOccB } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-occ-b',
+      sessionId: 'sess-inflight-catch',
+      deliveryKey: 'dk-catch-occ',
+      withUnreadFollowUp: false,
+    })
+    const { work: wHeldB } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-held-b',
+      sessionId: 'sess-inflight-catch',
+      deliveryKey: 'dk-catch-held',
+    })
+    assert.equal((await rt.adoptActiveDelivery(wOccB, 'sess-inflight-catch', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wHeldB, 'sess-inflight-catch', { status: 'queued', consumed: false })).held, true)
+
+    const origTx = rt.coordDb.transaction.bind(rt.coordDb)
+    let injectedRelease = false
+    rt.coordDb.transaction = (fn) => {
+      if (armFallbackTxCrash && !injectedRelease) {
+        injectedRelease = true
+        // Permanently release right before the fallback transaction rejects into retryHeldAdoptions .catch(...).
+        rt.releaseSession('sess-inflight-catch', { reason: 'archived', force: true })
+        throw new Error('fallback tx crashed')
+      }
+      return origTx(fn)
+    }
+
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-inflight-catch', turn: 1, reasonKind: 'completed' })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    rt.coordDb.transaction = origTx
+
+    assert.equal(injectedRelease, true, 'fallback transaction hook should have run')
+    assert.equal(resolveCallsBySession.get('sess-inflight-catch'), 1, 'retryHeldAdoptions .catch(...) after permanent release must not re-arm retry timers')
+    assert.equal(rt.hasActiveSessionClaim('sess-inflight-catch'), false)
+    assert.equal(rt.hasActiveWorkClaim(wHeldB.workId), false)
+    assert.notEqual(rt.recoverStrandedRunningWork(wHeldA.workId).reason, 'in_flight', 'adoptionRecoveryClaims must stay empty for sess-inflight-act')
+    assert.notEqual(rt.recoverStrandedRunningWork(wHeldB.workId).reason, 'in_flight', 'adoptionRecoveryClaims must stay empty after .catch')
+    assert.equal(
+      warnings.some(msg => msg.includes('adopting held delivery')),
+      false,
+      `retired session .catch must bail without logging or re-arming, got: ${JSON.stringify(warnings)}`,
+    )
+  })
+
+  it('does not reinsert activeClaims or activeWorkClaims when adoptActiveDeliveryInner awaits queryDeliveryStatus across permanent release', async () => {
+    const agentPerm = makeFakeAgent('sess-d2-perm', { status: 'idle' })
+    const agentIdle = makeFakeAgent('sess-d2-idle', { status: 'idle' })
+    const agents = new Map([
+      ['sess-d2-perm', agentPerm],
+      ['sess-d2-idle', agentIdle],
+    ])
+    const pendingStatus = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    ctx.sessionController.deliveryStatus = ({ sessionId }) => new Promise((resolve) => {
+      pendingStatus.set(sessionId, resolve)
+    })
+
+    // 1. Permanent release while queryDeliveryStatusCancellable is in flight must block adopt_live reinsertion.
+    const { work: workPerm } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-d2-perm',
+      sessionId: 'sess-d2-perm',
+      deliveryKey: 'dk-d2-perm',
+    })
+    const permPromise = rt.adoptActiveDelivery(workPerm, 'sess-d2-perm', { status: 'queued', consumed: false })
+    const permDeadline = Date.now() + 2000
+    while (!pendingStatus.has('sess-d2-perm') && Date.now() < permDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    assert.equal(pendingStatus.has('sess-d2-perm'), true, 'deliveryStatus query should be in flight for sess-d2-perm')
+
+    assert.equal(rt.releaseSession('sess-d2-perm', { reason: 'archived', force: true }), true)
+    pendingStatus.get('sess-d2-perm')({ status: 'running', consumed: true, turn: 7 })
+    const permRes = await permPromise
+
+    assert.equal(permRes.adopted, false, 'permanent release during queryDeliveryStatus must abort adopt_live')
+    assert.equal(permRes.woken, false)
+    assert.equal(rt.hasActiveSessionClaim('sess-d2-perm'), false, 'permanent release must not reinsert activeClaims')
+    assert.equal(rt.hasActiveWorkClaim(workPerm.workId), false, 'permanent release must not reinsert activeWorkClaims')
+
+    // 2. Subsequent new adoption after unarchive/reactivation of the same sessionId still works cleanly.
+    const postUnarchive = await rt.adoptActiveDelivery(rt.coordDb.getWork(workPerm.workId), 'sess-d2-perm', { status: 'running', consumed: true, turn: 9 })
+    assert.equal(postUnarchive.adopted, true, 'fresh adoption after permanent release / unarchive must not be permanently blocked')
+    assert.equal(rt.hasActiveSessionClaim('sess-d2-perm'), true)
+    assert.equal(rt.hasActiveWorkClaim(workPerm.workId), true)
+
+    // 3. Recoverable idle-unload during queryDeliveryStatus must still allow adopt_live to reattach claims.
+    const { work: workIdle } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'bot-d2-idle',
+      sessionId: 'sess-d2-idle',
+      deliveryKey: 'dk-d2-idle',
+    })
+    const idlePromise = rt.adoptActiveDelivery(workIdle, 'sess-d2-idle', { status: 'queued', consumed: false })
+    const idleDeadline = Date.now() + 2000
+    while (!pendingStatus.has('sess-d2-idle') && Date.now() < idleDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    assert.equal(pendingStatus.has('sess-d2-idle'), true, 'deliveryStatus query should be in flight for sess-d2-idle')
+
+    assert.equal(rt.releaseSession('sess-d2-idle', { reason: 'idle-unload', force: true }), true)
+    pendingStatus.get('sess-d2-idle')({ status: 'running', consumed: true, turn: 8 })
+    const idleRes = await idlePromise
+
+    assert.equal(idleRes.adopted, true, 'idle-unload must not invalidate in-flight adopt_live recovery')
+    assert.equal(rt.hasActiveSessionClaim('sess-d2-idle'), true)
+    assert.equal(rt.hasActiveWorkClaim(workIdle.workId), true)
+  })
 })
 
 describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () => {
@@ -494,11 +747,127 @@ describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () 
     }
 
     rt.reconcileScheduler({ reason: 'test_busy_isolation', kick: false })
+    assert.ok(observedBusy?.has('sess-bad'), 'failing external-wait check must fail closed and mark session busy')
     assert.ok(observedBusy?.has('sess-busy'), 'busy session after failing work must still be recorded')
     assert.ok(
       warnings.some(msg => msg.includes(badWork.workId) && msg.includes('job table corrupted')),
       `expected warning for bad waiting work, got: ${JSON.stringify(warnings)}`,
     )
+  })
+
+  it('fails closed on SQLITE_BUSY and check errors in collectExternalWaitSessions while continuing remaining works', () => {
+    const { rt, warnings } = makeHarness({
+      overrides: {
+        state: {
+          questions: {
+            'sess-sqlite-busy': { id: 'q-busy', sessionId: 'sess-sqlite-busy' },
+          },
+          views: {},
+        },
+        runningJobs(sid) {
+          if (sid === 'sess-check-err') throw new Error('external probe failed')
+          if (sid === 'sess-still-checked') return [{ id: 'job-2' }]
+          return []
+        },
+      },
+    })
+
+    const { work: busyWork } = rt.coordDb.createWork({
+      botId: 'b-sql-busy',
+      kind: 'task',
+      sessionId: 'sess-sqlite-busy',
+    })
+    const { work: errWork } = rt.coordDb.createWork({
+      botId: 'b-check-err',
+      kind: 'task',
+      sessionId: 'sess-check-err',
+    })
+    rt.coordDb.createWork({
+      botId: 'b-still-checked',
+      kind: 'task',
+      sessionId: 'sess-still-checked',
+    })
+    rt.coordDb.createWork({
+      botId: 'b-idle-ok',
+      kind: 'task',
+      sessionId: 'sess-idle-ok',
+    })
+
+    const origListWaits = rt.coordDb.listWaits.bind(rt.coordDb)
+    rt.coordDb.listWaits = (opts) => {
+      if (opts?.kind === 'user_question') {
+        throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })
+      }
+      return origListWaits(opts)
+    }
+
+    let observedBusy = null
+    rt.coordDb.reconcileRuntimeInvariants = ({ busySessionIds }) => {
+      observedBusy = new Set(busySessionIds)
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
+
+    rt.reconcileScheduler({ reason: 'test_ext_wait_fail_closed', kick: false })
+    rt.coordDb.listWaits = origListWaits
+
+    assert.equal(observedBusy?.has('sess-sqlite-busy'), true, 'SQLITE_BUSY while checking external waits must fail closed')
+    assert.equal(observedBusy?.has('sess-check-err'), true, 'generic check error while checking external waits must fail closed')
+    assert.equal(observedBusy?.has('sess-still-checked'), true, 'remaining works after errors must still be processed')
+    assert.equal(observedBusy?.has('sess-idle-ok'), false, 'clean idle session without waits must not be marked busy')
+    assert.ok(
+      warnings.some(msg => msg.includes(busyWork.workId) && msg.includes('database is locked')),
+      `expected SQLITE_BUSY warning for ${busyWork.workId}, got: ${JSON.stringify(warnings)}`,
+    )
+    assert.ok(
+      warnings.some(msg => msg.includes(errWork.workId) && msg.includes('external probe failed')),
+      `expected check-error warning for ${errWork.workId}, got: ${JSON.stringify(warnings)}`,
+    )
+  })
+
+  it('propagates write-lease loss out of collectExternalWaitSessions so reconcileScheduler aborts before invariants', () => {
+    const inspected = []
+    const { rt, warnings } = makeHarness({
+      overrides: {
+        runningJobs(sid) {
+          inspected.push(sid)
+          if (inspected.length === 1) {
+            throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+          }
+          return [{ id: 'job-2' }]
+        },
+      },
+    })
+
+    rt.coordDb.createWork({ botId: 'b-lease-1', kind: 'task', sessionId: 'sess-lease-1' })
+    rt.coordDb.createWork({ botId: 'b-lease-2', kind: 'task', sessionId: 'sess-lease-2' })
+
+    let invariantsCalled = 0
+    rt.coordDb.reconcileRuntimeInvariants = () => {
+      invariantsCalled += 1
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
+
+    // 1. Write-lease loss during per-work external wait check propagates out of collectExternalWaitSessions.
+    const res1 = rt.reconcileScheduler({ reason: 'test_ext_wait_lease_loss', kick: false })
+    assert.deepEqual(res1, { swept: 0, kicked: false })
+    assert.equal(inspected.length, 1, `ELOCKLOST must abort external-wait loop immediately without inspecting remaining works, got: ${JSON.stringify(inspected)}`)
+    assert.equal(invariantsCalled, 0, 'ELOCKLOST in collectExternalWaitSessions must not fall through to reconcileRuntimeInvariants')
+    assert.equal(warnings.length, 0, `expected zero warnings on write-lease loss, got: ${JSON.stringify(warnings)}`)
+
+    // 2. Write-lease loss while listing waiting/idle works also propagates and skips reconcileRuntimeInvariants.
+    const origListWorks = rt.coordDb.listWorks.bind(rt.coordDb)
+    rt.coordDb.listWorks = (opts) => {
+      if (opts?.statuses?.includes('waiting')) {
+        throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+      }
+      return origListWorks(opts)
+    }
+
+    const res2 = rt.reconcileScheduler({ reason: 'test_ext_wait_list_lease_loss', kick: false })
+    rt.coordDb.listWorks = origListWorks
+    assert.deepEqual(res2, { swept: 0, kicked: false })
+    assert.equal(invariantsCalled, 0, 'ELOCKLOST in listWorks must not fall through to reconcileRuntimeInvariants')
+    assert.equal(warnings.length, 0, `expected zero warnings on listWorks lease loss, got: ${JSON.stringify(warnings)}`)
   })
 
   it('isolates per-work rebind errors in moveSilentNotes and logs warnings', async () => {

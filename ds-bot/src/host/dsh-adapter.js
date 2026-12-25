@@ -443,6 +443,38 @@ export function install(rt) {
   const heldAdoptionRetryTimers = new Map()
   /** @type {Map<string, number>} workId -> pre-wake activation retry count */
   const adoptionActivationRetryAttempts = new Map()
+  /** @type {Map<string, {gen:number, refs:number}>} per-session permanent-release generation for in-flight adoption/retry guards */
+  const activeSessionGenerations = new Map()
+
+  const acquireSessionGeneration = (sessionId) => {
+    let state = activeSessionGenerations.get(sessionId)
+    if (state === undefined) {
+      state = { gen: 0, refs: 0 }
+      activeSessionGenerations.set(sessionId, state)
+    }
+    state.refs += 1
+    const capturedGen = state.gen
+    let released = false
+    return {
+      isValid: () => !disposed && activeSessionGenerations.get(sessionId) === state && state.gen === capturedGen,
+      release: () => {
+        if (released) return
+        released = true
+        state.refs -= 1
+        if (state.refs <= 0 && activeSessionGenerations.get(sessionId) === state) {
+          activeSessionGenerations.delete(sessionId)
+        }
+      },
+    }
+  }
+
+  const invalidateSessionGeneration = (sessionId) => {
+    const state = activeSessionGenerations.get(sessionId)
+    if (state !== undefined) {
+      state.gen += 1
+      activeSessionGenerations.delete(sessionId)
+    }
+  }
   /** @type {Map<string, number>} works whose live claim is intentionally held while cancellation finishes */
   const stoppingWorkIds = new Map()
   /** @type {Map<string, {reason:string, at:number}>} fallback D4 yielded sessions */
@@ -498,8 +530,9 @@ export function install(rt) {
     }
   }
 
-  function rememberHeldAdoption(sessionId, work, deliveryStatus, { retryAfter } = {}) {
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof work?.workId !== 'string' || work.workId === '') return
+  function rememberHeldAdoption(sessionId, work, deliveryStatus, { retryAfter, sessionGuard } = {}) {
+    if (disposed || sessionGuard?.isValid() === false) return false
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof work?.workId !== 'string' || work.workId === '') return false
     let byWork = heldAdoptions.get(sessionId)
     if (byWork === undefined) heldAdoptions.set(sessionId, byWork = new Map())
     byWork.set(work.workId, { work: { ...work }, deliveryStatus, retryAfter })
@@ -511,6 +544,7 @@ export function install(rt) {
     owner.sessionId = sessionId
     owner.claimToken = work.claimToken
     owner.deliveryKey = work.activeDeliveryKey
+    return true
   }
 
   const heldPartTargetsForWork = (work, ...extras) => {
@@ -651,10 +685,12 @@ export function install(rt) {
     return Math.min(initialMs * (2 ** (attempt - 1)), maxMs)
   }
 
-  function scheduleHeldAdoptionRetry(sessionId, delayMs) {
-    if (disposed || heldAdoptionRetryTimers.has(sessionId)) return
+  function scheduleHeldAdoptionRetry(sessionId, delayMs, sessionGuard) {
+    if (disposed || sessionGuard?.isValid() === false || heldAdoptionRetryTimers.has(sessionId)) return
+    const byWork = heldAdoptions.get(sessionId)
+    if (byWork === undefined || byWork.size === 0) return
     const timer = setTimeout(() => {
-      heldAdoptionRetryTimers.delete(sessionId)
+      if (heldAdoptionRetryTimers.get(sessionId) === timer) heldAdoptionRetryTimers.delete(sessionId)
       if (!disposed) retryHeldAdoptions(sessionId)
     }, Math.max(1, delayMs))
     timer.unref?.()
@@ -664,90 +700,106 @@ export function install(rt) {
   function retryHeldAdoptions(sessionId) {
     const byWork = heldAdoptions.get(sessionId)
     if (byWork === undefined || byWork.size === 0) return
+    const sessionGuard = acquireSessionGeneration(sessionId)
+    const isStillCurrent = () => sessionGuard.isValid() && heldAdoptions.get(sessionId) === byWork
     queueMicrotask(() => {
-      if (disposed) return
-      const firstWorkId = byWork.keys().next().value
-      let coordDb
       try {
-        coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-      } catch (error) {
-        if (isWriteLeaseLossError(error)) return
-        if (isSqliteBusyError(error)) {
-          warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, error, { disposed })
-          scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId))
-          return
-        }
-        warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, error, { disposed })
-        return
-      }
-      const busyOpenError = coordDbBusyOpenError(coordDb)
-      if (busyOpenError !== undefined) {
-        warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, busyOpenError, { disposed })
-        scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId))
-        return
-      }
-      if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb)) return
-      let occupied
-      try {
-        occupied = pruneStaleActiveClaim(sessionId)
-      } catch (error) {
-        if (isWriteLeaseLossError(error)) return
-        if (isSqliteBusyError(error)) {
-          warnPersistenceError(rt, `checking held adoption claim on ${sessionId}`, error, { disposed })
-          scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId))
-          return
-        }
-        warnPersistenceError(rt, `checking held adoption claim on ${sessionId}`, error, { disposed })
-        return
-      }
-      if (occupied !== undefined) return
-      for (const [workId, held] of [...byWork.entries()]) {
-        let current
+        if (!isStillCurrent() || byWork.size === 0) return
+        const firstWorkId = byWork.keys().next().value
+        let coordDb
         try {
-          current = coordDb.getWork(workId)
+          coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
         } catch (error) {
+          if (!isStillCurrent()) return
           if (isWriteLeaseLossError(error)) return
           if (isSqliteBusyError(error)) {
-            warnPersistenceError(rt, `reading held adoption work ${workId}`, error, { disposed })
-            scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(workId))
+            warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, error, { disposed })
+            scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId), sessionGuard)
             return
           }
-          warnPersistenceError(rt, `reading held adoption work ${workId}`, error, { disposed })
-          continue
+          warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, error, { disposed })
+          return
         }
-        const key = held.work.activeDeliveryKey
-        if (!current || current.status !== 'running' || current.claimToken !== held.work.claimToken || current.activeDeliveryKey !== key) {
-          clearAdoptionRecovery(workId)
-          continue
+        if (!isStillCurrent()) return
+        const busyOpenError = coordDbBusyOpenError(coordDb)
+        if (busyOpenError !== undefined) {
+          warnPersistenceError(rt, `opening coordination database for held adoption on ${sessionId}`, busyOpenError, { disposed })
+          scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId), sessionGuard)
+          return
         }
-        const owner = adoptionRecoveryClaims.get(workId)
-        if ((owner?.inflight ?? 0) > 0) continue
-        const waitMs = Number.isFinite(held.retryAfter) ? held.retryAfter - Date.now() : 0
-        if (waitMs > 0) {
-          scheduleHeldAdoptionRetry(sessionId, waitMs)
-          continue
+        if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb)) return
+        let occupied
+        try {
+          occupied = pruneStaleActiveClaim(sessionId)
+        } catch (error) {
+          if (!isStillCurrent()) return
+          if (isWriteLeaseLossError(error)) return
+          if (isSqliteBusyError(error)) {
+            warnPersistenceError(rt, `checking held adoption claim on ${sessionId}`, error, { disposed })
+            scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(firstWorkId), sessionGuard)
+            return
+          }
+          warnPersistenceError(rt, `checking held adoption claim on ${sessionId}`, error, { disposed })
+          return
         }
-        if (owner !== undefined) owner.inflight += 1
-        void adoptActiveDelivery(current, sessionId, held.deliveryStatus)
-          .then((result) => {
-            if (result?.retrying === true || result?.held === true || result?.reconciled?.action === 'session_claim_occupied') return
-            clearAdoptionRecovery(workId)
-          })
-          .catch(error => {
-            rt.warn?.('ds-bot: adopting held delivery for %s on %s failed: %s', workId, sessionId, error?.message ?? error)
-            const latestHeld = byWork.get(workId)
-            if (latestHeld !== undefined && !Number.isFinite(latestHeld.retryAfter)) {
-              const retryAfter = Date.now() + heldAdoptionRetryDelayMs(workId)
-              latestHeld.retryAfter = retryAfter
-              scheduleHeldAdoptionRetry(sessionId, retryAfter - Date.now())
+        if (!isStillCurrent() || occupied !== undefined) return
+        for (const [workId, held] of [...byWork.entries()]) {
+          if (!isStillCurrent()) return
+          let current
+          try {
+            current = coordDb.getWork(workId)
+          } catch (error) {
+            if (!isStillCurrent()) return
+            if (isWriteLeaseLossError(error)) return
+            if (isSqliteBusyError(error)) {
+              warnPersistenceError(rt, `reading held adoption work ${workId}`, error, { disposed })
+              scheduleHeldAdoptionRetry(sessionId, heldAdoptionRetryDelayMs(workId), sessionGuard)
+              return
             }
-          })
-          .finally(() => {
-            if (owner !== undefined) owner.inflight = Math.max(0, owner.inflight - 1)
-            if (byWork.size === 0 && heldAdoptions.get(sessionId) === byWork) heldAdoptions.delete(sessionId)
-          })
+            warnPersistenceError(rt, `reading held adoption work ${workId}`, error, { disposed })
+            continue
+          }
+          if (!isStillCurrent()) return
+          const key = held.work.activeDeliveryKey
+          if (!current || current.status !== 'running' || current.claimToken !== held.work.claimToken || current.activeDeliveryKey !== key) {
+            clearAdoptionRecovery(workId)
+            continue
+          }
+          const owner = adoptionRecoveryClaims.get(workId)
+          if ((owner?.inflight ?? 0) > 0) continue
+          const waitMs = Number.isFinite(held.retryAfter) ? held.retryAfter - Date.now() : 0
+          if (waitMs > 0) {
+            scheduleHeldAdoptionRetry(sessionId, waitMs, sessionGuard)
+            continue
+          }
+          if (owner !== undefined) owner.inflight += 1
+          const adoptGuard = acquireSessionGeneration(sessionId)
+          void adoptActiveDelivery(current, sessionId, held.deliveryStatus)
+            .then((result) => {
+              if (!adoptGuard.isValid() || heldAdoptions.get(sessionId) !== byWork) return
+              if (result?.retrying === true || result?.held === true || result?.reconciled?.action === 'session_claim_occupied') return
+              clearAdoptionRecovery(workId)
+            })
+            .catch(error => {
+              if (!adoptGuard.isValid() || heldAdoptions.get(sessionId) !== byWork) return
+              rt.warn?.('ds-bot: adopting held delivery for %s on %s failed: %s', workId, sessionId, error?.message ?? error)
+              const latestHeld = byWork.get(workId)
+              if (latestHeld !== undefined && !Number.isFinite(latestHeld.retryAfter)) {
+                const retryAfter = Date.now() + heldAdoptionRetryDelayMs(workId)
+                latestHeld.retryAfter = retryAfter
+                scheduleHeldAdoptionRetry(sessionId, retryAfter - Date.now(), adoptGuard)
+              }
+            })
+            .finally(() => {
+              if (owner !== undefined) owner.inflight = Math.max(0, owner.inflight - 1)
+              if (byWork.size === 0 && heldAdoptions.get(sessionId) === byWork) heldAdoptions.delete(sessionId)
+              adoptGuard.release()
+            })
+        }
+        if (byWork.size === 0 && heldAdoptions.get(sessionId) === byWork) heldAdoptions.delete(sessionId)
+      } finally {
+        sessionGuard.release()
       }
-      if (byWork.size === 0 && heldAdoptions.get(sessionId) === byWork) heldAdoptions.delete(sessionId)
     })
   }
 
@@ -1395,6 +1447,8 @@ export function install(rt) {
     invalidateSessionNoteEventCache(sessionId)
     if (reason === 'idle-unload') return
 
+    invalidateSessionGeneration(sessionId)
+
     // Clear active claim without triggering `retryHeldAdoptions(sessionId)` on a retired session.
     const activeClaim = activeClaims.get(sessionId)
     if (activeClaim !== undefined) {
@@ -1422,6 +1476,7 @@ export function install(rt) {
           adoptionActivationRetryAttempts.delete(workId)
         }
       }
+      heldByWork.clear()
     }
     for (const [workId, owner] of adoptionRecoveryClaims.entries()) {
       if (owner?.sessionId === sessionId) {
@@ -4835,6 +4890,7 @@ export function install(rt) {
     try {
       candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
     } catch (error) {
+      if (isWriteLeaseLossError(error) || isSqliteBusyError(error)) throw error
       warnPersistenceError(rt, 'listing waiting/idle works for busy-session scan', error, { disposed })
       return busy
     }
@@ -4855,7 +4911,8 @@ export function install(rt) {
           busy.add(sid)
         }
       } catch (error) {
-        if (isWriteLeaseLossError(error)) break
+        if (isWriteLeaseLossError(error)) throw error
+        busy.add(sid)
         warnPersistenceError(rt, `checking external wait activity for ${work.workId} on ${sid}`, error, { disposed })
       }
     }
@@ -5682,7 +5739,18 @@ export function install(rt) {
         }
       }
     }
-    const busySessionIds = collectExternalWaitSessions(coordDb)
+    let busySessionIds
+    try {
+      busySessionIds = collectExternalWaitSessions(coordDb)
+    } catch (error) {
+      if (isWriteLeaseLossError(error)) return { swept: recoveredRunning, kicked: false }
+      if (isSqliteBusyError(error)) {
+        warnPersistenceError(rt, 'collecting busy sessions during scheduler reconcile', error, { disposed })
+        if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+        return { swept: recoveredRunning, kicked: false, busy: true }
+      }
+      throw error
+    }
     let healed = { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
     if (typeof coordDb.reconcileRuntimeInvariants === 'function') {
       try {
@@ -5987,6 +6055,7 @@ export function install(rt) {
       exactSeq,
       logicalAddress: work.logicalAddress,
     }
+    const sessionGuard = acquireSessionGeneration(sessionId)
     activeClaims.set(sessionId, claimRecord)
     activeWorkClaims.set(work.workId, sessionId)
 
@@ -6236,6 +6305,7 @@ export function install(rt) {
       if (!hasDispatchLease(coordDb, dispatchLease)) return 'stopped'
       if (!matchesOriginalDelivery(coordDb.getWork(work.workId))) return 'reconciled'
       if (status.status === 'running' || status.status === 'queued') {
+        if (!sessionGuard.isValid()) return 'stopped'
         activeClaims.set(sessionId, claimRecord)
         activeWorkClaims.set(work.workId, sessionId)
         markBatchPairExchangesDelivered(work, partMessages, sessionId)
@@ -6260,6 +6330,8 @@ export function install(rt) {
         }
       }
       return 'reconciled'
+    } finally {
+      sessionGuard.release()
     }
   }
 
@@ -7266,11 +7338,15 @@ export function install(rt) {
   const adoptionChains = new Map()
   function adoptActiveDelivery(work, sessionId, deliveryStatus) {
     if (typeof sessionId !== 'string' || sessionId === '') return Promise.resolve({ adopted: false, woken: false })
+    const sessionGuard = acquireSessionGeneration(sessionId)
     const previous = adoptionChains.get(sessionId)
     const run = previous === undefined
-      ? adoptActiveDeliveryInner(work, sessionId, deliveryStatus)
-      : previous.then(() => adoptActiveDeliveryInner(work, sessionId, deliveryStatus))
-    const tracked = run.then(() => undefined, () => undefined)
+      ? adoptActiveDeliveryInner(work, sessionId, deliveryStatus, sessionGuard)
+      : previous.then(() => adoptActiveDeliveryInner(work, sessionId, deliveryStatus, sessionGuard))
+    const tracked = run.then(
+      () => { sessionGuard.release() },
+      () => { sessionGuard.release() },
+    )
     adoptionChains.set(sessionId, tracked)
     void tracked.then(() => {
       if (adoptionChains.get(sessionId) === tracked) adoptionChains.delete(sessionId)
@@ -7278,8 +7354,8 @@ export function install(rt) {
     return run
   }
 
-  async function adoptActiveDeliveryInner(work, sessionId, deliveryStatus) {
-    if (!work || typeof sessionId !== 'string' || sessionId === '') return { adopted: false, woken: false }
+  async function adoptActiveDeliveryInner(work, sessionId, deliveryStatus, sessionGuard) {
+    if (!work || typeof sessionId !== 'string' || sessionId === '' || !sessionGuard.isValid()) return { adopted: false, woken: false }
     let coordDb
     try {
       coordDb = rt.coordDb
@@ -7288,7 +7364,7 @@ export function install(rt) {
       throw error
     }
     const dispatchLease = rt.teamWriteLease?.()
-    if (!hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
+    if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
 
     const key = work.activeDeliveryKey
     const snapshotStillMatches = () => {
@@ -7311,7 +7387,7 @@ export function install(rt) {
       return true
     }
 
-    if (!snapshotStillMatches()) {
+    if (!sessionGuard.isValid() || !snapshotStillMatches()) {
       return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
     }
     const startupHold = rt.startupDispatchHoldReason?.(work)
@@ -7319,14 +7395,16 @@ export function install(rt) {
       && (startupHold === 'startup_legacy_task_recovery' || startupHold === 'startup_recovery_classifier_pending')) {
       return { adopted: false, woken: false, startupHeld: true, startupHoldReason: startupHold }
     }
+    if (!sessionGuard.isValid()) return { adopted: false, woken: false }
     let claimRecord = claimFromWork(work)
     const occupying = pruneStaleActiveClaim(sessionId)
+    if (!sessionGuard.isValid()) return { adopted: false, woken: false }
     if (occupying !== undefined) {
       const sameDelivery = occupying.workId === work.workId
         && occupying.claimToken === work.claimToken
         && occupying.deliveryKey === key
       if (!sameDelivery) {
-        rememberHeldAdoption(sessionId, work, deliveryStatus)
+        rememberHeldAdoption(sessionId, work, deliveryStatus, { sessionGuard })
         return { adopted: false, woken: false, held: true }
       }
       if (deliveryStatus?.status !== 'queued') {
@@ -7355,6 +7433,7 @@ export function install(rt) {
         sessionId,
         capabilityCheckTimeoutMs(),
       )
+      if (!sessionGuard.isValid()) return { adopted: false, woken: false }
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
@@ -7365,6 +7444,7 @@ export function install(rt) {
         sessionId,
         activationTimeoutMs(),
       )
+      if (!sessionGuard.isValid()) return { adopted: false, woken: false }
       if (!hasDispatchLease(coordDb, dispatchLease)) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
@@ -7384,6 +7464,7 @@ export function install(rt) {
       const target = nextStepHit ? 'next-step' : 'next-turn'
 
       if (parked !== undefined) {
+        if (!sessionGuard.isValid()) return { adopted: false, woken: false }
         if (!snapshotStillMatches() || activeClaims.get(sessionId) !== claimRecord) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
@@ -7408,6 +7489,7 @@ export function install(rt) {
           sessionId,
           flushTimeoutMs(),
         )
+        if (!sessionGuard.isValid()) return { adopted: false, woken: false }
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false }
@@ -7418,16 +7500,16 @@ export function install(rt) {
 
       // Message already left the inbox between cold read and hydration: re-query D2 and reconcile.
       releaseClaimRecord(sessionId, claimRecord)
-      if (!hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
       const rechecked = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: key }, activationTimeoutMs())
-      if (!hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return { adopted: false, woken: false }
       // Live agent is idle and the parked message is missing from `agent.inbox`, yet cold D2
       // inspection still reports `queued`. Never re-insert a dead `activeClaims` entry (deadlock)
       // and never mint a fresh delivery key while the original parked entry may still replay
       // (duplicate delivery): fail closed to `needs_verification` and unblock waiting parents (#2808).
       if (rechecked?.status === 'queued' && agent.status !== 'running') {
         const paused = coordDb.transaction(() => {
-          if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
+          if (!sessionGuard.isValid() || !snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
             status: 'needs_verification',
             reason: 'parked_delivery_missing_from_inbox',
@@ -7439,13 +7521,13 @@ export function install(rt) {
             },
           })
         })
-        if (paused === undefined) return { adopted: false, woken: false }
+        if (paused === undefined || !sessionGuard.isValid()) return { adopted: false, woken: false }
         clearAdoptionRecovery(work.workId)
         if (paused.wokenParents?.length > 0) kickSchedulerSafe()
         return { adopted: false, woken: false, paused }
       }
       const reconciled = coordDb.transaction(() => {
-        if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return { action: 'stale_snapshot' }
+        if (!sessionGuard.isValid() || !snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return { action: 'stale_snapshot' }
         return coordDb.reconcileDeliveryStatus({
           workId: work.workId,
           deliveryStatus: rechecked,
@@ -7454,20 +7536,22 @@ export function install(rt) {
           expectedDeliveryKey: key,
         })
       })
-      if (reconciled.action === 'stale_snapshot') {
+      if (!sessionGuard.isValid() || reconciled.action === 'stale_snapshot') {
         return { adopted: false, woken: false, reconciled }
       }
       if (rechecked?.consumed === true || rechecked?.status === 'running' || rechecked?.status === 'completed') {
         markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       }
       if (reconciled.action === 'adopt_live') {
+        if (!sessionGuard.isValid()) return { adopted: false, woken: false }
         const occupying = pruneStaleActiveClaim(sessionId)
+        if (!sessionGuard.isValid()) return { adopted: false, woken: false }
         const sameDelivery = occupying !== undefined
           && occupying.workId === work.workId
           && occupying.claimToken === work.claimToken
           && occupying.deliveryKey === key
         if (occupying !== undefined && !sameDelivery) {
-          rememberHeldAdoption(sessionId, reconciled.work ?? work, rechecked)
+          rememberHeldAdoption(sessionId, reconciled.work ?? work, rechecked, { sessionGuard })
           return { adopted: false, woken: false, held: true, reconciled: { action: 'session_claim_occupied', work: reconciled.work } }
         }
         activeClaims.set(sessionId, claimRecord)
@@ -7481,6 +7565,9 @@ export function install(rt) {
       }
       return { adopted: reconciled.action === 'adopt_live', woken: false, reconciled }
     } catch (error) {
+      if (!sessionGuard.isValid()) {
+        return { adopted: false, woken: false }
+      }
       if (wakeEnqueued) {
         if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
           releaseClaimRecord(sessionId, claimRecord)
@@ -7494,15 +7581,15 @@ export function install(rt) {
         return { adopted: true, woken: true, flushError: error }
       }
       releaseClaimRecord(sessionId, claimRecord)
-      if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
         return { adopted: false, woken: false }
       }
       if (isActivationClassDispatchError(error)) {
         const attempts = (adoptionActivationRetryAttempts.get(work.workId) ?? 0) + 1
         adoptionActivationRetryAttempts.set(work.workId, attempts)
         const retryDelayMs = heldAdoptionRetryDelayMs(work.workId)
-        rememberHeldAdoption(sessionId, work, deliveryStatus, { retryAfter: Date.now() + retryDelayMs })
-        scheduleHeldAdoptionRetry(sessionId, retryDelayMs)
+        rememberHeldAdoption(sessionId, work, deliveryStatus, { retryAfter: Date.now() + retryDelayMs, sessionGuard })
+        scheduleHeldAdoptionRetry(sessionId, retryDelayMs, sessionGuard)
         rt.warn?.('ds-bot: adopting queued delivery for %s on %s hit a transient activation timeout; retrying: %s', work.workId, sessionId, error?.message ?? error)
         return { adopted: false, woken: false, retrying: true, error }
       }
@@ -7510,7 +7597,7 @@ export function install(rt) {
       let outcome
       try {
         outcome = coordDb.transaction(() => {
-          if (!snapshotStillMatches()) return undefined
+          if (!sessionGuard.isValid() || !snapshotStillMatches()) return undefined
           if (work.kind !== 'foreground' && isNotFoundSessionError(error)) {
             return {
               kind: 'settled',
@@ -7535,7 +7622,7 @@ export function install(rt) {
         }
         throw fallbackError
       }
-      if (outcome !== undefined) clearAdoptionRecovery(work.workId)
+      if (outcome !== undefined && sessionGuard.isValid()) clearAdoptionRecovery(work.workId)
       if (outcome?.kind === 'settled' && outcome.result.settled) {
         emitWorkSettled({ outcome: 'failed', ...outcome.result })
       }
@@ -7778,9 +7865,12 @@ export function install(rt) {
     idleWatchers.clear()
     activeClaims.clear()
     activeWorkClaims.clear()
+    for (const byWork of heldAdoptions.values()) byWork.clear()
     heldAdoptions.clear()
     adoptionRecoveryClaims.clear()
     adoptionActivationRetryAttempts.clear()
+    for (const state of activeSessionGenerations.values()) state.gen += 1
+    activeSessionGenerations.clear()
     for (const timer of heldAdoptionRetryTimers.values()) clearTimeout(timer)
     heldAdoptionRetryTimers.clear()
     clearPendingContinuationRetryTimer()
