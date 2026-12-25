@@ -17,6 +17,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { SettingsDialog, isFrontPage } from './src/client/settings-home.js'
+      export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } from './src/client/settings-intent-model.js'
       export { liveBlocks } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
@@ -48,7 +49,7 @@ after(() => window.close())
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
   id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { SettingsDialog, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls } = loaded.exports
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, settingControls } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -1080,4 +1081,265 @@ test('pre-effect paste + Enter reuses kicked pluginsList without duplicate RPC a
   await ui.wait(30)
   assert.equal(ui.phase(), 'preview')
   assert.ok(ui.$('.bt-intent-cover .bt-intent-item'), 'late-resolving plugin matches namedRows without 150ms cutoff')
+})
+
+test('pagesBox and full Settings resolve calc() --bt-overlay-top and --bt-chrome-top without overlapping Electron titlebar', async (t) => {
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const root = window.document.documentElement
+  const prevBand = root.style.getPropertyValue('--dsb-band')
+  const prevOverlay = root.style.getPropertyValue('--bt-overlay-top')
+  const prevChrome = root.style.getPropertyValue('--bt-chrome-top')
+  const styleEl = window.document.createElement('style')
+  styleEl.textContent = ':root{--dsb-band:52px;--bt-overlay-top:calc(var(--dsb-band) + 8px);--bt-chrome-top:0px}'
+  window.document.head.append(styleEl)
+  t.after(() => {
+    styleEl.remove()
+    if (prevBand) root.style.setProperty('--dsb-band', prevBand)
+    else root.style.removeProperty('--dsb-band')
+    if (prevOverlay) root.style.setProperty('--bt-overlay-top', prevOverlay)
+    else root.style.removeProperty('--bt-overlay-top')
+    if (prevChrome) root.style.setProperty('--bt-chrome-top', prevChrome)
+    else root.style.removeProperty('--bt-chrome-top')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+  })
+
+  // Exact Electron frameless titlebar rule (`--dsb-band: 52px; --bt-overlay-top: calc(var(--dsb-band) + 8px)`).
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+  const ui = await open({ page: 'appearance' })
+  const propSheet = [...window.document.head.querySelectorAll('style[data-plugin="ds-bot"]')]
+    .find(el => el.dataset.dshBot === 'liquid-property')
+  assert.ok(propSheet, 'liquid-property managed stylesheet is mounted')
+  assert.match(propSheet.textContent, /@property --bt-overlay-top\{syntax:"<length>";inherits:true;initial-value:32px\}/)
+  assert.match(propSheet.textContent, /@property --bt-chrome-top\{syntax:"<length>";inherits:true;initial-value:0px\}/)
+  assert.equal(INTENT_PROPERTY_CSS.includes('--bt-overlay-top'), true)
+
+  const pane = ui.$('.bt-liquid')
+  const sheet = ui.$('.bt-intent-sheet.bt-settings')
+  assert.equal(pane.style.top, '60px', '1200x800 keeps 60px top clearance above 52px frameless titlebar')
+  assert.equal(pane.style.height, '680px', '1200x800 shrinks pane height so bottom clearance stays inside viewport')
+  assert.equal(sheet.style.height, '680px')
+
+  // Laptop 1440x900 (<= 940px tall) also keeps y >= 60 and stays within viewport height.
+  await act(async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+    window.dispatchEvent(new window.Event('resize'))
+  })
+  assert.equal(pane.style.top, '60px')
+  assert.equal(pane.style.height, '780px')
+  assert.equal(sheet.style.height, '780px')
+
+  // Short desktop window (210px tall) still respects y >= 60 while keeping y + height <= 210.
+  await act(async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 210 })
+    window.dispatchEvent(new window.Event('resize'))
+  })
+  assert.equal(pane.style.top, '60px')
+  assert.equal(pane.style.height, '120px')
+
+  // Unresolved calc() string (as returned by Chromium for unregistered custom properties).
+  root.style.setProperty('--bt-overlay-top', 'calc(52px + 8px)')
+  root.style.setProperty('--bt-chrome-top', 'calc(20px + 12px)')
+  assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 648, y: 60, radius: 26 })
+  // Mobile viewport (<= 768px) remains full-screen from y = 0 and only subtracts resolved --bt-chrome-top.
+  assert.deepEqual(pagesBox({ width: 390, height: 844 }), { width: 390, height: 812, y: 0, radius: 0 })
+
+  // Real-browser CSSOM layout probe path (e.g. env(safe-area-inset-top) without @property).
+  root.style.setProperty('--bt-overlay-top', 'env(safe-area-inset-top, 0px)')
+  root.style.setProperty('--bt-chrome-top', '0px')
+  const origGetComputedStyle = globalThis.getComputedStyle
+  globalThis.getComputedStyle = (el) => {
+    const computed = origGetComputedStyle(el)
+    if (el !== window.document.body && el !== window.document.documentElement && el?.style?.top?.includes('--bt-overlay-top')) {
+      return { top: '60px', getPropertyValue: prop => computed.getPropertyValue(prop) }
+    }
+    return computed
+  }
+  try {
+    assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 680, y: 60, radius: 26 })
+  } finally {
+    globalThis.getComputedStyle = origGetComputedStyle
+  }
+
+  // Cyclic / invalid custom properties safely fall back to 32px without throwing or looping.
+  root.style.setProperty('--bt-a', 'var(--bt-b)')
+  root.style.setProperty('--bt-b', 'var(--bt-a)')
+  root.style.setProperty('--bt-overlay-top', 'calc(var(--bt-a) + 8px)')
+  assert.equal(readCssLength('--bt-overlay-top', window.getComputedStyle(window.document.body), { width: 1200, height: 800 }), 0)
+  assert.deepEqual(pagesBox({ width: 1200, height: 800 }), { width: 1100, height: 736, y: 32, radius: 26 })
+  root.style.removeProperty('--bt-a')
+  root.style.removeProperty('--bt-b')
+  assert.equal(evalCssLength('max(32px, calc(52px + 8px))', window.getComputedStyle(window.document.body), { width: 1200, height: 800 }), 60)
+})
+
+test('hung proxy.get / telemetryStatus / pluginsList never blocks exact local namedRows and settles within bounded timeout for model and fallback queries', async (t) => {
+  let settleTimers = 0
+  const origSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === DEVICE_SETTLE_TIMEOUT_MS) settleTimers += 1
+    return origSetTimeout(fn, ms, ...args)
+  }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => new Promise(() => {}),
+      set: async next => next,
+    },
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    delete globalThis.dsBotApp
+  })
+  const hungMore = {
+    telemetryStatus: () => new Promise(() => {}),
+    pluginsList: () => new Promise(() => {}),
+  }
+
+  // 1. Exact local built-in page hit in full Settings resolves synchronously (never awaits hung IPCs).
+  const full = await open({ page: 'general', more: hungMore })
+  await full.type('Appearance')
+  await full.enter()
+  assert.equal(settleTimers, 0, 'exact local page hit bypasses settleDevice completely')
+  assert.equal(full.asked.length, 0)
+  assert.equal(full.$('.bt-intent-input').value, '', 'open() cleared the input immediately without waiting on hung IPC')
+  assert.equal(full.$('.bt-intent-cover'), null)
+  assert.ok(full.$('.bt-settings-page[data-page="appearance"]'), 'Appearance page opened immediately')
+  await full.close()
+
+  // 2. Exact local non-device control hit in compact Settings resolves synchronously too.
+  const compact = await open({ page: 'overview', more: hungMore })
+  await compact.type('Font size')
+  await compact.enter()
+  assert.equal(settleTimers, 0, 'exact local setting hit bypasses settleDevice completely')
+  assert.equal(compact.asked.length, 0)
+  assert.equal(compact.phase(), 'preview')
+  assert.equal(compact.text('.bt-intent-item').length, 1)
+  await compact.close()
+
+  // 3. Natural-language query with all three IPCs hung settles within DEVICE_SETTLE_TIMEOUT_MS and plans.
+  const withModel = await open({ page: 'appearance', more: hungMore, plan: DARK_16 })
+  await withModel.type('make it dark')
+  await withModel.enter()
+  assert.equal(settleTimers, 1, 'non-local query waits via bounded settleDevice timeout')
+  await withModel.wait(DEVICE_SETTLE_TIMEOUT_MS + 100)
+  assert.equal(withModel.asked.length, 1, 'planSettings runs after bounded settle timeout')
+  assert.equal(withModel.phase(), 'plan')
+  // Subsequent Enter on the same hung epoch still settles within bounded timeout instead of hanging.
+  await withModel.type('make text larger')
+  await withModel.enter()
+  assert.equal(settleTimers, 2)
+  await withModel.wait(DEVICE_SETTLE_TIMEOUT_MS + 100)
+  assert.equal(withModel.asked.length, 2, 'cached hung pending promise still respects bounded timeout on subsequent Enter')
+  assert.equal(withModel.phase(), 'plan')
+  await withModel.close()
+
+  // 4. Local fallback without a model still runs after bounded timeout when IPCs hang.
+  const noModel = await open({ page: 'overview', roster: makeRoster({ models: [] }), more: hungMore })
+  await noModel.type('font size please')
+  await noModel.enter()
+  assert.equal(settleTimers, 3)
+  await noModel.wait(DEVICE_SETTLE_TIMEOUT_MS + 100)
+  assert.equal(noModel.phase(), 'plan')
+  assert.ok(noModel.text('.bt-intent-item').length > 0, 'local fallback shows matching settings despite hung IPC')
+  await noModel.close()
+})
+
+test('aborting settleDevice via Escape or leaving clears the bounded timeout synchronously with zero dangling timers', async (t) => {
+  const activeSettleTimers = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => {
+      activeSettleTimers.delete(id)
+      fn(...args)
+    }, ms)
+    if (ms === DEVICE_SETTLE_TIMEOUT_MS) activeSettleTimers.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    activeSettleTimers.delete(id)
+    return origClearTimeout(id)
+  }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: { get: () => new Promise(() => {}), set: async next => next },
+  }
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+    delete globalThis.dsBotApp
+  })
+
+  let planCalls = 0
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  t.after(async () => { await act(async () => root.unmount()); host.remove() })
+  const actions = {
+    openSettings() {}, closeSettings() {}, setSurface() {}, folders: async () => ({ team: '/work' }),
+    pluginsList: () => new Promise(() => {}),
+    planSettings: async () => { planCalls += 1; return DARK_16() },
+    setPrefs: async () => {},
+  }
+  const render = (leaving = false) => act(async () => {
+    root.render(React.createElement(SettingsDialog, { page: 'appearance', id: null, roster: makeRoster(), actions, leaving }))
+  })
+  await render(false)
+  const type = value => act(async () => {
+    const input = window.document.querySelector('.bt-intent-input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  const enter = () => act(async () => {
+    window.document.querySelector('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+
+  // Pressing Escape while settleDevice is waiting clears the settle timeout immediately.
+  await type('hung query one')
+  await enter()
+  assert.equal(activeSettleTimers.size, 1, 'settleDevice registers one bounded timeout')
+  await act(async () => {
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(activeSettleTimers.size, 0, 'Escape synchronously clears settleDevice timer')
+
+  // Closing the dialog (`leaving = true`) while settleDevice is waiting also aborts and clears timer.
+  await type('hung query two')
+  await enter()
+  assert.equal(activeSettleTimers.size, 1)
+  await render(true)
+  assert.equal(activeSettleTimers.size, 0, 'leaving=true synchronously clears settleDevice timer')
+  await act(async () => { await new Promise(done => origSetTimeout(done, DEVICE_SETTLE_TIMEOUT_MS + 80)) })
+  assert.equal(planCalls, 0, 'aborted settleDevice never calls planSettings')
+})
+
+test('raceWith clears its timeout cleanly on fast settlement and abort', async () => {
+  const active = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => { active.delete(id); fn(...args) }, ms)
+    if (ms === 5_000) active.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => { active.delete(id); return origClearTimeout(id) }
+  try {
+    const controller1 = new AbortController()
+    await raceWith(Promise.resolve('fast'), controller1.signal, 5_000)
+    assert.equal(active.size, 0, 'fast settlement clears timeout')
+
+    const controller2 = new AbortController()
+    const racing = raceWith(new Promise(() => {}), controller2.signal, 5_000)
+    assert.equal(active.size, 1)
+    controller2.abort()
+    assert.equal(active.size, 0, 'abort clears timeout synchronously')
+    await racing
+  } finally {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
 })

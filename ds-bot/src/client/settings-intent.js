@@ -42,6 +42,18 @@ const PHONE = 768
 const NARROW = 620
 const ROOMY = 780
 
+// Upper bound on waiting for in-flight proxy/telemetry/plugins IPC before planning:
+// long enough for normal local plugin scans and IPC round-trips, short enough that a
+// stalled desktop bridge or registry fetch never swallows Enter.
+export const DEVICE_SETTLE_TIMEOUT_MS = 450
+const DEVICE_SETTING_IDS = new Set([
+  'network',
+  'network-proxy-address',
+  'network-proxy-bypass',
+  'privacy-usage',
+  'privacy-errors',
+])
+
 const EMPTY_CATALOG = Object.freeze({
   controls: new Map(),
   places: new Map(),
@@ -51,6 +63,10 @@ const EMPTY_CATALOG = Object.freeze({
   models: [],
 })
 
+export const INTENT_PROPERTY_CSS = `${LIQUID_PROPERTY_CSS}
+@property --bt-overlay-top{syntax:"<length>";inherits:true;initial-value:32px}
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}`
+
 let intentRulesCss = null
 
 function ensureIntentStyles() {
@@ -58,7 +74,7 @@ function ensureIntentStyles() {
   // force Chromium to re-parse the registered property, while keeping intent override rules
   // after lazy page stylesheets and before `user-stylesheet`.
   intentRulesCss ??= LIQUID_RULES_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS
-  ensureManagedStyle(LIQUID_PROPERTY_CSS, 'liquid-property')
+  ensureManagedStyle(INTENT_PROPERTY_CSS, 'liquid-property')
   ensureManagedStyle(intentRulesCss, 'settings-intent', { afterLazy: true })
 }
 
@@ -76,17 +92,190 @@ function useWindowSize() {
   return size
 }
 
+const PLAIN_PX = /^[+-]?(?:\d+\.?\d*|\.\d+)px$/i
+const ZERO_LEN = /^[+-]?0+(?:\.0+)?(?:[a-z%]+)?$/i
+
+function splitTopLevel(text, sep, maxParts = Infinity) {
+  const parts = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === '(') depth += 1
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+    else if (ch === sep && depth === 0 && parts.length + 1 < maxParts) {
+      parts.push(text.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start))
+  return parts
+}
+
+// Fallback CSS length expression evaluator for environments where custom properties do not
+// compute to px via `@property` or CSSOM layout probes (e.g. JSDOM or stubbed computed styles).
+export function evalCssLength(raw, style, screen, depth = 0) {
+  if (depth > 8) return Number.NaN
+  const text = String(raw ?? '').trim()
+  if (text === '') return Number.NaN
+  let pos = 0
+  const skip = () => { while (pos < text.length && /\s/.test(text[pos])) pos += 1 }
+  const readParens = () => {
+    if (text[pos] !== '(') return null
+    pos += 1
+    const start = pos
+    let nest = 1
+    while (pos < text.length && nest > 0) {
+      const ch = text[pos]
+      if (ch === '(') nest += 1
+      else if (ch === ')') nest -= 1
+      pos += 1
+    }
+    return nest === 0 ? text.slice(start, pos - 1) : null
+  }
+  const unitFactor = (unit) => {
+    switch (unit.toLowerCase()) {
+      case '':
+      case 'px': return 1
+      case 'rem': {
+        const root = typeof document !== 'undefined' && document.documentElement
+          ? Number.parseFloat(getComputedStyle(document.documentElement)?.fontSize)
+          : Number.NaN
+        return Number.isFinite(root) && root > 0 ? root : 16
+      }
+      case 'em': {
+        const em = Number.parseFloat(style?.fontSize)
+        return Number.isFinite(em) && em > 0 ? em : 16
+      }
+      case 'vh':
+      case 'dvh':
+      case 'svh':
+      case 'lvh':
+      case '%': return (screen?.height ?? 0) / 100
+      case 'vw':
+      case 'dvw':
+      case 'svw':
+      case 'lvw': return (screen?.width ?? 0) / 100
+      default: return Number.NaN
+    }
+  }
+  const parsePrimary = () => {
+    skip()
+    if (text[pos] === '(') {
+      const inner = readParens()
+      return inner === null ? Number.NaN : evalCssLength(inner, style, screen, depth + 1)
+    }
+    const fn = text.slice(pos).match(/^([a-z-]+)\s*(?=\()/i)
+    if (fn) {
+      const name = fn[1].toLowerCase()
+      pos += fn[0].length
+      const inner = readParens()
+      if (inner === null) return Number.NaN
+      if (name === 'var') {
+        const [prop, fallback] = splitTopLevel(inner, ',', 2)
+        const key = prop.trim()
+        if (!key.startsWith('--')) return Number.NaN
+        const resolved = style?.getPropertyValue?.(key)?.trim() ?? ''
+        if (resolved !== '') return evalCssLength(resolved, style, screen, depth + 1)
+        return fallback !== undefined ? evalCssLength(fallback, style, screen, depth + 1) : Number.NaN
+      }
+      if (name === 'env') {
+        const [, fallback] = splitTopLevel(inner, ',', 2)
+        return fallback !== undefined ? evalCssLength(fallback, style, screen, depth + 1) : 0
+      }
+      if (name === 'calc') return evalCssLength(inner, style, screen, depth + 1)
+      if (name === 'min' || name === 'max' || name === 'clamp') {
+        const values = splitTopLevel(inner, ',').map(part => evalCssLength(part, style, screen, depth + 1))
+        if (values.length === 0 || values.some(v => !Number.isFinite(v))) return Number.NaN
+        if (name === 'min') return Math.min(...values)
+        if (name === 'max') return Math.max(...values)
+        return values.length === 3 ? Math.min(values[2], Math.max(values[0], values[1])) : Number.NaN
+      }
+      return Number.NaN
+    }
+    const num = text.slice(pos).match(/^(?:\d+\.?\d*|\.\d+)([a-z%]*)/i)
+    if (!num) return Number.NaN
+    pos += num[0].length
+    const n = Number.parseFloat(num[0])
+    return n * unitFactor(num[1])
+  }
+  const parseUnary = () => {
+    skip()
+    if (text[pos] === '+') { pos += 1; return parseUnary() }
+    if (text[pos] === '-') { pos += 1; return -parseUnary() }
+    return parsePrimary()
+  }
+  const parseMul = () => {
+    let left = parseUnary()
+    while (Number.isFinite(left)) {
+      skip()
+      const op = text[pos]
+      if (op !== '*' && op !== '/') break
+      pos += 1
+      const right = parseUnary()
+      if (!Number.isFinite(right) || (op === '/' && right === 0)) return Number.NaN
+      left = op === '*' ? left * right : left / right
+    }
+    return left
+  }
+  const parseAdd = () => {
+    let left = parseMul()
+    while (Number.isFinite(left)) {
+      skip()
+      const op = text[pos]
+      if (op !== '+' && op !== '-') break
+      pos += 1
+      const right = parseMul()
+      if (!Number.isFinite(right)) return Number.NaN
+      left = op === '+' ? left + right : left - right
+    }
+    return left
+  }
+  const value = parseAdd()
+  skip()
+  return pos === text.length && Number.isFinite(value) ? value : Number.NaN
+}
+
+function resolveCssLengthProbe(name) {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function' || typeof document.body?.appendChild !== 'function') return null
+  const probe = document.createElement('div')
+  if (!probe?.style) return null
+  probe.style.cssText = 'position:fixed;left:0;width:0;height:0;margin:0;padding:0;border:0;visibility:hidden;pointer-events:none'
+  probe.style.top = `var(${name},0px)`
+  if (!probe.style.top) return null
+  document.body.appendChild(probe)
+  try {
+    const resolved = String(getComputedStyle(probe)?.top ?? '').trim()
+    return PLAIN_PX.test(resolved) ? Number.parseFloat(resolved) : null
+  } finally {
+    probe.remove?.()
+  }
+}
+
+export function readCssLength(name, bodyStyle, screen) {
+  const raw = String(bodyStyle?.getPropertyValue?.(name) ?? '').trim()
+  if (raw === '' || ZERO_LEN.test(raw)) return 0
+  if (PLAIN_PX.test(raw)) return Math.max(0, Number.parseFloat(raw) || 0)
+  const probed = resolveCssLengthProbe(name)
+  if (probed !== null && probed !== 0) return Math.max(0, probed)
+  const evaluated = evalCssLength(raw, bodyStyle, screen)
+  return Number.isFinite(evaluated) ? Math.max(0, evaluated) : 0
+}
+
 // The pane while the settings pages are open: a stable console frame sized to the
 // viewport so switching pages or toggling sections never bounces the window; full screen
 // at phone width.
-function pagesBox({ width, height }) {
+export function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body)
-  const read = name => Number.parseFloat(style.getPropertyValue(name)) || 0
-  const chromeTop = read('--bt-chrome-top')
-  if (width <= PHONE) return { width, height: Math.max(120, height - chromeTop), y: 0, radius: 0 }
-  const margin = Math.max(32, read('--bt-overlay-top'))
-  const tall = Math.max(120, Math.min(820, height - chromeTop - 2 * margin))
-  return { width: Math.min(1100, width - 48), height: tall, y: Math.max(0, Math.round((height - chromeTop - tall) / 2)), radius: 26 }
+  const screen = { width, height }
+  const chromeTop = readCssLength('--bt-chrome-top', style, screen)
+  const avail = Math.max(0, height - chromeTop)
+  if (width <= PHONE) return { width, height: Math.max(120, avail), y: 0, radius: 0 }
+  const margin = Math.max(32, readCssLength('--bt-overlay-top', style, screen))
+  const tall = Math.max(120, Math.min(820, avail - 2 * margin))
+  const centered = Math.round((avail - tall) / 2)
+  const y = centered < margin && margin + tall <= avail ? margin : Math.max(0, centered)
+  return { width: Math.min(1100, width - 48), height: tall, y, radius: 26 }
 }
 
 // Shallow equality for small flat device snapshots (proxy / telemetry) so a re-read on
@@ -152,18 +341,35 @@ function useHeld(read, epoch, deps, equals = Object.is) {
   return [value, setTracked, stateRef, start]
 }
 
-const raceWith = (promise, signal) => {
+export const raceWith = (promise, signal, timeoutMs = 0) => {
   if (!promise) return Promise.resolve()
-  if (!signal) return promise
-  if (signal.aborted) return Promise.resolve()
+  if (signal?.aborted) return Promise.resolve()
+  if (!signal && !(timeoutMs > 0)) return promise
   let onAbort = null
-  const aborted = new Promise((resolve) => {
-    onAbort = resolve
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-  return Promise.race([promise, aborted]).finally(() => {
-    if (onAbort) signal.removeEventListener('abort', onAbort)
-  })
+  let timer = null
+  const cleanup = () => {
+    if (onAbort && signal) {
+      signal.removeEventListener('abort', onAbort)
+      onAbort = null
+    }
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  const racers = [promise]
+  if (signal) {
+    racers.push(new Promise((resolve) => {
+      onAbort = () => { cleanup(); resolve() }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }))
+  }
+  if (timeoutMs > 0) {
+    racers.push(new Promise((resolve) => {
+      timer = setTimeout(() => { cleanup(); resolve() }, timeoutMs)
+    }))
+  }
+  return Promise.race(racers).finally(cleanup)
 }
 
 const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'system', url: info?.url ?? before.url ?? '', bypass: info?.bypass ?? before.bypass ?? '' })
@@ -219,7 +425,7 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     if (bridge?.proxy?.get) waits.push(kickProxy())
     if (typeof actions.telemetryStatus === 'function') waits.push(kickTelemetry())
     if (typeof actions.pluginsList === 'function') waits.push(kickPlugins())
-    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal)
+    if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS)
     if (signal?.aborted) return null
     return readDevice()
   }, [bridge, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice])
@@ -347,7 +553,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const found = useRef(null)
   const asked = useRef({ text: '', at: Infinity, abort: null, settling: false })
   const latest = useRef({})
-  Object.assign(latest.current, { context, catalog, phase, rows, paged, text })
+  Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving })
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === 'function'
 
   const toInput = useCallback((select = false) => {
@@ -360,6 +566,11 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     if (paged && !hasKeyboard()) dialog.current?.focus({ preventScroll: true })
     else toInput()
   }, [leaving, toInput])
+  useEffect(() => {
+    if (!leaving) return
+    asked.current.abort?.abort()
+    asked.current.settling = false
+  }, [leaving])
   useEffect(() => () => { asked.current.abort?.abort() }, [])
   // The button that opened the pages is gone, and the keyboard with it, unless a first
   // walkthrough has taken it.
@@ -399,6 +610,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const clear = useCallback(() => {
     if (latest.current.phase === 'saving') return
     asked.current.abort?.abort()
+    asked.current.settling = false
     setText('')
     setDone(null)
     show('idle')
@@ -434,6 +646,11 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     input.current?.setSelectionRange(end, end)
   }, [phase])
 
+  const openNamed = (named) => {
+    // A page has no place of its own for one app, plugin or IM platform: its row stays.
+    if ((paged && !named.some(({ hit }) => hit.only)) || named[0].hit.page === 'overview') open(named[0].hit)
+    else { setFolds({}); show('preview', named) }
+  }
   const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) =>
     show('plan', previewRows(wish, fallbackContext, fallbackCatalog), message)
   const ask = async () => {
@@ -449,15 +666,24 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       show('plan', planRows((wish.includes('://') ? ['network-proxy-address'] : ['add-provider', 'secrets']).map(id => ({ id })), catalog), t('That looks like a key, so it was not sent to a model. Add it here:'))
       return
     }
-    // Wait briefly for any in-flight proxy/telemetry/plugins snapshots so fast paste+Enter
-    // plans against the authoritative latest device state rather than stale pre-render values.
+    // Exact local setting/page names that do not depend on async device IPC or plugin lists
+    // resolve immediately so a slow or stalled desktop bridge/registry never blocks Enter.
+    const localNamed = namedRows(wish, latest.current.catalog)
+    if (localNamed.length > 0 && localNamed.every(({ id, hit }) => !hit.only && !DEVICE_SETTING_IDS.has(id))) {
+      asked.current.settling = false
+      openNamed(localNamed)
+      return
+    }
+    // Wait briefly (bounded by DEVICE_SETTLE_TIMEOUT_MS) for in-flight proxy/telemetry/plugins
+    // snapshots so fast paste+Enter plans against authoritative latest device state without
+    // ever hanging if an IPC stalls.
     let settledDevice = null
     try {
       settledDevice = await settleDevice(abort.signal)
     } finally {
       if (asked.current.abort === abort) asked.current.settling = false
     }
-    if (abort.signal.aborted || latest.current.text.trim() !== wish) return
+    if (abort.signal.aborted || latest.current.leaving || latest.current.text.trim() !== wish) return
     const activeContext = settledDevice
       ? { ...latest.current.context, device: settledDevice }
       : latest.current.context
@@ -465,9 +691,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     // The name of a setting says which one; there is nothing to think about.
     const named = namedRows(wish, activeCatalog)
     if (named.length > 0) {
-      // A page has no place of its own for one app, plugin or IM platform: its row stays.
-      if ((paged && !named.some(({ hit }) => hit.only)) || named[0].hit.page === 'overview') open(named[0].hit)
-      else { setFolds({}); show('preview', named) }
+      openNamed(named)
       return
     }
     if (activeCatalog.models.length === 0 || typeof actions.planSettings !== 'function') {
@@ -480,12 +704,12 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal)
     } catch (error) {
-      if (abort.signal.aborted) return
+      if (abort.signal.aborted || latest.current.leaving) return
       const errorContext = { ...latest.current.context, device: readDevice() }
       fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext))
       return
     }
-    if (abort.signal.aborted) return
+    if (abort.signal.aborted || latest.current.leaving) return
     const resolvedContext = { ...latest.current.context, device: readDevice() }
     const resolvedCatalog = intentCatalog(resolvedContext)
     let next = planRows(plan.items ?? [], resolvedCatalog)
