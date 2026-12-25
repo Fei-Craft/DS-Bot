@@ -680,7 +680,7 @@ export function install(rt) {
     }
     try {
       const existing = db.getWork?.(workId)
-      if (!existing || existing.kind === 'foreground') return
+      if (!existing || existing.kind === 'foreground' || ['done', 'failed', 'stopped'].includes(existing.status)) return
       db.updateWorkMeta(workId, (meta) => {
         const next = { ...(meta ?? {}) }
         if (items.length > 0) next.dispatchedSessions = items
@@ -1203,33 +1203,38 @@ export function install(rt) {
   }
 
   async function stopDispatchedSessions(sessionId, { workId, notify = false, outcome = 'aborted', reason } = {}) {
-    const map = dispatchedSessionsByParent.get(sessionId)
-    if (map === undefined || map.size === 0) return []
-    const targets = [...map.values()].filter(record => workId === undefined || record.workId === workId)
-    const removed = []
-    for (const record of targets) {
-      const item = removeDispatchedRecord(sessionId, record.childKey)
-      if (item !== undefined) removed.push(item)
-    }
+    const parentSessions = typeof sessionId === 'string' && sessionId !== ''
+      ? [sessionId]
+      : (typeof workId === 'string' && workId !== '' ? [...dispatchedSessionsByParent.keys()] : [])
     const stopped = []
-    for (const record of removed) {
-      stopped.push(record.childSessionId ?? record.childKey)
-      if (record.childSessionId !== undefined) {
-        suppressDispatchedChild(sessionId, record.childSessionId)
+    for (const parentSid of parentSessions) {
+      const map = dispatchedSessionsByParent.get(parentSid)
+      if (map === undefined || map.size === 0) continue
+      const targets = [...map.values()].filter(record => workId === undefined || record.workId === workId)
+      const removed = []
+      for (const record of targets) {
+        const item = removeDispatchedRecord(parentSid, record.childKey)
+        if (item !== undefined) removed.push(item)
       }
-    }
-    if (notify) {
       for (const record of removed) {
-        if (!record.workId) continue
-        rt.onDispatchedSessionEnded?.(sessionId, {
-          workId: record.workId,
-          childSessionId: record.childSessionId,
-          childKey: record.childKey,
-          outcome,
-          label: record.label,
-          onlyWhenWaiting: true,
-          ...(reason !== undefined ? { reason } : {}),
-        })
+        stopped.push(record.childSessionId ?? record.childKey)
+        if (record.childSessionId !== undefined) {
+          suppressDispatchedChild(parentSid, record.childSessionId)
+        }
+      }
+      if (notify) {
+        for (const record of removed) {
+          if (!record.workId) continue
+          rt.onDispatchedSessionEnded?.(parentSid, {
+            workId: record.workId,
+            childSessionId: record.childSessionId,
+            childKey: record.childKey,
+            outcome,
+            label: record.label,
+            onlyWhenWaiting: true,
+            ...(reason !== undefined ? { reason } : {}),
+          })
+        }
       }
     }
     return stopped

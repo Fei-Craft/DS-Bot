@@ -1300,4 +1300,24 @@ test('#4620-R9: cancelled/timed-out dispatched receipts are suppressed from user
   emit('b', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
   assert.equal(rt.hasDispatchedSessions('b', w3Id), true, 'steered #W turn must still track create_session')
   assert.equal(rt.coordDb.getWork(w3Id).status, 'waiting', 'steered #W turn must yield to waiting instead of settling done')
+
+  // R11-P1: terminal turn/aborted settlement must immediately clear in-memory dispatchedSessions, cancel live child,
+  // and prevent subsequent child activity from re-writing meta.dispatchedSessions onto the terminal SQLite row.
+  await tool('delegate_work', { to: 'Writer', goal: 'Terminal abort cleans dispatched child', deliver_to: 'me' }, 'a')
+  await settled(() => followupsOf('b').length >= 4)
+  const w4Msg = followupsOf('b')[3]
+  const w4Id = w4Msg.source.coordWorkId
+  emit('b', 'turn/start', { turn: 7 })
+  emit('b', 'user/message', { content: w4Msg.content, source: w4Msg.source })
+  emit('b', 'tool/call', { callId: 'c-term-ab', name: 'create_session', arguments: '{"title":"abort-orphan"}' })
+  emit('b', 'tool/result', { message: { toolCallId: 'c-term-ab', content: [{ type: 'text', text: '{"session_id":"abort-orphan-1"}' }] } })
+  agentOf('abort-orphan-1').status = 'running'
+  emit('b', 'turn/end', { turn: 7, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+
+  await settled(() => rt.coordDb.getWork(w4Id).status === 'stopped')
+  assert.equal(rt.hasDispatchedSessions('b', w4Id), false, 'terminal abort must clear in-memory dispatchedSessions')
+  assert.ok(agentOf('abort-orphan-1').calls.some(([k]) => k === 'cancel'), 'terminal abort must cancel running child')
+  // Late child activity must not re-dirty terminal SQLite work metadata.
+  emit('abort-orphan-1', 'tool/call', { callId: 'late-child-tool', name: 'read_file', arguments: '{}' })
+  assert.equal(rt.coordDb.getWork(w4Id).meta?.dispatchedSessions, undefined)
 })
