@@ -189,6 +189,7 @@ function normalizeWatchRecord(raw) {
     config: raw.config && typeof raw.config === 'object' ? raw.config : {},
     intervalSec: Number.isFinite(Number(raw.intervalSec)) ? Number(raw.intervalSec) : null,
     createdBy: String(raw.createdBy ?? 'user'),
+    ...(raw.duty === true ? { duty: true } : {}),
     status,
     ...(status === 'claimed' && claimedDeliveryKey ? { claimedDeliveryKey } : {}),
     pauseReason: typeof raw.pauseReason === 'string' && raw.pauseReason !== '' ? raw.pauseReason : null,

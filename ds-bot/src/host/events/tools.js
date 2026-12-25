@@ -68,6 +68,8 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         await rt.load?.()
         if (args.kind === 'github' || args.kind === 'http') await rt.loadSecrets?.()
         const { botId, roomId, sessionId } = callerOf(exec)
+        const over = rt.dutyOver?.(sessionId)
+        if (over !== undefined) throw invalid(over)
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
         const target = args.target !== undefined ? args.target : defaultTarget

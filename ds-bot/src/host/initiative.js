@@ -146,16 +146,27 @@ export function install(rt) {
 
   const takesCare = bot => bot?.duty?.on === true && bot.duty.text !== ''
 
-  // Whether what this chat is doing belongs to what its Bot takes care of, and the user is not
-  // in it: a look, an event from a watch it set for that, or what a look started coming back.
-  function ownTurn(id) {
+  // Whether the Bot does by itself what this chat is doing, and the user is not in it: a look,
+  // an event from a watch it set for what it takes care of, or what a look started coming back.
+  function startedItself(id) {
     const bot = ownChatOf(id)
-    if (bot === undefined || rt.live?.get(id)?.turn === undefined || rt.userInTurn?.(id) === true) return false
-    const info = rt.live.get(id).info
+    const entry = rt.live?.get(id)
+    if (bot === undefined || entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
+    const { info } = entry
     if (info?.role === OWN_TIME) return true
     if (info?.role === 'event') return rt.isDutyWatch?.(info.watchId) === true
-    return alone.has(bot.id) && (info === undefined || FOLLOW_UP.has(info.role))
+    // A scheduled reminder has no sender either, but it opens its turn.
+    return alone.has(bot.id) && (info === undefined ? entry.opened !== true : FOLLOW_UP.has(info.role))
   }
+
+  // Whether this turn belongs to what its Bot takes care of.
+  const ownTurn = id => takesCare(ownChatOf(id)) && startedItself(id)
+
+  // Why such a turn sets no return and no watch: the user has switched it off meanwhile, or has
+  // not said yet what it is. What it left behind would wake a Bot that is to stay quiet.
+  const dutyOver = id => (startedItself(id) && !ownTurn(id)
+    ? 'You take care of nothing by yourself right now, so nothing may wake you here. Finish this turn.'
+    : undefined)
 
   // A watch set here goes with the duty: it stops when that does.
   const watchesForDuty = (id) => {
@@ -172,6 +183,7 @@ export function install(rt) {
       if (turn !== undefined) givenIn.set(sessionId, turn)
     } else {
       delete pace.look
+      alone.delete(bot.id)
       if (bot.duty === undefined) delete pace.done
     }
     rt.dutyWatches?.(bot.id, bot.duty?.on === true ? 'on' : bot.duty === undefined ? 'drop' : 'off')
@@ -452,6 +464,8 @@ export function install(rt) {
       const id = exec.agent?.id
       const bot = ownChatOf(id)
       if (bot === undefined) refuse('You can only come back to your own chat with the user.')
+      const over = dutyOver(id)
+      if (over !== undefined) refuse(over)
       const pace = bot.pace ??= {}
       const own = ownTurn(id)
       const before = own ? (pace.look?.for === undefined ? undefined : pace.look) : returnOf(bot)
@@ -515,5 +529,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownTurn, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownTurn, dutyOver, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

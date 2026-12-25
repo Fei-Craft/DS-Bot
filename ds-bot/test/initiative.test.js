@@ -263,7 +263,9 @@ test('told to by the user, the Bot sets what it takes care of and starts right a
   host.say('b', 'I take care of it from now on.'); host.end('b')
   await host.look()
   assert.deepEqual(host.bot().duty, { text: DUTY, on: true })
-  // The Bot may end it, and the user can switch it off and on with the text kept.
+  // Only the user ends it, too.
+  assert.match(await host.call('update_bot', { duty: '' }), /only the user decides .* Nothing was changed\.$/)
+  host.joins('b', 'Leave that now')
   assert.match(await host.call('update_bot', { duty: '' }), /You take care of nothing by yourself any more/)
   assert.equal(host.bot().duty, undefined)
   assert.equal(host.bot().pace.look, undefined)
@@ -285,6 +287,15 @@ test('only a turn the user is in can give a Bot something to take care of', asyn
     await delay(5)
   }
   assert.deepEqual([host.rt.botOf('a').duty, host.bot().duty, Object.keys(host.rt.state.bots).length], [undefined, undefined, 2])
+  // Nor can it end one.
+  await host.rt.updateBot('b', { duty: { text: DUTY, on: false } })
+  for (const message of cases) {
+    host.open('a', message)
+    assert.match(await host.call('update_bot', { bot: 'Writer', duty: '' }, 'a'), /only the user decides .* Nothing was changed\.$/)
+    host.end('a')
+    await delay(5)
+  }
+  assert.equal(host.bot().duty.text, DUTY)
   // An answer on a question card is the user, too.
   host.open('a', { content: textBlock('Yes'), source: { kind: REPLY_KIND, callId: 'c' } })
   await host.call('update_bot', { bot: 'Writer', duty: DUTY }, 'a')
@@ -356,8 +367,45 @@ test('watches a Bot sets for what it takes care of go with that', async (t) => {
   assert.equal(done(), before + 1)
   await host.look()
   host.end('b')
-  await host.rt.updateBot('b', { duty: '' })
-  assert.deepEqual(enabled(), [['Chief', true]])
+  // They are still its own after a restart.
+  await host.close()
+  const again = await start(t, { home: host.home })
+  const left = () => again.rt.events.router.listWatches({ isUser: true }).map(entry => [entry.name, entry.enabled])
+  await again.until(() => left().length === 2, 'the watches are read')
+  await again.rt.updateBot('b', { duty: { on: false } })
+  assert.deepEqual(left(), [['The checks', false], ['Chief', true]])
+  await again.rt.updateBot('b', { duty: '' })
+  assert.deepEqual(left(), [['Chief', true]])
+})
+
+test('switched off in the middle of a turn of its own, the Bot leaves nothing behind that wakes it', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const nothingLeft = async () => {
+    await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the checks' }), /take care of nothing by yourself/)
+    await assert.rejects(host.call('watch', { kind: 'session', name: 'The checks', config: { botId: 'a' } }), /take care of nothing by yourself/)
+    assert.deepEqual([host.bot().pace.look, host.bot().pace.next, host.rt.events.router.listWatches({ isUser: true })], [undefined, undefined, []])
+  }
+  await host.look()
+  await host.rt.updateBot('b', { duty: { on: false } })
+  await nothingLeft()
+  host.end('b')
+  await host.quiet()
+  // What the user asks for then is kept as ever.
+  host.open('b', host.userWrites('b', 'Look again in five minutes'))
+  await host.comeBack({ in_minutes: 5, for: 'Look at the checks' })
+  assert.equal(host.bot().pace.next.for, 'Look at the checks')
+  host.end('b')
+})
+
+test('a scheduled reminder is the user\'s, also right after a turn of the Bot\'s own', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  await host.look(); host.say('b', 'The checks are green again.', 'bash'); host.end('b')
+  const { look, done, today } = structuredClone(host.bot().pace)
+  host.open('b', { content: textBlock('Weekly report'), source: { kind: 'schedule' } })
+  await host.comeBack({ in_minutes: 5, for: 'Send the report' })
+  host.say('b', 'The report is written.'); host.stop()
+  const { pace } = host.bot()
+  assert.deepEqual([pace.next.for, pace.look, pace.done, pace.today], ['Send the report', look, done, today])
 })
 
 test('what a look started and what comes back later is still the Bot\'s own, until the user writes', async (t) => {

@@ -554,6 +554,8 @@ export interface HostRuntime {
   duplicateBot: any
   /** @owner src/host/initiative.js */
   dutyChanged: any
+  /** @owner src/host/initiative.js */
+  dutyOver: any
   /** @owner src/host/events/index.js */
   dutyWatches: any
   /** @owner src/host/parts.js */
