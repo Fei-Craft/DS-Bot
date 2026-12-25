@@ -1272,8 +1272,8 @@ export function install(rt) {
           if (!rests(id)) keep([...pace.resting ?? [], id])
         } else if (state === 'on' && rests(id)) {
           await loadSecretsForWatch(id)
-          // Stopped or switched off again meanwhile.
-          if (bot.duty?.on !== true || bot.duty.text === '' || pace.look?.held === true) return
+          // Stopped, switched off again or deleted meanwhile.
+          if (rt.botOf(bot.id) !== bot || bot.duty?.on !== true || bot.duty.text === '' || pace.look?.held === true) return
           if (!rests(id)) continue
           router.toggleWatch(id, true, { isUser: true })
           keep(pace.resting.filter(other => other !== id))

@@ -10,6 +10,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
+import { stripReasoning } from '../text.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { isSilentTurnText, isTakenBack, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
@@ -5680,7 +5681,8 @@ export function install(rt) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      if (item.kind === 'bot' && (shouldHideSilentText(body, silentBotTurn) || (liveEntry?.userInput !== true && isTakenBack(body, liveInfo?.role)))) continue
+      const said = stripReasoning(body)
+      if (item.kind === 'bot' && (shouldHideSilentText(said, silentBotTurn) || (liveEntry?.userInput !== true && isTakenBack(said, liveInfo?.role)))) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })

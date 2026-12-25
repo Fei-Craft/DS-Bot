@@ -4010,7 +4010,8 @@ export function install(rt) {
         // turn as hidden — doing so would erase its tool calls, reasoning, file
         // changes, and deliverables; individual `[PASS]` sentinel blocks are
         // stripped per-block by host projections and the desktop renderer.
-        const silentReply = replyText()
+        // Some gateways put the reasoning into the text.
+        const silentReply = stripReasoning(replyText())
         const silent = isSilentTurnText(silentReply) || isTakenBack(silentReply, info?.role)
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
           && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'own-time', 'come-back'].includes(info.role)

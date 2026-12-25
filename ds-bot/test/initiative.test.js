@@ -186,13 +186,23 @@ test('what a look closes with [PASS] stays out of the chat and is no result', as
   host.say('b', 'Everything is green, nothing to do.\n\n[PASS]', 'bash'); host.end('b')
   assert.deepEqual(host.rt.state.exchangeTurns.b, [turn])
   assert.deepEqual([host.bot().pace.look.idle, host.bot().pace.today, host.bot().pace.done], [1, undefined, undefined])
+  // Also where a gateway puts the reasoning into the text. Of a result only the result is kept.
+  host.bot().pace.look.at = Date.now()
+  await host.look()
+  const thinking = host.rt.live.get('b').turn
+  host.say('b', '<think>All green, so nothing to do.</think>[PASS]', 'bash'); host.end('b')
+  assert.deepEqual([host.rt.state.exchangeTurns.b, host.bot().pace.look.idle, host.bot().pace.done], [[turn, thinking], 2, undefined])
+  host.bot().pace.look.at = Date.now()
+  await host.look()
+  host.say('b', '<think>Two links were dead.</think>Both links work again.', 'bash'); host.end('b')
+  assert.deepEqual(host.bot().pace.done.map(entry => entry.text), ['Both links work again.'])
   // What the user waits for is told, whatever stands below it.
   host.open('b', host.userWrites('b', 'Tell me when the build is done'))
   await host.comeBack({ in_minutes: 5, for: 'See the build' }); host.end('b')
   host.bot().pace.next.at = Date.now()
   const [{ message }] = await host.until(() => host.started('come-back').length === 1 && host.started('come-back'), 'the return')
   host.open('b', message); host.say('b', 'The build is done.\n\n[PASS]', 'bash'); host.end('b')
-  assert.deepEqual(host.rt.state.exchangeTurns.b, [turn])
+  assert.deepEqual(host.rt.state.exchangeTurns.b, [turn, thinking])
 })
 
 test('a Bot that takes care of nothing never starts by itself', async (t) => {
@@ -569,6 +579,19 @@ test('what a watch wakes the Bot for stays its own once the user approved a secr
   host.worked('a')
   const [{ message }] = await host.until(() => host.started('event').length === 1 && host.started('event'), 'the event')
   assert.equal(message.source.duty, true)
+})
+
+test('a Bot deleted while its watches go on again gets none back', async (t) => {
+  const host = await start(t, { bot: CARES })
+  const { router } = host.rt.events
+  const watch = router.saveWatch({ kind: 'http', name: 'The page', mode: 'wake', target: { kind: 'bot', id: 'b' }, config: { url: 'https://example.com/' }, intervalSec: 3600, duty: true }, { isUser: false, callerBotId: 'b' })
+  await host.rt.updateBot('b', { duty: { on: false } })
+  assert.equal(router.getWatch(watch.id).enabled, false)
+  const bot = host.bot()
+  bot.duty.on = true
+  host.rt.loadSecrets = async () => { delete host.rt.state.bots.b }
+  await host.rt.dutyWatches(bot, 'on')
+  assert.equal(router.getWatch(watch.id).enabled, false)
 })
 
 test('the time a Bot names is shown, also when an event came before its first look', async (t) => {

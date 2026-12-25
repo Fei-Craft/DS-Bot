@@ -2698,6 +2698,12 @@ test('what a Bot closes with [PASS] in its own time goes to no messaging app', a
       s.emitEvent('a', 'user/message', { source: { kind: 'bot', role, audience: 'user', rpcId: s.prompts.at(-1).requestId }, content: [{ type: 'text', text: 'go on' }] })
       s.emitEvent('a', 'assistant/message', { turn, message: { content: [{ type: 'text', text: `All green after ${role}.\n\n[PASS]` }] } })
       s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+      // Where a gateway puts the reasoning into the text.
+      await dm(s, 'u1', 'and now?')
+      s.emitEvent('a', 'turn/start', { turn: turn + 10 })
+      s.emitEvent('a', 'user/message', { source: { kind: 'bot', role, audience: 'user', rpcId: s.prompts.at(-1).requestId }, content: [{ type: 'text', text: 'go on' }] })
+      s.emitEvent('a', 'assistant/message', { turn: turn + 10, message: { content: [{ type: 'text', text: '<think>All green.</think>[PASS]' }] } })
+      s.emitEvent('a', 'turn/end', { turn: turn + 10, reason: { kind: 'completed' } })
     }
     await s.rt.imWhenIdle()
     // What the user waits for is an answer, whatever stands below it.
