@@ -39,6 +39,9 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
     home,
     // Avoid live network fetches during unit tests unless explicitly injected.
     pluginFetch: config.pluginFetch ?? (async () => { throw new Error('offline in test') }),
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
     ...config,
   })
   const call = async (endpoint, payload) => {
@@ -217,7 +220,7 @@ test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot
       return { changed: true, application: 'applied', target: name, enabled }
     },
   }
-  const { rt, ctx, call, stop } = startRuntime({ services: { pluginManager: pm } })
+  const { rt, ctx, call, stop } = startRuntime({ services: { pluginManager: pm }, config: { ownWindow: true } })
   t.after(stop)
   await rt.load()
   assert.equal((await call('plugins-slot-set', { slot: 'browser', id: `dsh:${a.name}` })).ok, true)
@@ -289,6 +292,7 @@ test('Classic suspension survives a cold start before the client reports its mod
   const first = startRuntime({
     state: { version: 1, plugins: { slots: { browser: 'builtin:bot-browser' } } },
     services,
+    config: { ownWindow: true },
   })
   t.after(first.stop)
   bundle.enabled = false
@@ -296,7 +300,7 @@ test('Classic suspension survives a cold start before the client reports its mod
   assert.equal((await first.call('engine-plugins-toggle-bundle', { name: bundle.name, enabled: true })).ok, true)
   const saved = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
 
-  const restarted = startRuntime({ state: saved, services })
+  const restarted = startRuntime({ state: saved, services, config: { ownWindow: true } })
   t.after(restarted.stop)
   restarted.ctx.emit('plugin-manager/changed')
   await restarted.rt.load()
@@ -330,6 +334,7 @@ test('A matching native provider registered late during resume still mounts', as
   const { rt, call, stop } = startRuntime({
     state: { version: 1, plugins: { slots: { browser: `dsh:${a.name}` }, slotsSuspended: true } },
     services: { pluginManager },
+    config: { ownWindow: true },
   })
   t.after(stop)
   assert.deepEqual((await call('plugins-surface', { mode: 'bot' })).value, { changed: true })
@@ -500,13 +505,14 @@ test('browser slot defaults to builtin:bot-browser, hot-switches with builtin:re
   assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser')
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_open'), true)
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_click'), true)
-  assert.equal(rt.teamTools.some(tool => tool.name === 'browser_exec'), false)
+  assert.equal(rt.teamTools.some(tool => tool.name === 'browser_exec'), true)
 
   const sw1 = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
   assert.equal(sw1.ok, true)
   assert.equal(sw1.value.slots.browser.active, 'builtin:readonly')
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_open'), false)
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_click'), false)
+  assert.equal(rt.teamTools.some(tool => tool.name === 'browser_exec'), false)
 
   // Legacy Playwright slot targets normalize seamlessly to builtin:bot-browser.
   for (const legacyId of ['builtin:refs', 'builtin:script', 'builtin:task']) {
@@ -1837,6 +1843,7 @@ test('bare legacy dsh-ego-browser installed without a snapshot is disabled on re
       },
     },
     services: { pluginManager: fakePm },
+    config: { ownWindow: true },
   })
   t.after(stop)
   await rt.load()
@@ -2378,6 +2385,7 @@ test('bundle-backed native slot provider disables its DSH bundle on switch-away 
       },
     },
     services: { pluginManager: fakePm },
+    config: { ownWindow: true },
   })
   activeRt = rt
   t.after(stop)
@@ -3028,6 +3036,7 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
         },
       },
     },
+    config: { ownWindow: true },
     services: { pluginManager: fakePm },
   })
   t.after(() => { releaseHostLock?.() })
@@ -3095,6 +3104,7 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
         },
       },
     },
+    config: { ownWindow: true },
     services: { pluginManager: delayedPm },
   })
   t.after(() => { releaseList?.() })
@@ -3138,6 +3148,7 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
         },
       },
     },
+    config: { ownWindow: true },
     services: { pluginManager: rejectingPm },
   })
   const postStopWarnings = []
@@ -4437,6 +4448,7 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const mgr = createCatalogManager({
     cachePath: join(home, 'cache.json'),
+    dnsLookup: async () => [{ address: '185.199.108.133', family: 4 }],
     env: {
       DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
       HTTPS_PROXY: `http://dsbot:my-secret@127.0.0.1:${port}`,
