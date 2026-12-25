@@ -4,7 +4,7 @@
 //   the tail stock into two copies so the tail can move on its own. The mask is st-eyes, the
 //   clips st-tail-cut and st-torso-cut; the fill stays var(--bt-ink-deepseek).
 // - start.css, between /* tokens */ markers: the DeepSeek theme's light and dark colors.
-// - start.css, between /* springs */ markers: motion.js's springs as linear() curves.
+// - start.css, between /* springs */ markers: springs.js's springs as linear() curves.
 // - ../page-card.css, between the same two markers: the same colors and springs, scoped to the
 //   card that the team window shows in place of a message box, so that the page's own are kept.
 // Usage: node scripts/start-assets.mjs [--check]   (--check exits 1 when a block is stale and
@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/shared/characters.js'
 import { INKS, inkFill } from '../../ds-bot/src/shared/inks.js'
+import * as curves from '../../ds-bot/src/client/springs.js'
 import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
 
 const client = new URL('../../ds-bot/src/client/', import.meta.url)
@@ -111,29 +112,13 @@ function tokens(scope = ':root') {
   ]
 }
 
-// motion.js imports React for its hooks; its springs are plain arithmetic, so the module runs
-// here with the React names stubbed out and its own modules imported from their files.
-async function motion() {
-  const source = readFileSync(new URL('motion.js', client), 'utf8')
-  const imports = source.match(/^import .*$/gmu) ?? []
-  const react = imports.map(line => line.match(/^import \{([^}]*)\} from 'react'\r?$/u)).filter(Boolean)
-  const others = imports.filter(line => !/from 'react'\r?$/u.test(line))
-  if (react.length !== 1 || !others.every(line => / from '(?:\.\/|\.\.\/shared\/)[\w-]+\.js'\r?$/u.test(line))) {
-    throw new Error('motion.js: expected one import from react and the rest from ./ or ../shared/ modules')
-  }
-  let code = source.replace(react[0][0], `const {${react[0][1].replaceAll(' as ', ': ')}} = {}`)
-  for (const line of others) code = code.replace(line, line.replace(/'((?:\.\/|\.\.\/shared\/)[\w-]+\.js)'/u, (_, file) => `'${new URL(file, client).href}'`))
-  return import(`data:text/javascript,${encodeURIComponent(code)}`)
-}
-
-async function springs(scope = ':root') {
-  const curves = await motion()
+function springs(scope = ':root') {
   return [
-    '/* Generated from ds-bot/src/client/motion.js by scripts/start-assets.mjs; do not edit. */',
+    '/* Generated from ds-bot/src/client/springs.js by scripts/start-assets.mjs; do not edit. */',
     `${scope} {`,
     ...SPRINGS.flatMap((name) => {
       const curve = curves[`SPRING_${name.toUpperCase()}`]
-      if (!curve) throw new Error(`motion.js no longer exports SPRING_${name.toUpperCase()}`)
+      if (!curve) throw new Error(`springs.js no longer exports SPRING_${name.toUpperCase()}`)
       return [`  --spring-${name}: ${curve.easing};`, `  --spring-${name}-ms: ${curve.duration}ms;`]
     }),
     '}',
@@ -153,15 +138,15 @@ function between(text, open, close, block) {
 
 const files = {
   'start.html': html => between(html, '<!-- whale -->', '<!-- /whale -->', rig()),
-  'start.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens()), '/* springs */', '/* /springs */', await springs()),
-  '../page-card.css': async css => between(between(css, '/* tokens */', '/* /tokens */', tokens(CARD_SCOPE)), '/* springs */', '/* /springs */', await springs(CARD_SCOPE)),
+  'start.css': css => between(between(css, '/* tokens */', '/* /tokens */', tokens()), '/* springs */', '/* /springs */', springs()),
+  '../page-card.css': css => between(between(css, '/* tokens */', '/* /tokens */', tokens(CARD_SCOPE)), '/* springs */', '/* /springs */', springs(CARD_SCOPE)),
 }
 const check = process.argv.includes('--check')
 const stale = []
 for (const [name, generate] of Object.entries(files)) {
   const file = new URL(name, page)
   const text = readFileSync(file, 'utf8')
-  const next = await generate(text)
+  const next = generate(text)
   if (next === text) continue
   stale.push(name)
   if (!check) writeFileSync(file, next)

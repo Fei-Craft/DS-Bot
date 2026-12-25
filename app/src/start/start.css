@@ -6,7 +6,7 @@
 /* /tokens */
 :root{--font:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;--mono:ui-monospace,Consolas,monospace;--u:1.12px}
 /* springs */
-/* Generated from ds-bot/src/client/motion.js by scripts/start-assets.mjs; do not edit. */
+/* Generated from ds-bot/src/client/springs.js by scripts/start-assets.mjs; do not edit. */
 :root {
   --spring-shape: linear(0.0000,0.0510,0.1692,0.3153,0.4639,0.6001,0.7163,0.8102,0.8823,0.9350,0.9717,0.9955,1.0098,1.0171,1.0198,1.0195,1.0175,1.0147,1.0117,1.0089,1.0064,1.0044,1.0028,1.0016,1.0000);
   --spring-shape-ms: 420ms;
