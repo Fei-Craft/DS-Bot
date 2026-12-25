@@ -1066,9 +1066,9 @@ test('a turn of the Bot\'s own that moves to a new part stays its own, also afte
     await host.rt.load()
     const bot = host.rt.botOf('b')
     // A background command that a look started has ended: nobody sent this turn.
-    Object.assign(bot, { duty: { text: 'The checks', on: true }, pace: { alone: true, userAt: 1, look: { at: Date.now() + 3_600_000 } } })
+    Object.assign(bot, { duty: { text: 'The checks', on: true }, pace: { userAt: 1, look: { at: Date.now() + 3_600_000 } } })
     host.rt.liveOf('b').turn = 1
-    assert.equal(host.rt.startedItself('b'), true)
+    host.rt.startedItself = id => id === 'b'
     host.agentOf('b').status = 'running'
     await host.preStep('b', [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'job ended' }], source: { kind: 'tool-jobs', form: 'notice' } }], 2)
     assert.equal(await waitFor(() => host.state().bots.b.sessionId === 's1'), true)

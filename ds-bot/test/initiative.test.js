@@ -9,6 +9,7 @@ import { comeBackText, dutyRules, INITIATIVE, initiativeRoutes, ownTimeText, res
 import { REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
 import { cleanDuty, cleanPace } from '../src/host/pace.js'
 import { fakeContext } from './fake-ctx.js'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -124,12 +125,32 @@ async function start(t, { bot, home: at, times, refuse = false } = {}) {
     return message
   }
   // Nothing more starts for a while.
+  // Leaves a command running in the background, or gives a teammate something to do. Each is
+  // answered by the message that comes back for it.
+  let jobs = 0
+  const runs = (id = 'b') => {
+    jobs += 1
+    emit(id, 'job/registered', { jobId: `j${jobs}`, owner: id })
+    return { content: textBlock(`background job j${jobs} (bash: make) finished [status: completed]`), source: { kind: 'tool-jobs', form: 'notice' } }
+  }
+  let given = 0
+  const gives = async () => {
+    given += 1
+    assert.match(await call('delegate_work', { to: 'Chief', goal: `Fix the links on page ${given}` }), /^Delegated work/)
+    const { source } = await until(() => steps.findLast(({ sessionId }) => sessionId === 'a'), 'the work given').then(step => step.message)
+    const back = (role, text, rest) => ({ content: textBlock(text), source: { kind: SOURCE_KIND, role, exchangeId: `${role}-${source.work}`, senderSessionId: 'a', ...rest } })
+    return { asks: back('ask_back', 'Which links?', { askWork: source.work }), answers: back('reply', 'The links are fixed', { replyTo: source.work }) }
+  }
+  const posts = async () => {
+    assert.match(await call('post_to_group', { group: 'g', message: '@Chief please check the site' }), /comes back to you/)
+    const replyTo = rt.existingCoordDb().listWorks({ limit: 100 }).findLast(work => work.kind === 'room_work').workId.replace('room-report:', '')
+    return { content: textBlock('The site is fine'), source: { kind: SOURCE_KIND, role: 'report', roomId: 'g', exchangeId: 'g1', replyTo } }
+  }
   const quiet = async (ms = 120) => { const before = steps.length; await delay(ms); assert.equal(steps.length, before, 'nothing starts') }
   const stop = (id = 'b') => finish(id, { kind: 'aborted', reason: { kind: 'user' } })
   const comeBack = (args, id) => call('come_back', args, id)
-  return { ctx, rt, home, gate, steps, started, until, look, quiet, open, say, end: finish, stop, movesOn, userWrites, joins, worked, call, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
+  return { ctx, rt, home, gate, steps, started, until, look, runs, gives, posts, quiet, open, say, end: finish, stop, movesOn, userWrites, joins, worked, call, comeBack, emit, agentOf, close, shown, bot: () => rt.botOf('b'), view: () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) }
 }
-const jobEnds = { content: textBlock('background job j1 (bash: make) finished [status: completed]'), source: { kind: 'tool-jobs', form: 'notice' } }
 
 test('a Bot goes from one result to the next, and stops when nothing is worth doing', async (t) => {
   const host = await start(t, { bot: CARES })
@@ -249,14 +270,16 @@ test('a Bot that was stopped is not woken by its watches either, until it goes o
   const watch = name => host.call('watch', { kind: 'session', name, config: { botId: 'a' } })
   await host.look()
   await watch('The checks'); await watch('The mail')
+  const links = host.runs()
   // One the user switched off stays off.
   router.toggleWatch(router.listWatches({ isUser: true }).find(entry => entry.name === 'The mail').id, false, { isUser: true })
   host.stop()
   assert.deepEqual(watches(), { 'The checks': false, 'The mail': false })
   host.worked('a')
   await host.quiet()
+  assert.deepEqual(host.bot().pace.resting, [router.listWatches({ isUser: true }).find(entry => entry.name === 'The checks').id])
   // What it had started comes back: it says so, and sets nothing that wakes it.
-  host.open('b', { content: textBlock('The links are fixed'), source: { kind: SOURCE_KIND, role: 'reply', exchangeId: 'x1', senderSessionId: 'a' } })
+  host.open('b', links)
   await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the links' }), /You do nothing by yourself right now/)
   await assert.rejects(watch('The links'), /You do nothing by yourself right now/)
   host.say('b', 'The links are fixed.'); host.end('b')
@@ -269,6 +292,12 @@ test('a Bot that was stopped is not woken by its watches either, until it goes o
   later.worked()
   await later.look()
   assert.deepEqual(watches(later.rt.events.router), { 'The checks': true, 'The mail': false })
+  assert.equal(later.bot().pace.resting, undefined)
+  // One deleted while it rested leaves nothing behind.
+  later.stop()
+  assert.equal(later.bot().pace.resting.length, 1)
+  for (const { id } of later.rt.events.router.listWatches({ isUser: true })) later.rt.events.router.deleteWatch(id, { isUser: true })
+  later.worked()
   assert.equal(later.bot().pace.resting, undefined)
 })
 
@@ -412,15 +441,56 @@ test('what an event started is the Bot\'s own when it comes back, also after a r
   let host = await start(t, { bot: CARES, times: { quietMs: 60_000 } })
   const event = { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'w', duty: true, exchangeId: 'e1' } }
   host.worked()
-  host.open('b', event); host.say('b', 'The build runs again.', 'bash'); host.end('b')
-  host.open('b', jobEnds); host.say('b', 'The build works.'); host.end('b')
+  host.open('b', event)
+  const build = host.runs()
+  const links = await host.gives()
+  host.say('b', 'The build runs again.', 'bash'); host.end('b')
+  host.open('b', build); host.say('b', 'The build works.'); host.end('b')
   assert.deepEqual(host.bot().pace.done.map(({ text }) => text), ['The build runs again.', 'The build works.'])
   await host.rt.save()
   await host.close()
   host = await start(t, { home: host.home, times: { quietMs: 60_000 } })
-  host.open('b', jobEnds)
+  host.open('b', links.answers)
   await host.rt.updateBot('b', { duty: { on: false } })
-  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the build' }), /You do nothing by yourself right now/)
+  await assert.rejects(host.comeBack({ in_minutes: 5, for: 'Look at the links' }), /You do nothing by yourself right now/)
+  host.end('b')
+})
+
+test('what the user asked for stays theirs when the Bot has worked by itself in between', async (t) => {
+  const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
+  const helper = { content: textBlock('Done'), source: { kind: 'subagent-settled', senderSessionId: 'h1' } }
+  const sends = () => {
+    for (const event of ['subagent/start', 'subagent/end']) for (const listener of host.ctx.listeners.get(event) ?? []) listener.call(scopeTarget({}, host.agentOf('b')), { id: 'h1' })
+  }
+  host.open('b', host.userWrites('b', 'Have the links fixed, and build it'))
+  const build = host.runs()
+  const links = await host.gives()
+  const site = await host.posts()
+  sends()
+  host.say('b', 'Both are on their way.', 'bash'); host.end('b')
+  await host.look()
+  const check = host.runs()
+  host.say('b', 'The checks run again.', 'bash'); host.end('b')
+  const { pace } = host.bot()
+  const { look, done, today } = structuredClone(pace)
+  for (const message of [links.asks, build, helper, links.answers, site]) {
+    host.open('b', message); host.say('b', 'Here is what you asked for.'); host.stop()
+    assert.deepEqual([pace.look, pace.done, pace.today], [look, done, today])
+  }
+  // And the other way round: its own stays its own when the user has written since.
+  host.open('b', host.userWrites('b')); host.say('b', 'Sure.'); host.end('b')
+  host.open('b', check); host.say('b', 'The checks are green.'); host.end('b')
+  assert.equal(pace.done.at(-1).text, 'The checks are green.')
+  // A helper belongs to whoever sent it last.
+  pace.look.at = Date.now()
+  await host.look(); sends(); host.say('b', 'A helper looks.', 'bash'); host.end('b')
+  host.open('b', helper); host.say('b', 'The helper found nothing wrong.'); host.end('b')
+  assert.equal(pace.done.at(-1).text, 'The helper found nothing wrong.')
+  // With all of that switched off, the user's own request can still be waited for.
+  await host.rt.updateBot('b', { duty: { on: false } })
+  host.open('b', links.answers)
+  await host.comeBack({ in_minutes: 5, for: 'See the links' })
+  assert.equal(pace.next.for, 'See the links')
   host.end('b')
 })
 
@@ -485,21 +555,23 @@ test('switched off in the middle of a turn of its own, the Bot leaves nothing be
     assert.deepEqual([host.bot().pace.look, host.bot().pace.next, host.rt.events.router.listWatches({ isUser: true })], [undefined, undefined, []])
   }
   const event = { content: textBlock('A check failed'), source: { kind: SOURCE_KIND, role: 'event', audience: 'user', watchId: 'gone', duty: true, exchangeId: 'e1' } }
-  const answer = { content: textBlock('The links are fixed'), source: { kind: SOURCE_KIND, role: 'reply', exchangeId: 'x1', senderSessionId: 'a' } }
   await host.look()
   await host.rt.updateBot('b', { duty: { on: false } })
   await nothingLeft()
   host.end('b')
   // Nor does what it started before, whether it is switched off by then or during it.
-  for (const message of [jobEnds, answer, event]) {
+  const kinds = [() => host.runs(), async () => (await host.gives()).answers, () => event]
+  for (const [n, starts] of kinds.entries()) {
     for (const duty of [{ on: false }, '']) {
       await host.rt.updateBot('b', { duty: { text: DUTY, on: true } })
-      await host.look(); host.end('b')
+      await host.look()
+      const [message, later] = [await starts(), n === 0 ? await starts() : undefined]
+      host.end('b')
       host.open('b', message)
       await host.rt.updateBot('b', { duty })
       await nothingLeft()
       host.end('b')
-      host.open('b', message)
+      host.open('b', later ?? message)
       await nothingLeft()
       host.end('b')
     }
@@ -514,26 +586,33 @@ test('switched off in the middle of a turn of its own, the Bot leaves nothing be
 
 test('a scheduled reminder is the user\'s, also right after a turn of the Bot\'s own', async (t) => {
   const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
-  await host.look(); host.say('b', 'The checks are green again.', 'bash'); host.end('b')
+  await host.look()
+  const checks = host.runs()
+  host.say('b', 'The checks are green again.', 'bash'); host.end('b')
   const { look, done, today } = structuredClone(host.bot().pace)
   host.open('b', { content: textBlock('Weekly report'), source: { kind: 'schedule' } })
+  // Also when a command of its own ends during it.
+  host.emit('b', 'user/message', { id: 'ended', ...checks })
   await host.comeBack({ in_minutes: 5, for: 'Send the report' })
+  const sent = host.runs()
   host.say('b', 'The report is written.'); host.stop()
   const { pace } = host.bot()
   assert.deepEqual([pace.next.for, pace.look, pace.done, pace.today], ['Send the report', look, done, today])
   // So is what the reminder started.
-  host.open('b', jobEnds); host.say('b', 'The report is sent.'); host.end('b')
+  host.open('b', sent); host.say('b', 'The report is sent.'); host.end('b')
   assert.deepEqual([pace.done, pace.today], [done, today])
 })
 
 test('answering a teammate it handed work to is the Bot\'s own, and no result', async (t) => {
   const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
-  await host.look(); host.say('b', 'Chief looks at the links.', 'bash'); host.end('b')
+  await host.look()
+  const { asks } = await host.gives()
+  host.say('b', 'Chief looks at the links.', 'bash'); host.end('b')
   const { done, today } = structuredClone(host.bot().pace)
-  host.open('b', { content: textBlock('Which links?'), source: { kind: SOURCE_KIND, role: 'ask_back', exchangeId: 'x1', senderSessionId: 'a' } })
+  host.open('b', asks)
   host.say('b', 'I told Chief.', undefined, { inputTokens: 5, outputTokens: 1 }); host.end('b')
   assert.deepEqual([host.bot().pace.done, host.bot().pace.today.done], [done, today.done])
-  host.open('b', { content: textBlock('Which page?'), source: { kind: SOURCE_KIND, role: 'ask_back', exchangeId: 'x2', senderSessionId: 'a' } })
+  host.open('b', { ...asks, source: { ...asks.source, exchangeId: 'x2' } })
   host.stop()
   assert.equal(host.bot().pace.look.held, true)
 })
@@ -553,20 +632,22 @@ test('a watch a Main Bot sets as it gives a teammate something to take care of i
   host.end('a')
 })
 
-test('what a look started and what comes back later is still the Bot\'s own, until the user writes', async (t) => {
+test('what a look started and what comes back later is still the Bot\'s own', async (t) => {
   const host = await start(t, { bot: CARES, times: { minWaitMs: 60_000 } })
   await host.look()
+  const [build, test] = [host.runs(), host.runs()]
+  const { answers } = await host.gives()
+  const site = await host.posts()
   host.say('b', 'The build runs in the background.', 'bash'); host.end('b')
-  const report = { content: textBlock('The links are fixed'), source: { kind: SOURCE_KIND, role: 'reply', exchangeId: 'x1', senderSessionId: 'a' } }
-  for (const [message, text] of [[jobEnds, 'The build works again.'], [report, 'Chief fixed the links, and I checked them.']]) {
+  for (const [message, text] of [[build, 'The build works again.'], [answers, 'Chief fixed the links, and I checked them.'], [site, 'The site is fine.']]) {
     host.open('b', message); host.say('b', text); host.end('b')
     assert.equal(host.bot().pace.done.at(-1).text, text)
   }
-  host.open('b', jobEnds); host.stop()
+  // One that only says how it goes does not end it.
+  host.open('b', { ...test, source: { ...test.source, progress: true } }); host.say('b', '[PASS]'); host.end('b')
+  host.open('b', test); host.stop()
   assert.equal(host.bot().pace.look.held, true)
-  host.open('b', host.userWrites('b')); host.say('b', 'Sure.'); host.end('b')
-  host.open('b', jobEnds); host.say('b', 'Your build is done.'); host.end('b')
-  assert.equal(host.bot().pace.done.length, 3)
+  assert.equal(host.bot().pace.done.length, 4)
 })
 
 test('the user sees what a day of its own came to', async (t) => {
@@ -742,8 +823,9 @@ test('what the user writes into a turn of the Bot\'s own is brought forward', as
   await host.until(() => steered.length === 1, 'the message brought forward')
   assert.deepEqual(steered, ['b'])
   // Also when a command of that turn ends later and wakes the Bot to go on.
+  const build = host.runs()
   host.say('b', 'Building.', 'bash'); host.end('b')
-  host.open('b', jobEnds)
+  host.open('b', build)
   queue()
   await host.until(() => steered.length === 2, 'the later message brought forward')
   host.emit('b', 'agent/inbox/spliced', { inserted: [{ id: 'a', content: textBlock('Yes'), source: { kind: REPLY_KIND, callId: 'c' } }], removedCount: 0 })
@@ -1036,10 +1118,10 @@ test('what is saved is read back, and what cannot be read is dropped', () => {
   assert.deepEqual(cleanDuty({ text: 'x', on: 'yes', more: 1 }), { text: 'x', on: false })
   assert.equal(cleanPace('x'), undefined)
   assert.equal(cleanPace([]), undefined)
-  assert.deepEqual(cleanPace({ userAt: 'x', next: { at: 1 }, look: 4, turn: { kind: 'other' }, done: 'x', today: { done: 1 }, resting: 'x', alone: 1 }), {})
+  assert.deepEqual(cleanPace({ userAt: 'x', next: { at: 1 }, look: 4, turn: { kind: 'other' }, done: 'x', today: { done: 1 }, resting: 'x' }), {})
   const pace = {
     userAt: 1, next: { at: 9, for: 'x', setAt: 2, by: 'e' }, look: { at: 5, for: 'y', soon: true, held: true, idle: 2 }, turn: { kind: 'own-time', exchangeId: 'x', at: 3, joined: true },
-    done: [{ at: 4, text: 'z' }], today: { day: '2026-12-24', done: 1, tokens: 5 }, resting: ['wch_1'], alone: true,
+    done: [{ at: 4, text: 'z' }], today: { day: '2026-12-24', done: 1, tokens: 5 }, resting: ['wch_1'],
   }
   assert.deepEqual(cleanPace(structuredClone(pace)), pace)
   const turn = { kind: 'come-back', exchangeId: 'x', at: 3, back: { at: 9, for: 'x', setAt: 2 } }

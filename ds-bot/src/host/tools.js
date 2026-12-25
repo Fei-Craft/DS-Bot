@@ -846,7 +846,7 @@ export function install(rt) {
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when },
+          meta: { ...(fromPart ? { fromPart } : {}), when, ...(rt.startedItself?.(fromSessionId) === true ? { duty: true } : {}) },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {

@@ -15,7 +15,7 @@ const STOPPED_RELAYS_KEPT = 200
 const REPORT_WORK_PREFIX = 'room-report:'
 const REPORT_CALL_PREFIX = 'call:report:'
 
-const reportWorkId = id => (String(id).startsWith(REPORT_WORK_PREFIX) ? String(id) : `${REPORT_WORK_PREFIX}${id}`)
+export const reportWorkId = id => (String(id).startsWith(REPORT_WORK_PREFIX) ? String(id) : `${REPORT_WORK_PREFIX}${id}`)
 const reportCallId = id => `${REPORT_CALL_PREFIX}${id}`
 const isPrivateBot = bot => bot?.private === true || bot?.privacy === true
 
@@ -208,6 +208,7 @@ export function createRoomReports(rt, deps) {
     fromPart,
     imOrigin,
     imOriginMixed = false,
+    duty = false,
   }) => {
     const handle = writableDb()
     if (handle === null) return undefined
@@ -256,6 +257,7 @@ export function createRoomReports(rt, deps) {
         returnAddress: lockedReturn,
         ...(effectiveOrigin ? { imOrigin: effectiveOrigin } : {}),
         ...(imOriginMixed ? { imOriginMixed: true } : {}),
+        ...(duty ? { duty: true } : {}),
       }
       const created = handle.createWork({
         workId: wId,
@@ -469,6 +471,8 @@ export function createRoomReports(rt, deps) {
       fromPart: postExtra.fromPart,
       imOrigin,
       imOriginMixed: tainted,
+      // Asked for from the Bot's own chat, in a turn it started itself.
+      duty: postExtra.fromRoomId === undefined && postExtra.fromTaskId === undefined && rt.startedItself?.(rt.chatOf(sender.id)) === true,
     })
     return reportId
   }

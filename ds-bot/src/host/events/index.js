@@ -1261,6 +1261,7 @@ export function install(rt) {
     const own = router.listWatches({ isUser: true }).filter(watch => watch.duty === true && watch.createdBy === bot.id)
     const resting = new Set((pace.resting ?? []).filter(id => own.some(watch => watch.id === id)))
     const keep = () => { if (resting.size > 0) pace.resting = [...resting]; else delete pace.resting }
+    keep()
     for (const { id, enabled } of own) {
       try {
         if (state === 'drop') deleteWatch(id, { isUser: true })

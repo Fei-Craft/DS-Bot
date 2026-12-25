@@ -23,12 +23,15 @@
 //   done     what it handed over last, by the first words
 //   today    how many results that were today, and the tokens they took
 import { randomUUID } from 'node:crypto'
+import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND } from './constants.js'
 import { sameImChat } from './im/origin.js'
 import { COME_BACK, OWN_TIME } from './pace.js'
+import { reportWorkId } from './room-reports.js'
 import { headOf } from './text.js'
 import { output } from './tools.js'
+import { extractToolJobId } from './turns.js'
 
 export const INITIATIVE = {
   // How long the chat stays quiet before the Bot goes on by itself.
@@ -45,9 +48,8 @@ export const INITIATIVE = {
   lostMs: 5 * 60_000,
 }
 
-// How work that a look handed on comes back: a Bot's answer or question, a task's report. The
-// end of a background command has no sender at all.
-const FOLLOW_UP = new Set(['answer', 'reply', 'report', 'task-report', 'ask_back'])
+// How work given to a teammate or a group comes back: a result, or a question about it.
+const RETURNS = new Set(['reply', 'report', 'ask_back'])
 // Whoever switches it on without saying for what may still be typing it.
 const TYPING_MS = 60_000
 const DONE_KEPT = 8
@@ -132,6 +134,11 @@ export function install(rt) {
   const talkedAt = new Map()
   // The turn in which a Bot was given what it takes care of, by Session.
   const givenIn = new Map()
+  // The background commands and helpers that a turn of a Bot's own started, until they have
+  // ended. They end with this process, so they are not saved.
+  const launched = new Set()
+  // Whether the ending that opened the turn is of one of those, by Session.
+  const openedByOwn = new Map()
   let stopped = false
 
   const save = () => { void rt.save().catch(error => rt.warn('ds-bot: saving a Bot\'s pace failed: %s', error?.message ?? error)) }
@@ -152,10 +159,38 @@ export function install(rt) {
     const entry = rt.live?.get(id)
     if (bot === undefined || entry?.turn === undefined || rt.userInTurn?.(id) === true) return false
     const { info } = entry
-    if (info?.role === OWN_TIME || info?.duty === true) return true
     // A scheduled reminder has no sender either, but it opens its turn.
-    return bot.pace?.alone === true && (info === undefined ? entry.opened !== true : FOLLOW_UP.has(info.role))
+    if (info === undefined) return entry.opened !== true && openedByOwn.get(id) === true
+    return info.role === OWN_TIME || info.duty === true || (RETURNS.has(info.role) && sentByOwn(info.askWork ?? info.replyTo))
   }
+
+  // Whether a turn of the Bot's own gave this to a teammate or a group: saved with the work.
+  function sentByOwn(workId) {
+    if (typeof workId !== 'string') return false
+    const db = rt.existingCoordDb?.()
+    return (db?.getWork(workId) ?? db?.getWork(reportWorkId(workId)))?.meta?.duty === true
+  }
+
+  ctx.on('session/event', ({ id }, { type, data }) => {
+    if (type === 'turn/end') openedByOwn.delete(id)
+    else if (type === 'job/registered') {
+      if (data?.owner === id && startedItself(id)) launched.add(`job:${data.jobId}`)
+    } else if (type === 'user/message') {
+      const { source } = data ?? {}
+      const ended = source?.kind === 'tool-jobs' ? `job:${extractToolJobId(source, data.content)}`
+        : source?.kind === 'subagent-settled' ? `helper:${source.senderSessionId}` : undefined
+      if (ended === undefined) return
+      if (!openedByOwn.has(id)) openedByOwn.set(id, launched.has(ended))
+      if (source.progress !== true) launched.delete(ended)
+    }
+  })
+  // A helper can be sent on again later, so what counts is who did that last.
+  ctx.on('subagent/start', function (info) {
+    const parent = carrierKeyOf(this)?.session?.id
+    if (parent === undefined || rt.live?.get(parent)?.turn === undefined) return
+    if (startedItself(parent)) launched.add(`helper:${info?.id}`)
+    else launched.delete(`helper:${info?.id}`)
+  })
 
   // Whether this turn belongs to what its Bot takes care of.
   const ownTurn = id => takesCare(ownChatOf(id)) && startedItself(id)
@@ -195,7 +230,6 @@ export function install(rt) {
     talkedAt.set(botId, now)
     const pace = bot.pace ??= {}
     pace.userAt = now
-    delete pace.alone
     if (pace.look?.held === true) {
       delete pace.look.held
       pace.look.at ??= now
@@ -263,10 +297,6 @@ export function install(rt) {
       if (imOrigin === undefined) delete pace.imOrigin
       else pace.imOrigin = imOrigin
     }
-    // What a turn of its own started is the Bot's own when it comes back, also after a restart,
-    // until somebody asks for something else.
-    if (byItself) pace.alone = true
-    else if (info?.handoff !== true) delete pace.alone
     if (takesCare(bot)) {
       const look = pace.look ??= {}
       if (byItself) {
@@ -386,11 +416,7 @@ export function install(rt) {
               preparing.delete(turn)
               turn.at = Date.now()
               // From here on the look holds only what this turn plans.
-              if (back === undefined) {
-                before = { alone: bot.pace.alone }
-                before.look = bot.pace.look = look?.idle === undefined ? {} : { idle: look.idle }
-                bot.pace.alone = true
-              }
+              if (back === undefined) before = bot.pace.look = look?.idle === undefined ? {} : { idle: look.idle }
             }
             return delivered
           },
@@ -399,10 +425,7 @@ export function install(rt) {
     } catch (error) {
       // Enqueued before it failed: the turn runs.
       delivered = error?.delivered === true
-      if (!delivered && before !== undefined) {
-        if (bot.pace?.look === before.look) bot.pace.look = look
-        if (before.alone !== true) delete bot.pace?.alone
-      }
+      if (!delivered && before !== undefined && bot.pace?.look === before) bot.pace.look = look
       rt.warn('ds-bot: %s of %s not delivered: %s', kind, bot.name, error?.message ?? error)
     } finally {
       preparing.delete(turn)
