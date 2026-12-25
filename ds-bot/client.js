@@ -97234,9 +97234,10 @@ var CAPACITY_ERROR_COPY = {
   SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
 };
 function phoneErrorText(phone) {
-  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : typeof phone.error === "string" ? phone.error.trim() : "";
+  const raw = typeof phone.error === "string" ? phone.error : "";
+  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
   if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
-  return hostText(phone.error);
+  return hostText(raw);
 }
 function statusText3(phone, mode) {
   if (phone.error) return phoneErrorText(phone);

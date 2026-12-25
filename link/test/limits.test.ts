@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { WebSocket as WsClient } from 'ws'
-import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, extractHttpCapacityCode, generateKeyPair, probeRelayCapacity, randomToken } from '../src/index.ts'
+import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, extractHttpCapacityCode, generateKeyPair, probeRelayCapacity, randomToken, relayErrorMessage } from '../src/index.ts'
 import { startRelayServer, type RelayServerOptions } from '../server/server.ts'
 import { DeviceStore } from '../server/store.ts'
 
@@ -494,4 +494,13 @@ test('extractHttpCapacityCode matches HTTP status contexts only and ignores host
   assert.equal(extractHttpCapacityCode({ message: 'connect ECONNREFUSED 127.0.0.1:429' }), undefined)
   assert.equal(extractHttpCapacityCode({ message: 'getaddrinfo ENOTFOUND relay-503.example.com' }), undefined)
   assert.equal(extractHttpCapacityCode({ error: { message: 'connect ETIMEDOUT [fd00::503]:8789' } }), undefined)
+})
+
+test('relayErrorMessage guards against prototype keys like __proto__, toString, and constructor', () => {
+  for (const crafted of ['__proto__', 'toString', 'constructor', 'valueOf']) {
+    assert.equal(relayErrorMessage(crafted), crafted)
+    assert.equal(relayErrorMessage(crafted, 'Custom relay note'), 'Custom relay note')
+  }
+  assert.equal(relayErrorMessage('RATE_LIMITED', 'RATE_LIMITED'), RELAY_ERROR_MESSAGES.RATE_LIMITED)
+  assert.equal(relayErrorMessage('ACCOUNT_AUTH_REQUIRED'), 'Sign in with your DS Bot account to use this Relay Server.')
 })

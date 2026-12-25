@@ -57,11 +57,12 @@ const CAPACITY_ERROR_COPY = {
 }
 
 function phoneErrorText(phone) {
+  const raw = typeof phone.error === 'string' ? phone.error : ''
   const code = typeof phone.errorCode === 'string' && phone.errorCode !== ''
     ? phone.errorCode
-    : (typeof phone.error === 'string' ? phone.error.trim() : '')
+    : raw.trim()
   if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code])
-  return hostText(phone.error)
+  return hostText(raw)
 }
 
 function statusText(phone, mode) {

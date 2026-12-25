@@ -46,10 +46,10 @@ export function clearRelayCapacityProbeCache(): void {
 }
 
 export function relayErrorMessage(code: string, fallback?: string): string {
-  const friendly = RELAY_ERROR_MESSAGES[code]
-  if (friendly !== undefined) return friendly
+  if (Object.hasOwn(RELAY_ERROR_MESSAGES, code)) return RELAY_ERROR_MESSAGES[code]
   if (fallback !== undefined && fallback !== '') return fallback
-  return ACCOUNT_AUTH_FALLBACK_MESSAGES[code] ?? code
+  if (Object.hasOwn(ACCOUNT_AUTH_FALLBACK_MESSAGES, code)) return ACCOUNT_AUTH_FALLBACK_MESSAGES[code]
+  return code
 }
 
 export function relayErrorCodeFromText(value: unknown): string | undefined {

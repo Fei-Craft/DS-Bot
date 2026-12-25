@@ -346,7 +346,13 @@ export class HostLink {
         const tickGap = now - lastTick
         lastTick = now
         if (!accepted) {
-          if (now - lastHeard > SERVER_SILENCE_MS) closeAndEnd()
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            attemptErrored = true
+            this.clearAuthError()
+            this.lastErrorCode = undefined
+            this.lastError = 'The Server did not answer the connection.'
+            closeAndEnd()
+          }
           return
         }
         if (tickGap >= HOST_WATCHDOG_INTERVAL_MS * 3 && !suspendGraceUsed) {

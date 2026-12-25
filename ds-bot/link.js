@@ -3752,10 +3752,10 @@ function clearRelayCapacityProbeCache() {
   probeCache.clear();
 }
 function relayErrorMessage(code, fallback) {
-  const friendly = RELAY_ERROR_MESSAGES[code];
-  if (friendly !== void 0) return friendly;
+  if (Object.hasOwn(RELAY_ERROR_MESSAGES, code)) return RELAY_ERROR_MESSAGES[code];
   if (fallback !== void 0 && fallback !== "") return fallback;
-  return ACCOUNT_AUTH_FALLBACK_MESSAGES[code] ?? code;
+  if (Object.hasOwn(ACCOUNT_AUTH_FALLBACK_MESSAGES, code)) return ACCOUNT_AUTH_FALLBACK_MESSAGES[code];
+  return code;
 }
 function relayErrorCodeFromText(value) {
   if (typeof value !== "string") return void 0;
@@ -12342,7 +12342,13 @@ var HostLink = class {
         const tickGap = now - lastTick;
         lastTick = now;
         if (!accepted) {
-          if (now - lastHeard > SERVER_SILENCE_MS) closeAndEnd();
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            attemptErrored = true;
+            this.clearAuthError();
+            this.lastErrorCode = void 0;
+            this.lastError = "The Server did not answer the connection.";
+            closeAndEnd();
+          }
           return;
         }
         if (tickGap >= HOST_WATCHDOG_INTERVAL_MS * 3 && !suspendGraceUsed) {
