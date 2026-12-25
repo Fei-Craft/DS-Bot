@@ -479,20 +479,20 @@ test('a receipt on a clean part is pinned to the first visible turn even after h
     const start = turn => ctx.emit('session/event', { id: 'fresh' }, { type: 'turn/start', data: { turn } })
     const end = turn => ctx.emit('session/event', { id: 'fresh' }, { type: 'turn/end', data: { turn } })
     const anchor = () => rt.publicWorkersOf(bot.id)[0].resultTurn
-    for (const turn of [1, 2]) {
+    for (const turn of [1, 2, 3]) {
       start(turn)
       state.exchangeTurns.fresh.push(turn)
       end(turn)
       assert.equal(anchor(), null, 'stay at the tail during a hidden exchange')
-      if (turn === 1) await rt.recoverWorkers()
+      if (turn === 2) await rt.recoverWorkers()
     }
-    start(3)
-    end(3)
     start(4)
-    assert.equal(anchor(), 3)
-    assert.equal(db.workers.get(worker.id).resultTurn, 3)
+    end(4)
+    start(5)
+    assert.equal(anchor(), 4)
+    assert.equal(db.workers.get(worker.id).resultTurn, 4)
     await rt.recoverWorkers()
-    assert.equal(anchor(), 3)
+    assert.equal(anchor(), 4)
   } finally {
     await ctx.fiber.dispose()
     db.close()
@@ -654,7 +654,7 @@ test('a real DSH job keeps a Worker running and stoppable after model turn/end',
   assert.deepEqual(rt.runningJobs(row().sessionId), [])
 })
 
-test('in-place surface replacements never reset a Worker run or hide earlier failures', async () => {
+test('in-place surface replacements never reset a Worker run or hide earlier failures', () => {
   const start = { type: 'user/message', data: { source: { idempotencyKey: 'run' } } }
   const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
   for (const surfaceOp of ['replace', { op: 'replace', startSeq: 1, endSeq: 1 }]) {
@@ -669,7 +669,7 @@ test('in-place surface replacements never reset a Worker run or hide earlier fai
     assert.equal(workerJobOutcome(turn, events)?.status, 'needs_verification')
     events.push({ type: 'job/settled', data: { jobId: 'compile', status: 'failed' } })
     assert.equal(workerJobOutcome(turn, events)?.status, 'failed')
-    assert.equal((await workerReceipt(turn, done, s => s)).errors, 1)
+    assert.equal(workerReceipt(turn, done, s => s).errors, 1)
     assert.equal(workerTurn([...events, replacement], 'run')[0], start)
     assert.equal(workerTurn([replacement, end], 'run'), undefined)
   }
@@ -772,7 +772,7 @@ for (const [status, edit, answer] of [
   try {
     const w = begin(db, 'read-report', 'ws-read')
     db.workers.amend(w, edit, 'edit')
-    const report = await workerReceipt([
+    const report = workerReceipt([
       { type: 'tool/result', data: { name: 'read', ok: false, error: 'File not found' } },
       { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     ], { status, askRouter: status === 'blocked', summary: 'Which report?' }, text => text)
@@ -954,8 +954,8 @@ test('a failed ledger fsync leaves the receipt in the outbox until the same row 
   assert.equal(readFileSync(file, 'utf8').split(worker.runId).length, 2)
 })
 
-test('a rejected report cannot turn a fallback answer into an apparent success', async () => {
-  const result = await workerReceipt([
+test('a rejected report cannot turn a fallback answer into an apparent success', () => {
+  const result = workerReceipt([
     { type: 'tool/call', data: { callId: 'report', name: 'worker_report' } },
     { type: 'tool/result', data: { message: { toolCallId: 'report', isError: true } } },
     { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done' }] } } },
@@ -975,37 +975,9 @@ test('CJK receipts preserve a blocking question inside the byte budget', () => {
   assert.match(JSON.parse(envelope).summary, /^Which input\?/)
 })
 
-test('optional evidence skips out-of-root and protected writes without promoting or rejecting the report', async () => {
-  using workspace = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-root-'))
-  using outside = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-outside-'))
-  const workDir = workspace.path
-  for (const dir of [outside.path, workDir]) {
-    const file = join(dir, 'report.md')
-    const content = 'Final figures'
-    writeFileSync(file, content)
-    const turn = [
-      { type: 'tool/call', data: { name: 'write', callId: 'write', arguments: { file_path: file, content } } },
-      { type: 'tool/result', data: { message: { toolCallId: 'write' } } },
-      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
-    ]
-    const inspect = check => workerReceipt(turn, { ...done, artifacts: file }, s => s, { workDir, check }, () => dir === workDir)
-    const report = await inspect()
-    assert.equal(report.status, 'reported')
-    assert.equal(report.summary, done.summary)
-    assert.equal(report.artifacts, file)
-    assert.equal(report.measured, undefined)
-    assert.equal(report.gap, undefined)
-    assert.equal((await inspect({ file })).status, 'needs_verification')
-  }
-})
-
-test('PTC write and report wrappers do not hide file evidence or mask unrelated work', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-ptc-'))
-  const file = 'ids.txt'
-  const content = '7\n9\n42\n'
-  writeFileSync(join(dir.path, file), content)
-  const wrapped = (id, name, args) => {
-    const data = { rootCallId: id, parentCallId: id, subCallId: `${id}:ptc:1`, name, arguments: args }
+test('PTC receipts count nested operations once and retain failures at either layer', () => {
+  const wrapped = (id, name) => {
+    const data = { rootCallId: id, subCallId: `${id}:ptc:1`, name }
     return [
       { type: 'tool/call', data: { callId: id, name: 'run_code' } },
       { type: 'tool/ptc-dispatch-start', data },
@@ -1013,57 +985,28 @@ test('PTC write and report wrappers do not hide file evidence or mask unrelated 
       { type: 'tool/result', data: { message: { toolCallId: id, isError: false } } },
     ]
   }
-  const claim = { status: 'completed', summary: '999 rows.' }
-  const write = wrapped('write-id', 'write', { file_path: file, content })
-  const inspect = extra => workerReceipt([
-    ...write, ...extra, ...wrapped('report-id', 'worker_report', claim),
-    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
-  ], claim, text => text, { workDir: dir.path }, () => false)
-  const verified = await inspect([])
-  assert.equal(verified.measured?.count, 3)
-  assert.doesNotMatch(verified.summary, /999/)
-  assert.equal((await inspect(wrapped('read-id', 'read', {}))).measured, undefined)
-  assert.equal((await inspect([
+  const write = wrapped('write-id', 'write')
+  const inspect = () => workerReceipt([
+    ...write, ...wrapped('report-id', 'worker_report'),
     { type: 'tool/call', data: { callId: 'other', name: 'run_code' } },
     { type: 'tool/result', data: { message: { toolCallId: 'other' } } },
-  ])).measured, undefined)
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ], done, text => text)
+  const report = inspect()
+  assert.equal(report.tools, 2)
+  assert.deepEqual(report.evidence.map(e => e.name), ['write', 'run_code'])
+  write[2].data.isError = true
+  assert.equal(inspect().status, 'partial')
+  write[2].data.isError = false
   write[3].data.message.isError = true
-  const failed = await inspect([])
+  const failed = inspect()
   assert.equal(failed.errors, 1)
   assert.equal(failed.status, 'partial')
 })
 
-test('Worker write evidence counts UTF-8 lines across chunks and reports oversized outputs as unverified', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-size-'))
-  const file = 'rows.txt'
-  const inspect = async (content, serialized) => {
-    writeFileSync(join(dir.path, file), content)
-    const args = { file_path: file, content }
-    return workerReceipt([
-      { type: 'tool/call', data: { name: 'write', callId: 'w', arguments: serialized ? JSON.stringify(args) : args } },
-      { type: 'tool/result', data: { message: { toolCallId: 'w' } } },
-      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
-    ], done, s => s, { workDir: dir.path, check: { file } }, () => false)
-  }
-  const line = 'x'.repeat(65535) + '行'
-  const text = `${line}\r\n \n${line}\nnext`
-  const { measured } = await inspect(text, true)
-  assert.equal(measured.lines, 3)
-  assert.equal(measured.distinct, 2)
-  assert.equal(measured.bytes, Buffer.byteLength(text))
-  for (const serialized of [true, false]) {
-    const report = await inspect('行'.repeat(200000), serialized)
-    assert.equal(report.status, 'needs_verification')
-    assert.equal(report.measured, undefined)
-    assert.match(report.gap, /too large/i)
-  }
-})
-
-test('a count comes from the matching write and file, not the report, an old turn or a later overwrite', async () => {
-  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-count-'))
-  const file = 'ids.txt'
-  const content = '7\n9\n42\n9\n'
-  const run = { workDir: dir.path, check: { file, metric: 'distinct_lines' } }
+test('a successful write proves the tool ran, not the Worker conclusion or the contents of a later run', () => {
+  const file = 'report.txt'
+  const content = 'Private input\n'
   const events = [
     { type: 'user/message', data: { source: { idempotencyKey: 'first' } } },
     { type: 'tool/call', data: { callId: 'write-1', name: 'write', arguments: { file_path: file, content } } },
@@ -1073,30 +1016,22 @@ test('a count comes from the matching write and file, not the report, an old tur
     { type: 'user/message', data: { source: { idempotencyKey: 'second' } } },
     { type: 'turn/end', data: { reason: { kind: 'completed' } } },
   ]
-  const claim = { status: 'completed', summary: '999 rows', verification: 'Counted 999' }
-  const inspect = (key, protectedFile = false) => workerReceipt(workerTurn(events, key), claim, s => s, run, () => protectedFile)
-  writeFileSync(join(dir.path, file), content)
-  const report = await inspect('first')
-  assert.equal(report.status, 'completed')
-  assert.equal(report.measured.count, 3)
-  assert.doesNotMatch(workerEnvelope({ id: 'w1', report }), /999/)
-  const auto = await workerReceipt(workerTurn(events, 'first'), claim, s => s, { workDir: dir.path }, () => false)
-  assert.equal(auto.measured.distinct, 3)
-  assert.equal(auto.measured.lines, 4)
-  const conclusion = { status: 'completed', summary: 'Q3 revenue grew 18% to 4.2M; margin up 4pt.', verification: 'Compared Q2', artifacts: 'ids.txt and appendix' }
-  const analysis = await workerReceipt(workerTurn(events, 'first'), conclusion, s => s, { workDir: dir.path }, () => false)
-  assert.equal(analysis.summary, conclusion.summary)
-  assert.equal(analysis.verification, conclusion.verification)
-  assert.equal(analysis.artifacts, conclusion.artifacts)
-  assert.equal(analysis.reported, true)
-  assert.equal(analysis.measured.bytes, Buffer.byteLength(content))
-  assert.equal(JSON.parse(workerEnvelope({ id: 'w1', report: analysis })).summary, conclusion.summary)
-  assert.equal((await inspect('second')).status, 'needs_verification')
-  assert.equal((await inspect('first', true)).status, 'needs_verification')
-  writeFileSync(join(dir.path, file), '7\n9\n42\n6\n')
-  assert.equal((await inspect('first')).status, 'needs_verification')
+  const claim = { status: 'completed', summary: '999 rows', verification: 'Compared inputs', artifacts: file }
+  const inspect = key => workerReceipt(workerTurn(events, key), claim, s => s)
+  const report = inspect('first')
+  assert.equal(report.status, 'reported')
+  assert.equal(report.reported, true)
+  assert.equal(report.summary, claim.summary)
+  assert.equal(report.verification, claim.verification)
+  assert.equal(report.artifacts, file)
+  assert.equal(report.measured, undefined)
+  assert.deepEqual(report.evidence, [{ seq: 3, name: 'write', ok: true }])
+  assert.doesNotMatch(JSON.stringify(report), /Private input/)
+  events[1].data.arguments = 'not JSON'
+  assert.deepEqual(inspect('first'), report)
+  assert.equal(inspect('second').tools, 0)
   events[3].data.reason = { kind: 'error' }
-  assert.equal((await inspect('first')).status, 'failed')
+  assert.equal(inspect('first').status, 'failed')
 })
 
 test('stopping or removing the owner during creation archives the new session without dispatching', async () => {
@@ -1194,7 +1129,7 @@ test('cold adoption shares one team budget across Bots, skipping a saturated own
     for (const id of ['first', 'second', 'third']) {
       for (let i = 0; i <= WORKER_LIMITS.perBot; i++) {
         const { worker } = db.workers.accept({ ...brief, botId: id }, `${id}-${i}`)
-        if (i % 2) db.workers.change(worker, ['queued'], { status: 'starting' })
+        if (i % 2) db.workers.change(worker, ['queued'], { status: 'starting', sessionId: worker.id })
       }
     }
     const rt = runtime(ctx, db, {
@@ -1205,6 +1140,9 @@ test('cold adoption shares one team budget across Bots, skipping a saturated own
     assert.equal(starting().length, WORKER_LIMITS.team)
     assert.equal(starting().filter(w => w.botId === 'first').length, WORKER_LIMITS.perBot)
     assert.equal(starting().filter(w => w.botId === 'second').length, WORKER_LIMITS.perBot)
+    for (const worker of db.workers.list().filter(w => w.sessionId)) {
+      assert.equal(rt.workerOwners.get(worker.sessionId).status, worker.status)
+    }
     await rt.recoverWorkers()
     assert.equal(starting().length, WORKER_LIMITS.team)
   } finally {

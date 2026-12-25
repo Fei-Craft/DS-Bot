@@ -338,11 +338,13 @@ export function install(rt) {
         rt.warn('ds-bot: Worker outcome still unverified: %s', error.message)
       }
     }
-    const report = await workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, w, rt.isProtectedData, job)
-      .catch(error => {
-        rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
-        return unknown
-      })
+    let report
+    try {
+      report = workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, { answerOnly: w.answerOnly, job })
+    } catch (error) {
+      rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
+      report = unknown
+    }
     finish(w, report)
     return true
   }
@@ -487,6 +489,7 @@ export function install(rt) {
       try {
         const jobs = journal().claimReady(launching, current)
         for (const job of jobs) {
+          if (job.sessionId) owners.set(job.sessionId, job)
           launching.set(job.runId, job.botId)
           void launch(job)
             .catch(error => rt.warn('ds-bot: worker launch: %s', error.message))
@@ -572,7 +575,8 @@ export function install(rt) {
       if (w.status === 'queued') continue
       if (w.status === 'starting') {
         // A running lease is committed *before* followup; starting never sent anything.
-        journal().change(w, ['starting'], { status: 'queued' })
+        const queued = journal().change(w, ['starting'], { status: 'queued' })
+        if (queued) remember(queued)
         continue
       }
       if (ctx.get('agents')?.get(w.sessionId)?.status === 'running') {

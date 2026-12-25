@@ -208,8 +208,7 @@ export function workerJournal(db, transaction) {
         execution: waitingWorker(report) ? 'waiting' : report.status === 'stopped' ? 'stopped'
           : report.status === 'needs_verification' ? 'unknown' : report.status === 'failed' ? 'failed' : 'completed',
         outcome: report.status === 'completed' ? 'success' : ['partial', 'failed'].includes(report.status) ? report.status : 'unknown',
-        confidence: report.errors ? 'contradicted' : report.measured && !report.reported ? 'verified'
-          : report.reported ? 'self_reported' : 'unverified',
+        confidence: report.errors ? 'contradicted' : report.reported ? 'self_reported' : 'unverified',
       }
       delete w.candidate
       delete w.attachments

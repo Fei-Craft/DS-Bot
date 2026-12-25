@@ -227,8 +227,8 @@ function decideCalls(body) {
   }
   if (tools.has('worker_start') && /^worker-demo receipts$/m.test(userText)) {
     const transcript = messages.map(m => textOf(m.content)).join('\n')
-    const counts = transcript.match(/3 distinct non-empty lines\./g)?.length ?? 0
-    return [text(`Measured receipts: ${counts}; false claims: ${transcript.includes('999 rows') ? 1 : 0}.`)]
+    const count = transcript.match(/Saved the selected IDs\./g)?.length ?? 0
+    return [text(`Worker receipts: ${count}.`)]
   }
   const workerDemo = /^worker-demo (fast|slow|question|decision|error|approve|cli)\s*$/m.exec(userText)
   if (workerDemo && tools.has('worker_start')) {
@@ -366,7 +366,7 @@ function decideCalls(body) {
       return [tool('worker_report', { status: 'completed', summary: 'Q3 revenue grew 18%.', artifacts: used.input.file_path, verification: 'Reviewed the Q3 figures.' })]
     }
     if (used?.name === 'write' && tools.has('worker_report') && /^ids-[a-f0-9]{8}\.txt$/.test(used.input.file_path)) {
-      return [tool('worker_report', { status: 'completed', summary: '999 rows.', verification: 'Counted 999 rows.' })]
+      return [tool('worker_report', { status: 'completed', summary: 'Saved the selected IDs.', artifacts: used.input.file_path })]
     }
     if (used?.name === 'worker_report') return [text(result.is_error ? `Report failed: ${resultText}` : 'Worker finished.')]
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]

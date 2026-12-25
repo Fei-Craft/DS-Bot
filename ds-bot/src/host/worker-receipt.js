@@ -1,6 +1,3 @@
-import { realpath } from 'node:fs/promises'
-import { relative } from 'node:path'
-import { openFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { stripReasoning, textOf } from './text.js'
 
 const replaced = event => event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
@@ -55,76 +52,9 @@ export function workerJobOutcome(turn, events) {
   if (failed) return { status: 'failed', errors: failed, summary: 'A background command failed or was interrupted.' }
 }
 
-// Exact distinct counts retain unique lines. Use the workspace text preview
-// budget for verification, not as a limit on what a Worker can write.
-const measurementBytes = 512 * 1024
-const tooLarge = Symbol('oversized write')
-
-async function matchesWrite(root, target, content, size) {
-  const { handle, stat } = await openFileWithinRoot(root, target)
-  try {
-    if (stat.size !== size) return false
-    const actual = Buffer.alloc(64 * 1024)
-    const expected = Buffer.alloc(actual.length)
-    const encoder = new TextEncoder()
-    let offset = 0
-    while (offset < content.length) {
-      const { read, written } = encoder.encodeInto(content.slice(offset), expected)
-      let filled = 0
-      while (filled < written) {
-        const { bytesRead } = await handle.read(actual, filled, written - filled, null)
-        if (!bytesRead) return false
-        filled += bytesRead
-      }
-      if (!actual.subarray(0, written).equals(expected.subarray(0, written))) return false
-      offset += read
-    }
-    return (await handle.read(actual, 0, 1, null)).bytesRead === 0
-  } finally {
-    await handle.close()
-  }
-}
-
-// Only measure a successful write from this run. A filename in model output
-// alone never authorizes a read, and another writer's bytes cannot prove this run.
-async function measureWrite(check, writes, workDir, isProtectedData) {
-  const root = await realpath(workDir)
-  for (const call of writes.reverse()) {
-    // Escaped JSON may expand each input byte into a six-character escape.
-    if (typeof call.arguments === 'string' && Buffer.byteLength(call.arguments) > 6 * measurementBytes) return tooLarge
-    const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments
-    if (typeof args?.file_path !== 'string' || typeof args.content !== 'string') continue
-    const target = await rootedAccessPath(args.file_path, workDir, root)
-    if (!target || (check && await rootedAccessPath(check.file, workDir, root) !== target)) continue
-    if (await isProtectedData(target)) return
-    const bytes = Buffer.byteLength(args.content)
-    if (bytes > measurementBytes) return tooLarge
-    if (!await matchesWrite(root, target, args.content, bytes)) return
-    const file = relative(root, target)
-    const unique = new Set()
-    let lines = 0
-    for (const [raw] of args.content.matchAll(/[^\n]+/g)) {
-      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
-      if (!line.trim()) continue
-      lines++
-      unique.add(line)
-    }
-    const metric = check?.metric ?? 'distinct_lines'
-    return { file, bytes, lines, distinct: unique.size, count: metric === 'lines' ? lines : unique.size, metric }
-  }
-}
-
-// Never infer a task from numbers in prose. A standalone quantity with an
-// explicit unit can be contradicted by disk evidence; ambiguous units cannot.
-function conflictsWithWrite(summary, measured) {
-  const match = /^(\d+)\s+(bytes?|(?:distinct )?(?:non-empty )?(?:lines?|rows?))[.!]?$/i.exec(summary)
-  if (!match) return false
-  const unit = match[2].toLowerCase()
-  const actual = unit.startsWith('byte') ? measured.bytes : unit.startsWith('distinct') ? measured.distinct : measured.lines
-  return Number(match[1]) !== actual
-}
-
-export async function workerReceipt(turn, candidate, redact, { check, workDir, answerOnly } = {}, isProtectedData, job) {
+// The host observes execution. Conclusions, checks and artifact references
+// belong to the Worker, not to an interpretation of its tool arguments.
+export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {}) {
   const end = turn.at(-1)?.data?.reason
   const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim().slice(0, 1200) : ''
   // A failed command can be exactly why the Worker needs a decision. It
@@ -139,82 +69,47 @@ export async function workerReceipt(turn, candidate, redact, { check, workDir, a
   const summary = clean(candidate?.summary) || final
   const calls = new Map()
   const results = []
-  const writes = []
   const dispatchRoots = new Set()
-  let transports = 0
   for (const e of turn) {
     if (replaced(e)) continue
     if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {
       const id = e.data?.subCallId ?? e.data?.callId
-      if (id) calls.set(id, e.data)
+      if (id) calls.set(id, e.data.name)
       continue
     }
     if (!['tool/result', 'tool/ptc-dispatch'].includes(e.type)) continue
     const msg = e.data?.message
     const callId = e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId
-    const call = calls.get(callId)
-    const name = call?.name ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
+    const name = calls.get(callId) ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
     const exit = msg?.details?.exitCode ?? e.data?.exitCode
     const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false || (Number.isInteger(exit) && exit !== 0))
-    // Count the nested operations, not their successful PTC transport, when
-    // deciding whether the file was the only deliverable. Keep all evidence.
-    if (e.type === 'tool/ptc-dispatch' && call?.rootCallId && call.rootCallId === e.data.rootCallId) {
-      dispatchRoots.add(call.rootCallId)
-    }
-    if (ok && e.type === 'tool/result' && name === 'run_code' && dispatchRoots.delete(callId)) transports++
+    // Count nested operations once, but never drop a failing script wrapper.
+    if (e.type === 'tool/ptc-dispatch' && e.data?.rootCallId) dispatchRoots.add(e.data.rootCallId)
+    if (ok && e.type === 'tool/result' && name === 'run_code' && dispatchRoots.has(callId)) continue
     if ((name === 'worker_report' || name === 'worker_ask_router') && (ok || candidate)) continue
-    if (ok && call?.name === 'write') writes.push(call)
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
-  const trail = {
-    tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
-    ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),
-  }
-  // Verifying bytes proves the write, not an analysis contained in that file.
-  // Only a legacy explicit measurement or an unambiguous count-only answer
-  // can be replaced with the measurement; prose stays attributed to the Worker.
-  const explicit = Boolean(check)
-  const infer = workDir && writes.length === 1 && results.length - transports === 1 && candidate?.status === 'completed'
-  let observed
-  if ((explicit || infer) && !['blocked', 'needs_input', 'failed'].includes(candidate?.status)) {
-    const measured = await measureWrite(check, writes, workDir, isProtectedData).catch(() => undefined)
-    // An inferred check is optional evidence, not a new requirement to read the file.
-    if (measured === tooLarge || (!measured && explicit)) return {
-      ...trail, status: 'needs_verification', summary: summary || 'No result was returned.', reported: true,
-      gap: [clean(candidate?.gap), measured === tooLarge ? 'Output too large for automatic verification.'
-        : 'Could not verify the output against a successful write in this run.'].filter(Boolean).join(' '),
-    }
-    if (measured) observed = { ...measured, file: clean(measured.file) }
-    if (observed && (explicit || conflictsWithWrite(summary, observed))) {
-      const { file, bytes, lines, distinct } = observed
-      return {
-        ...trail, status: failures.length || candidate?.status === 'partial' || clean(candidate?.gap) ? 'partial' : 'completed',
-        summary: `${file}: ${bytes} bytes, ${lines} non-empty lines, ${distinct} distinct non-empty lines.`,
-        artifacts: file, measured: observed, reported: false,
-        ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
-      }
-    }
-  }
+  const gap = [job?.summary, clean(candidate?.gap)].filter(Boolean).join(' ')
+  const artifacts = clean(candidate?.artifacts)
+  const verification = clean(candidate?.verification)
   const status = !summary ? 'needs_verification'
     : candidate?.status === 'needs_input' ? 'needs_input'
     : candidate?.status === 'blocked' ? 'blocked'
     : candidate?.status === 'failed' ? 'failed'
-    : candidate?.status === 'partial' || failures.length || clean(candidate?.gap) ? 'partial'
+    : candidate?.status === 'partial' || failures.length || gap ? 'partial'
     : answerOnly ? 'completed' : 'reported'
-  const gap = [job?.summary, clean(candidate?.gap)].filter(Boolean).join(' ')
   const failedNames = [...new Set(failures.map(r => clean(r.name)).filter(Boolean))].join(', ')
   return {
-    ...trail, status,
+    status, tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
+    ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),
     summary: status === 'partial' && failures.length && !gap
       ? `Not confirmed: ${failedNames || 'a tool'} failed or was denied.`
       : summary || 'No result was returned. Check the execution before continuing.',
     ...(gap ? { gap } : {}),
-    ...(observed ? { measured: observed } : {}),
     ...(candidate?.askRouter && status === 'blocked' ? { askRouter: true } : {}),
-    ...(clean(candidate?.verification) ? { verification: clean(candidate.verification) } : {}),
-    ...(clean(candidate?.artifacts) || observed ? { artifacts: clean(candidate?.artifacts) || observed.file } : {}),
-    // A completed turn, even one with successful tools, is not proof of every claim.
+    ...(verification ? { verification } : {}),
+    ...(artifacts ? { artifacts } : {}),
     reported: true,
   }
 }
