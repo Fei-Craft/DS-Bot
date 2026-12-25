@@ -885,7 +885,12 @@ export function install(rt) {
   const emittedWorkRefs = new WeakSet()
   const emitWorkSettled = (payload) => {
     const work = payload?.work
-    if (typeof work?.workId === 'string') clearAdoptionRecovery(work.workId)
+    if (typeof work?.workId === 'string') {
+      clearAdoptionRecovery(work.workId)
+      // Scan all parent sessions for `work.workId` so records migrated across part rollovers
+      // are always stopped even if `work.sessionId` still references an earlier part ID.
+      void rt.stopDispatchedSessions?.(undefined, { workId: work.workId })?.catch?.(() => {})
+    }
     if (work && typeof work === 'object') {
       if (emittedWorkRefs.has(work)) return
       emittedWorkRefs.add(work)
@@ -3573,6 +3578,183 @@ export function install(rt) {
     }
   }
 
+  const hasBlockingRequiredWaitsForDispatched = (coordDb, work, sessionId) => {
+    if (hasUnownedOrOwnSessionCard(coordDb, work, [sessionId])) return true
+    return coordDb.listWaits({ workId: work.workId, status: 'open' }).some((w) => {
+      if (w.required === false) return false
+      if (w.kind !== 'call') return true
+      if (!w.targetWorkId) return false
+      const target = coordDb.getWork(w.targetWorkId)
+      return target !== undefined
+        && !['done', 'failed', 'stopped', 'paused', 'needs_verification', 'stopping'].includes(target.status)
+    })
+  }
+
+  const adoptDispatchedSessionContinuation = (sessionId, { workId, childSessionId, turn } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return undefined
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb) || coordDb.readonly) return undefined
+    const work = coordDb.getWork(workId)
+    if (!work || work.status !== 'waiting' || work.kind === 'foreground') return undefined
+    if (rt.startupDispatchHoldReason?.(work) !== undefined) return undefined
+    if (hasBlockingRequiredWaitsForDispatched(coordDb, work, sessionId)) return undefined
+    // Decline raw DSH adoption if `#W` already has unread non-note SQLite inbox messages
+    // (e.g. an earlier sibling's error/timeout/receipt or a caller `revise`) so `turns.js`
+    // appends this receipt into SQLite inbox and the scheduler dispatches one unified turn.
+    if (coordDb.listInbox?.(workId, { unreadOnly: true })?.some(m => m.kind !== 'note')) return undefined
+    const existingForWork = activeWorkClaims.get(workId)
+    if (existingForWork !== undefined && pruneStaleActiveClaim(existingForWork) !== undefined) return undefined
+    if (pruneStaleActiveClaim(sessionId) !== undefined) return undefined
+    const deliveryKey = `coord-dispatched:${workId}:${childSessionId ?? randomUUID()}:${randomUUID()}`
+    let claim
+    try {
+      claim = coordDb.claimDirectContinuation?.({
+        workId,
+        owner: 'dispatched-session-receipt',
+        sessionId,
+        idempotencyKey: deliveryKey,
+      })
+    } catch (error) {
+      if (!disposed && !isWriteLeaseLossError(error)) {
+        rt.warn?.('ds-bot: claiming dispatched-session continuation for work %s failed: %s', workId, error?.message ?? error)
+      }
+      return undefined
+    }
+    if (claim?.claimed !== true) return undefined
+    const claimRecord = {
+      workId,
+      claimToken: claim.claimToken,
+      claimedRevision: claim.claimedRevision,
+      claimedInboxSeq: claim.claimedInboxSeq,
+      deliveryKey: claim.deliveryKey,
+      throughSeq: claim.throughSeq,
+      exactSeq: null,
+      consumesInbox: false,
+      logicalAddress: claim.work?.logicalAddress,
+      pendingDispatchedTurnBind: !Number.isInteger(turn),
+    }
+    activeClaims.set(sessionId, claimRecord)
+    activeWorkClaims.set(workId, sessionId)
+    if (Number.isInteger(turn)) {
+      recordTurnDeliveryEvidence(sessionId, turn, {
+        idempotencyKey: claim.deliveryKey,
+        coordWorkId: workId,
+        coordClaimToken: claim.claimToken,
+        coordDeliveryKey: claim.deliveryKey,
+      })
+      try {
+        coordDb.recordActiveTurn(workId, turn, { claimToken: claim.claimToken })
+      } catch (error) {
+        warnPersistenceError(rt, `recording active turn for ${workId}`, error, { disposed })
+      }
+    }
+    return claimRecord
+  }
+
+  const onDispatchedSessionEnded = (sessionId, { workId, childSessionId, childKey, outcome, label, onlyWhenWaiting = false, receiptText, reason, kick = true } = {}) => {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb) || coordDb.readonly) return
+    if (typeof workId !== 'string' || workId === '') {
+      if (kick) void kickScheduler()
+      return
+    }
+    const siblingsActive = rt.hasDispatchedSessions?.(sessionId, workId) === true
+    const work = coordDb.getWork(workId)
+    if (!work || work.kind === 'foreground') {
+      if (!siblingsActive && kick) void kickScheduler({ workId })
+      return
+    }
+    const isPausedHold = work.status === 'paused' || work.status === 'needs_verification'
+    const eligibleStatus = onlyWhenWaiting
+      ? (work.status === 'waiting' || work.status === 'queued' || work.status === 'idle' || isPausedHold)
+      : (work.status === 'waiting' || work.status === 'running' || work.status === 'queued' || work.status === 'idle' || isPausedHold)
+    if (!eligibleStatus) {
+      if (!siblingsActive && kick) void kickScheduler({ workId })
+      return
+    }
+    const hasBlockingWait = hasBlockingRequiredWaitsForDispatched(coordDb, work, sessionId)
+    const shouldWake = !siblingsActive && !isPausedHold && !hasBlockingWait
+    const idLabel = childSessionId ?? childKey ?? 'dispatched session'
+    const tag = label ? `${idLabel} (${label})` : idLabel
+    const cleanReceipt = typeof receiptText === 'string' ? receiptText.trim() : ''
+    const outcomeText = outcome === 'receipt'
+      ? (cleanReceipt !== ''
+          ? `Dispatched session ${tag} returned a receipt while you were busy:\n${cleanReceipt}`
+          : `Dispatched session ${tag} returned a receipt while you were busy.`)
+      : outcome === 'timeout'
+        ? `Dispatched session ${tag} timed out without returning a receipt.`
+        : outcome === 'error'
+          ? `Dispatched session ${tag} ended with an error without returning a receipt.`
+          : outcome === 'aborted'
+            ? (reason === 'user-stop'
+                ? `Dispatched session ${tag} was stopped by the user before returning a receipt.`
+                : `Dispatched session ${tag} was aborted without returning a receipt.`)
+            : `Dispatched session ${tag} finished without sending a receipt.`
+    const renderedText = outcome === 'receipt'
+      ? `[${outcomeText}]\nContinue and finish this work.`
+      : `[${outcomeText} Check its result if needed, or finish and report on this work.]`
+    try {
+      // Even while sibling dispatched sessions or blocking required waits/cards remain
+      // active, persist this child's terminal outcome or concurrent receipt into SQLite
+      // inbox (`kind: 'result'`, `wake: false`) so it is never swallowed and never
+      // bypasses blocking waits or `yieldWork({ nextStatus: 'waiting' })`.
+      coordDb.receiveMessage({
+        workId,
+        kind: 'result',
+        dedupKey: `dispatched-end:${workId}:${childKey ?? childSessionId ?? randomUUID()}:${outcome ?? 'ended'}`,
+        bodyPreview: headOf(renderedText, 400),
+        payload: {
+          role: 'continue',
+          text: renderedText,
+          renderedText,
+          source: { dispatchedSessionId: childSessionId ?? childKey, outcome, ...(reason ? { reason } : {}) },
+        },
+        wake: shouldWake,
+      })
+    } catch (error) {
+      warnPersistenceError(rt, `waking work ${workId} after dispatched session ${idLabel} ended`, error, { disposed })
+    }
+    if (shouldWake && kick) void kickScheduler({ workId })
+  }
+
+  const releaseAdoptedDispatchedContinuation = (sessionId, { workId, claimToken, receipts, childSessionId, childKey, label, receiptText, kick = true } = {}) => {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return false
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb) || coordDb.readonly) return false
+    const active = activeClaims.get(sessionId)
+    if (active !== undefined && active.workId === workId && (!claimToken || active.claimToken === claimToken)) {
+      releaseClaimRecord(sessionId, active)
+      try {
+        coordDb.yieldWork({
+          workId,
+          claimToken: active.claimToken,
+          nextStatus: 'waiting',
+          expectedRevision: active.claimedRevision,
+          expectedInboxSeq: active.claimedInboxSeq,
+        })
+      } catch (error) {
+        warnPersistenceError(rt, `releasing adopted dispatched continuation for work ${workId}`, error, { disposed })
+      }
+    }
+    const items = Array.isArray(receipts) && receipts.length > 0
+      ? receipts
+      : [{ childSessionId, childKey, label, receiptText }]
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]
+      onDispatchedSessionEnded(sessionId, {
+        workId,
+        childSessionId: item.childSessionId,
+        childKey: item.childKey,
+        outcome: 'receipt',
+        label: item.label,
+        receiptText: item.receiptText,
+        kick: kick && i === items.length - 1,
+      })
+    }
+    return true
+  }
+
   const clearPendingContinuationRetryTimer = () => {
     if (pendingContinuationRetryTimer !== null) {
       clearTimeout(pendingContinuationRetryTimer)
@@ -4580,6 +4762,7 @@ export function install(rt) {
         if (!sid || busy.has(sid)) continue
         if ((rt.runningJobs?.(sid)?.length ?? 0) > 0
           || rt.hasSubagents?.(sid) === true
+          || rt.hasDispatchedSessions?.(sid, work.workId) === true
           || rt.waitsForApproval?.(sid) === true
           || rt.hasPendingApproval?.(sid) === true
           || isSessionPartTransitioning(sid)
@@ -4594,13 +4777,14 @@ export function install(rt) {
     return busy
   }
 
-  const anyCandidateSessionActive = (sessionIds) => {
+  const anyCandidateSessionActive = (sessionIds, workId) => {
     for (const s of sessionIds) {
       if (typeof s !== 'string' || s === '') continue
       if (isSessionTurnLive(s)
         || liveInboxHasPendingMessages(s)
         || (rt.runningJobs?.(s)?.length ?? 0) > 0
         || rt.hasSubagents?.(s) === true
+        || rt.hasDispatchedSessions?.(s, workId) === true
         || rt.waitsForApproval?.(s) === true
         || rt.hasPendingApproval?.(s) === true
         || isSessionPartTransitioning(s)) {
@@ -4671,7 +4855,7 @@ export function install(rt) {
     if (isExcludedStrandedWork(work)) return { requeued: false, reason: 'excluded_work', work }
     const claimSid = activeWorkClaims.get(workId)
     const candidateSids = candidateSessionsForWork(work, claimSid)
-    if (anyCandidateSessionActive(candidateSids) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
+    if (anyCandidateSessionActive(candidateSids, work.workId) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
       return { requeued: false, reason: 'session_active' }
     }
     const activeClaim = claimSid !== undefined ? activeClaims.get(claimSid) : undefined
@@ -4791,7 +4975,7 @@ export function install(rt) {
         }
         const currentSids = candidateSessionsForWork(current, currentClaimSid)
         if (typeof querySid === 'string' && querySid !== '') currentSids.add(querySid)
-        if (anyCandidateSessionActive(currentSids) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
+        if (anyCandidateSessionActive(currentSids, current.workId) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
           return { ok: false, result: { requeued: false, reason: 'session_active' } }
         }
         return { ok: true, db, work: current, claimSid: currentClaimSid, candidateSids: currentSids }
@@ -5050,6 +5234,7 @@ export function install(rt) {
       let preAttachText
       let preStagedResultRef
       let preStagedResultText
+      let preStagedResultGen
       if (status?.status === 'completed'
         && status.yielded !== true
         && latest.kind !== 'foreground'
@@ -5079,7 +5264,10 @@ export function install(rt) {
                 : undefined,
               needsResultStage
                 ? (typeof rt.keepResultAsync === 'function'
-                    ? rt.keepResultAsync(workId, candidateFullText, { stage: true })
+                    ? rt.keepResultAsync(workId, candidateFullText, {
+                        stage: true,
+                        onStaged: (gen) => { preStagedResultGen = gen },
+                      })
                     : Promise.resolve().then(() => rt.keepResultFile(workId, candidateFullText))
                   ).catch((error) => {
                     rt.warn?.('ds-bot: staging recovered result file for %s failed: %s', workId, error?.message ?? error)
@@ -5111,6 +5299,7 @@ export function install(rt) {
 
       let reconciled
       let reconciledUsedStagedRef = false
+      let reconciledResultGen
       let reconciledNeedsResultFile = false
       let reconciledFullText
       try {
@@ -5125,7 +5314,7 @@ export function install(rt) {
           if (isExcludedStrandedWork(current)) return { action: 'excluded', reason: 'excluded_work', work: current }
           const txSids = candidateSessionsForWork(current, activeWorkClaims.get(workId))
           txSids.add(querySid)
-          if (anyCandidateSessionActive(txSids) || hasUnownedOrOwnSessionCard(latestDb, current, txSids)) {
+          if (anyCandidateSessionActive(txSids, current.workId) || hasUnownedOrOwnSessionCard(latestDb, current, txSids)) {
             return { action: 'excluded', reason: 'session_active', work: current }
           }
 
@@ -5183,7 +5372,18 @@ export function install(rt) {
                   ? { ...effectiveStatus, assistantText: summaryText }
                   : effectiveStatus
                 if (needsResultFile && preStagedResultRef !== undefined && fullText === preStagedResultText) {
-                  reconcileResultRef = preStagedResultRef
+                  if (typeof rt.ensureStagedResultFile === 'function') {
+                    const ensured = rt.ensureStagedResultFile(workId, preStagedResultRef, fullText, { expectedGen: preStagedResultGen })
+                    if (ensured !== undefined) {
+                      reconcileResultRef = ensured.ref
+                      reconciledResultGen = ensured.gen
+                    } else {
+                      preStagedResultRef = undefined
+                      preStagedResultGen = undefined
+                    }
+                  } else {
+                    reconcileResultRef = preStagedResultRef
+                  }
                 }
                 reconcileResultMeta = {
                   ...buildTerminalResultMeta(latestDb, current, 'done', fullText, undefined, longForResult),
@@ -5235,7 +5435,7 @@ export function install(rt) {
         throw error
       }
       if (reconciled?.settled === true && reconciledUsedStagedRef && preStagedResultRef !== undefined) {
-        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
+        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText, { expectedGen: reconciledResultGen })
       } else {
         if (preStagedResultRef !== undefined) {
           void rt.discardStagedResultFile?.(workId, preStagedResultRef)
@@ -6212,6 +6412,15 @@ export function install(rt) {
       // Record active_turn only — NEVER mark inbox rows read before `user/message` commits!
       const active = activeClaims.get(sessionId)
       if (active && Number.isInteger(event.turn)) {
+        if (active.pendingDispatchedTurnBind === true) {
+          active.pendingDispatchedTurnBind = false
+          recordTurnDeliveryEvidence(sessionId, event.turn, {
+            idempotencyKey: active.deliveryKey,
+            coordWorkId: active.workId,
+            coordClaimToken: active.claimToken,
+            coordDeliveryKey: active.deliveryKey,
+          })
+        }
         try {
           coordDb.recordActiveTurn(active.workId, event.turn, { claimToken: active.claimToken })
         } catch (error) {
@@ -6525,9 +6734,11 @@ export function install(rt) {
           }
         } else if (activeAuth) {
           if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
+          const yieldHasDispatched = work.kind !== 'foreground' && rt.hasDispatchedSessions?.(sessionId, active.workId) === true
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
+            ...(yieldHasDispatched ? { nextStatus: 'waiting' } : {}),
             expectedRevision: active.claimedRevision,
             expectedInboxSeq: deliveryCommitted ? active.claimedInboxSeq : (work.lastConsumedSeq ?? 0),
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
@@ -6572,6 +6783,7 @@ export function install(rt) {
           } else if (retryCount < TRANSIENT_RETRY_MAX_ATTEMPTS) {
             const openWaits = coordDb.listWaits({ workId: active.workId, status: 'open' })
             const hasDurableWake = openWaits.some(wait => wait.required === true || wait.kind === 'approval' || wait.kind === 'subagent')
+              || rt.hasDispatchedSessions?.(sessionId, active.workId) === true
             if (hasDurableWake) {
               if (activeAuth) {
                 if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
@@ -6677,7 +6889,18 @@ export function install(rt) {
         const hasRunningJobs = (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
         const hasPendingApproval = rt.waitsForApproval?.(sessionId) === true
         const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
-        if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents) {
+        let hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
+          || (Array.isArray(work.meta?.dispatchedSessions) && work.meta.dispatchedSessions.length > 0)
+        // If durable SQLite meta lists dispatchedSessions that are not yet hydrated in memory
+        // (e.g. after a restart/hot-reload or part rollover), rehydrate on demand so live
+        // timers/expiration/child tracking are active before deciding yield vs settlement.
+        if (hasActiveDispatchedSessions
+          && (rt.dispatchedSessionsForWork?.(sessionId, active.workId)?.length ?? 0) === 0
+          && (rt.dispatchedSessionsForWork?.(work.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined, active.workId)?.length ?? 0) === 0) {
+          rt.hydrateDispatchedSessions?.()
+          hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
+        }
+        if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents || hasActiveDispatchedSessions) {
           if (activeAuth) {
             ackExactDeliveryIfNeeded(coordDb, active, event.turn)
             coordDb.yieldWork({
@@ -6695,7 +6918,7 @@ export function install(rt) {
           const parentWork = work.parentWorkId ? coordDb.getWork(work.parentWorkId) : undefined
           const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
           const origLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
-          const finalizeDone = (long, stagedResultRef) => {
+          const finalizeDone = (long, stagedResultRef, stagedResultGen) => {
             if (isStopped(rt.coordDb)) {
               if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
               return
@@ -6732,11 +6955,25 @@ export function install(rt) {
                       expectedInboxSeq: active.claimedInboxSeq,
                     }
                   : { force: true })
+            let effectiveResultRef = stagedResultRef
+            let effectiveResultGen = stagedResultGen
             let res
             try {
               res = rt.coordDb.transaction(() => {
                 if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
                   return { settled: false }
+                }
+                if (stagedResultRef !== undefined && typeof rt.ensureStagedResultFile === 'function') {
+                  const ensured = rt.ensureStagedResultFile(active.workId, stagedResultRef, fullText, { expectedGen: stagedResultGen })
+                  if (ensured !== undefined) {
+                    effectiveResultRef = ensured.ref
+                    effectiveResultGen = ensured.gen
+                  } else {
+                    effectiveResultRef = undefined
+                    effectiveResultGen = undefined
+                    stagedResultRef = undefined
+                    stagedResultGen = undefined
+                  }
                 }
                 ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
                 const settled = rt.coordDb.settleWork({
@@ -6745,7 +6982,7 @@ export function install(rt) {
                   ...settleAuth,
                   ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
                   summary: headOf(fullText, TEXT_KEPT),
-                  ...(stagedResultRef !== undefined ? { resultRef: stagedResultRef } : {}),
+                  ...(effectiveResultRef !== undefined ? { resultRef: effectiveResultRef } : {}),
                   resultMeta: {
                     ...buildResultMeta('done', fullText, undefined, long),
                     ...(origLength !== undefined ? { resultLength: origLength } : {}),
@@ -6766,8 +7003,8 @@ export function install(rt) {
               throw error
             }
             if (res.settled) {
-              if (stagedResultRef !== undefined || needsStageResult) {
-                rt.commitStagedResultFile?.(active.workId, stagedResultRef, fullText)
+              if (effectiveResultRef !== undefined || needsStageResult) {
+                rt.commitStagedResultFile?.(active.workId, effectiveResultRef, fullText, { expectedGen: effectiveResultGen })
               }
               emitWorkSettled({ outcome: 'done', ...res })
             } else if (stagedResultRef !== undefined) {
@@ -6787,6 +7024,7 @@ export function install(rt) {
               released = true
               releasePendingAttach(active.workId)
             }
+            let stagedResultGen
             void Promise.all([
               needsAttachLong
                 ? rt.attachLong(fullText, `Answer from ${senderName}.txt`).catch((error) => {
@@ -6796,7 +7034,10 @@ export function install(rt) {
                 : undefined,
               needsStageResult
                 ? (typeof rt.keepResultAsync === 'function'
-                    ? rt.keepResultAsync(active.workId, fullText, { stage: true })
+                    ? rt.keepResultAsync(active.workId, fullText, {
+                        stage: true,
+                        onStaged: (gen) => { stagedResultGen = gen },
+                      })
                     : Promise.resolve().then(() => rt.keepResultFile(active.workId, fullText))
                   ).catch((error) => {
                     rt.warn?.('ds-bot: staging result file for %s failed: %s', active.workId, error?.message ?? error)
@@ -6805,7 +7046,7 @@ export function install(rt) {
                 : undefined,
             ]).then(([long, stagedResultRef]) => {
               releaseOnce()
-              finalizeDone(long, stagedResultRef)
+              finalizeDone(long, stagedResultRef, stagedResultGen)
             }).catch((error) => {
               releaseOnce()
               rt.warn?.('ds-bot: settling long answer for %s failed: %s', active.workId, error?.message ?? error)
@@ -7298,6 +7539,9 @@ export function install(rt) {
           await rt.stopSubagents?.(sessionId).catch((error) => {
             warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
           })
+          await rt.stopDispatchedSessions?.(sessionId, workId ? { workId } : undefined).catch((error) => {
+            warnPersistenceError(rt, `stopping dispatched sessions for ${sessionId}`, error, { disposed })
+          })
         } else if (workId) {
           for (const childId of rt.subagentsForWork?.(sessionId, workId) ?? []) {
             ownedSubagentChildIds.add(childId)
@@ -7307,6 +7551,9 @@ export function install(rt) {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
             })
           }
+          await rt.stopDispatchedSessions?.(sessionId, { workId }).catch((error) => {
+            warnPersistenceError(rt, `stopping dispatched sessions for ${sessionId} (${workId})`, error, { disposed })
+          })
         }
         const matchesWorkInput = msg => workId && (
           msg?.source?.coordWorkId === workId || msg?.source?.exchangeId === workId
@@ -7670,6 +7917,7 @@ export function install(rt) {
         })
       }
     } catch { /* best-effort */ }
+    rt.moveDispatchedSessions?.(fromSessionId, toSessionId)
   }
 
   function retireForegroundNotes(botId, freshId) {
@@ -7743,9 +7991,16 @@ export function install(rt) {
       if (typeof sessionId !== 'string' || sessionId === '') return false
       return pruneStaleActiveClaim(sessionId) !== undefined
     },
+    activeWorkIdOf(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      return pruneStaleActiveClaim(sessionId)?.workId
+    },
     adoptActiveDelivery,
     seedAdoptedLiveTurnEvidence,
     adoptDirectContinuation,
+    adoptDispatchedSessionContinuation,
+    onDispatchedSessionEnded,
+    releaseAdoptedDispatchedContinuation,
     rotateCoordRetryDelivery,
     sendDirectContinuation,
     scanPendingDirectContinuations,
