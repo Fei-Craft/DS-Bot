@@ -529,6 +529,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           void client.close()
           return
         }
+        // Re-check P2P consent after dialing: SecureTransport starts the P2P upgrade as soon
+        // as the Relay Noise handshake finishes, so a mid-dial opt-out must drop P2P at once
+        // rather than wait for hello/notices to complete.
+        const stillWantP2p = hooksRef.current?.p2pEnabled?.() === true
+        if (wantP2p && !stillWantP2p) client.fallbackToRelay('user_disabled')
+        if (!wantP2p && stillWantP2p) reconnectAfterConnect = true
         activeClient = client
         clientRef.current = client
         setLinked(true)
@@ -803,6 +809,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setOnline(false)
             setLinked(false)
             setSupportsBinary(false)
+            setTransportPath('relay')
             hooksRef.current?.onDisconnected?.()
             void current.close()
           }
@@ -834,6 +841,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setOnline(false)
         setLinked(false)
         setSupportsBinary(false)
+        setTransportPath('relay')
         hooksRef.current?.onDisconnected?.()
         void current.close()
       }
@@ -842,9 +850,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     })
     const offP2pPref = hooksRef.current?.subscribeP2pPref?.((enabled) => {
-      if (stopped) return
+      if (stopped || configBlocked) return
       const current = activeClient
-      if (current === undefined) return
+      if (current === undefined) {
+        // While openLink() is still dialing there is no client yet: queue opt-ins for a clean
+        // post-auth handshake; mid-dial opt-outs are applied by connect()'s post-openLink() check.
+        if (enabled) reconnectAfterConnect = true
+        return
+      }
       if (!enabled) {
         current.fallbackToRelay('user_disabled')
         return

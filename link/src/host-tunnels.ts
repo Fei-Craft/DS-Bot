@@ -166,7 +166,13 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     let shared: Uint8Array | undefined
     for (const tunnel of this.readyTunnels.values()) {
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        this.options.dropTunnel(tunnel, 'SEND_FAILED')
+        // A stalled P2P DataChannel can back up emits for seconds while Relay is still
+        // healthy: drop only the P2P session so Relay stays connected.
+        if (tunnel.activePath === 'p2p' && this.options.onP2pSendFailure !== undefined) {
+          this.options.onP2pSendFailure(tunnel, 'emit_backpressure')
+        } else {
+          this.options.dropTunnel(tunnel, 'SEND_FAILED')
+        }
         continue
       }
       let message: Uint8Array

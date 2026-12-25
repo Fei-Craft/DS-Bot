@@ -191,6 +191,82 @@ test('HostTunnelController emit backpressure drops slow tunnels and skips encodi
   assert.equal(browserTunnel.emitPending ?? 0, 0)
 })
 
+test('HostTunnelController emit backpressure on P2P tears down only P2P and keeps the Relay tunnel', async () => {
+  const dropped: Array<{ id: string; code: string | undefined }> = []
+  const p2pFailures: Array<{ id: string; reason: string }> = []
+  const sentTexts: string[] = []
+  const socket: HostTunnelSocket = { readyState: 1 }
+  let releaseP2pSends!: () => void
+  const p2pBlocked = new Promise<void>(resolve => { releaseP2pSends = resolve })
+  const controller = new HostTunnelController<HostTunnel>({
+    dropTunnel: (tunnel, code) => {
+      dropped.push({ id: tunnel.connectionId, code })
+      controller.readyTunnels.delete(tunnel.connectionId)
+    },
+    getSocket: () => socket,
+    sendBinary: () => {},
+    sendText: (_sock, frame) => sentTexts.push(frame),
+    sendP2p: () => p2pBlocked,
+    onP2pSendFailure: (tunnel, reason) => {
+      if (tunnel.activePath === 'p2p') p2pFailures.push({ id: tunnel.connectionId, reason })
+      // Mirrors HostLink.teardownTunnelP2p: reset path back to Relay without dropping the
+      // tunnel, unblocking the stalled sends so their finally blocks drain emitPending.
+      tunnel.activePath = 'relay'
+      releaseP2pSends()
+    },
+    getLimits: () => ({}),
+    handle: async () => null,
+  })
+
+  const p2pTunnel = makeTunnel({
+    connectionId: 'p2p-stall',
+    deviceId: 'dev-p2p',
+    activePath: 'p2p',
+  })
+  controller.readyTunnels.set(p2pTunnel.connectionId, p2pTunnel)
+
+  for (let i = 0; i < MAX_EMIT_PENDING; i += 1) controller.emit('tick', { n: i })
+  assert.equal(p2pTunnel.emitPending, MAX_EMIT_PENDING)
+
+  let forDeviceCalls = 0
+  controller.emit('tick', { n: MAX_EMIT_PENDING }, () => {
+    forDeviceCalls += 1
+    return { n: 1 }
+  })
+  assert.deepEqual(p2pFailures, [{ id: 'p2p-stall', reason: 'emit_backpressure' }])
+  assert.equal(dropped.length, 0, 'Relay tunnel must not be dropped when P2P backpressure overflows')
+  assert.equal(controller.readyTunnels.get('p2p-stall'), p2pTunnel)
+  assert.equal(p2pTunnel.activePath, 'relay')
+  assert.equal(forDeviceCalls, 0, 'overflowing emit is skipped rather than sent while stalled')
+
+  // Stalled sends settle and drain emitPending; subsequent emits flow over healthy Relay.
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(p2pTunnel.emitPending, 0)
+  controller.emit('tick', { n: MAX_EMIT_PENDING + 1 })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(sentTexts.length, 1)
+  assert.equal(dropped.length, 0)
+
+  // Without an onP2pSendFailure handler, the previous dropTunnel fallback still applies.
+  const controllerNoP2p = new HostTunnelController<HostTunnel>({
+    dropTunnel: (tunnel, code) => dropped.push({ id: tunnel.connectionId, code }),
+    getSocket: () => socket,
+    sendBinary: () => {},
+    sendText: () => {},
+    getLimits: () => ({}),
+    handle: async () => null,
+  })
+  const orphanP2p = makeTunnel({
+    connectionId: 'p2p-no-handler',
+    deviceId: 'dev-orphan',
+    activePath: 'p2p',
+    emitPending: MAX_EMIT_PENDING,
+  })
+  controllerNoP2p.readyTunnels.set(orphanP2p.connectionId, orphanP2p)
+  controllerNoP2p.emit('tick', { n: 3 })
+  assert.deepEqual(dropped, [{ id: 'p2p-no-handler', code: 'SEND_FAILED' }])
+})
+
 test('HostTunnelController sendSecure serializes concurrent sends with monotonic counters', async () => {
   const sentFrames: Array<{ counter: number; payload: number }> = []
   const encryptOrder: number[] = []

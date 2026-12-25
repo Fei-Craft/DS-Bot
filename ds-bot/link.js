@@ -7067,7 +7067,11 @@ var HostTunnelController = class {
     let shared;
     for (const tunnel of this.readyTunnels.values()) {
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        this.options.dropTunnel(tunnel, "SEND_FAILED");
+        if (tunnel.activePath === "p2p" && this.options.onP2pSendFailure !== void 0) {
+          this.options.onP2pSendFailure(tunnel, "emit_backpressure");
+        } else {
+          this.options.dropTunnel(tunnel, "SEND_FAILED");
+        }
         continue;
       }
       let message;
