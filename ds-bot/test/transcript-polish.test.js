@@ -13,8 +13,10 @@ const { outputFiles } = await build({
       "export { EVENT_TOOLS } from './src/client/transcript-compaction.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
-      "export { CONVERSATION_CSS } from './src/client/styles.js'",
+      "export { CONVERSATION_CSS, SHELL_CSS } from './src/client/styles.js'",
       "export { DSH_CONVERSATION_CSS } from './src/client/styles-dsh.js'",
+      "export { CONTROLS_CSS, UI_CSS, DeepViewRow } from './src/client/ui/index.js'",
+      "export { clockTitle, messageClock } from './src/client/text.js'",
       "export { installLocale } from './src/client/i18n.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -92,7 +94,13 @@ const {
   GroupFailureEvent,
   TURN_ERROR_CSS,
   CONVERSATION_CSS,
+  SHELL_CSS,
   DSH_CONVERSATION_CSS,
+  CONTROLS_CSS,
+  UI_CSS,
+  DeepViewRow,
+  clockTitle,
+  messageClock,
   installLocale,
 } = mod.exports
 
@@ -514,9 +522,10 @@ test('top DynamicIsland fade mask, tightened wide-screen measure, softened New d
   assert.match(DSH_CONVERSATION_CSS, /max-width:var\(--bt-composer-max-w,min\(812px,100%\)\)!important/)
   assert.match(CONVERSATION_CSS, /\.bt-new-sep>span\{[^}]*border-radius:999px/)
   assert.match(CONVERSATION_CSS, /\.bt-new-sep::before\{background:linear-gradient\(to right,transparent 0%/)
-  assert.match(CONVERSATION_CSS, /\.bt-event-group\{[^}]*border-radius:12px/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group\{[^}]*position:relative[^}]*border-radius:12px/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group\[data-align=start\]\{align-self:flex-start;margin:4px 0\}/)
-  assert.match(CONVERSATION_CSS, /\.bt-event-group-collapse\{display:grid;grid-template-rows:0fr/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group\[data-morph\]\[data-open\]>\.bt-event-group-panel\{width:var\(--bt-morph-w,100%\)\}/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group-panel\[data-leaving\]\{position:absolute/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*max-height:min\(240px,38vh\);overflow-y:auto;overscroll-behavior-y:auto/)
   assert.doesNotMatch(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*overscroll-behavior:contain/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group-list\[data-fade=both\]/)
@@ -631,4 +640,92 @@ test('GroupReplies tracks latest unresolved failure per botId in open rounds and
   const settledRows = walk(tree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-fail-row'))
   assert.equal(liveCards.length, 1)
   assert.equal(settledRows.length, 2)
+})
+
+test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGroup, DeepViewRow Collapse, and non-redundant clockTitle', () => {
+  // Collapse CSS and --bt-spring-slide live in eager CONTROLS_CSS / UI_CSS, never solely in lazy model-menu.js.
+  assert.match(CONTROLS_CSS, /--bt-spring-slide:/)
+  assert.match(CONTROLS_CSS, /\.bt-collapse\{display:grid;grid-template-rows:0fr;opacity:0;grid-template-columns:minmax\(0,1fr\)/)
+  assert.match(CONTROLS_CSS, /\.bt-collapse-in\{min-width:0;min-height:0;overflow:hidden\}/)
+  assert.match(CONTROLS_CSS, /\.bt-collapse\[data-settled\]>\.bt-collapse-in\{min-width:0;overflow:visible\}/)
+  assert.match(UI_CSS, /\.bt-collapse\[data-open\]\{grid-template-rows:1fr;opacity:1\}/)
+  // Hovering an open collapsible settings row never overrides its rotated chevron,
+  // and .bt-collapse-chevron follows .bt-chevron so its spring transition is not overwritten.
+  assert.match(SHELL_CSS, /button\.bt-set-row:hover \.bt-chevron:not\(\.bt-collapse-chevron\)/)
+  assert.ok(
+    SHELL_CSS.indexOf('\n.bt-collapse-chevron{') > SHELL_CSS.indexOf('\n.bt-chevron{'),
+    '.bt-collapse-chevron must come after .bt-chevron so its spring transition wins',
+  )
+  // List-mode EventGroup min-width yields during active width morphing.
+  assert.match(CONVERSATION_CSS, /\.bt-event-group\[data-open\]\[data-mode=list\]:not\(\[data-morph\]\)\{min-width:min\(280px,100%\)\}/)
+  // ::details-content rules stay isolated inside @supports so unsupported browsers never drop legacy transition:none rules.
+  const turnErrDetailsLines = TURN_ERROR_CSS.split('\n').filter(line => line.includes('::details-content'))
+  assert.ok(turnErrDetailsLines.length >= 1, 'expected @supports ::details-content block in TURN_ERROR_CSS')
+  for (const line of turnErrDetailsLines) {
+    assert.match(line, /^@supports selector\(::details-content\)\{/, `::details-content must stay inside @supports: ${line}`)
+  }
+  assert.match(TURN_ERROR_CSS, /@media \(prefers-reduced-motion:reduce\)\{\.bt-fail-tech-chev\{transition:none\}\}/)
+  assert.match(TURN_ERROR_CSS, /body\[data-bt-effects=off\] \.bt-fail-tech-chev\{transition:none\}/)
+  assert.match(TURN_ERROR_CSS, /@supports selector\(::details-content\)\{[^\n]*body\[data-bt-effects=off\] \.bt-fail-tech::details-content\{transition:none\}@media \(prefers-reduced-motion:reduce\)\{\.bt-fail-tech::details-content\{transition:none\}\}\}/)
+
+  // EventGroup supports Escape key collapse while open.
+  stateSlots.clear()
+  scope = 'eg-escape'
+  cursor = 0
+  const renderEg = () => {
+    scope = 'eg-escape'
+    cursor = 0
+    return expand(react.createElement(EventGroup, {
+      groupKey: 'eg-escape-key',
+      count: 2,
+      bots: [roster.byId.b1],
+      preview: 'Updated',
+    }, react.createElement('div', { key: 'a', className: 'bt-event' }, 'Row A')))
+  }
+  const closed = renderEg()
+  walk(closed, n => n.type === 'button' && n.props?.className === 'bt-event-group-toggle')[0].props.onClick()
+  const opened = renderEg()
+  const rootOpen = walk(opened, n => String(n.props?.className ?? '').includes('bt-event-group'))[0]
+  assert.equal(rootOpen.props['data-open'], '')
+  let prevented = false
+  let stopped = false
+  rootOpen.props.onKeyDown({ key: 'Escape', preventDefault: () => { prevented = true }, stopPropagation: () => { stopped = true } })
+  assert.equal(prevented, true)
+  assert.equal(stopped, true)
+  const closedAgain = renderEg()
+  const rootClosed = walk(closedAgain, n => String(n.props?.className ?? '').includes('bt-event-group'))[0]
+  assert.equal(rootClosed.props['data-open'], undefined)
+
+  // DeepViewRow wraps collapsible bodies in Collapse (.bt-collapse) while non-collapsible rows render directly.
+  stateSlots.clear()
+  scope = 'dvr-open'
+  cursor = 0
+  const collapsibleRow = expand(react.createElement(DeepViewRow, {
+    label: 'Read',
+    hasBody: true,
+    collapsible: true,
+    expanded: true,
+    onToggle: () => {},
+  }, react.createElement('pre', null, 'hello')))
+  assert.equal(walk(collapsibleRow, n => n.props?.className === 'bt-collapse').length, 1)
+  assert.equal(walk(collapsibleRow, n => n.props?.className === 'dsb-tool-body').length, 1)
+
+  stateSlots.clear()
+  scope = 'dvr-static'
+  cursor = 0
+  const staticRow = expand(react.createElement(DeepViewRow, {
+    label: '2 files changed',
+    hasBody: true,
+    collapsible: false,
+    expanded: true,
+  }, react.createElement('div', null, 'files')))
+  assert.equal(walk(staticRow, n => n.props?.className === 'bt-collapse').length, 0)
+  assert.equal(walk(staticRow, n => n.props?.className === 'dsb-tool-body').length, 1)
+
+  // clockTitle omits redundant native title tooltips when messageClock already shows full date+time.
+  const now = new Date(2026, 11, 24, 15, 0, 0).getTime()
+  const today = new Date(2026, 11, 24, 9, 30, 0).getTime()
+  const earlier = new Date(2026, 11, 17, 23, 4, 0).getTime()
+  assert.ok(clockTitle(today, messageClock(today, now), now), 'today short clock keeps full date tooltip')
+  assert.equal(clockTitle(earlier, messageClock(earlier, now), now), undefined, 'earlier day stamp already shows full date and omits duplicate native tooltip')
 })
