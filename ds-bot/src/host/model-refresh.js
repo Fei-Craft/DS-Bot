@@ -130,12 +130,16 @@ function discoveredBaseline(model, id) {
 // - `discovered`: raw rows from ctx.llm.discoverModels (pi-ai field names: `inputModalities`).
 // - `record`: the route's persisted sync record; mutated in place by the caller afterwards.
 // - `firstSync`: no baseline exists yet — build it without adding or changing anything.
+// Ids that would collide with Object.prototype on the plain-object baseline maps
+// and on provider settings keys; matching providers.js's cleanModel rules is not enough.
+const UNSAFE_MODEL_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+
 export function mergeDiscovered(stored, discovered, record, { firstSync = false, defaultContextWindow } = {}) {
   const rows = []
   const seen = new Set()
   for (const model of discovered) {
     const id = typeof model?.id === 'string' ? model.id.trim() : ''
-    if (id === '' || seen.has(id)) continue
+    if (id === '' || seen.has(id) || UNSAFE_MODEL_IDS.has(id)) continue
     seen.add(id)
     rows.push({ id, fields: discoveredBaseline(model, id) })
   }

@@ -727,8 +727,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
 
   const hasStaleConflict = () => {
     if (!stale || !detail || !base) return false
-    if (patch.models !== undefined) return true
     const latestStart = initialDraft(detail, kind)
+    if (patch.models !== undefined && !same(base.models, latestStart.models)) return true
     if (Object.hasOwn(patch, 'displayName') && !same(base.displayName, latestStart.displayName)) return true
     if (Object.hasOwn(patch, 'baseURL') && !same(base.baseURL, latestStart.baseURL)) return true
     if (Object.hasOwn(patch, 'api') && !same(base.api, latestStart.api)) return true

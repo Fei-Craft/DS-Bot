@@ -20,6 +20,19 @@ test('the first successful round only builds the baseline and changes nothing', 
   assert.deepEqual(merged.added, [])
 })
 
+test('mergeDiscovered ignores prototype-polluting model ids across rounds', () => {
+  const first = mergeDiscovered(
+    stored(['a']),
+    remote(['__proto__', { contextWindow: 50 }], ['constructor', { contextWindow: 60 }], ['a']),
+    {},
+    { firstSync: true },
+  )
+  assert.deepEqual(Object.keys(first.baseline), ['a'])
+  const second = mergeDiscovered(stored(['a']), remote(['__proto__', { contextWindow: 50 }], ['constructor']), { baseline: first.baseline })
+  assert.equal(Object.hasOwn(second.baseline, '__proto__'), false)
+  assert.equal(second.models?.some(model => model.id === '__proto__' || model.id === 'constructor') ?? false, false)
+})
+
 test('a genuinely new model appends at the end with the capabilities the gateway gave', () => {
   const record = { identity: 'x', baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
   const merged = mergeDiscovered(

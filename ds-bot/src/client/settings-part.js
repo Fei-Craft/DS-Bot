@@ -519,9 +519,10 @@ export function settingsPage(page, id, env) {
     case 'local-agents': return h(LocalAgentsPage, { run, ...parts, readOnly })
     // A preset opens the page afresh each time search offers it.
     case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id })
-    // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
+    // Keep the page mounted across unrelated catalog refreshes so a background gateway
+    // sync never discards edits on this page; reopening still reads the latest key.
     case 'deepseek-services': return h(DeepSeekServicesPage, {
-      key: roster.modelsKey ?? '', actions, run, ...parts, Switch, Segmented, readOnly,
+      key: 'deepseek-services', actions, run, ...parts, Switch, Segmented, readOnly,
       onOpenWebSearch: hasSection(dsh, 'web-search') ? () => actions.openSettings('web-search') : enginePlugins ? () => actions.openSettings('plugins', 'dsh:web-search') : undefined,
       openEnginePlugins: enginePlugins,
     })

@@ -113,7 +113,7 @@ function makeHost({
   return {
     rt, state, settings, requests, mutations, saves, drops, lives, warnings,
     settingsState: () => pi,
-    models: () => pi.user.providers.magpie?.models,
+    models: (provider = 'magpie') => pi.user.providers[provider]?.models,
     dispose: () => cleanups.splice(0).reverse().forEach(cleanup => cleanup()),
   }
 }
