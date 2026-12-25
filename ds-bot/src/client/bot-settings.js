@@ -2,7 +2,6 @@ import { createElement as h, Fragment, useCallback, useEffect, useRef, useState 
 import { paintCss } from '../shared/inks.js'
 import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from '../shared/characters.js'
 import { isMainOf } from './sources.js'
-import { findsOwnWork, ownWorkPatch } from './bot-figures.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
@@ -320,11 +319,12 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     h(Card, null,
       h(SwitchRow, {
         label: t('Finds its own work'),
-        hint: t('Once you step away, it finishes what is worth finishing.'),
-        on: findsOwnWork(bot, roster),
+        on: bot.duty?.on === true,
         disabled: readOnly,
-        onChange: on => save(ownWorkPatch(on, roster)),
-      })),
+        onChange: on => save({ duty: { on } }),
+      }),
+      bot.duty?.on === true ? h(Row, { label: t('What it takes care of'), stack: true },
+        h(InlineText, { label: t('What it takes care of'), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t('What should it take care of? Leave this empty and it asks you.'), onSave: text => save({ duty: { text } }) })) : null),
     h(Card, null,
       onlyMain
         ? h('div', { className: 'bt-set-row bt-bs-row' },

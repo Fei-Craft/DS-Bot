@@ -95,6 +95,9 @@ export function usageChunk(stream) {
   return undefined
 }
 
+// Every token a request was billed for, the prompt read from the cache included.
+export const usageTotal = usage => count(usage?.inputTokens) + count(usage?.cacheReadTokens) + count(usage?.cacheWriteTokens) + count(usage?.outputTokens)
+
 // Local-agent logs recorded before `usage.calls` existed still carry one strictly
 // advancing cumulative usage chunk per internal model call (e.g. Codex) in `stream`.
 // Non-local providers (such as Anthropic message_start + message_delta) split one API
@@ -106,7 +109,7 @@ function streamCallCount(stream, provider) {
   for (const record of stream) {
     if (record?.type !== 'chunk' || record.chunk?.type !== 'usage' || record.chunk.usage === null || typeof record.chunk.usage !== 'object') continue
     const u = record.chunk.usage
-    const total = count(u.inputTokens) + count(u.cacheReadTokens) + count(u.cacheWriteTokens) + count(u.outputTokens)
+    const total = usageTotal(u)
     if (total > prevTotal) {
       steps += 1
       prevTotal = total

@@ -331,8 +331,6 @@ export function install(rt) {
   ctx.on('tools/pre-execute', async (exec, next) => {
     const owner = await ownerOf(exec.agent, exec.signal)
     if (!owner) return next()
-    // This runs before the check in permissions.js, and what reviews the call hangs on it.
-    rt.syncOwnWork?.(exec.agent)
     if (enabled(owner)) {
       if (exec.callId !== undefined) {
         const key = keyOf(exec.agent, exec.callId)
@@ -558,11 +556,7 @@ export function install(rt) {
   }
   // Archived/switching segments are superseded by a newer part whose user restrictions
   // `reviewContext` would not inspect, so they route directly to manual approval.
-  const enabled = (owner) => {
-    if (owner.botId === undefined || owner.archived === true) return false
-    const [bot, room] = [rt.botOf(owner.botId), rt.roomOf(owner.roomId)]
-    return rt.reviewedByModel?.(bot, room, owner.ownerSessionId) ?? (room?.permission ?? bot?.permission) === 'review'
-  }
+  const enabled = owner => owner.botId !== undefined && owner.archived !== true && (rt.roomOf(owner.roomId)?.permission ?? rt.botOf(owner.botId)?.permission) === 'review'
 
   // Audit truth is single-writer: the in-memory decision settles first and the
   // record of it is written after. Once an outcome is final — a completed

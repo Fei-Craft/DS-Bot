@@ -293,7 +293,6 @@ export class CodeModeExecutor {
     this.filterConnectorTools = typeof options.filterConnectorTools === 'function' ? options.filterConnectorTools : undefined
     this.redactSecrets = typeof options.redactSecrets === 'function' ? options.redactSecrets : (s => s)
     this.getUnloadedPacks = typeof options.getUnloadedPacks === 'function' ? options.getUnloadedPacks : (() => [])
-    this.isOwnWork = typeof options.isOwnWork === 'function' ? options.isOwnWork : (() => false)
     this.canYieldOnSteer = typeof options.canYieldOnSteer === 'function' ? options.canYieldOnSteer : undefined
     this.logDir = options.logDir ?? join(tmpdir(), 'ds-bot-script-logs')
     this.native = new NativeToolExecutor(ctx)
@@ -965,7 +964,6 @@ export class CodeModeExecutor {
         snapshot = await self.manager.startRun({
           sessionId,
           toolCallId: exec.callId,
-          own: self.isOwnWork(sessionId),
           startInBackground: parsed.control?.startInBackground === true,
           ledger,
           signal: exec.signal,

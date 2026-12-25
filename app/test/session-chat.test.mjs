@@ -4771,7 +4771,7 @@ test('a turn the Bot started itself opens with one line, and leaves none when it
   const event = (type, seq, data) => ({ type, seq, time: 1000 + seq, data })
   const turnOf = (turn, seq, source, text) => [
     event('turn/start', seq, { turn }),
-    event('user/message', seq + 1, { turn, source: { kind: 'bot', ...source }, content: [{ type: 'text', text: '[Your own time · nobody asked for anything]\nWork' }] }),
+    event('user/message', seq + 1, { turn, source: { kind: 'bot', ...source }, content: [{ type: 'text', text: '[Your own time · what you take care of]\nWork' }] }),
     event('assistant/message', seq + 2, { turn, step: 1, message: { content: [{ type: 'text', text }] } }),
     event('turn/end', seq + 3, { turn, reason: { kind: 'completed' } }),
   ]

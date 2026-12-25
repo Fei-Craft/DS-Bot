@@ -576,14 +576,13 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
-      const comeBack = rt.returnOf?.(state.bots[bot.id])
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(kickoff ? { waiting: true } : {}),
-        // The return the Bot set for itself, for as long as it can be called off (initiative.js).
-        ...(comeBack ? { comeBack: { at: comeBack.at, for: comeBack.for } } : {}),
+        // The return the Bot set, and where it is with what it takes care of (initiative.js).
+        ...rt.initiativeView?.(state.bots[bot.id]),
         // `engine` is the Bot's local-agent route, present only on abots.
         ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
         ...botTailOf(bot.id),
@@ -983,11 +982,6 @@ export function install(rt) {
       else if (body.learning === true) delete state.prefs.learning
       else throw invalid('Automatic learning must be on or off')
     }
-    if (body.initiative !== undefined) {
-      if (body.initiative === false) state.prefs.initiative = false
-      else if (body.initiative === true) delete state.prefs.initiative
-      else throw invalid('Finding its own work must be on or off')
-    }
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel
       else state.prefs.memoryReviewModel = memoryReviewModel
@@ -1324,7 +1318,7 @@ export function install(rt) {
         }
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, duty: body.duty, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
         case 'update-bot':

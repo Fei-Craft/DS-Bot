@@ -231,20 +231,10 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-// The team, its groups and what they share are the user's. These change them, or speak there,
-// without asking anyone first, so work the user has not asked for has no use of them. In a group
-// nobody could tell, either, that the user did not ask: its members would go on as if they had.
-// A teammate asked directly is told (`own` in delegate_work). `group_task` works only from inside
-// a group, where the Bot never works by itself, and `use_pack` loads something for this chat only.
-const TEAM_CHANGES = new Set([
-  'create_bot', 'update_bot', 'stop_bot', 'create_group', 'update_group', 'delete_group', 'delete_section',
-  'save_capability', 'delete_capability', 'attach_capability', 'detach_capability', 'post_to_group',
-])
-// The same, but for the one action that only looks.
-const TEAM_LOOKS = { group_goal: 'show', group_todo: 'list' }
-const changesTeam = (name, args) => TEAM_CHANGES.has(name) || (Object.hasOwn(TEAM_LOOKS, name) && args?.action !== TEAM_LOOKS[name])
-// What others see in the user's name, at once and for good. `mail_send` asks the user by itself.
-const SPEAKS_FOR_USER = new Set(['x_post_tweet', 'x_delete_tweet', 'x_like_post', 'x_repost', 'x_send_dm'])
+// What a Bot takes care of by itself (initiative.js). It works on that when nobody is there, so
+// only a turn the user is in can set it.
+const DUTY_PARAM = { type: 'string', description: 'What the Bot takes care of by itself from now on, in the user\'s words and language: one area with an outcome they would notice, such as "the quality of the project: no open bug, green checks". It looks for the work in it, does it and hands it over, without being asked.' }
+const DUTY_REFUSAL = 'only the user decides what a Bot takes care of by itself. Offer it with ask_user in your own chat, and set it when they say yes.'
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
@@ -363,9 +353,10 @@ export function install(rt) {
     const section = sectionNameOf(bot.sectionId)
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
+    const duty = bot.duty?.on === true && bot.duty.text !== '' ? `\n  takes care of by itself: ${bot.duty.text.split('\n')[0].slice(0, 200)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
     const caps = capabilitySummary(bot, byName)
-    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}${caps}`
+    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${duty}${now}${caps}`
   }
   const listScope = (args, self) => {
     const all = Object.values(state.bots)
@@ -691,10 +682,8 @@ export function install(rt) {
   }
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
-  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request, own: asOwn = false }) {
+  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
     const status = rt.statusOf(target.id)
-    // What nobody asked the sender for, nobody asked the target for either.
-    const own = asOwn ? { own: true } : {}
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
@@ -725,7 +714,6 @@ export function install(rt) {
           text: long.text,
           renderedText: `[Work from ${sender.name} · the user sees your reply here]\n${long.text}`,
           source: {
-            ...own,
             senderName: sender.name,
             audience: 'user',
             ...(follows ? { follows } : {}),
@@ -846,7 +834,6 @@ export function install(rt) {
               ...(fromPart ? { fromPart } : {}),
               text: long.text,
               source: {
-                ...own,
                 senderName: sender.name,
                 ...(fromPart ? { senderPart: fromPart } : {}),
                 ...(follows ? { follows } : {}),
@@ -859,7 +846,7 @@ export function install(rt) {
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when, ...own },
+          meta: { ...(fromPart ? { fromPart } : {}), when },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {
@@ -976,7 +963,6 @@ export function install(rt) {
       length: long.length,
       ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       role: 'request',
-      ...own,
       ...(follows ? { follows } : {}),
       steer: when !== 'queue' && !toUser,
       exchangeId,
@@ -1159,7 +1145,6 @@ export function install(rt) {
           toUser,
           when,
           request,
-          own: rt.ownCall?.(exec) === true,
         })
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
@@ -1280,10 +1265,6 @@ export function install(rt) {
       if (resolved.work.state !== 'need_input') {
         refuse(`Work #${resolved.work.ref ?? resolved.id} is ${resolved.work.state}, not waiting for an answer.`)
       }
-      // What nobody asked for decides only what it handed on itself.
-      if (rt.ownCall?.(exec) && !rt.tellsOfOwnWork?.({ workId: resolved.id }, {})) {
-        refuse('Not answered: this was handed on for what the user asked for. Ask them with ask_user first.')
-      }
       const worker = rt.botOf(resolved.work.to)
       if (worker === undefined) refuse('The assigned Bot is no longer on the team.')
       const body = absoluteLinks(answerText, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
@@ -1402,11 +1383,6 @@ export function install(rt) {
             .filter(Boolean)
         }
         if (matches.length === 0) return `No open delegated work for ${bot.name}; nothing to cancel (do not send a wrap-up request).`
-      }
-      // What nobody asked for calls off only what it handed on itself.
-      if (rt.ownCall?.(exec)) {
-        matches = matches.filter(item => item.work.from === sender.id && rt.tellsOfOwnWork?.({ workId: item.id }, {}))
-        if (matches.length === 0) return 'Not cancelled: this was handed on for what the user asked for. Ask them with ask_user first.'
       }
       const cancelledRefs = []
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id })
@@ -1543,6 +1519,7 @@ export function install(rt) {
       name: { type: 'string', required: true, description: 'Short display name, e.g. "Researcher" or "Editor"' },
       role: { type: 'string', required: true, description: `Short role label shown under the name; at most ${ROLE_MAX} characters` },
       instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and its unique boundaries; keep concise and do not repeat project rules already in AGENTS.md' },
+      duty: { ...DUTY_PARAM, description: `${DUTY_PARAM.description} Only when the user wants the Bot to go on by itself.` },
       brief: { type: 'string', description: 'Why the user wants it, passed to the new Bot as its first context' },
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
@@ -1556,6 +1533,7 @@ export function install(rt) {
       if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only the Main Bot can create Bots. Ask the Main Bot instead.'
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not create the Bot: ${badRole}`
+      if (args.duty && !rt.userInTurn?.(exec.agent?.id)) return `Could not create the Bot: ${DUTY_REFUSAL}`
       try {
         const avatar = args.avatar ? await readPhoto(args.avatar, exec) : undefined
         const workDir = args.work_dir ? await rt.cleanWorkDir(args.work_dir) : undefined
@@ -1563,7 +1541,7 @@ export function install(rt) {
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         const creator = callerBot(exec)
         const fallbackModels = [state.prefs.defaultBotModel, creator?.model]
-        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
+        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, duty: args.duty || undefined, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
@@ -1573,12 +1551,13 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'update_bot',
-    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, or instructions. Every Bot may change itself; only a Main Bot may change another Bot.',
+    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, instructions, or what it takes care of by itself. Every Bot may change itself; only a Main Bot may change another Bot.',
     parameters: {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
       role: { type: 'string', description: `New role label; at most ${ROLE_MAX} characters` },
       instructions: { type: 'string', description: 'Replacement instructions; keep concise and focused on role boundaries instead of duplicating project rules in AGENTS.md' },
+      duty: { ...DUTY_PARAM, description: `${DUTY_PARAM.description} Only when the user said so, or said yes when you offered. An empty string ends it.` },
       color: { type: 'string', description: `One of ${[...COLORS, ...EXTRA_COLORS].join(', ')}` },
       avatar: { ...AVATAR_PARAM, description: `${AVATAR_PARAM.description} An empty string removes the photo and shows the Bot's character again.` },
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between DS Bot models and a local agent CLI, or between two CLIs, in its settings.' },
@@ -1598,8 +1577,9 @@ export function install(rt) {
       if (bot.id !== caller.id && !rt.isMain(self)) return 'Only a Main Bot can change another Bot. Leave out bot to change yourself, or ask a Main Bot with delegate_work.'
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not update the Bot: ${badRole} Nothing was changed.`
+      if (args.duty && !rt.userInTurn?.(exec.agent?.id)) return `Could not update the Bot: ${DUTY_REFUSAL} Nothing was changed.`
       try {
-        const { name: newName, role, instructions, color, model, effort, section } = args
+        const { name: newName, role, instructions, duty, color, model, effort, section } = args
         let image
         if (args.avatar !== undefined) {
           const input = typeof args.avatar === 'string' ? args.avatar.trim() : args.avatar
@@ -1614,8 +1594,11 @@ export function install(rt) {
         const instructionsBefore = bot.instructions
         const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, duty, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
+        const cares = duty === undefined ? '' : next.duty?.on === true
+          ? next.id === caller.id ? ' You take care of this by yourself from now on, and start right after this turn. Tell the user in one line, and do nothing for it yet.' : ' It takes care of this by itself from now on, and is starting.'
+          : ` ${next.id === caller.id ? 'You take' : 'It takes'} care of nothing by ${next.id === caller.id ? 'yourself' : 'itself'} any more.`
         let hygieneNote = ''
         if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {
           const canSeeMem = next.id === caller.id || next.private !== true
@@ -1643,9 +1626,9 @@ export function install(rt) {
             hygieneNote = ` Note: ${next.name} still has ${hints.join(' and ')} from before this change; review or detach any that no longer fit.`
           }
         }
-        if (!moving) return `Updated ${next.name}.${extras}${hygieneNote}`
+        if (!moving) return `Updated ${next.name}.${cares}${extras}${hygieneNote}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${extras}${hygieneNote}`
+        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${cares}${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${cares}${extras}${hygieneNote}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }
@@ -3545,11 +3528,7 @@ export function install(rt) {
     scheduleReapplyToolMasks()
   })
   ctx.tools.guard((exec) => {
-    if (!rt.isBotSession(exec.agent?.id)) {
-      // Such a script ends with its part of the chat (`onSessionReleased`, bot-code-mode.js).
-      // Until that part is archived, nothing here would hold what the script does.
-      return rt.ownCall?.(exec) === true ? 'The chat has gone on in a new part, so this script ends here.' : undefined
-    }
+    if (!rt.isBotSession(exec.agent?.id)) return undefined
     if (exec.name === BLOCKING_QUESTION_TOOL) return `Bots cannot use ${BLOCKING_QUESTION_TOOL}. Ask with ask_user in your own chat, or ask in your reply.`
     const botId = rt.selfOf(exec.agent?.id)
     if (botId && rt.isPluginToolBlockedForBot?.(botId, exec.name)) {
@@ -3567,27 +3546,6 @@ export function install(rt) {
       if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
-    }
-    const own = rt.ownCall?.(exec) === true
-    // The chat is not held (`syncOwnWork` runs first), so nothing would review what it does.
-    if (own && rt.hasFullAccess(exec.agent)) {
-      if (rt.ownWork(exec.agent.id)) {
-        return exec.name === 'come_back' ? undefined : 'A script still runs here for what the user asked for, with full access. The user has not asked for this, so it waits until the script is done. If it is worth going on with, set come_back, then stop here.'
-      }
-      return 'The user has not asked for what this script does, and this chat has gone on with full access for what they did ask for. So the script ends here. Say how far it got; if they want it, start it again.'
-    }
-    if (own) rt.markOwnCall(exec)
-    // A schedule or a watch wakes the Bot as something the user set up, and is theirs to change
-    // or remove. These are all the tools for it in a Bot's own chat: group_schedule_create
-    // works in groups only.
-    if (['schedule_create', 'schedule_script', 'schedule_edit', 'watch', 'unwatch'].includes(exec.name) && own) {
-      return 'The user has not asked for this, so it cannot set up, change or remove a schedule or a watch. To look again later, use come_back; for something that stays, ask the user with ask_user.'
-    }
-    if (changesTeam(exec.name, exec.arguments) && own) {
-      return 'The user has not asked for this, so the team, its groups and what they share stay as they are. Do it here, hand it to one Bot with delegate_work, or suggest it to the user with ask_user.'
-    }
-    if (SPEAKS_FOR_USER.has(exec.name) && own) {
-      return 'The user has not asked for this, so nothing goes out in their name. Prepare it, then ask them with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))

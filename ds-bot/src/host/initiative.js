@@ -1,47 +1,57 @@
 // A Bot's own initiative (docs/plans/2026-12-22-bot-initiative.md).
 //
-// Whether something is worth doing, and what, only the model that read the chat can tell.
-// So this module never looks for work. It gives a Bot the two things it cannot give itself:
-//   - coming back later: `come_back` keeps one return per Bot and wakes it here when due;
-//   - time nobody asked for: once the user has worked with a Bot and then left the chat
-//     quiet, the Bot gets one turn of its own.
-// Everything after that (another look tomorrow, or none) is the Bot's call, by `come_back`.
+// A Bot can take care of something: the quality of a project, a mailbox, a topic. That is its
+// duty (`bot.duty`), told by the user or agreed to by them. From then on nobody has to ask. It
+// looks at how things stand, does the one thing that matters most, hands it over, and looks
+// again, until nothing is worth doing. Then it waits for what it set out to watch, or for the
+// time it named itself.
 //
-// Per Bot, in `bot.pace`:
+// What is worth doing only the model can tell, so this module never looks for work. It keeps
+// the loop going:
+//   - after a result comes the next look, further apart the longer the user has been away;
+//   - after a look that found nothing, a longer rest each time, unless the Bot named a time;
+//   - what the user writes comes first, and stopping a look stops the loop until they write.
+// `come_back` is the other half, for every Bot: one return to its chat, for work that has to wait.
+//
+// Per Bot, in `bot.pace` (pace.js):
 //   userAt   when the user last wrote in its chat
-//   owed     the user's work earned the Bot a turn of its own, not yet given
-//   next     the return it set: { at, for, setAt, own }
-//   turn     the turn this module started: { kind, own, exchangeId, at, joined, … }
-//   alone    nobody asked for the turn that runs in its chat now
-//   begun    background commands that such turns left running, by id
-//   held     Sessions put on "Review for me" for that: { [id]: the preset before } (permissions.js)
-// `own` marks work nobody asked for. It is on the message that starts the work, so it goes
-// where the work goes: a turn tried again, a return set during it, a teammate it is handed to.
-// What the user writes makes the turn theirs, and what is started in it from then on. What the
-// Bot had started before stays its own.
-// A request keeps it with its call in the coordination database, so what comes back of it has
-// it too, and a script has it while it runs (code-mode/manager.js). Only a command says no more
-// than its id when it ends: that is looked up in `begun`.
-import { AsyncLocalStorage } from 'node:async_hooks'
+//   next     the return it set for what the user asked: { at, for, setAt, by }
+//   look     the next look: { at, for, soon, held, idle }. `for`: what the Bot planned for it.
+//            `soon`: without waiting for the chat to be quiet. `held`: stopped by the user.
+//            `idle`: looks in a row that came to nothing
+//   turn     the turn this module started: { kind, exchangeId, at, joined, back }
+//   done     what it handed over last, by the first words
+//   today    how many results that were today, and the tokens they took
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { REPLY_KIND, SOURCE_KIND } from './constants.js'
+import { REPLY_KIND } from './constants.js'
 import { sameImChat } from './im/origin.js'
 import { COME_BACK, OWN_TIME } from './pace.js'
+import { headOf } from './text.js'
 import { output } from './tools.js'
 
 export const INITIATIVE = {
-  // How long the chat stays quiet before the user counts as gone.
-  quietMs: 10 * 60_000,
+  // How long the chat stays quiet before the Bot goes on by itself.
+  quietMs: 5 * 60_000,
   tickMs: 15_000,
-  // A return is at least this far off, and at least this share of the time since the user
-  // last wrote: a Bot left alone for a day looks a few times, not every few minutes.
+  // The next look or return is at least this far off, and at least this share of the time since
+  // the user last wrote: a Bot left alone for a day goes on with a few things, not without end.
   minWaitMs: 60_000,
   waitShare: 1 / 10,
+  // The rest after a look that found nothing. It doubles each time in a row, up to the longest.
+  restMs: 60 * 60_000,
+  longestRestMs: 24 * 60 * 60_000,
   // A started turn that never showed up in the chat is given up after this long.
   lostMs: 5 * 60_000,
 }
 
+// How work that a look handed on comes back: a Bot's answer, a task's report. The end of a
+// background command has no sender at all.
+const FOLLOW_UP = new Set(['answer', 'reply', 'report', 'task-report'])
+// Whoever switches it on without saying for what may still be typing it.
+const TYPING_MS = 60_000
+const DONE_KEPT = 8
+const DONE_HEAD = 140
 const MINUTE = 60_000
 const minutes = ms => Math.max(1, Math.round(ms / MINUTE))
 const span = (ms) => {
@@ -51,32 +61,48 @@ const span = (ms) => {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 2.4) / 10} days`
 }
 
-// Messages that tell a Bot something and start no work.
-const NOTICES = new Set(['note', 'cancelled', 'stopped', 'task-handoff'])
-
 const NOTHING_TO_SAY = 'reply with exactly [PASS]; the user then sees nothing'
 
-const OWN_TIME_LIMITS = [
-  'Nobody asked for this, so the user must be able to undo it in one step. Leave their uncommitted changes and whatever they are in the middle of alone; put anything larger on a branch or in new files. Leave out what they turned down, put off, or are still deciding.',
-  'Where the next step would reach other people or cannot be undone, prepare it completely and ask with ask_user.',
-].join(' ')
+// The part of a Bot's prompt that makes the duty its own (prompt.js). It stands there and not
+// in each message that wakes it, so an event or a result that comes in is met the same way.
+export const dutyRules = duty => [
+  '## What you take care of by yourself',
+  duty,
+  '',
+  'This is yours. Nobody asks you for anything in it, and nobody reminds you: you see what it needs, do it, and hand it over. When "[Your own time · what you take care of]" opens a turn:',
+  '1. Look at how things stand now, with your tools, where it shows: the project and its history, issues, pull requests, checks, logs, mail, the running product, the web. Not at what you remember.',
+  '2. Take the one thing that matters most to the user: first what is broken or stuck, then what they are waiting for, then what moves this furthest. It is something you can finish and they are glad to find done. Leave out what somebody else is on, what you handed over before, and what they turned down.',
+  '3. Do it to the end, as if they had asked: made, checked the way it will be used, in a place they can open. A finding you could act on is no result; act on it. A branch or a pull request is fine where the project hands work over that way.',
+  '4. Tell them in a few lines what they now have, where it is, and how you checked it. Then end your turn; you are woken again for the next thing.',
+  `When nothing is worth their time now, never make up work. Make sure you hear of the next thing: watch what can bring it (an issue, a failed check, a review, a page, mail), or come_back at the time there will be something to see; no scheduled tasks for this. Then ${NOTHING_TO_SAY}.`,
+  'All of this is asked for, within the permission you have. What other people will see or what cannot be undone (merging, releasing, publishing, sending, paying, deleting) is not, unless it says so above: prepare it completely, ask once with ask_user, and go on with something else. Leave the user\'s uncommitted changes alone: work on a branch, in a worktree, or in new files.',
+  'An event or a result that belongs to this is yours to handle the same way.',
+].join('\n')
 
-export const ownTimeText = () => [
-  'The user has stepped away and asked for nothing. This time is yours.',
-  'Look back over this chat: what they are trying to get done, what you left unfinished or never really checked, a problem you noticed, something you said you would do, the next thing they will need anyway. What you remember may be out of date, so look at how things stand now before you decide.',
-  `If one thing there is clearly worth doing, do that one, all the way: finished, checked, ready to use. ${OWN_TIME_LIMITS} Then tell them in a few lines, starting with what they now have.`,
-  `If nothing clearly stands out, ${NOTHING_TO_SAY}. That is a good answer: never make up work to look busy. If something will be worth another look later (a build, a review, an answer), call come_back first.`,
+export const ownTimeText = ({ plan, done = [], question } = {}) => [
+  ...(plan ? [`What you planned for your next look: ${plan}`] : []),
+  plan ? 'See how that stands now and go on with it, or with what matters more by now.' : 'Look at what you take care of and do the next thing.',
+  ...(done.length > 0 ? [`What you handed over last:\n${done.map(entry => `- ${entry.when} ${entry.text}`).join('\n')}`] : []),
+  ...(question ? [`The user has not answered your question yet: "${question}". Leave it open: ask nothing new, and go on with what does not depend on it.`] : []),
 ].join('\n\n')
 
-export const comeBackText = ({ for: about, setAt, own }, now = Date.now()) => [
+// The user switched it on and did not say for what.
+export const findDutyText = () => [
+  'The user wants you to take care of something by yourself from now on, and has not said what.',
+  'Look at what you are for and what you have done together, and find the one area where they would gain most if they never had to ask again. Then ask them with ask_user: one sentence that says what you would take care of and what they would get from it, one or two other areas if there are good ones, and allowCustom so that they can put it in their own words.',
+  'Set what they choose with update_bot (duty). If they want none of it, call update_bot with an empty duty.',
+].join('\n\n')
+
+export const comeBackText = ({ for: about, setAt }, now = Date.now()) => [
   `${span(now - setAt)} ago you set this return: ${about}`,
   'See how things stand now, then go on from there to the finished result.',
-  ...(own ? [`The user still has not asked for this. ${OWN_TIME_LIMITS}`] : []),
   `If it is still not ready, call come_back again. If there is nothing the user needs to know yet, ${NOTHING_TO_SAY}.`,
 ].join('\n\n')
 
-// The shortest wait a Bot may set, for how long the user has been away.
+// The shortest wait, for how long the user has been away.
 export const shortestWait = (awayMs, { minWaitMs, waitShare } = INITIATIVE) => Math.max(minWaitMs, Math.round(Math.max(0, awayMs) * waitShare))
+// The rest after `idle` looks in a row that came to nothing.
+export const restAfter = (idle, { restMs, longestRestMs } = INITIATIVE) => Math.min(longestRestMs, restMs * 2 ** Math.min(idle - 1, 30))
 
 export function initiativeRoutes(rt) {
   return {
@@ -102,177 +128,53 @@ export function install(rt) {
   const { ctx, config, state } = rt
   const settings = { ...INITIATIVE, ...config.initiativeTimes }
   const bootAt = Date.now()
-  // When each Bot's own chat last had something happen in it.
-  const lastAt = new Map()
+  // When the user and each Bot last talked.
+  const talkedAt = new Map()
+  // Bots that have worked by themselves since the user last wrote.
+  const alone = new Set()
+  // The turn in which a Bot was given what it takes care of, by Session.
+  const givenIn = new Map()
   let stopped = false
 
   const save = () => { void rt.save().catch(error => rt.warn('ds-bot: saving a Bot\'s pace failed: %s', error?.message ?? error)) }
-  const enabled = bot => bot.initiative ?? state.prefs?.initiative !== false
-  // Only the Bot's own chat with the user: a group has its goal and rounds. What a teammate asks
-  // for comes in here too, after the turn that runs. Nothing opens a background task Session any
-  // more (#2808); the ones left from older versions were for what the user asked.
+  // Only the Bot's own chat with the user: a group has its goal and rounds.
   const ownChatOf = id => (rt.groupOwners?.has(id) || rt.taskOwners?.has(id) ? undefined : rt.botOf(rt.chatOwners?.get(id)))
-  const clock = at => new Intl.DateTimeFormat('sv-SE', {
-    ...(config.timeZone ? { timeZone: config.timeZone } : {}), dateStyle: 'short', timeStyle: 'short',
-  }).format(at)
+  const dateTime = new Intl.DateTimeFormat('sv-SE', { ...(config.timeZone ? { timeZone: config.timeZone } : {}), dateStyle: 'short', timeStyle: 'short' })
+  const clock = at => dateTime.format(at)
+  const dayOf = at => clock(at).slice(0, 10)
+  const awayOf = (bot, now) => now - ((bot.pace ??= {}).userAt ??= now)
 
-  // Whether nobody asked for what this chat is doing. What the user set up (a schedule, a
-  // return they asked for) and what a teammate asks for on their behalf is asked for.
-  const ownWork = id => ownChatOf(id)?.pace?.alone === true
+  const takesCare = bot => bot?.duty?.on === true && bot.duty.text !== ''
 
-  // The same for one tool call. A script can go on after its turn and make calls while the chat
-  // is at something else, or has gone on in a new part. So its calls are what the script is.
-  const isOwn = (id, rootCallId) => rt.isOwnScript?.(id, rootCallId) ?? ownWork(id)
-  const ownCall = exec => isOwn(exec.agent?.id, exec.rootCallId)
-  const scriptsOf = id => rt.runningScripts?.(id) ?? []
-
-  // A script that still runs here for the user would lose the permission it was started with, so
-  // nothing the user did not ask for starts meanwhile.
-  const runsForUser = id => scriptsOf(id).some(run => !run.own)
-  // The same for work of the coordination database that is due in this chat.
-  function ownWorkWaits(work, id) {
-    if (ownChatOf(id) === undefined || !runsForUser(id)) return false
-    const unread = rt.coordDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: null })
-    return (unread.length > 0 ? unread : [{}]).every(message => tellsOfOwnWork(work, message))
-  }
-  // Where DSH starts it all the same, for a command of the Bot's own that ended, the chat stays
-  // as it is for the script, and the full access it has is not for the Bot to use (the guard in
-  // tools.js).
-  const onReview = id => ownWork(id) && !runsForUser(id)
-
-  // Between the guard in tools.js and the tool itself other hooks are waited for, and the chat
-  // can go back to full access meanwhile: the user writes, or changes the permission. So what
-  // passed the guard as the Bot's own is looked at once more right before it runs, which is when
-  // a tool reads the permission. Some of ours ask again later (`isFullAccessSession`).
-  const ownCalls = new WeakSet()
-  const running = new AsyncLocalStorage()
-  const markOwnCall = exec => { ownCalls.add(exec) }
-  const inOwnCall = () => running.getStore() === true
-  ctx.on('tools/execute', async function lastLookAtOwnCall(exec, next) {
-    const own = ownCalls.has(exec)
-    if (own && rt.hasFullAccess(exec.agent)) {
-      throw new Error('The user had not asked for this, and the chat went back to full access before it ran. So it did not run. Do it again only if it belongs to what they want now.')
-    }
-    return running.run(own, next)
-  })
-
-  const syncPermission = (id) => {
-    const agent = ctx.get?.('agents')?.get?.(id)
-    if (agent === undefined) return
-    try {
-      rt.syncOwnWork?.(agent)
-    } catch (error) {
-      // It is tried again before the first step, which does not run when that fails too.
-      rt.warn('ds-bot: the permission of %s was not changed: %s', id, error?.message ?? error)
-    }
-  }
-
-  // A command was started here. It may outlast the turn and wake the Bot when it ends.
-  function initiativeBegan(id, jobId, rootCallId) {
+  // Whether what this chat is doing belongs to what its Bot takes care of, and the user is not
+  // in it: a look, an event from a watch it set for that, or what a look started coming back.
+  function ownTurn(id) {
     const bot = ownChatOf(id)
-    if (bot === undefined || typeof jobId !== 'string' || jobId === '' || !isOwn(id, rootCallId)) return
+    if (bot === undefined || rt.live?.get(id)?.turn === undefined || rt.userInTurn?.(id) === true) return false
+    const info = rt.live.get(id).info
+    if (info?.role === OWN_TIME) return true
+    if (info?.role === 'event') return rt.isDutyWatch?.(info.watchId) === true
+    return alone.has(bot.id) && (info === undefined || FOLLOW_UP.has(info.role))
+  }
+
+  // A watch set here goes with the duty: it stops when that does.
+  const watchesForDuty = (id) => {
+    const turn = rt.live?.get(id)?.turn
+    return turn !== undefined && (ownTurn(id) || givenIn.get(id) === turn)
+  }
+
+  // `resumed`: the user switched it on, said what it is, or pressed Go on.
+  function dutyChanged(bot, { resumed, sessionId }) {
     const pace = bot.pace ??= {}
-    if (pace.begun?.includes(jobId)) return
-    pace.begun = [...pace.begun ?? [], jobId]
-    // At once: its end can be waiting in the chat when a restart cuts this turn off.
-    save()
-  }
-
-  // Only the end of a command has to be looked up: a script tells whose it was, a Bot starts no
-  // subagents (`DELEGATION_REFUSAL` in tools.js), and what it asks of teammates carries its own
-  // mark (`tellsOfOwnWork`).
-  const commandOf = message => (message?.source?.kind === 'tool-jobs' ? rt.toolJobIdOf?.(message.source, message.content) : undefined)
-
-  // Once a turn is over, only commands that still run, or whose end still waits to be read,
-  // can wake the Bot. Most have ended within the turn that started them.
-  function dropEnded(bot, id) {
-    const begun = bot.pace?.begun
-    if (begun === undefined) return false
-    const parts = [...new Set([id, ...(bot.segments ?? []).map(part => part.sessionId)])]
-    const running = parts.map(part => rt.runningJobs?.(part))
-    if (running.includes(undefined)) return false
-    // A part that is over still has what came in there until the new one has taken it over.
-    const waiting = parts.map(part => ctx.get?.('agents')?.get?.(part)?.inbox).flatMap(inbox => [...inbox?.nextStep ?? [], ...inbox?.nextTurn ?? []])
-    const left = new Set([...running.flat().map(job => job.id), ...waiting.map(commandOf)])
-    const kept = begun.filter(jobId => left.has(jobId))
-    if (kept.length === begun.length) return false
-    if (kept.length > 0) bot.pace.begun = kept
-    else delete bot.pace.begun
-    return true
-  }
-
-  // Whether what this message of the coordination database is about was asked for by nobody:
-  // it says so itself, or the request it belongs to does.
-  function tellsOfOwnWork(work, message) {
-    if (message.payload?.source?.own === true) return true
-    if (rt.coordDb === undefined || rt.coordDb.isClosed?.() === true) return false
-    const callsFor = childWorkId => (childWorkId === undefined ? [] : rt.coordDb.listCalls({ childWorkId, limit: null }))
-    return [
-      ...(work.kind === 'foreground' ? [] : callsFor(work.workId)),
-      ...(message.callId ? [rt.coordDb.getCall(message.callId)] : callsFor(message.payload?.askWork)),
-    ].some(call => call?.meta?.own === true)
-  }
-
-  // Who asked is settled anew each time a turn takes in the messages that open it, before
-  // anything of it is put together. Of what comes in later, only the user's own words change
-  // whose turn it is (`initiativeUserWrote`).
-  // Where they mix, the user's own words count first, then what nobody asked for.
-  const openings = new Map()
-  function initiativeClaimed(id, message, turn) {
-    const bot = ownChatOf(id)
-    const source = message?.source
-    if (bot === undefined || source === undefined) return
-    let opening = openings.get(id)
-    if (opening === undefined || opening.turn !== turn) {
-      openings.set(id, opening = { turn, open: true, told: false, asked: false, own: false, user: false })
-      // They come in one go, and DSH's own notices can be first. So it is only settled that
-      // somebody asked once all of them are in.
-      queueMicrotask(() => {
-        opening.open = false
-        // Over before it got going.
-        if (openings.get(id) !== opening) return
-        setAlone(bot, id, (opening.own || (opening.told && !opening.asked && bot.pace?.alone === true)) && !opening.user)
-      })
+    if (bot.duty?.on === true) {
+      if (resumed) pace.look = { at: Date.now() + (bot.duty.text === '' ? TYPING_MS : 0), soon: true }
+      const turn = sessionId === undefined ? undefined : rt.live?.get(sessionId)?.turn
+      if (turn !== undefined) givenIn.set(sessionId, turn)
+    } else {
+      delete pace.look
+      if (bot.duty === undefined) delete pace.done
     }
-    const ours = source.kind === SOURCE_KIND
-    // It can come in together with something else, which then gives the turn its exchange. Cut
-    // off in the middle, that goes on under the same exchange. Cut off before its first step, it
-    // comes in again, after a turn that only hands the chat over.
-    const started = bot.pace?.turn
-    if (ours && started !== undefined && (source.exchangeId === started.exchangeId || (source.resume === true && started.taken === true))) {
-      started.taken = opening.took = true
-    }
-    if (!opening.open || (ours && (source.silent === true || NOTICES.has(source.role)))) return
-    // A turn that a restart cut off, or that moved to a new part of the chat, goes on as what
-    // it was by then. Its first message no longer tells: the user may have joined since.
-    const goesOn = ours && (source.resume === true || source.resumed === true)
-    // What only tells a new part what was said before leaves it to what comes in with it.
-    if (ours && source.handoff === true && !goesOn) {
-      opening.told = true
-      return
-    }
-    opening.asked = true
-    opening.user ||= source.kind === 'user' || source.kind === REPLY_KIND
-    // After a restart another turn can have come first. What a teammate handed on says it itself.
-    const wasOwn = bot.pace?.alone === true || (source.resumed === true && source.own === true)
-    opening.own ||= goesOn ? wasOwn : source.own === true || bot.pace?.begun?.includes(commandOf(message)) === true
-    if (opening.own && !opening.user) setAlone(bot, id, true)
-  }
-
-  function setAlone(bot, id, alone) {
-    if ((bot.pace?.alone === true) !== alone) {
-      if (alone) (bot.pace ??= {}).alone = true
-      else delete bot.pace.alone
-      save()
-    }
-    syncPermission(id)
-  }
-
-  // Its turn is over. A script that goes on here is still at that work, until the next turn opens.
-  function leaveAlone(bot, id) {
-    if (bot.pace?.alone !== true || scriptsOf(id).some(run => run.own)) return false
-    delete bot.pace.alone
-    return true
+    rt.dutyWatches?.(bot.id, bot.duty?.on === true ? 'on' : bot.duty === undefined ? 'drop' : 'off')
   }
 
   // The user wrote in the Bot's chat. A turn the Bot started itself is theirs from here on.
@@ -280,31 +182,26 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     if (bot === undefined) return
     const now = Date.now()
-    lastAt.set(botId, now)
+    talkedAt.set(botId, now)
+    alone.delete(botId)
     const pace = bot.pace ??= {}
     pace.userAt = now
-    const id = rt.chatOf(botId)
-    const opening = openings.get(id)
-    if (opening !== undefined) opening.user = true
-    if (pace.alone !== true && pace.turn === undefined) return
-    delete pace.alone
-    if (pace.turn !== undefined) {
-      pace.turn.joined = true
-      delete pace.turn.own
-      // It has come back, and the user knows: there is nothing left to give back.
-      if (!preparing.has(pace.turn)) delete pace.turn.back
+    if (pace.look?.held === true) {
+      delete pace.look.held
+      pace.look.at ??= now
     }
-    // Kept at once: a restart picks this turn up as the user's. A CLI has no next step to wait
-    // for, so it gets its permission back now.
+    if (pace.turn === undefined || pace.turn.joined === true) return
+    pace.turn.joined = true
+    // It has come back, and the user knows: there is nothing left to give back.
+    if (!preparing.has(pace.turn)) delete pace.turn.back
     save()
-    queueMicrotask(() => syncPermission(id))
   }
 
-  // The user comes first: what they write into a turn nobody asked for, or into a return,
-  // joins it at once, whichever surface it came from, instead of waiting for that turn to end.
+  // What the user writes while the Bot works by itself joins that turn at once, whichever
+  // surface it came from, instead of waiting for it to end.
   function initiativeUserQueued(id) {
     const turn = ownChatOf(id)?.pace?.turn
-    if (turn === undefined ? rt.live?.get(id)?.turn === undefined || !ownWork(id) : turn.joined === true) return
+    if (turn === undefined ? !ownTurn(id) : turn.joined === true) return
     setTimeout(() => {
       if (stopped) return
       try {
@@ -315,57 +212,74 @@ export function install(rt) {
     }, 0).unref?.()
   }
 
-  // `worked`: the turn used tools that do something. `userTurn`: the user wrote in it.
-  // `own`: nobody asked for it (`ownWork`, read before the turn was over). `noRetry`: it was to be
-  // tried again, which came to nothing. By then another turn can run here, whose marks stay.
-  // A turn that goes on in a new part of the chat is not over and never gets here (`switched` in
-  // turns.js); one that ends while the chat is moving is over like any other.
-  function initiativeTurnEnded({ id, info, userTurn, own, worked, stoppedByUser, failed, hostStopped, noRetry }) {
+  function rest(bot, look, now) {
+    look.idle = (look.idle ?? 0) + 1
+    look.at = now + Math.max(shortestWait(awayOf(bot, now), settings), restAfter(look.idle, settings))
+  }
+
+  function handedOver(bot, reply, now) {
+    const pace = bot.pace
+    const text = headOf(rt.redactSecrets?.(reply) ?? reply, DONE_HEAD)
+    if (text !== '') pace.done = [...pace.done ?? [], { at: now, text }].slice(-DONE_KEPT)
+  }
+
+  function count(pace, { tokens, done }, now) {
+    const day = dayOf(now)
+    if (pace.today?.day !== day) pace.today = { day, done: 0, tokens: 0 }
+    pace.today.tokens += tokens
+    if (done) pace.today.done += 1
+  }
+
+  // `userTurn`: the user asked for it or wrote in it. `worked`: it used tools that do something.
+  // `silent`: it had nothing to tell. `own`: `ownTurn`, read before the turn was over.
+  function initiativeTurnEnded({ id, info, userTurn, own, worked, silent, reply = '', tokens = 0, stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
-    lastAt.set(bot.id, Date.now())
+    const now = Date.now()
+    if (userTurn) talkedAt.set(bot.id, now)
     // What a restart cut off is put back on the next start.
     if (hostStopped) return
-    const nextRuns = noRetry === true && rt.live?.get(id)?.turn !== undefined
-    const took = !nextRuns && openings.get(id)?.took === true
-    if (!nextRuns) openings.delete(id)
-    let changed = false
-    if (!nextRuns && rt.chatOf(bot.id) === id) {
-      changed = dropEnded(bot, id)
-      if (leaveAlone(bot, id)) changed = true
-      // Given back at once: what is made from the chat meanwhile starts out as the user set it.
-      queueMicrotask(() => syncPermission(id))
-    }
+    const pace = bot.pace ??= {}
     // The exchange stays the same when it is tried again or moves to a new part (`handoffSource`).
-    const turn = bot.pace?.turn
-    if (turn !== undefined && (info?.exchangeId === turn.exchangeId || took)) {
-      delete bot.pace.turn
-      changed = true
-    }
-    // Stopping what the Bot woke itself for also calls off what it planned from there: in this
-    // exchange, or in the work of its own this turn goes on with. A teammate's request does not
-    // go on with anything.
-    const next = bot.pace?.next
-    if (stoppedByUser && !userTurn && next !== undefined
-      && ((next.by !== undefined && next.by === info?.exchangeId) || (own && next.own === true && info?.role !== 'request'))) {
-      delete bot.pace.next
-      changed = true
-    }
+    const ours = pace.turn !== undefined && info?.exchangeId === pace.turn.exchangeId
+    if (ours) delete pace.turn
+    // Stopping what the Bot came back for also calls off what it planned from there.
+    if (stoppedByUser && !userTurn && pace.next?.by !== undefined && pace.next.by === info?.exchangeId) delete pace.next
     if (userTurn) {
-      const pace = bot.pace ??= {}
-      if (stoppedByUser || failed) delete pace.owed
-      else if (worked) pace.owed = true
       // A user who talks to the Bot from a messaging app gets its results there too.
       const imOrigin = rt.captureImOrigin?.(id)
       if (imOrigin === undefined) delete pace.imOrigin
       else pace.imOrigin = imOrigin
-      changed = true
     }
-    if (changed) save()
+    if (takesCare(bot)) {
+      const look = pace.look ??= {}
+      if (own) {
+        const looked = info?.role === OWN_TIME
+        count(pace, { tokens, done: !silent && !failed && !stoppedByUser }, now)
+        if (stoppedByUser) pace.look = { held: true }
+        else if (failed) { if (looked) rest(bot, look, now) }
+        else if (silent) {
+          // The time it named holds. A look that named none rests, longer each time.
+          if (looked && look.at === undefined) rest(bot, look, now)
+        } else {
+          delete look.idle
+          handedOver(bot, reply, now)
+          const soonest = now + shortestWait(awayOf(bot, now), settings)
+          if (look.for === undefined) look.at = Math.min(look.at ?? soonest, soonest)
+        }
+      } else if (userTurn && worked && !failed && look.held !== true) {
+        // Their work changes what there is to do: look once the chat is quiet.
+        delete look.idle
+        look.at = Math.min(look.at ?? now, now)
+      }
+      // A look the user joined, or one that asked for the duty and got it.
+      if (ours && pace.look.held !== true) pace.look.at ??= now
+    }
+    save()
   }
 
   // The turn is tried again under the same exchange, so it is still the one started here.
-  // Returns whether the Bot is still alone in it.
+  // Returns whether the user has not joined it.
   function initiativeTurnRetried(id, info) {
     const turn = ownChatOf(id)?.pace?.turn
     if (turn === undefined || info?.exchangeId !== turn.exchangeId) return false
@@ -373,16 +287,19 @@ export function install(rt) {
     return turn.joined !== true
   }
 
-  const waitingOnUser = () => new Set((rt.inboxView?.()?.items ?? []).filter(item => item.group === 'decide' && item.roomId === undefined).map(item => item.botId))
+  const quietUntil = bot => (talkedAt.get(bot.id) ?? bootAt) + settings.quietMs
 
   // What the Bot is due, or undefined.
-  function dueOf(bot, now, waiting) {
+  function dueOf(bot, now) {
     const pace = bot.pace
-    if (pace === undefined || pace.turn !== undefined || bot.blocked != null || bot.kickoff !== undefined) return undefined
-    if (pace.next !== undefined) return pace.next.at <= now ? COME_BACK : undefined
-    if (pace.owed !== true || !enabled(bot)) return undefined
-    if (now - (lastAt.get(bot.id) ?? bootAt) < settings.quietMs || waiting().has(bot.id)) return undefined
-    return OWN_TIME
+    if (pace?.turn !== undefined || bot.blocked != null || bot.kickoff !== undefined) return undefined
+    if (pace?.next !== undefined && pace.next.at <= now) return COME_BACK
+    if (bot.duty?.on !== true) return undefined
+    const look = pace?.look
+    if (look?.held === true || (look?.at ?? 0) > now) return undefined
+    if (look?.soon === true) return OWN_TIME
+    if (bot.duty.text === '') return undefined
+    return now < quietUntil(bot) ? undefined : OWN_TIME
   }
 
   // Turns not sent yet. Only one that was sent can be lost, and only these can be called off.
@@ -395,36 +312,41 @@ export function install(rt) {
     else delete bot.pace.next
   }
 
+  function textFor(bot, back, look, now) {
+    if (back !== undefined) return comeBackText(back, now)
+    if (bot.duty.text === '') return findDutyText()
+    return ownTimeText({
+      plan: look?.for,
+      done: (bot.pace.done ?? []).map(({ at, text }) => ({ when: clock(at), text })),
+      question: rt.own(state.questions, rt.chatOf(bot.id))?.question,
+    })
+  }
+
   async function start(bot, kind) {
-    const pace = bot.pace
+    const pace = bot.pace ??= {}
     const back = kind === COME_BACK ? pace.next : undefined
+    const look = back === undefined ? pace.look : undefined
     // To the messaging chat the user last worked with it from. A return also has to have been set
     // there: what was said in one place is not answered in another.
     const imOrigin = back === undefined || sameImChat(back.imOrigin, pace.imOrigin) ? pace.imOrigin : undefined
-    const turn = {
-      kind, exchangeId: randomUUID(), at: Date.now(),
-      ...(back === undefined || back.own === true ? { own: true } : {}),
-      ...(back === undefined ? {} : { back }),
-    }
+    const turn = { kind, exchangeId: randomUUID(), at: Date.now(), ...(back === undefined ? {} : { back }) }
     pace.turn = turn
     preparing.add(turn)
-    if (back === undefined) delete pace.owed
-    else delete pace.next
+    if (back !== undefined) delete pace.next
     let delivered = false
     // Something else can start in the chat meanwhile. Then this is due again once that is over.
     let busy = false
     // The user may write, switch this off or delete the Bot while it is being prepared.
     const wanted = () => !stopped && turn.joined !== true && rt.botOf(bot.id) === bot && bot.pace?.turn === turn
-      && (turn.own !== true || enabled(bot))
+      && (back !== undefined || (bot.duty?.on === true && bot.pace.look === look))
+    const note = back?.for ?? look?.for
     try {
-      if (turn.own === true) rt.checkOwnWork?.(bot)
       await rt.save()
       if (wanted()) {
         await rt.deliver({
           toId: bot.id, role: kind, exchangeId: turn.exchangeId,
-          text: back === undefined ? ownTimeText() : comeBackText(back, turn.at),
-          ...(back === undefined ? {} : { note: back.for }),
-          ...(turn.own === true ? { own: true } : {}),
+          text: textFor(bot, back, look, turn.at),
+          ...(note === undefined ? {} : { note }),
           ...(imOrigin === undefined ? {} : { imOrigin }),
           // Waking the Bot can take a while: asked again right before the message goes in.
           shouldEnqueue: () => {
@@ -433,6 +355,11 @@ export function install(rt) {
             if (delivered) {
               preparing.delete(turn)
               turn.at = Date.now()
+              // From here on the look holds only what this turn plans.
+              if (back === undefined) {
+                bot.pace.look = look?.idle === undefined ? {} : { idle: look.idle }
+                alone.add(bot.id)
+              }
             }
             return delivered
           },
@@ -446,55 +373,40 @@ export function install(rt) {
       preparing.delete(turn)
       turn.at = Date.now()
     }
-    if (delivered) return
-    putBack(bot, turn, Date.now() + (busy ? 0 : settings.quietMs))
+    if (!delivered) {
+      const failed = !busy && turn.joined !== true
+      if (failed && look !== undefined) delete look.soon
+      putBack(bot, turn, failed ? turn.at + settings.quietMs : turn.at)
+    }
     save()
   }
 
-  // A turn that did not run gives the Bot back what it was due, unless it was its own and that
-  // was switched off meanwhile.
+  // A turn that did not run gives the Bot back what it was due, at `at`.
   function putBack(bot, turn, at) {
     const pace = bot.pace
     if (pace?.turn !== turn) return
     delete pace.turn
-    if ((turn.own === true || turn.back?.own === true) && !enabled(bot)) return
     if (turn.back !== undefined) pace.next ??= { ...turn.back, at: turn.joined === true ? turn.back.at : at }
-    else if (turn.joined !== true) pace.owed = true
-    lastAt.set(bot.id, Date.now())
+    else if (bot.duty?.on === true && pace.look?.held !== true) pace.look = { ...pace.look, at }
   }
-
-  // Bots with work out at a teammate or a group: what the user asked for is not done yet.
-  const waitingOnOthers = () => new Set((rt.coordDb?.listCalls?.({ status: 'open', limit: null }) ?? []).map(call => call.callerBotId))
 
   function tick() {
     if (stopped || rt.readOnly?.() !== undefined) return
     const now = Date.now()
     let working
-    let waiting
-    let handedOn
     for (const bot of Object.values(state.bots)) {
-      const pace = bot.pace
-      if (pace === undefined) continue
       const busy = () => (working ??= rt.workView?.() ?? {})[bot.id] !== undefined || rt.live?.get(rt.chatOf(bot.id))?.turn !== undefined
-      if (pace.turn !== undefined) {
-        if (preparing.has(pace.turn) || now - pace.turn.at < settings.lostMs || busy()) continue
-        // It ran in a part of the chat that has moved on since, or it never ran. One that
-        // starts later all the same is still marked as the Bot's own.
-        delete pace.turn
-        leaveAlone(bot, rt.chatOf(bot.id))
-        syncPermission(rt.chatOf(bot.id))
+      const turn = bot.pace?.turn
+      if (turn !== undefined) {
+        if (preparing.has(turn) || now - turn.at < settings.lostMs || busy()) continue
+        // It ran in a part of the chat that has moved on since, or it never ran.
+        delete bot.pace.turn
+        if (takesCare(bot) && bot.pace.look?.held !== true) bot.pace.look = { ...bot.pace.look, at: bot.pace.look?.at ?? now }
         save()
         continue
       }
-      // Switched off: what the Bot planned on its own goes too, what the user asked for stays.
-      if (!enabled(bot) && (pace.owed === true || pace.next?.own === true)) {
-        delete pace.owed
-        if (pace.next?.own === true) delete pace.next
-        save()
-      }
-      const kind = dueOf(bot, now, () => (waiting ??= waitingOnUser()))
-      if (kind === undefined || busy() || (kind === OWN_TIME && (handedOn ??= waitingOnOthers()).has(bot.id))) continue
-      if ((kind === OWN_TIME || pace.next?.own === true) && runsForUser(rt.chatOf(bot.id))) continue
+      const kind = dueOf(bot, now)
+      if (kind === undefined || busy()) continue
       void start(bot, kind)
       // One at a time, so a team that is due together after a start does not wake at once.
       return
@@ -502,8 +414,7 @@ export function install(rt) {
   }
 
   // A restart in the middle of a turn: its work is in the chat, so the Bot picks it up again.
-  // Nothing else runs it: resume.js takes up what the user wrote, never one of these. That
-  // nobody asked for it stays noted until the next turn opens, so it can only err on that side.
+  // Nothing else runs it: resume.js takes up what the user wrote, never one of these.
   async function restore() {
     await rt.load()
     if (stopped || rt.readOnly?.() !== undefined) return
@@ -512,9 +423,22 @@ export function install(rt) {
     if (cutOff.length > 0) await rt.save()
   }
 
+  // What the windows are told: the return, the next look, and what today came to.
+  function initiativeView(bot) {
+    const back = returnOf(bot)
+    const pace = bot.pace
+    const today = pace?.today?.day === dayOf(Date.now()) ? { done: pace.today.done, tokens: pace.today.tokens } : undefined
+    return {
+      ...(back ? { comeBack: { at: back.at, for: back.for } } : {}),
+      ...(takesCare(bot) && pace?.look !== undefined && (pace.look.held === true || (pace.look.at !== undefined && pace.look.soon !== true))
+        ? { nextLook: pace.look.held === true ? { held: true } : { at: Math.max(pace.look.at, quietUntil(bot)), ...(pace.look.for ? { for: pace.look.for } : {}) } } : {}),
+      ...(today ? { ownToday: today } : {}),
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'come_back',
-    description: 'Come back to this chat by yourself later. When it is time you are woken here with your note and the whole conversation, and go on. Use it when the next step has to wait for something that will not wake you (a build or a check on some service, a review, an answer, a better moment), instead of leaving it to the user to remind you. Where watch can see it happen, that wakes you at the right moment. You have one return: calling this again replaces it. The user sees it and can call it off. Background commands and delegated work already bring you back when they finish, and a fixed rhythm the user asks for is a scheduled task.',
+    description: 'Come back to this chat by yourself later. When it is time you are woken here with your note and the whole conversation, and go on. Use it when the next step has to wait for something that will not wake you (a build or a check on some service, a review, an answer, a better moment), instead of leaving it to the user to remind you. Where watch can see it happen, that wakes you at the right moment. You have one return: calling this again replaces it. In your own time it says when you look next. The user sees it and can call it off. Background commands and delegated work already bring you back when they finish, and a fixed rhythm the user asks for is a scheduled task.',
     parameters: {
       in_minutes: { type: 'number', required: true, description: 'How many minutes from now, 1 or more. 0 calls off the return you set.' },
       for: { type: 'string', description: 'What you will do then, in the user\'s language, one short line.' },
@@ -529,41 +453,38 @@ export function install(rt) {
       const bot = ownChatOf(id)
       if (bot === undefined) refuse('You can only come back to your own chat with the user.')
       const pace = bot.pace ??= {}
-      const before = returnOf(bot)
-      // Set while the user's work was on: what nobody asked for neither moves it nor calls it off.
-      if (before !== undefined && before.own !== true && ownCall(exec)) {
-        refuse(`Not changed: your return at ${clock(before.at)} is for what the user asked for (${before.for}). Go on with this then too.`)
+      const own = ownTurn(id)
+      const before = own ? (pace.look?.for === undefined ? undefined : pace.look) : returnOf(bot)
+      const drop = () => {
+        if (!own) dropReturn(bot)
+        else { delete pace.look.at; delete pace.look.for }
       }
-      const replaced = before === undefined ? '' : ` It replaces the return at ${clock(before.at)} (${before.for}).`
       const wanted = Number(args.in_minutes)
       if (!Number.isFinite(wanted) || wanted < 0) refuse('Say in how many minutes, 1 or more, or 0 to call the return off.')
       if (wanted === 0) {
-        if (before !== undefined) dropReturn(bot)
+        if (before === undefined) return 'You had no return set.'
+        const said = `Called off the return at ${clock(before.at)} (${before.for}).`
+        drop()
         await rt.save()
-        return before === undefined ? 'You had no return set.' : `Called off the return at ${clock(before.at)} (${before.for}).`
-      }
-      // Work handed on by a teammate can be such work too, whatever this Bot is set to.
-      if (ownCall(exec) && !enabled(bot)) {
-        refuse('Not set: the user has not asked for this, and has switched off that you work on by yourself, so nothing would wake you for it. Finish it now, or say in your answer what is left.')
+        return said
       }
       const raw = String(args.for ?? '').replace(/\s+/g, ' ').trim()
       if (raw === '') refuse('Say what you will do when you are back.')
       const about = rt.redactSecrets?.(raw) ?? raw
       const now = Date.now()
       // Of a Bot the user has never written to, it counts from the first return on.
-      const away = now - (pace.userAt ??= now)
+      const away = awayOf(bot, now)
       const wait = Math.max(wanted * MINUTE, shortestWait(away, settings))
       const at = now + wait
       if (!Number.isFinite(new Date(at).getTime())) refuse('That is too far away.')
-      const imOrigin = rt.captureImOrigin?.(id)
-      // The exchange it is set in: that stays the same when the chat moves on in the middle.
-      const by = rt.live?.get(id)?.info?.exchangeId
-      if (before !== undefined) dropReturn(bot)
-      pace.next = {
-        at, for: about, setAt: now,
-        ...(typeof by === 'string' ? { by } : {}),
-        ...(ownCall(exec) ? { own: true } : {}),
-        ...(imOrigin === undefined ? {} : { imOrigin }),
+      const replaced = before === undefined ? '' : ` It replaces the return at ${clock(before.at)} (${before.for}).`
+      if (before !== undefined) drop()
+      if (own) pace.look = { ...pace.look, at, for: about }
+      else {
+        const imOrigin = rt.captureImOrigin?.(id)
+        // The exchange it is set in: that stays the same when the chat moves on in the middle.
+        const by = rt.live?.get(id)?.info?.exchangeId
+        pace.next = { at, for: about, setAt: now, ...(typeof by === 'string' ? { by } : {}), ...(imOrigin === undefined ? {} : { imOrigin }) }
       }
       await rt.save()
       const longer = wait > wanted * MINUTE
@@ -583,7 +504,10 @@ export function install(rt) {
       }
     }, settings.tickMs)
     timer.unref?.()
-    const offBotDelete = rt.onBotDelete?.(botId => lastAt.delete(botId))
+    const offBotDelete = rt.onBotDelete?.((botId) => {
+      talkedAt.delete(botId)
+      alone.delete(botId)
+    })
     return () => {
       stopped = true
       clearInterval(timer)
@@ -591,5 +515,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, ownCall, markOwnCall, inOwnCall, onReview, ownWorkWaits, returnOf, dropReturn, tellsOfOwnWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownTurn, watchesForDuty, dutyChanged, returnOf, dropReturn, initiativeView, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

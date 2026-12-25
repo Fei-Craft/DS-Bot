@@ -2,12 +2,7 @@
 // which load with the first screen; these two pages load when opened.
 import { t } from './i18n.js'
 
-// Whether a Bot takes up work by itself: its own pick, else the team's. A pick equal to the
-// team's is not kept, so the Bot follows the team again.
-export const findsOwnWork = (bot, roster) => bot?.initiative ?? roster?.prefs?.initiative !== false
-export const ownWorkPatch = (on, roster) => ({ initiative: on === (roster?.prefs?.initiative !== false) ? null : on })
-
-const formatTokens = count => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count))
+export const formatTokens = count => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count))
 
 // Same buckets as the shell's usage pill: every prompt-side billing bucket plus output.
 export function usageOf(list, ids) {

@@ -195,6 +195,19 @@ export function install(rt) {
     const id = value.trim()
     return id === '' ? null : id
   }
+  // What a Bot takes care of by itself (initiative.js), from `value` over what it had. Text
+  // alone switches it on, and without text it is over, unless it is switched on: then the Bot
+  // asks the user what it should be.
+  const dutyFrom = (value, before) => {
+    if (value === undefined) return before
+    const given = typeof value === 'string' ? { text: value } : value
+    if (given === null || typeof given !== 'object' || !['string', 'undefined'].includes(typeof given.text) || !['boolean', 'undefined'].includes(typeof given.on)) {
+      throw new Error('What a Bot takes care of is a text that is on or off')
+    }
+    const text = (given.text ?? before?.text ?? '').trim()
+    const on = given.on ?? (given.text === undefined ? before?.on === true : text !== '')
+    return text === '' && !on ? undefined : { text, on }
+  }
   const standardPreset = { id: 'standard', name: 'Standard' }
   async function agentPresetRows({ fit = false } = {}) {
     const presets = ctx.get?.('agentPresets')
@@ -645,11 +658,12 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, initiative, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, duty, pickModel = false, section, sectionId, fallbackModels }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
     const inherited = agentPreset === undefined
+    const givenDuty = dutyFrom(duty)
     let presetId = inherited ? await newBotPreset() : cleanPreset(agentPreset) ?? undefined
     async function cleanFolders() {
       const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
@@ -710,13 +724,14 @@ export function install(rt) {
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
-        ...(typeof initiative === 'boolean' ? { initiative } : {}),
+        ...(givenDuty ? { duty: givenDuty } : {}),
         instructions: String(instructions).trim(),
         createdAt: Date.now(),
         createdBy: createdBy ?? null,
         capabilities: [],
         packs: [],
       }
+      if (givenDuty) rt.dutyChanged?.(state.bots[id], { resumed: givenDuty.on })
       if (main) state.mainBotIds.push(id)
       const creator = createdBy === 'api:external' ? { name: 'The external API' } : rt.botOf(createdBy)
       const original = rt.botOf(copyOf)
@@ -895,7 +910,8 @@ export function install(rt) {
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.
       agentPreset: bot.agentPreset ?? null,
-      initiative: bot.initiative,
+      // Two Bots would do the same work, so the copy starts with it switched off.
+      duty: bot.duty?.text ? { text: bot.duty.text, on: false } : undefined,
       workDir,
       extraDirs,
       sectionId: bot.sectionId,
@@ -926,10 +942,7 @@ export function install(rt) {
     if (patch.codeMode !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
-    if (patch.initiative !== undefined) {
-      if (actorId !== undefined) throw new Error(`Only the user can set whether ${bot.name} finds its own work`)
-      if (patch.initiative !== null && typeof patch.initiative !== 'boolean') throw new Error('Finding its own work is on, off, or null for the team default')
-    }
+    const duty = dutyFrom(patch.duty, bot.duty)
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
       : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
@@ -1126,8 +1139,12 @@ export function install(rt) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
     }
-    if (patch.initiative === null) delete bot.initiative
-    else if (patch.initiative !== undefined) bot.initiative = patch.initiative
+    if (patch.duty !== undefined) {
+      const resumed = duty?.on === true && (typeof patch.duty === 'string' || patch.duty.on === true || duty.text !== bot.duty?.text)
+      if (duty === undefined) delete bot.duty
+      else bot.duty = duty
+      rt.dutyChanged?.(bot, { resumed, sessionId: fromSessionId })
+    }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts

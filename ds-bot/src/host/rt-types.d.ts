@@ -312,8 +312,6 @@ export interface HostRuntime {
   checkedPreset: any
   /** @owner src/host/privacy.js */
   checkNoPrivate: any
-  /** @owner src/host/permissions.js */
-  checkOwnWork: any
   /** @owner src/host/handoffs.js */
   checkPairLoop: any
   /** @owner src/host/chat-index.js */
@@ -554,6 +552,10 @@ export interface HostRuntime {
   dshUpdateView: any
   /** @owner src/host/roster.js */
   duplicateBot: any
+  /** @owner src/host/initiative.js */
+  dutyChanged: any
+  /** @owner src/host/events/index.js */
+  dutyWatches: any
   /** @owner src/host/parts.js */
   earlierPage: any
   /** @owner src/host/models.js */
@@ -770,8 +772,6 @@ export interface HostRuntime {
   hasExistingCoordDb: any
   /** @owner src/host/store.js */
   hasExistingTeamData: any
-  /** @owner src/host/permissions.js */
-  hasFullAccess: any
   /** @owner src/host/memory.js */
   hasGroupMemory: any
   /** @owner src/host/store.js */
@@ -869,10 +869,6 @@ export interface HostRuntime {
   /** @owner src/host/agents.js */
   indexAgents: any
   /** @owner src/host/initiative.js */
-  initiativeBegan: any
-  /** @owner src/host/initiative.js */
-  initiativeClaimed: any
-  /** @owner src/host/initiative.js */
   initiativeTurnEnded: any
   /** @owner src/host/initiative.js */
   initiativeTurnRetried: any
@@ -881,7 +877,7 @@ export interface HostRuntime {
   /** @owner src/host/initiative.js */
   initiativeUserWrote: any
   /** @owner src/host/initiative.js */
-  inOwnCall: any
+  initiativeView: any
   /** @owner src/host/schedules.js */
   inScheduledCheck: any
   /** @owner src/host/bot-tasks.js */
@@ -924,6 +920,8 @@ export interface HostRuntime {
   isDeepseekAsrDisabled: any
   /** @owner src/host/bot-tasks.js */
   isDurableProofStillValid: any
+  /** @owner src/host/events/index.js */
+  isDutyWatch: any
   /** @owner src/host/models.js */
   isEffortReplayDiscard: any
   /** @owner src/host/folders.js */
@@ -962,8 +960,6 @@ export interface HostRuntime {
   isMainForTurn: any
   /** @owner src/host/parts.js */
   isMovingInboxMessage: any
-  /** @owner src/host/bot-code-mode.js */
-  isOwnScript: any
   /** @owner src/host/dsh-adapter.js */
   isPendingAttachWork: any
   /** @owner src/host/plugins/index.js */
@@ -1108,8 +1104,6 @@ export interface HostRuntime {
   mailView: any
   /** @owner src/host/groups.js */
   markExplicitRoomCall: any
-  /** @owner src/host/initiative.js */
-  markOwnCall: any
   /** @owner src/host/handoffs.js */
   markPairExchangeDelivered: any
   /** @owner src/host/delivery.js */
@@ -1252,8 +1246,6 @@ export interface HostRuntime {
   onPluginsStoreSync: any
   /** @owner src/host/store.js */
   onRefresh: any
-  /** @owner src/host/initiative.js */
-  onReview: any
   /** @owner src/host/roster.js */
   onRoomDelete: any
   /** @owner src/host/groups.js */
@@ -1292,8 +1284,6 @@ export interface HostRuntime {
   overviewOwnChat: any
   /** @owner src/host/store.js */
   own: any
-  /** @owner src/host/initiative.js */
-  ownCall: any
   /** @owner src/host/chat-index.js */
   ownChatBrief: any
   /** @owner src/host/store.js */
@@ -1303,9 +1293,7 @@ export interface HostRuntime {
   /** @owner src/host/handoffs.js */
   ownsWork: any
   /** @owner src/host/initiative.js */
-  ownWork: any
-  /** @owner src/host/initiative.js */
-  ownWorkWaits: any
+  ownTurn: any
   /** @owner src/host/threads.js */
   parseLogicalAddress: any
   /** @owner src/host/chat-index.js */
@@ -1364,8 +1352,6 @@ export interface HostRuntime {
   prepareSecretEnvForSession: any
   /** @owner src/host/models.js */
   prepareStateCatalog: any
-  /** @owner src/host/permissions.js */
-  presetFor: any
   /** @owner src/host/roster.js */
   presetProblem: any
   /** @owner src/host/privacy.js */
@@ -1620,8 +1606,6 @@ export interface HostRuntime {
   returnAddress: any
   /** @owner src/host/initiative.js */
   returnOf: any
-  /** @owner src/host/permissions.js */
-  reviewedByModel: any
   /** @owner src/host/events/index.js */
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */
@@ -1684,8 +1668,6 @@ export interface HostRuntime {
   routeRefused: any
   /** @owner src/host/steer.js */
   runningJobs: any
-  /** @owner src/host/bot-code-mode.js */
-  runningScripts: any
   /** @owner src/host/extra-folders.js */
   sameGrantContext: any
   /** @owner src/host/handoffs.js */
@@ -1910,8 +1892,6 @@ export interface HostRuntime {
   syncDeepseekTools: any
   /** @owner src/host/models.js */
   syncModels: any
-  /** @owner src/host/permissions.js */
-  syncOwnWork: any
   /** @owner src/host/store.js */
   syncReadOnly: any
   /** @owner src/host/models.js */
@@ -1960,8 +1940,6 @@ export interface HostRuntime {
   teamWriteLease: any
   /** @owner src/host/telemetry.js */
   telemetry: any
-  /** @owner src/host/initiative.js */
-  tellsOfOwnWork: any
   /** @owner src/host/workspace-panel.js */
   terminalDispose: any
   /** @owner src/host/workspace-panel.js */
@@ -1974,8 +1952,6 @@ export interface HostRuntime {
   tidyMemoryNow: any
   /** @owner src/host/memory.js */
   tidyMemoryTick: any
-  /** @owner src/host/turns.js */
-  toolJobIdOf: any
   /** @owner src/host/builtin-packs.js */
   toolScopeForTurn: any
   /** @owner src/host/groups.js */
@@ -2020,6 +1996,8 @@ export interface HostRuntime {
   usePack: any
   /** @owner src/host/roster.js */
   userAnswered: any
+  /** @owner src/host/turns.js */
+  userInTurn: any
   /** @owner src/host/session-controls.js */
   userQuestionsView: any
   /** @owner src/host/roster.js */
@@ -2050,6 +2028,8 @@ export interface HostRuntime {
   wasFallbackYielded: any
   /** @owner src/host/delivery.js */
   wasReplyDelivered: any
+  /** @owner src/host/initiative.js */
+  watchesForDuty: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/turns.js */

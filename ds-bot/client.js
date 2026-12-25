@@ -1467,10 +1467,14 @@ var init_zh = __esm({
       "Leaving a note": "正在静默留言",
       "Setting when to come back": "正在约定回来的时间",
       "Finds its own work": "自己找活干",
-      "Once you step away, it finishes what is worth finishing.": "你离开后，它会把值得做完的事做完。",
-      "Bots find their own work": "Bot 自己找活干",
-      "Once you step away, they finish what is worth finishing.": "你离开后，它们会把值得做完的事做完。",
+      "What it takes care of": "它负责的事",
+      "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
+      "Looks again": "再看一次",
+      "You stopped it": "已被你停下",
+      "1 result · {tokens} tokens": "做完 1 件 · {tokens} Token",
+      "{count} results · {tokens} tokens": "做完 {count} 件 · {tokens} Token",
       "Working on its own": "自己找活干",
+      "Working on its own: {text}": "自己找活干：{text}",
       "Back to it: {text}": "回来接着做：{text}",
       "Back to it": "回来接着做",
       "Couldn't delegate to {name}": "没能派活给 {name}",
@@ -5700,10 +5704,14 @@ var init_ja = __esm({
       "Leaving a note": "メモを残しています",
       "Setting when to come back": "戻る時刻を決めています",
       "Finds its own work": "自分で仕事を見つける",
-      "Once you step away, it finishes what is worth finishing.": "席を外すと、やり切る価値のあることを仕上げます。",
-      "Bots find their own work": "Bot が自分で仕事を見つける",
-      "Once you step away, they finish what is worth finishing.": "席を外すと、やり切る価値のあることを仕上げます。",
+      "What it takes care of": "任せていること",
+      "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
+      "Looks again": "次に確認",
+      "You stopped it": "あなたが停止しました",
+      "1 result · {tokens} tokens": "1 件完了 · {tokens} トークン",
+      "{count} results · {tokens} tokens": "{count} 件完了 · {tokens} トークン",
       "Working on its own": "自分で見つけた仕事",
+      "Working on its own: {text}": "自分で見つけた仕事：{text}",
       "Back to it: {text}": "続きに戻りました：{text}",
       "Back to it": "続きに戻りました",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
@@ -10451,10 +10459,14 @@ var init_ko = __esm({
       "Leaving a note": "메모 남기는 중",
       "Setting when to come back": "돌아올 시간 정하는 중",
       "Finds its own work": "스스로 할 일 찾기",
-      "Once you step away, it finishes what is worth finishing.": "자리를 비우면 끝낼 가치가 있는 일을 마무리합니다.",
-      "Bots find their own work": "Bot이 스스로 할 일 찾기",
-      "Once you step away, they finish what is worth finishing.": "자리를 비우면 끝낼 가치가 있는 일을 마무리합니다.",
+      "What it takes care of": "맡긴 일",
+      "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
+      "Looks again": "다시 확인",
+      "You stopped it": "직접 멈춤",
+      "1 result · {tokens} tokens": "1건 완료 · {tokens} 토큰",
+      "{count} results · {tokens} tokens": "{count}건 완료 · {tokens} 토큰",
       "Working on its own": "스스로 찾은 일",
+      "Working on its own: {text}": "스스로 찾은 일: {text}",
       "Back to it: {text}": "이어서 하러 돌아옴: {text}",
       "Back to it": "이어서 하러 돌아옴",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
@@ -15220,10 +15232,14 @@ var init_es = __esm({
       "Leaving a note": "Dejando una nota",
       "Setting when to come back": "Fijando cuándo volver",
       "Finds its own work": "Busca trabajo por su cuenta",
-      "Once you step away, it finishes what is worth finishing.": "Cuando te ausentas, termina lo que merece la pena terminar.",
-      "Bots find their own work": "Los Bots buscan trabajo por su cuenta",
-      "Once you step away, they finish what is worth finishing.": "Cuando te ausentas, terminan lo que merece la pena terminar.",
+      "What it takes care of": "De qué se ocupa",
+      "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
+      "Looks again": "Vuelve a mirar",
+      "You stopped it": "Lo detuviste",
+      "1 result · {tokens} tokens": "1 resultado · {tokens} tokens",
+      "{count} results · {tokens} tokens": "{count} resultados · {tokens} tokens",
       "Working on its own": "Trabajo por su cuenta",
+      "Working on its own: {text}": "Trabajo por su cuenta: {text}",
       "Back to it: {text}": "De vuelta a: {text}",
       "Back to it": "De vuelta al trabajo",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
@@ -19962,10 +19978,14 @@ var init_fr = __esm({
       "Leaving a note": "Dépôt d’une note",
       "Setting when to come back": "Choix du moment du retour",
       "Finds its own work": "Trouve du travail de lui-même",
-      "Once you step away, it finishes what is worth finishing.": "Quand vous vous absentez, il termine ce qui mérite de l’être.",
-      "Bots find their own work": "Les Bots trouvent du travail d’eux-mêmes",
-      "Once you step away, they finish what is worth finishing.": "Quand vous vous absentez, ils terminent ce qui mérite de l’être.",
+      "What it takes care of": "Ce dont il s’occupe",
+      "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
+      "Looks again": "Regarde à nouveau",
+      "You stopped it": "Arrêté par vous",
+      "1 result · {tokens} tokens": "1 résultat · {tokens} jetons",
+      "{count} results · {tokens} tokens": "{count} résultats · {tokens} jetons",
       "Working on its own": "Travail de sa propre initiative",
+      "Working on its own: {text}": "Travail de sa propre initiative : {text}",
       "Back to it: {text}": "De retour pour : {text}",
       "Back to it": "De retour au travail",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
@@ -24713,10 +24733,14 @@ var init_de = __esm({
       "Leaving a note": "Notiz wird hinterlassen",
       "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
       "Finds its own work": "Sucht sich selbst Arbeit",
-      "Once you step away, it finishes what is worth finishing.": "Wenn du weg bist, bringt er zu Ende, was sich lohnt.",
-      "Bots find their own work": "Bots suchen sich selbst Arbeit",
-      "Once you step away, they finish what is worth finishing.": "Wenn du weg bist, bringen sie zu Ende, was sich lohnt.",
+      "What it takes care of": "Worum er sich kümmert",
+      "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
+      "Looks again": "Sieht wieder nach",
+      "You stopped it": "Von dir angehalten",
+      "1 result · {tokens} tokens": "1 Ergebnis · {tokens} Tokens",
+      "{count} results · {tokens} tokens": "{count} Ergebnisse · {tokens} Tokens",
       "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
       "Back to it: {text}": "Zurück an: {text}",
       "Back to it": "Zurück an der Arbeit",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
@@ -29388,8 +29412,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · nobody asked for anything|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
-    promptOf = (entry) => /^\[(?:Your own time · nobody asked for anything|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -29398,7 +29422,11 @@ var init_text = __esm({
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
     SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
-    selfStartLabel = (role, text) => role === "come-back" && typeof text === "string" && text !== "" ? t("Back to it: {text}", { text }) : role === "come-back" ? t("Back to it") : t("Working on its own");
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -45340,8 +45368,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-own{display:flex;flex-direction:column;gap:6px}
 .bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bt-own-head .bt-section-title{margin-bottom:0}
-.bt-own-back{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
-.bt-own-back svg{flex:none;color:var(--bt-ink-3)}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -71341,57 +71369,6 @@ var SECRET_CSS = `
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
 `;
 
-// src/client/bot-figures.js
-init_i18n();
-var findsOwnWork = (bot, roster) => bot?.initiative ?? roster?.prefs?.initiative !== false;
-var ownWorkPatch = (on2, roster) => ({ initiative: on2 === (roster?.prefs?.initiative !== false) ? null : on2 });
-var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
-function usageOf(list, ids) {
-  let input = 0;
-  let cacheRead = 0;
-  let output = 0;
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
-    if (!usage) continue;
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-    cacheRead += usage.cacheReadTokens ?? 0;
-    output += usage.outputTokens ?? 0;
-  }
-  if (input + output === 0) return "";
-  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
-  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
-}
-function percentText(part, whole2) {
-  if (part >= whole2) return "100";
-  for (let places = 0; places < 3; places += 1) {
-    const text = (part / whole2 * 100).toFixed(places);
-    if (Number(text) < 100) return text;
-  }
-  return "99.99";
-}
-function runStatsOf(values) {
-  const stats = values?.sessionStats;
-  const usage = values?.tokenUsage;
-  const pressure = values?.contextPressure;
-  const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
-    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
-  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: "context",
-      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
-      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
-    });
-  }
-  return shown;
-}
-
 // src/client/bot-draft.js
 init_i18n();
 function freshBotName(roster, base = "New Bot") {
@@ -77674,11 +77651,15 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       null,
       (0, import_react61.createElement)(SwitchRow, {
         label: t("Finds its own work"),
-        hint: t("Once you step away, it finishes what is worth finishing."),
-        on: findsOwnWork(bot, roster),
+        on: bot.duty?.on === true,
         disabled: readOnly,
-        onChange: (on2) => save(ownWorkPatch(on2, roster))
-      })
+        onChange: (on2) => save({ duty: { on: on2 } })
+      }),
+      bot.duty?.on === true ? (0, import_react61.createElement)(
+        Row,
+        { label: t("What it takes care of"), stack: true },
+        (0, import_react61.createElement)(InlineText, { label: t("What it takes care of"), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t("What should it take care of? Leave this empty and it asks you."), onSave: (text) => save({ duty: { text } }) })
+      ) : null
     ),
     (0, import_react61.createElement)(
       SettingCard,
@@ -108632,12 +108613,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter"),
-      (0, import_react111.createElement)(
-        SettingRow,
-        { label: t("Bots find their own work"), hint: t("Once you step away, they finish what is worth finishing."), settingId: "initiative" },
-        (0, import_react111.createElement)(Switch, { label: t("Bots find their own work"), on: prefs.initiative !== false, disabled: readOnly, onChange: (initiative) => run2(actions.setPrefs({ initiative })) })
-      )
+      ) : dshItem(dsh, "composer-enter")
     ),
     (0, import_react111.createElement)(
       SettingSection,
@@ -110964,7 +110940,6 @@ var SEARCH_ENTRIES = [
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
-  { id: "initiative", label: "Bots find their own work", group: "General", section: "Basics", page: "general", icon: "general", settingId: "initiative", keywords: "initiative proactive autonomous own work idle 主动 自己找活干 自主 空闲" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
   { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
@@ -111512,7 +111487,6 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
-  pref("initiative", "Bots find their own work", "General", { kind: "switch", value: prefs.initiative !== false }, (initiative) => ({ initiative }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -125243,6 +125217,55 @@ function createFlight(env) {
   };
 }
 
+// src/client/bot-figures.js
+init_i18n();
+var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+function usageOf(list, ids) {
+  let input = 0;
+  let cacheRead = 0;
+  let output = 0;
+  for (const id of ids) {
+    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
+    if (!usage) continue;
+    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    cacheRead += usage.cacheReadTokens ?? 0;
+    output += usage.outputTokens ?? 0;
+  }
+  if (input + output === 0) return "";
+  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
+  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
+}
+function percentText(part, whole2) {
+  if (part >= whole2) return "100";
+  for (let places = 0; places < 3; places += 1) {
+    const text = (part / whole2 * 100).toFixed(places);
+    if (Number(text) < 100) return text;
+  }
+  return "99.99";
+}
+function runStatsOf(values) {
+  const stats = values?.sessionStats;
+  const usage = values?.tokenUsage;
+  const pressure = values?.contextPressure;
+  const shown = [];
+  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
+  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
+    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
+  }
+  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
+  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+  if (Number.isFinite(used) && pressure.contextWindow > 0) {
+    shown.push({
+      key: "context",
+      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
+      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
+    });
+  }
+  return shown;
+}
+
 // src/client/browser-menu.js
 var import_react143 = require("react");
 init_i18n();
@@ -125536,9 +125559,19 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react145.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
-function InitiativeRow({ bot, roster, actions, run: run2 }) {
-  const back = bot.comeBack;
+function DutyRow({ bot, roster, actions, run: run2 }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot;
+  const on2 = duty?.on === true;
   const readOnly = roster.readOnly === true;
+  const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
+  const line = (entry, end) => (0, import_react145.createElement)(
+    "div",
+    { className: "bt-own-line", title: entry.for },
+    (0, import_react145.createElement)(ClockIcon),
+    (0, import_react145.createElement)("span", { className: "bt-task-line-title" }, entry.for ?? t("Looks again")),
+    (0, import_react145.createElement)("span", { className: "bt-task-line-when" }, messageClock(entry.at)),
+    end
+  );
   return (0, import_react145.createElement)(
     "div",
     { className: "bt-own" },
@@ -125546,16 +125579,29 @@ function InitiativeRow({ bot, roster, actions, run: run2 }) {
       "div",
       { className: "bt-own-head" },
       (0, import_react145.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
-      (0, import_react145.createElement)(Switch, { label: t("Finds its own work"), on: findsOwnWork(bot, roster), disabled: readOnly, onChange: (on2) => run2(actions.updateBot(bot.id, ownWorkPatch(on2, roster))) })
+      (0, import_react145.createElement)(Switch, { label: t("Finds its own work"), on: on2, disabled: readOnly, onChange: (next) => save({ on: next }) })
     ),
-    back ? (0, import_react145.createElement)(
+    on2 ? (0, import_react145.createElement)(About, {
+      title: null,
+      label: t("What it takes care of"),
+      text: duty.text,
+      placeholder: t("What should it take care of? Leave this empty and it asks you."),
+      onSave: readOnly ? void 0 : (text) => save({ text })
+    }) : null,
+    look?.held ? (0, import_react145.createElement)(
       "div",
-      { className: "bt-own-back", title: back.for },
-      (0, import_react145.createElement)(ClockIcon),
-      (0, import_react145.createElement)("span", { className: "bt-task-line-title" }, back.for),
-      (0, import_react145.createElement)("span", { className: "bt-task-line-when" }, messageClock(back.at)),
-      readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react145.createElement)(CloseIcon))
-    ) : null
+      { className: "bt-own-line" },
+      (0, import_react145.createElement)("span", { className: "bt-task-line-title bt-muted" }, t("You stopped it")),
+      readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))
+    ) : null,
+    look?.at > Date.now() ? line(look) : null,
+    today?.done > 0 ? (0, import_react145.createElement)(
+      "div",
+      { className: "bt-kv" },
+      (0, import_react145.createElement)("span", null, t("Today")),
+      (0, import_react145.createElement)("span", null, today.done === 1 ? t("1 result · {tokens} tokens", { tokens: formatTokens(today.tokens) }) : t("{count} results · {tokens} tokens", { count: today.done, tokens: formatTokens(today.tokens) }))
+    ) : null,
+    back ? line(back, readOnly ? null : (0, import_react145.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react145.createElement)(CloseIcon))) : null
   );
 }
 function RunStats({ bot, part, running, actions }) {
@@ -125684,7 +125730,7 @@ function About({ text, title = "About", label, placeholder, onSave }) {
   return (0, import_react145.createElement)(
     "div",
     null,
-    (0, import_react145.createElement)("div", { className: "bt-section-title" }, t(title)),
+    title ? (0, import_react145.createElement)("div", { className: "bt-section-title" }, t(title)) : null,
     field ? (0, import_react145.createElement)(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: "bt-input bt-input-area", onSave: save, onDone: () => setEditing(false) }) : (0, import_react145.createElement)("div", {
       ref: body,
       className: "bt-about",
@@ -125988,7 +126034,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react145.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react145.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
-        (0, import_react145.createElement)(InitiativeRow, { key: "initiative", bot, roster, actions, run: run2 }),
+        (0, import_react145.createElement)(DutyRow, { key: "duty", bot, roster, actions, run: run2 }),
         (0, import_react145.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react145.createElement)(
           "div",

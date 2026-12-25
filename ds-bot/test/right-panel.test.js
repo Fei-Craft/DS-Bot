@@ -111,30 +111,43 @@ runInNewContext(runStatsBundle.outputFiles[0].text, {
 })
 const { RunStats } = runStatsModule.exports
 
-test('the details show whether a Bot finds its own work, and the return it set', () => {
+test('the details show what a Bot takes care of, when it looks next and what today came to', () => {
   const calls = []
   const actions = {
-    updateBot: (id, patch) => { calls.push([id, { ...patch }]); return Promise.resolve() },
+    updateBot: (id, patch) => { calls.push([id, structuredClone(patch)]); return Promise.resolve() },
     cancelComeBack: (id, at) => { calls.push([id, at]); return Promise.resolve() },
   }
-  const rowOf = (own, prefs = {}) => {
+  const rowOf = (own, more = {}) => {
     const live = { ...bot, ...own }
-    const node = find(drawer('a', actions, { ...roster, prefs, byId: { a: live }, bots: [live] }), entry => entry.type?.name === 'InitiativeRow')
+    const node = find(drawer('a', actions, { ...roster, ...more, byId: { a: live }, bots: [live] }), entry => entry.type?.name === 'DutyRow')
     return node.type(node.props)
   }
-  const flip = (row) => { const toggle = find(row, node => typeof node.props?.on === 'boolean'); return toggle.props }
-  assert.equal(flip(rowOf({})).on, true)
-  assert.equal(flip(rowOf({}, { initiative: false })).on, false)
-  assert.equal(flip(rowOf({ initiative: true }, { initiative: false })).on, true)
-  // Back to what the team has keeps no pick of the Bot's own.
-  flip(rowOf({})).onChange(false)
-  flip(rowOf({ initiative: false })).onChange(true)
-  assert.deepEqual(calls.splice(0), [['a', { initiative: false }], ['a', { initiative: null }]])
-  assert.equal(find(rowOf({}), node => node.props?.className === 'bt-own-back'), undefined)
-  const back = find(rowOf({ comeBack: { at: 5, for: 'See if the build passed' } }), node => node.props?.className === 'bt-own-back')
-  assert.ok(find(back, node => (node.children ?? []).includes('See if the build passed')))
-  find(back, node => node.type === 'button').props.onClick()
-  assert.deepEqual(calls, [['a', 5]])
+  const says = (row, text) => find(row, node => (node.children ?? []).includes(text)) !== undefined
+  const toggle = row => find(row, node => typeof node.props?.on === 'boolean').props
+  const about = row => find(row, node => node.type?.name === 'About')
+  const button = (row, className) => find(row, node => node.type === 'button' && node.props.className.includes(className))
+
+  const off = rowOf({ duty: { text: 'The mail', on: false } })
+  assert.equal(toggle(rowOf({})).on, false)
+  assert.equal(toggle(off).on, false)
+  assert.equal(about(off), undefined)
+  toggle(off).onChange(true)
+  const on = rowOf({ duty: { text: 'The mail', on: true }, nextLook: { at: Date.now() + 3_600_000, for: 'Read the answer' }, ownToday: { done: 3, tokens: 12_300 } })
+  assert.equal(toggle(on).on, true)
+  assert.equal(about(on).props.text, 'The mail')
+  about(on).props.onSave('The inbox')
+  assert.ok(says(on, 'Read the answer') && says(on, '3 results · 12.3K tokens'))
+  assert.deepEqual(calls.splice(0), [['a', { duty: { on: true } }], ['a', { duty: { text: 'The inbox' } }]])
+  // A look that is due now shows no time that has passed.
+  assert.equal(find(rowOf({ duty: { text: 'x', on: true }, nextLook: { at: Date.now() - 1 } }), node => node.props?.className === 'bt-own-line'), undefined)
+
+  const held = { duty: { text: 'x', on: true }, nextLook: { held: true } }
+  button(rowOf(held), 'bt-soft').props.onClick()
+  const back = { comeBack: { at: 5, for: 'See if the build passed' } }
+  assert.ok(says(rowOf(back), 'See if the build passed'))
+  button(rowOf(back), 'bt-icon-btn').props.onClick()
+  assert.deepEqual(calls, [['a', { duty: { on: true } }], ['a', 5]])
+  for (const own of [held, back]) assert.equal(find(rowOf(own, { readOnly: true }), node => node.type === 'button'), undefined)
 })
 
 // 公开#456: the Bot drawer and DSH's right column never share the window; whichever

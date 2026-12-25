@@ -67,7 +67,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
       async execute(args, exec) {
         await rt.load?.()
         if (args.kind === 'github' || args.kind === 'http') await rt.loadSecrets?.()
-        const { botId, roomId } = callerOf(exec)
+        const { botId, roomId, sessionId } = callerOf(exec)
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
         const target = args.target !== undefined ? args.target : defaultTarget
@@ -80,6 +80,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
           intervalSec: args.intervalSec,
           config,
           target,
+          duty: rt.watchesForDuty?.(sessionId) === true,
         }, { isUser: false, callerBotId: botId })
         return { watch }
       },

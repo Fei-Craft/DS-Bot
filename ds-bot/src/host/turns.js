@@ -13,7 +13,7 @@ import { viaOf } from '../shared/im-platforms.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
-import { usageChunk } from './usage.js'
+import { usageChunk, usageTotal } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
@@ -284,9 +284,17 @@ export function install(rt) {
     }
   }
 
+  // Whether the user asked for a turn, or wrote in it. Not every turn without a sender is
+  // theirs: a scheduled reminder has none either.
+  const asksForUser = ({ userInput, info, retriesUser }) => userInput === true || info?.role === 'continue' || (info?.role === 'retry' && retriesUser === true)
+  const userInTurn = (id) => {
+    const entry = live.get(id)
+    return entry?.turn !== undefined && asksForUser(entry)
+  }
+
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
-  const retryTurn = (id, info, note, text, { retryDeliveryKey, own, onDropped } = {}) => {
+  const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
     // A turn the Bot started itself stays that turn: its return and, until the user joins, its
     // silence and its messaging chat hang on it.
     const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
@@ -306,7 +314,6 @@ export function install(rt) {
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
       ...(alone && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
-      ...(own ? { own: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -327,15 +334,13 @@ export function install(rt) {
         ? {
             shouldEnqueue: () => {
               if (typeof rt.rotateCoordRetryDelivery !== 'function') return true
-              const rotated = rt.rotateCoordRetryDelivery({
+              return rt.rotateCoordRetryDelivery({
                 sessionId: id,
                 workId: info.coordWorkId,
                 claimToken: info.coordClaimToken,
                 expectedDeliveryKey: info.coordDeliveryKey,
                 nextDeliveryKey: nextCoordKey,
               }) === true
-              if (!rotated) onDropped?.()
-              return rotated
             },
           }
         : {}),
@@ -1338,8 +1343,7 @@ export function install(rt) {
               bareHandoffSource = undefined
               if (!opened) {
                 opened = true
-                if (source?.kind === 'schedule') entry.scheduled = true
-                else if (source?.kind === SOURCE_KIND) {
+                if (source?.kind === SOURCE_KIND) {
                   entry.info = source
                 } else if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
                   entry.userInput = true
@@ -2879,10 +2883,9 @@ export function install(rt) {
     void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
   })
 
-  ctx.on('agent/inbox/claimed', ({ agent, message, turn } = {}) => {
+  ctx.on('agent/inbox/claimed', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !rt.isBotSession(id)) return
-    rt.initiativeClaimed?.(id, message, turn)
     const source = message?.source
     if (source?.kind === 'user' && rt.chatOwners.has(id) && Array.isArray(message?.content) && message.content.length > 0) {
       const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
@@ -2972,7 +2975,6 @@ export function install(rt) {
       }
       case 'job/registered': {
         const { owner, jobId, toolCall } = event.data ?? {}
-        if (owner === id) rt.initiativeBegan?.(id, jobId, toolCall?.rootCallId)
         if (owner !== id || !rt.groupOwners.has(id) || entry.turn === undefined || typeof jobId !== 'string'
           || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) break
         let jobTurns = roomJobTurns.get(id)
@@ -3182,6 +3184,7 @@ export function install(rt) {
         entry.workToolCount = 0
         entry.uiToolCount = 0
         entry.changedFiles = false
+        entry.tokens = 0
         entry.localDoing = undefined
         entry.usage = undefined
         entry.suppressedSubagent = false
@@ -3200,8 +3203,6 @@ export function install(rt) {
         entry.opened = false
         entry.userInput = entry.pendingUserInput === true
         entry.pendingUserInput = false
-        entry.scheduled = entry.pendingSchedule === true
-        entry.pendingSchedule = false
         entry.steeredAt = undefined
         entry.carried = false
         const claimedPending = entry.pending
@@ -3343,9 +3344,6 @@ export function install(rt) {
         }
         const bare = info => info?.handoff === true && info.resume !== true
         const opened = entry.opened === true
-        // Only a schedule that starts the turn: one that lands in a running turn joins it.
-        if (source?.kind === 'schedule' && entry.turn === undefined) entry.pendingSchedule = true
-        else if (source?.kind === 'schedule' && !opened) entry.scheduled = true
         if (entry.turn !== undefined && !bare(source)
           && (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
           entry.opened = true
@@ -3623,7 +3621,10 @@ export function install(rt) {
         const reply = roomParts === undefined ? absoluteLinks(text, folder) : roomParts.join('\n\n').trim()
         const called = blocks.some(block => block?.type === 'tool-call')
         const messageUsage = event.data?.usage ?? usageChunk(event.data?.stream)
-        if (messageUsage !== undefined) entry.usage = messageUsage
+        if (messageUsage !== undefined) {
+          entry.usage = messageUsage
+          entry.tokens = (entry.tokens ?? 0) + usageTotal(messageUsage)
+        }
         if (reply !== '' && reply !== HANDOFF_ACK) {
           ;(entry.texts ??= []).push(reply)
           if (entry.turn !== undefined) showSteps(id, entry, called ? entry.texts.length : entry.texts.length - 1, roomParts)
@@ -3648,7 +3649,6 @@ export function install(rt) {
           entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, localSideEffectTools: entry.localSideEffectTools ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
-        const own = rt.ownWork?.(id) === true
         const joined = entry.joined ?? []
         const later = entry.later ?? []
         const claimed = entry.claimed ?? []
@@ -3667,6 +3667,8 @@ export function install(rt) {
         const workToolCount = entry.workToolCount ?? 0
         const uiToolCount = entry.uiToolCount ?? 0
         const changedFiles = entry.changedFiles === true
+        const own = rt.ownTurn?.(id) === true
+        const tokens = entry.tokens ?? 0
         const suppressedSubagent = entry.suppressedSubagent === true
         const suppressedToolJobs = entry.suppressedToolJobs === true
         const hadUserMessage = entry.hadUserMessage === true
@@ -3689,6 +3691,7 @@ export function install(rt) {
         entry.workToolCount = 0
         entry.uiToolCount = 0
         entry.changedFiles = false
+        entry.tokens = 0
         entry.suppressedSubagent = false
         entry.suppressedToolJobs = false
         entry.hadUserMessage = false
@@ -3761,7 +3764,6 @@ export function install(rt) {
             )
           }
           if (joined.length === 0 && later.length === 0) {
-            rt.initiativeTurnEnded?.({ id })
             if (rt.groupOwners.has(id)) {
               const roomId = rt.groupOwners.get(id).roomId
               void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
@@ -3864,8 +3866,7 @@ export function install(rt) {
         const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
         const carryRoomSteps = retry && localRoom && info?.exchangeId !== undefined
         const held = rt.groupOwners.has(id) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
-        // Not every turn without a sender is the user's: a scheduled reminder has none either.
-        const userTurn = userInput || info?.role === 'continue' || (info?.role === 'retry' && entry.retriesUser === true)
+        const userTurn = asksForUser({ userInput, info, retriesUser: entry.retriesUser })
         const worked = workToolCount + localSideEffectTools > 0
         entry.retriesUser = retry && userTurn
         entry.retrying = retry
@@ -3873,8 +3874,6 @@ export function install(rt) {
           const retryDeliveryKey = hasCoordClaimOnInfo(info)
             ? `coord-retry:${info.coordWorkId}:${randomUUID()}`
             : undefined
-          // No second try comes: it could not be sent, or the work was called off or taken over meanwhile.
-          const onDropped = () => rt.initiativeTurnEnded?.({ id, info, userTurn, own, worked, failed: true, noRetry: true })
           const onRetryFailed = (label, error) => {
             entry.retrying = false
             rt.warn(label, id, error)
@@ -3883,7 +3882,6 @@ export function install(rt) {
               // flush error; retain the active claim and let the queued retry turn settle it.
               return
             }
-            onDropped()
             if (typeof info?.coordWorkId === 'string' && info.coordWorkId !== '') {
               try {
                 const work = rt.coordDb?.getWork?.(info.coordWorkId)
@@ -3924,9 +3922,9 @@ export function install(rt) {
             if ((carryRoomSteps && shown) || opening.length > 0) rememberStopped(promisedOpenings, info.exchangeId)
             if (opening.length > 0) void rt.roomStepText?.(id, info, opening, !shown, { local: carryRoomSteps })?.catch(() => {})
             roomWaiters.get(info.exchangeId)?.touch()
-            void retryPromisedWork(id, info, { retryDeliveryKey, own, onDropped }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
+            void retryPromisedWork(id, info, { retryDeliveryKey }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
           } else {
-            void retryWrittenCall(id, info, { retryDeliveryKey, own, onDropped }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
+            void retryWrittenCall(id, info, { retryDeliveryKey }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
           }
         }
         const replyText = () => {
@@ -4014,7 +4012,7 @@ export function install(rt) {
           && botTriggeredRole && !userInput
           && failure === undefined && (reason?.kind === 'completed' || reason?.kind === 'yielded')
           && uiToolCount === 0
-          // Nobody asked for it, so the user has to see that it changed something.
+          // The user has to see that it changed something, also when it forgot to say so.
           && !(selfStarted && changedFiles)
           && state.questions?.[id] === undefined
           && state.views?.[id] === undefined
@@ -4057,6 +4055,9 @@ export function install(rt) {
             userTurn,
             own,
             worked,
+            silent: isSilentTurnText(silentReply),
+            reply: silentReply,
+            tokens,
             failed: failure !== undefined || reasonKind === 'aborted',
             // DSH also cuts turns off by itself, as when the account is signed out.
             stoppedByUser: reasonKind === 'aborted' && (cancelCause === 'user' || reason.reason?.reason === 'ds-bot/stopped'),
@@ -4376,7 +4377,6 @@ export function install(rt) {
             ...(request.files?.length ? { files: request.files } : {}),
             role: request.info.role,
             exchangeId: request.info.exchangeId,
-            ...(request.info.own ? { own: true } : {}),
             ...(request.info.workRef ? { workRef: request.info.workRef } : {}),
             ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
             ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),
@@ -4490,5 +4490,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, toolJobIdOf: extractToolJobId, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

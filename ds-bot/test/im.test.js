@@ -5302,7 +5302,7 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
   const source = { kind: 'bot', form: 'relay', role: 'own-time', exchangeId: 'x1', imOrigin: { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' } }
   const say = text => s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text }] } })
   s.emitEvent('a', 'turn/start', { turn: 1 })
-  s.emitEvent('a', 'user/message', { source, content: [{ type: 'text', text: '[Your own time]' }] })
+  s.emitEvent('a', 'user/message', { source, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
   say('链接都核对过了。')
   s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await waitFor(() => s.fake.sent.length === 1)
@@ -5311,7 +5311,7 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
   s.fake.sent.length = 0
   for (const [turn, joined] of [[2, { kind: 'user' }], [3, { kind: 'user-question-reply', callId: 'c' }]]) {
     s.emitEvent('a', 'turn/start', { turn })
-    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time]' }] })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
     s.emitEvent('a', 'user/message', { source: joined, content: [{ type: 'text', text: '桌面上说的' }] })
     say('只回桌面。')
     assert.equal(s.rt.captureImOrigin('a'), undefined)
@@ -5323,11 +5323,11 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
   // The same when the turn has moved to a new part of the chat before the user joins it.
   for (const [turn, joined] of [[4, false], [6, true]]) {
     s.emitEvent('a', 'turn/start', { turn })
-    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time]' }] })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
     const token = s.rt.holdImOrigin('a')
     s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'aborted' } })
     s.emitEvent('a', 'turn/start', { turn: turn + 1 })
-    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}`, handoff: true, imOrigin: token }, content: [{ type: 'text', text: '[Your own time]' }] })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}`, handoff: true, imOrigin: token }, content: [{ type: 'text', text: '[Your own time · what you take care of]' }] })
     if (joined) s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '桌面上说的' }] })
     say('接着做完了。')
     s.emitEvent('a', 'turn/end', { turn: turn + 1, reason: { kind: 'completed' } })

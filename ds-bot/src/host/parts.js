@@ -197,7 +197,7 @@ export function historyEntry(event, group) {
   const text = textOf(event.data.content)
   const ours = source.kind === SOURCE_KIND
   // What wakes a Bot on its own time is DS Bot's text, not a line of the chat; what it answers is.
-  if (ours && (source.role === 'own-time' || source.role === 'come-back')) return { answer: false, who: 'bot', text: typeof source.note === 'string' ? `[Came back] ${source.note}` : '', keepAnswers: true }
+  if (ours && (source.role === 'own-time' || source.role === 'come-back')) return { answer: false, who: 'bot', text: source.role === 'come-back' && typeof source.note === 'string' ? `[Came back] ${source.note}` : '', keepAnswers: true }
   const skipped = (ours && (source.handoff === true || source.role === 'kickoff' || source.role === 'goal' || source.role === 'task-handoff')) || (!group && text.startsWith('[Group chat'))
   // A turn that went on after a handoff did real work, so its answers stay.
   const via = ours ? undefined : imChannelNameOfSource(source)

@@ -102,9 +102,8 @@ export function presetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
   const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
-  // runs on workspace-write while the review policy does the asking. A CLI has a mode of its
-  // own, so a script that still runs in the Session is no reason to leave it on Full access.
-  const permission = rt.presetFor?.(bot, room, sessionId, rt.ownWork?.(sessionId) === true) ?? room?.permission ?? bot?.permission
+  // runs on workspace-write while the review policy does the asking.
+  const permission = room?.permission ?? bot?.permission
     // A Session with no Bot whose preset cannot be read runs read-only: the
     // profile default may grant more than the Session's own settings allow.
     ?? (bot === undefined && room === undefined ? ownPresetOf(rt, sessionId) ?? 'read-only' : undefined)
@@ -531,9 +530,6 @@ export function install(rt, {
       const record = store().sessions[sessionId]
       if (record !== undefined) Object.assign(record, patch)
     },
-    // Under review that is workspace-write, and what the CLI asks for goes to the reviewing model
-    // by way of `requestActionApproval`. So the adapter needs no `reviewFor` for it, which only
-    // makes a difference to an engine opened with full access.
     presetFor: sessionId => presetOf(rt, sessionId),
     requiredPresetFor: sessionId => requiredPresetOf(rt, sessionId),
     freshMemoryView: sessionId => rt.freshMemoryView?.(sessionId),

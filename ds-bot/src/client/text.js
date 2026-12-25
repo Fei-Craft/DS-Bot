@@ -319,9 +319,9 @@ export const contentText = content => (content ?? [])
   .join('\n')
 // A name can contain brackets. Generated headers end at the newline; without a
 // newline, a legacy inline header still stops at its first closing bracket.
-export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · nobody asked for anything|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
+export const HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/
 // What the host tells a Bot that wakes by itself is no line of the chat.
-export const promptOf = entry => (/^\[(?:Your own time · nobody asked for anything|You are back, as you set)\]/.test(entry.prompt ?? '') ? '' : entry.prompt ?? '')
+export const promptOf = entry => (/^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? '') ? '' : entry.prompt ?? '')
 export const currentPart = bot => bot.sessionId ?? bot.id
 // The prompts in a due scheduled task's message. DSH frames it for the model: one
 // task as `reminder_prompt_json: "…"`, several as `reminders_json: [{reminder_prompt}]`.
@@ -413,11 +413,14 @@ export function toolArgs(root) {
   }
 }
 
-// What opens a turn nobody wrote for: time of the Bot's own, or a return it set (host/initiative.js).
+// What opens a turn nobody wrote for: a look at what the Bot takes care of, with what it
+// planned for it, or a return it set (host/initiative.js).
 export const SELF_START_ROLES = new Set(['own-time', 'come-back'])
-export const selfStartLabel = (role, text) => (role === 'come-back' && typeof text === 'string' && text !== ''
-  ? t('Back to it: {text}', { text })
-  : role === 'come-back' ? t('Back to it') : t('Working on its own'))
+export const selfStartLabel = (role, text) => {
+  const named = typeof text === 'string' && text !== ''
+  if (role === 'come-back') return named ? t('Back to it: {text}', { text }) : t('Back to it')
+  return named ? t('Working on its own: {text}', { text }) : t('Working on its own')
+}
 
 // A relay context is a Bot-to-Bot request, reply or stop notice injected into the
 // model's history. ds-bot's own package sources (kickoff, room, secret, handoff

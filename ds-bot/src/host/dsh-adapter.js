@@ -2863,21 +2863,17 @@ export function install(rt) {
       || (typeof msg.payload.rootCallId === 'string' && msg.payload.rootCallId !== ''))
 
   // Split the unread set into delivery parts in input order: card receipts
-  // ride as singletons, everything else batches as before. So does what somebody
-  // asked for where the rest is what nobody did (`tellsOfOwnWork`): together they
-  // would count as the latter.
-  function partitionInboxParts(work, unreadMessages) {
+  // ride as singletons, everything else batches as before.
+  function partitionInboxParts(unreadMessages) {
     const parts = []
     let batch = []
     const flushBatch = () => {
       if (batch.length > 0) parts.push({ messages: batch.splice(0), receipt: false })
     }
-    const own = new Set(unreadMessages.length > 1 ? unreadMessages.filter(msg => rt.tellsOfOwnWork?.(work, msg)) : [])
     for (const msg of unreadMessages) {
-      const receipt = isCardReceiptInboxMessage(msg)
-      if (receipt || (own.size > 0 && !own.has(msg))) {
+      if (isCardReceiptInboxMessage(msg)) {
         flushBatch()
-        parts.push({ messages: [msg], receipt, asked: !receipt })
+        parts.push({ messages: [msg], receipt: true })
       } else {
         batch.push(msg)
       }
@@ -5383,10 +5379,10 @@ export function install(rt) {
     // receipt first with an exact-seq ack ensures it immediately answers a
     // suspended bridged call while leaving earlier/later plain rows unread
     // for the next turn.
-    const inboxParts = partitionInboxParts(work, unreadMessages)
+    const inboxParts = partitionInboxParts(unreadMessages)
     const isPartialDelivery = inboxParts.length > 1
     const selectedPart = isPartialDelivery
-      ? (inboxParts.find(part => part.receipt) ?? inboxParts.find(part => part.asked) ?? inboxParts[0])
+      ? (inboxParts.find(part => part.receipt) ?? inboxParts[0])
       : inboxParts[0]
     const partMessages = selectedPart.messages
     const exactSeq = isPartialDelivery && partMessages.length === 1 && Number.isInteger(partMessages[0]?.seq)
@@ -5554,8 +5550,6 @@ export function install(rt) {
           ],
           source: {
             ...extraSource,
-            // Taken up again with nothing new to say, it is still what it was.
-            ...((msgs.length > 0 ? msgs : [{}]).some(message => rt.tellsOfOwnWork?.(work, message)) ? { own: true } : {}),
             kind: SOURCE_KIND,
             form: 'relay',
             role: resolvedRole,
@@ -5810,7 +5804,6 @@ export function install(rt) {
                     const resolvedSid = candidate?.logicalAddress ? rt.resolveLogicalSession?.(candidate.logicalAddress) : undefined
                     const targetSid = resolvedSid ?? candidate?.sessionId
                     if (isSessionDispatchBlockedBySwitch(targetSid)) return false
-                    if (rt.ownWorkWaits?.(candidate, targetSid) === true) return false
                     return true
                   },
                 })

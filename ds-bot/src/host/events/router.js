@@ -1249,6 +1249,8 @@ export function createEventRouter(rt, eventLedger, {
       config,
       intervalSec,
       createdBy,
+      // Set by a Bot for what it takes care of by itself: it stops when that does (initiative.js).
+      ...(existing?.duty === true || (!isUser && input.duty === true) ? { duty: true } : {}),
       status,
       pauseReason,
       lastCheckedAt: existing?.lastCheckedAt ?? null,

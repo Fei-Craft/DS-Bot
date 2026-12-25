@@ -1253,8 +1253,25 @@ export function install(rt) {
     }
   }, 'ds-bot: events')
 
+  // The watches a Bot set for what it takes care of by itself go on, rest, or end with that.
+  function dutyWatches(botId, state) {
+    if (rt.readOnly?.() !== undefined) return
+    for (const watch of router.listWatches({ isUser: true })) {
+      if (watch.duty !== true || watch.createdBy !== botId) continue
+      try {
+        if (state === 'drop') deleteWatch(watch.id, { isUser: true })
+        else if (state === 'off' && watch.enabled) router.toggleWatch(watch.id, false, { isUser: true })
+        else if (state === 'on' && watch.status === 'disabled') router.toggleWatch(watch.id, true, { isUser: true })
+      } catch (error) {
+        rt.warn('ds-bot: the watch %s of %s was not switched: %s', watch.id, botId, error?.message ?? error)
+      }
+    }
+  }
+
   Object.assign(rt, {
     eventsIngest,
+    dutyWatches,
+    isDutyWatch: id => id !== undefined && router.getWatch(id)?.duty === true,
     eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
     eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
     events: {

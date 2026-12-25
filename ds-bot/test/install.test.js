@@ -84,8 +84,6 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'effect ds-bot: auxiliary llm retry',
     'on tools/pre-execute (prepend)',
-    'on agent/pre-step',
-    'on session/event',
     'on subagent/start',
     'on subagent/end',
     'on agent/inbox/claimed',
@@ -309,7 +307,6 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/assistant-stream',
     'effect ds-bot: events',
     'effect ds-bot: local agents',
-    'on tools/execute',
     'effect ds-bot: initiative',
   ])
 })

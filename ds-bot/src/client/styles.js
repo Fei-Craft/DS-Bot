@@ -483,8 +483,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-own{display:flex;flex-direction:column;gap:6px}
 .bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bt-own-head .bt-section-title{margin-bottom:0}
-.bt-own-back{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
-.bt-own-back svg{flex:none;color:var(--bt-ink-3)}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
