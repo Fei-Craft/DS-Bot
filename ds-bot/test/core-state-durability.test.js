@@ -776,7 +776,7 @@ function cloudAuthRuntime(t, cleanup, { seed } = {}) {
     },
   }
   installCloudAuth(rt, {
-    fetchFn: async () => new Response('', { status: 204 }),
+    fetchFn: async () => new Response(null, { status: 204 }),
   })
   cleanup.dispose(async () => { for (const stop of cleanups) await stop?.() })
   return { rt, home, warnings, secretBag }
