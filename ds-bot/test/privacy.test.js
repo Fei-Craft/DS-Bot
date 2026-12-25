@@ -4837,15 +4837,20 @@ test('shell guards validate both workdir and cwd when a decoy cwd accompanies wo
   // Safe relative command with both workdir and cwd pointing outside protected trees stays allowed.
   assert.deepEqual(await run('bash', { workdir: project, cwd: root, command: 'cat README.md' }, 'b', agent), { ran: true })
 
-  // Closing-brace shell segments must fail closed against host-protected files.
-  for (const command of [
-    `cd "${root}" && cat {x,dsh/bot/}state.json`,
-    `cd "${root}" && cat {x,dsh/bot/}secrets.json`,
-    `cd "${root}" && cat {dsh/bot/st,x}ate.json`,
+  // Closing-brace shell segments must fail closed against host-protected files (including suffixes/prefixes).
+  for (const [command, expected] of [
+    [`cd "${root}" && cat {x,dsh/bot/}state.json`, /host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {x,dsh/bot/}secrets.json`, /host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {dsh/bot/st,x}ate.json`, /host state, secret store, credential, or database/],
+    // Conservative `.replaced-1` / `ate.json.replaced-1` suffix checks may match api-tokens.json first in guardApiFiles.
+    [`cd "${root}" && cat {dsh/bot/state.json,x}.replaced-1`, /API token, audit, or telemetry consent|host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {dsh/bot/st,x}ate.json.replaced-1`, /API token, audit, or telemetry consent|host state, secret store, credential, or database/],
+    [`cd "${root}" && cat {dsh/bot/ap,x}i-audit-2026.jsonl`, /API token, audit, or telemetry consent/],
+    [`cd "${root}" && cat {dsh/bot/api-,x}tokens.json`, /API token, audit, or telemetry consent/],
   ]) {
     const res = await run('bash', { command }, 'b', agent)
     assert.equal(res.ran, false, `expected brace shell command blocked: ${command}`)
-    assert.match(res.error, /host state, secret store, credential, or database/)
+    assert.match(res.error, expected)
   }
 })
 

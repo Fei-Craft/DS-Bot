@@ -673,11 +673,23 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   // the static suffix after the last `}` (or the prefix before `}` for standalone closing
   // braces like `secrets.json}` without `{`).
   if (pattern.includes('}')) {
-    const afterBrace = pattern.slice(pattern.lastIndexOf('}') + 1)
+    const lastClose = pattern.lastIndexOf('}')
+    const afterBrace = pattern.slice(lastClose + 1)
     if (afterBrace !== '') {
       if (/[*?[{`$]/.test(afterBrace)) return true
-      if (allowFilePrefix && afterBrace.startsWith(value)) return true
-      if (allowFileSuffix && (afterBrace.startsWith(`${value}.`) || afterBrace.startsWith(`${value}-`))) return true
+      if (allowFilePrefix) {
+        if (afterBrace.includes(value) || value.includes(afterBrace)) return true
+        for (let k = Math.min(afterBrace.length, value.length); k >= 1; k -= 1) {
+          if (value.endsWith(afterBrace.slice(0, k))) return true
+        }
+        if (/^[a-z0-9_.-]+$/i.test(afterBrace) && pattern.slice(0, lastClose).includes(value)) return true
+      }
+      if (allowFileSuffix) {
+        if (afterBrace.startsWith('.') || afterBrace.startsWith('-')) return true
+        for (let k = 1; k < afterBrace.length; k += 1) {
+          if ((afterBrace[k] === '.' || afterBrace[k] === '-') && value.endsWith(afterBrace.slice(0, k))) return true
+        }
+      }
       if (value.endsWith(afterBrace) || afterBrace.endsWith(value)) return true
     } else if (!/[{$`]/.test(pattern)) {
       const beforeBrace = pattern.slice(0, pattern.indexOf('}'))
