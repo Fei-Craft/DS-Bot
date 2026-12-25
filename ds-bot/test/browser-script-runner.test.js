@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runIsolatedScript } from '../src/host/browser/script-runner.js'
+import { resolveChildScriptPath, runIsolatedScript } from '../src/host/browser/script-runner.js'
 
 const helpers = () => {
   const calls = []
@@ -221,4 +221,11 @@ test('oversized script answers and errors are deterministically bounded before c
       return true
     },
   )
+})
+
+test('resolveChildScriptPath prefers app.asar.unpacked when present and falls back otherwise', () => {
+  const packed = '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/ds-bot/src/host/browser/script-child.js'
+  const unpacked = '/Applications/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/ds-bot/src/host/browser/script-child.js'
+  assert.equal(resolveChildScriptPath(packed, { exists: p => p === unpacked }), unpacked)
+  assert.equal(resolveChildScriptPath(packed, { exists: () => false }), packed)
 })

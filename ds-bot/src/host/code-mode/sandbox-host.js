@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { probePermissionFlag as probePermissionWithEnv, workerReadAllowArgs } from '../sandbox-permission.js'
+import { probePermissionFlag as probePermissionWithEnv, unpackedAsarPath, workerReadAllowArgs } from '../sandbox-permission.js'
 import {
   DEFAULT_HEAP_BYTES,
   PROTOCOL_VERSION,
@@ -9,7 +9,11 @@ import {
   liftStringSlots,
 } from './protocol.js'
 
-const WORKER_SCRIPT = join(import.meta.dirname, 'sandbox-worker.mjs')
+const WORKER_MODULE_PATH = join(import.meta.dirname, 'sandbox-worker.mjs')
+
+export function resolveWorkerScriptPath(basePath = WORKER_MODULE_PATH, options) {
+  return unpackedAsarPath(basePath, options)
+}
 
 export const DEFAULT_GLOBAL_HELD_BYTES = 512 * 1024 * 1024
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
@@ -194,9 +198,10 @@ class WorkerHandle {
 }
 
 function spawnWorker(readyTimeoutMs = 15_000) {
+  const workerScript = resolveWorkerScriptPath()
   const args = probePermissionFlag()
-    ? ['--permission', ...workerReadAllowArgs(), WORKER_SCRIPT]
-    : [WORKER_SCRIPT]
+    ? ['--permission', ...workerReadAllowArgs(), workerScript]
+    : [workerScript]
 
   const child = spawn(process.execPath, args, {
     env: minimalWorkerEnv(),

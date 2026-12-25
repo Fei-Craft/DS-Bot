@@ -20,6 +20,7 @@ import {
   ScriptWorkerPool,
   minimalWorkerEnv,
   probePermissionFlag,
+  resolveWorkerScriptPath,
 } from '../src/host/code-mode/sandbox-host.js'
 
 const DS_BOT_ROOT = resolve(import.meta.dirname, '..')
@@ -1020,6 +1021,17 @@ describe('code-mode sandbox host and worker', () => {
     assert.equal(electronHost.TZ, 'UTC')
     assert.equal(electronHost.SECRET_KEY, undefined)
     assert.equal(electronHost.ELECTRON_RUN_AS_NODE, '1')
+  })
+
+  it('resolves sandbox-worker.mjs from app.asar.unpacked when unpacked beside app.asar', () => {
+    const posixPacked = '/Applications/DS Bot.app/Contents/Resources/app.asar/node_modules/ds-bot/src/host/code-mode/sandbox-worker.mjs'
+    const posixUnpacked = '/Applications/DS Bot.app/Contents/Resources/app.asar.unpacked/node_modules/ds-bot/src/host/code-mode/sandbox-worker.mjs'
+    assert.equal(resolveWorkerScriptPath(posixPacked, { exists: p => p === posixUnpacked }), posixUnpacked)
+    assert.equal(resolveWorkerScriptPath(posixPacked, { exists: () => false }), posixPacked)
+
+    const winPacked = 'C:\\Program Files\\DS Bot\\resources\\app.asar\\node_modules\\ds-bot\\src\\host\\code-mode\\sandbox-worker.mjs'
+    const winUnpacked = 'C:\\Program Files\\DS Bot\\resources\\app.asar.unpacked\\node_modules\\ds-bot\\src\\host\\code-mode\\sandbox-worker.mjs'
+    assert.equal(resolveWorkerScriptPath(winPacked, { exists: p => p === winUnpacked }), winUnpacked)
   })
 })
 
