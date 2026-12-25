@@ -44,6 +44,8 @@ export interface RelayTransportOptions {
   createSocket?: (url: string) => WebSocket
   /** Optional fetch implementation for throttled capacity probing after pre-open upgrade failures. */
   fetch?: typeof fetch
+  /** Whether to run a throttled `/v1/auth-info` capacity probe after pre-open upgrade failures (default true). */
+  probeCapacity?: boolean
 }
 
 /** Client side of the Server's Relay: the Server only forwards ciphertext. */
@@ -277,7 +279,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
       if (upgradeError
         && this.connectGen === gen
         && (error as { code?: unknown })?.code === 'SERVER_UNREACHABLE'
-        && (this.options.createSocket === undefined || this.options.fetch !== undefined)) {
+        && this.options.probeCapacity !== false) {
         const probeController = new AbortController()
         const onAbort = () => probeController.abort()
         this.connecting = true

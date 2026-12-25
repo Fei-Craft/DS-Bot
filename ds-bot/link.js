@@ -3778,6 +3778,8 @@ function isRelayCapacityError(error) {
 function isRelayBackoffCode(code) {
   return code !== void 0 && RELAY_BACKOFF_CODES.has(code);
 }
+var HTTP_503_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+503\b|status(?:\s+code)?\s*[:=]?\s*503\b|unexpected server response:\s*503\b|was\s+['"]?503\b|503\s+service unavailable\b)/i;
+var HTTP_429_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|unexpected server response:\s*429\b|was\s+['"]?429\b|429\s+too many requests\b)/i;
 function extractHttpCapacityCode(event) {
   if (event === null || event === void 0 || typeof event !== "object") return void 0;
   const obj = event;
@@ -3789,8 +3791,8 @@ function extractHttpCapacityCode(event) {
   const texts = [obj.message, obj.error?.message];
   for (const text of texts) {
     if (typeof text !== "string" || text === "") continue;
-    if (/\b503\b/.test(text)) return "SERVER_FULL";
-    if (/\b429\b/.test(text)) return "RATE_LIMITED";
+    if (HTTP_503_CONTEXT_RE.test(text)) return "SERVER_FULL";
+    if (HTTP_429_CONTEXT_RE.test(text)) return "RATE_LIMITED";
   }
   return void 0;
 }
@@ -12225,7 +12227,7 @@ var HostLink = class {
         delay = min;
         continue;
       }
-      if (!reachedServer && upgradeFailed && this.lastErrorCode === void 0 && (this.options.createSocket === void 0 || this.options.fetch !== void 0)) {
+      if (!reachedServer && upgradeFailed && this.lastErrorCode === void 0 && this.options.probeCapacity !== false) {
         const probeController = new AbortController();
         const abortProbe = () => probeController.abort();
         this.endAttempt = abortProbe;
@@ -13863,7 +13865,7 @@ var RelayTransport = class extends BaseTransport {
         }, watchdogIntervalMs);
       });
     } catch (error) {
-      if (upgradeError && this.connectGen === gen && error?.code === "SERVER_UNREACHABLE" && (this.options.createSocket === void 0 || this.options.fetch !== void 0)) {
+      if (upgradeError && this.connectGen === gen && error?.code === "SERVER_UNREACHABLE" && this.options.probeCapacity !== false) {
         const probeController = new AbortController();
         const onAbort = () => probeController.abort();
         this.connecting = true;

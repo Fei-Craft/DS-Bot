@@ -77,6 +77,9 @@ export function isRelayBackoffCode(code: string | undefined): boolean {
   return code !== undefined && RELAY_BACKOFF_CODES.has(code)
 }
 
+const HTTP_503_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+503\b|status(?:\s+code)?\s*[:=]?\s*503\b|unexpected server response:\s*503\b|was\s+['"]?503\b|503\s+service unavailable\b)/i
+const HTTP_429_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|unexpected server response:\s*429\b|was\s+['"]?429\b|429\s+too many requests\b)/i
+
 /**
  * Extracts HTTP 429 / 503 capacity codes when a platform or custom WebSocket
  * error event exposes the upgrade status (standard WHATWG WebSockets hide it).
@@ -92,8 +95,8 @@ export function extractHttpCapacityCode(event: unknown): RelayCapacityProbeCode 
   const texts = [obj.message, obj.error?.message]
   for (const text of texts) {
     if (typeof text !== 'string' || text === '') continue
-    if (/\b503\b/.test(text)) return 'SERVER_FULL'
-    if (/\b429\b/.test(text)) return 'RATE_LIMITED'
+    if (HTTP_503_CONTEXT_RE.test(text)) return 'SERVER_FULL'
+    if (HTTP_429_CONTEXT_RE.test(text)) return 'RATE_LIMITED'
   }
   return undefined
 }

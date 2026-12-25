@@ -53,6 +53,8 @@ export interface HostLinkOptions {
   createSocket?: (url: string) => WebSocket
   /** Optional fetch implementation for throttled capacity probing after pre-open upgrade failures. */
   fetch?: typeof fetch
+  /** Whether to run a throttled `/v1/auth-info` capacity probe after pre-open upgrade failures (default true). */
+  probeCapacity?: boolean
   maxTunnels?: number
   /** Half-open Noise handshakes across the Relay control channel; a full pool evicts the oldest. */
   maxPendingTunnels?: number
@@ -219,7 +221,7 @@ export class HostLink {
         continue
       }
       if (!reachedServer && upgradeFailed && this.lastErrorCode === undefined
-        && (this.options.createSocket === undefined || this.options.fetch !== undefined)) {
+        && this.options.probeCapacity !== false) {
         const probeController = new AbortController()
         const abortProbe = (): void => probeController.abort()
         this.endAttempt = abortProbe

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { WebSocket as WsClient } from 'ws'
-import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, generateKeyPair, probeRelayCapacity, randomToken } from '../src/index.ts'
+import { HostLink, PROTOCOL_VERSION, RELAY_ERROR_MESSAGES, RelayTransport, RpcClient, SecureTransport, clearRelayCapacityProbeCache, createControlFrame, deviceIdFor, extractHttpCapacityCode, generateKeyPair, probeRelayCapacity, randomToken } from '../src/index.ts'
 import { startRelayServer, type RelayServerOptions } from '../server/server.ts'
 import { DeviceStore } from '../server/store.ts'
 
@@ -399,6 +399,7 @@ test('HostLink updates close reasons across retries and clears stale authError a
     identity: hostIdentity,
     accessToken: randomToken(),
     retryMs: [20, 40],
+    probeCapacity: false,
     admits: () => true,
     authorize: () => true,
     handle: async () => ({}),
@@ -458,4 +459,39 @@ test('HostLink updates close reasons across retries and clears stale authError a
 
   host.reconnectNow()
   await waitFor(() => attempt >= 3 && host.errorCode === undefined && host.error === 'The Server closed the connection.')
+})
+
+test('RelayTransport still probes capacity when a custom createSocket is supplied without fetch (Android path)', async () => {
+  clearRelayCapacityProbeCache()
+  const server = await relay({ maxSockets: 1, maxSocketsPerAddress: 10 })
+  const occupant = await open(server.url)
+  assert.ok(occupant instanceof WsClient)
+
+  const phoneKeys = generateKeyPair()
+  const hostKeys = generateKeyPair()
+  const transport = new RelayTransport(server.url, {
+    deviceId: deviceIdFor(phoneKeys.publicKey),
+    identityKey: phoneKeys.publicKey,
+    accessToken: randomToken(),
+    targetDeviceId: deviceIdFor(hostKeys.publicKey),
+    // Mirrors mobile/src/connection.ts on Android: supplies createSocket without passing fetch.
+    createSocket: url => new WebSocket(url),
+  })
+  await assert.rejects(
+    transport.connect(),
+    (error: unknown) => (error as { code?: string })?.code === 'SERVER_FULL'
+      && (error as Error).message === RELAY_ERROR_MESSAGES.SERVER_FULL,
+  )
+  await new Promise(resolve => { occupant.once('close', resolve); occupant.close() })
+})
+
+test('extractHttpCapacityCode matches HTTP status contexts only and ignores host/port/IPv6 tokens', () => {
+  assert.equal(extractHttpCapacityCode({ status: 503 }), 'SERVER_FULL')
+  assert.equal(extractHttpCapacityCode({ statusCode: 429 }), 'RATE_LIMITED')
+  assert.equal(extractHttpCapacityCode({ message: 'Unexpected server response: 503' }), 'SERVER_FULL')
+  assert.equal(extractHttpCapacityCode({ message: "Expected HTTP 101 response but was '429 Too Many Requests'" }), 'RATE_LIMITED')
+  assert.equal(extractHttpCapacityCode({ error: { message: 'HTTP/1.1 503 Service Unavailable' } }), 'SERVER_FULL')
+  assert.equal(extractHttpCapacityCode({ message: 'connect ECONNREFUSED 127.0.0.1:429' }), undefined)
+  assert.equal(extractHttpCapacityCode({ message: 'getaddrinfo ENOTFOUND relay-503.example.com' }), undefined)
+  assert.equal(extractHttpCapacityCode({ error: { message: 'connect ETIMEDOUT [fd00::503]:8789' } }), undefined)
 })
