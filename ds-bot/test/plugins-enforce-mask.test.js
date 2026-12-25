@@ -3305,6 +3305,7 @@ test('R16-P1-1: persisted knownPrefixes mask for a non-slot bundle stays masked 
       knownPrefixes: { [pkg]: ['r16ns_'] },
     }),
     services: { pluginManager: pm },
+    config: { pluginFetch: async () => { throw new Error('offline in test') } },
   })
   t.after(h.stop)
   await h.rt.load()

@@ -775,7 +775,9 @@ function cloudAuthRuntime(t, cleanup, { seed } = {}) {
       if (endpoint === 'secret-delete') secretBag.delete(body.name)
     },
   }
-  installCloudAuth(rt)
+  installCloudAuth(rt, {
+    fetchFn: async () => new Response('', { status: 204 }),
+  })
   cleanup.dispose(async () => { for (const stop of cleanups) await stop?.() })
   return { rt, home, warnings, secretBag }
 }
