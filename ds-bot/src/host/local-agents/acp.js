@@ -9,7 +9,7 @@ import { stripVTControlCharacters } from 'node:util'
 import { redactSecretsForLog } from '../../shared/secret-mask.js'
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
-import { EFFORT_ORDER, acpMode, ensureSecureSocketDir, isMetaToolCall, sortEfforts } from './engines.js'
+import { EFFORT_ORDER, acpMode, ensureSecureSocketDir, isMetaToolCall, mergeEfforts, mergeModels, sortEfforts } from './engines.js'
 import { stdioBridgePath } from './mcp-bridge.js'
 
 const CLIENT = { name: 'ds-bot', version: '1' }
@@ -2618,8 +2618,6 @@ export class AcpEngine {
   }
 
   discoveredModels(session) {
-    const seen = new Set()
-    const availableModels = []
     // The session's snapshot can go stale behind the catalog's enriched entries;
     // the union keeps extra ids the session alone knows while fresher _meta
     // evidence in the catalog wins per entry (#2564). A synthetic inference the
@@ -2652,12 +2650,7 @@ export class AcpEngine {
         && (configStamps.get(catalogConfig) ?? 0) > (configStamps.get(sessionConfig) ?? 0)
         ? catalogConfig
         : sessionConfig)
-    const union = pruneSyntheticBaseEntries(unionById(sessionModels, this.listed.models), config)
-    for (const entry of union) {
-      if (seen.has(catalogEntryId(entry))) continue
-      seen.add(catalogEntryId(entry))
-      availableModels.push(entry)
-    }
+    const availableModels = pruneSyntheticBaseEntries(unionById(sessionModels, this.listed.models), config)
     return this.modelsFromListing({
       configOptions: config,
       models: availableModels.length > 0 ? { availableModels } : undefined,
@@ -3134,7 +3127,7 @@ function confirmCatalogEntry(entry) {
   return { ...entry, _meta: meta }
 }
 
-function mergeCatalogEntry(previous, next, { stale = false } = {}) {
+function mergeCatalogEntry(previous, next, { stale = false, sameReply = false } = {}) {
   const nextMeta = next?._meta
   if (!Array.isArray(nextMeta?.reasoningEfforts)) return confirmCatalogEntry(previous)
   const nextObserved = nextMeta[OBSERVED_EFFORTS] === true
@@ -3153,6 +3146,11 @@ function mergeCatalogEntry(previous, next, { stale = false } = {}) {
   // level evidence over what a fresher answer already recorded.
   if (stale && Array.isArray(previous?._meta?.reasoningEfforts)) return previous
   const meta = { ...nextMeta, ...previous?._meta, reasoningEfforts: nextMeta.reasoningEfforts }
+  // Within one reply native rows can split a model's levels. A later reply
+  // can narrow or clear them, so never union levels across snapshots.
+  if (sameReply && previousNative && !nextObserved) {
+    meta.reasoningEfforts = [...previous._meta.reasoningEfforts, ...nextMeta.reasoningEfforts]
+  }
   if (nextObserved) meta[OBSERVED_EFFORTS] = true
   else delete meta[OBSERVED_EFFORTS]
   // The merged entry stays a synthetic inference only when both sides are:
@@ -3166,21 +3164,24 @@ function mergeCatalogEntry(previous, next, { stale = false } = {}) {
   }
 }
 
-function unionById(previous = [], next = [], { stale = false } = {}) {
-  const indexes = new Map()
-  const out = []
-  for (const entry of [...(Array.isArray(previous) ? previous : []), ...(Array.isArray(next) ? next : [])]) {
+function catalogById(entries) {
+  const byId = new Map()
+  for (const entry of Array.isArray(entries) ? entries : []) {
     const id = catalogEntryId(entry)
     if (id === '') continue
-    const index = indexes.get(id)
-    if (index === undefined) {
-      indexes.set(id, out.length)
-      out.push(entry)
-    } else {
-      out[index] = mergeCatalogEntry(out[index], entry, { stale })
-    }
+    const first = byId.get(id)
+    byId.set(id, first === undefined ? entry : mergeCatalogEntry(first, entry, { sameReply: true }))
   }
-  return out
+  return byId
+}
+
+function unionById(previous, next, options) {
+  const merged = catalogById(previous)
+  for (const [id, entry] of catalogById(next)) {
+    const prior = merged.get(id)
+    merged.set(id, prior === undefined ? entry : mergeCatalogEntry(prior, entry, options))
+  }
+  return [...merged.values()]
 }
 
 // Model entries of a CLI's plain listing command output (`agy models` style):
@@ -3236,10 +3237,11 @@ const normalizeThoughtOptions = options => (options ?? []).map(entry => ({
 
 export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtOptions } = {}) {
   const option = configOptionsOf(probe?.configOptions ?? [], 'model')
-  const available = probe?.models?.availableModels ?? []
   const thought = configOptionsOf(probe?.configOptions ?? [], 'thought_level')
   const thoughtOptions = normalizeThoughtOptions(thought?.options)
-  const configBases = (option?.options ?? []).map(entry => ({ id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value) }))
+  const configBases = mergeModels((option?.options ?? []).map(entry => ({
+    id: String(entry.id ?? entry.value ?? entry.name), name: String(entry.name ?? entry.id ?? entry.value),
+  })))
   if (modelScopedThoughtLevels && option !== undefined) {
     return configBases.map((model) => {
       const options = modelThoughtOptions?.get(model.id)
@@ -3261,8 +3263,8 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
     }
     return group
   }
-  const entries = available.map((entry) => {
-    const id = String(entry.modelId ?? entry.id ?? entry.name)
+  const available = catalogById(probe?.models?.availableModels)
+  const entries = Array.from(available, ([id, entry]) => {
     // Entries synthesized only to attach observed efforts (not CLI-listed
     // availableModels) keep exact-ID effort lookups but never participate in
     // `<base>-<tier>` suffix grouping, so separate selectable models such as
@@ -3279,18 +3281,9 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   // list is evidence the model has no levels and comes back as null; a missing
   // list is no evidence at all and comes back undefined.
   const nativeLevelsOf = (id) => {
-    const own = entries.find(item => item.id === id)?.entry?._meta?.reasoningEfforts
+    const own = available.get(id)?._meta?.reasoningEfforts
     if (!Array.isArray(own)) return undefined
-    const efforts = sortEfforts(own.map((entry) => {
-      const raw = typeof entry === 'string' ? entry : (entry?.id ?? entry?.value ?? entry?.name)
-      const effortId = String(raw ?? '').trim()
-      const label = typeof entry === 'string' ? effortId : String(entry?.name ?? entry?.label ?? raw ?? '').trim()
-      return {
-        id: effortId,
-        name: label || effortId,
-        ...(typeof entry === 'object' && entry?.description ? { description: String(entry.description) } : {}),
-      }
-    }).filter(entry => entry.id !== ''))
+    const efforts = mergeEfforts(effortEvidenceOf(own))
     return efforts.length > 0 ? efforts : null
   }
   // Variant tiers and the entry's own list both count as evidence: a catalog
@@ -3387,12 +3380,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
     out.push(own !== undefined && own !== null ? { id, name: String(entry.name ?? id), reasoning: { efforts: own } } : { id, name: String(entry.name ?? id) })
   }
 
-  const seen = new Set()
-  return out.filter((model) => {
-    if (seen.has(model.id)) return false
-    seen.add(model.id)
-    return true
-  })
+  return mergeModels(out)
 }
 
 function serversFor(mcp, mode = 'http') {
