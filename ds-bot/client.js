@@ -82647,6 +82647,10 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             itemCalls += 1;
             break;
           }
+          case "delete_bot":
+            homogeneous = false;
+            preview = t("Deleting a Bot");
+            break;
           case "create_group":
           case "update_group":
           case "delete_group":
