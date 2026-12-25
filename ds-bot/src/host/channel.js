@@ -3661,6 +3661,15 @@ export function install(rt) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.(({ sessionId, card, outcome }) => {
+    resolveUserQuestionWait({
+      sessionId,
+      kind: card?.view !== undefined ? 'view' : 'question',
+      cardId: card?.id,
+      status: outcome === 'replied' ? 'resolved' : 'cancelled',
+      resolution: { outcome },
+    })
+  })
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
@@ -3697,6 +3706,7 @@ export function install(rt) {
       },
     })
     return () => {
+      offCardClosed?.()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()

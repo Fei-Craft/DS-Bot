@@ -1637,6 +1637,9 @@ export function install(rt) {
   const snapshotOps = new Map()
   const pruneInBackground = () => pruneSnapshotsAsync().catch(error => rt.warn('ds-bot: memory snapshot cleanup failed: %s', error))
   let startupRecovery = Promise.resolve()
+  const offSessionForgotten = rt.onSessionForgotten?.((sessionId) => {
+    renewMemory(sessionId)
+  })
   ctx.effect(() => {
     startupRecovery = rt.load().then(async () => {
       if (snapshotPruneStopped) return
@@ -1661,6 +1664,7 @@ export function install(rt) {
       offSessionReleased?.()
       offSessionReleased = undefined
       snapshotPruneStopped = true
+      offSessionForgotten?.()
       clearInterval(timer)
       clearInterval(recycleTimer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values(), ...activeSweeps, writing])
