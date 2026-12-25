@@ -1083,7 +1083,42 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '' || typeof body.enabled !== 'boolean') throw invalid('Bundle name and enabled flag are required')
-        const res = await pm.setBundleEnabled(bundleName, body.enabled)
+        const usePreEnableGate = body.enabled
+          && typeof rt.plugins?.enableDshBundleGated === 'function'
+        const beforeTools = body.enabled && !usePreEnableGate ? rt.plugins?.snapshotHostToolNames?.() : null
+        const res = usePreEnableGate
+          ? await rt.plugins.enableDshBundleGated(bundleName, { allowReservedCua: true, deferUnmask: true })
+          : await pm.setBundleEnabled(bundleName, body.enabled)
+        const app = res?.application ?? res?.outcome
+        if (body.enabled && app === 'applied') {
+          if (!usePreEnableGate) {
+            await rt.plugins?.recordExternalBundleTools?.(bundleName, beforeTools).catch((error) => {
+              rt.warn?.('ds-bot: capture tools after bundle toggle failed: %s', error)
+            })
+          }
+          // Run security/slot enforcement before clearing restart-required masks so a killed,
+          // consent-drifted, or inactive slot bundle toggled on via Engine Settings is never transiently unmasked.
+          const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
+          })
+          const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, {
+            beforeTools,
+            enforcementGenBefore: genBefore,
+          }).catch((error) => {
+            rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
+            return null
+          })
+          if (synced?.maskCleared) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: post-unmask reconcile after bundle toggle failed: %s', error)
+            })
+          }
+          return res
+        }
+        await rt.plugins?.syncExternalBundleToggle?.(bundleName, body.enabled, res, { beforeTools }).catch((error) => {
+          rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
+        })
         await rt.reconcilePlugins?.().catch((error) => {
           rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
         })
@@ -1095,7 +1130,46 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const id = typeof body.id === 'string' ? body.id.trim() : ''
         if (id === '' || typeof body.enabled !== 'boolean') throw invalid('Plugin id and enabled flag are required')
-        return await pm.setPluginEnabled(id, body.enabled)
+        const ownerPkg = await rt.plugins?.resolvePluginOwnerBundle?.(id).catch(() => null)
+        const usePreEnableGate = body.enabled
+          && typeof rt.plugins?.enableDshPluginGated === 'function'
+        const beforeTools = body.enabled && !usePreEnableGate && ownerPkg ? rt.plugins?.snapshotHostToolNames?.() : null
+        const res = usePreEnableGate
+          ? await rt.plugins.enableDshPluginGated(id, { allowReservedCua: true, deferUnmask: true })
+          : await pm.setPluginEnabled(id, body.enabled)
+        const app = res?.application ?? res?.outcome
+        if (body.enabled && (app === 'applied' || app === 'restart-required')) {
+          if (app === 'applied' && !usePreEnableGate && ownerPkg) {
+            await rt.plugins?.recordExternalBundleTools?.(ownerPkg, beforeTools).catch((error) => {
+              rt.warn?.('ds-bot: capture tools after plugin toggle failed: %s', error)
+            })
+          }
+          const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
+          })
+          const synced = await rt.plugins?.syncExternalPluginToggle?.(id, true, res, {
+            beforeTools: app === 'applied' ? beforeTools : null,
+            ownerPkg,
+            enforcementGenBefore: genBefore,
+          }).catch((error) => {
+            rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
+            return null
+          })
+          if (synced?.maskCleared) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: post-unmask reconcile after plugin toggle failed: %s', error)
+            })
+          }
+          return res
+        }
+        await rt.plugins?.syncExternalPluginToggle?.(id, body.enabled, res, { beforeTools, ownerPkg }).catch((error) => {
+          rt.warn?.('ds-bot: sync after plugin toggle failed: %s', error)
+        })
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after plugin toggle failed: %s', error)
+        })
+        return res
       }
       case 'plugins-install': {
         writeCheck()
@@ -1106,7 +1180,138 @@ export function install(rt) {
         if (spec === '' || spec.length > MAX_SPEC_LENGTH || /[\x00-\x1f\x7f]/.test(spec)) {
           throw invalid('A valid plugin package spec is required')
         }
-        return await pm.installBundle(spec, { enabled: body.enabled !== false })
+        const enableAfterInstall = body.enabled !== false
+        const usePreEnableGate = enableAfterInstall
+          && typeof rt.plugins?.enableDshBundleGated === 'function'
+          && typeof pm.setBundleEnabled === 'function'
+        if (usePreEnableGate) {
+          // Install disabled first so platform, integrity, kill-list, and consent checks
+          // run BEFORE any installed plugin code can execute in the host process.
+          const res = await pm.installBundle(spec, { enabled: false })
+          const installApp = res?.application ?? res?.outcome
+          if (installApp === 'failed' || installApp === 'cancelled') {
+            return res
+          }
+          const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+          if (bundleName && installApp === 'restart-required') {
+            // Persist restart-required disable mask BEFORE gating enablement so a rejected
+            // gate (killed / consent-drifted / unverifiable) never leaves v1 tools unmasked.
+            await rt.plugins?.syncExternalBundleToggle?.(bundleName, false, res, { staleCodeRestart: true }).catch((error) => {
+              rt.warn?.('ds-bot: mask after restart-required bundle install failed: %s', error)
+            })
+          }
+          if (!bundleName) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after unidentified bundle install failed: %s', error)
+            })
+            throw refused('Installed plugin could not be identified for security verification; left disabled.')
+          }
+          let enableRes
+          try {
+            enableRes = await rt.plugins.enableDshBundleGated(bundleName, {
+              allowReservedCua: true,
+              deferUnmask: true,
+            })
+          } catch (gateError) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after rejected bundle install gate failed: %s', error)
+            })
+            throw gateError
+          }
+          const enableApp = enableRes?.application ?? enableRes?.outcome
+          if (installApp === 'restart-required') {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after restart-required bundle install failed: %s', error)
+            })
+            if (enableApp === 'failed' || enableApp === 'cancelled' || enableApp === 'overridden') {
+              return {
+                ...res,
+                application: enableRes?.application ?? enableApp,
+                ...(enableRes?.error ? { error: enableRes.error } : {}),
+                ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+              }
+            }
+            return res
+          }
+          if (enableApp === 'applied') {
+            const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: reconcile after gated bundle install failed: %s', error)
+            })
+            const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, enableRes, {
+              enforcementGenBefore: genBefore,
+            }).catch((error) => {
+              rt.warn?.('ds-bot: sync after gated bundle install failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after gated bundle install failed: %s', error)
+              })
+            }
+            return {
+              ...res,
+              application: enableRes?.application ?? res?.application,
+              ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+            }
+          }
+          if (enableApp === 'restart-required') {
+            await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, enableRes).catch((error) => {
+              rt.warn?.('ds-bot: sync after restart-required gated bundle install failed: %s', error)
+            })
+          }
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after gated bundle install failed: %s', error)
+          })
+          return {
+            ...res,
+            application: enableRes?.application ?? res?.application,
+            ...(enableRes?.error ? { error: enableRes.error } : {}),
+            ...(enableRes?.restartReason ? { restartReason: enableRes.restartReason } : {}),
+          }
+        }
+        const beforeTools = enableAfterInstall ? rt.plugins?.snapshotHostToolNames?.() : null
+        const res = await pm.installBundle(spec, { enabled: enableAfterInstall })
+        const app = res?.application ?? res?.outcome
+        const bundleName = await rt.plugins?.resolveInstalledBundleName?.(res, spec).catch(() => '') || ''
+        if (enableAfterInstall && app === 'applied') {
+          if (bundleName) {
+            await rt.plugins?.recordExternalBundleTools?.(bundleName, beforeTools).catch((error) => {
+              rt.warn?.('ds-bot: capture tools after bundle install failed: %s', error)
+            })
+          }
+          const genBefore = rt.plugins?.enforcementGeneration?.() ?? 0
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle install failed: %s', error)
+          })
+          if (bundleName) {
+            const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, {
+              beforeTools,
+              enforcementGenBefore: genBefore,
+            }).catch((error) => {
+              rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
+              return null
+            })
+            if (synced?.maskCleared) {
+              await rt.reconcilePlugins?.().catch((error) => {
+                rt.warn?.('ds-bot: post-unmask reconcile after bundle install failed: %s', error)
+              })
+            }
+          }
+          return res
+        }
+        if (bundleName && (app === 'restart-required' || (!enableAfterInstall && app === 'applied'))) {
+          await rt.plugins?.syncExternalBundleToggle?.(bundleName, enableAfterInstall, res, {
+            beforeTools,
+            ...(app === 'restart-required' ? { staleCodeRestart: true } : {}),
+          }).catch((error) => {
+            rt.warn?.('ds-bot: sync after bundle install failed: %s', error)
+          })
+        }
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after bundle install failed: %s', error)
+        })
+        return res
       }
       case 'plugins-remove': {
         writeCheck()
@@ -1114,7 +1319,15 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '') throw invalid('Bundle name is required')
-        return await pm.removeBundle(bundleName)
+        const beforeSurface = rt.plugins?.snapshotBundleToolSurface?.(bundleName) ?? null
+        const res = await pm.removeBundle(bundleName)
+        await rt.plugins?.syncExternalBundleRemove?.(bundleName, res, { beforeSurface }).catch((error) => {
+          rt.warn?.('ds-bot: sync after bundle remove failed: %s', error)
+        })
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after bundle remove failed: %s', error)
+        })
+        return res
       }
       case 'presets-list':
         return await readPresetsRoster()
