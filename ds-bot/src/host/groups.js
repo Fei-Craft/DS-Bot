@@ -7293,6 +7293,8 @@ export function install(rt) {
     }
     // Keep stopped images in the group history without making a later text-only turn wait for their reading again.
     const images = shown.flatMap(line => line.imageReadingStopped === true ? [] : (line.images ?? []))
+      // Inline images have no attachment handle. DSH rejects the entire turn for an empty block.
+      .filter(attachment => attachment != null)
     return { text, images, files, meta: nextMeta }
   }
 

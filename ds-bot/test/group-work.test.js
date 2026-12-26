@@ -6387,6 +6387,31 @@ for (const logged of [false, true]) test(`#3612 R4: completed image reading surv
   assert.deepEqual(line.images, [openingImage])
 })
 
+test('#3612 R4: a fresh turn gets only usable attachments after a completed reading races Stop', async t => {
+  const host = await start(t)
+  host.emit('r1', 'user/message', {
+    content: [
+      { type: 'text', text: 'Mixed image input' },
+      { type: 'image', mediaType: 'image/png', data: 'AA==', name: 'inline.png' },
+      { type: 'image', attachment: openingImage },
+    ],
+    source: { kind: 'user' },
+  })
+  rt.imagesForGroup = async () => {
+    queueMicrotask(() => rt.stopRoomRound('r1'))
+    return ['Completed reading']
+  }
+  await relayOpening(host, 'mixed-images')
+  await Promise.all(rt.roomRounds('r1'))
+  const next = host.round('after-mixed', host.say('@Tester Continue'))
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  const wake = host.begin('gc')
+  host.finish('gc', '[PASS]')
+  await waitRound(next)
+  assert.match(text(wake), /Completed reading/)
+  assert.deepEqual(wake.content.filter(block => block.type === 'image').map(block => block.attachment), [openingImage])
+})
+
 test('#3612 R4: a join aborted during deletion does not leave work behind if deletion rolls back', async t => {
   const host = await start(t)
   const reading = Promise.withResolvers()
