@@ -2983,12 +2983,19 @@ test('Official route cooldown expiry preserves runtime entry until observeQuota 
   await t.test('readRouteQuota after runtime cooldown expiry still triggers observeQuota and unblocks Bot', async (st) => {
     let clock = 1_760_000_000_000
     let returnHealthy = false
+    let readCount = 0
+    let firstReadDone
+    const waitFirstRead = new Promise((resolve) => { firstReadDone = resolve })
     patchPrototypeEngine(st, CodexEngine.prototype, {
       async onPrompt(_engine, session) {
         session.push({ type: 'error', error: Object.assign(new Error('429 official limit; resets in 1m'), { status: 429 }) })
       },
       onReadRateLimits() {
-        if (!returnHealthy) return exhaustedCodexPayload(Math.floor((clock + 60_000) / 1000))
+        readCount += 1
+        if (!returnHealthy) {
+          firstReadDone()
+          return exhaustedCodexPayload(Math.floor((clock + 60_000) / 1000))
+        }
         return {
           rateLimits: {
             limitId: 'codex',
@@ -3022,6 +3029,9 @@ test('Official route cooldown expiry preserves runtime entry until observeQuota 
       })),
       err => err.code === 'LOCAL_AGENT_QUOTA',
     )
+    // Wait for onQuotaExhausted's background refresh probe (exhausted snapshot) to settle out of inFlight.
+    await waitFirstRead
+    await new Promise(resolve => setImmediate(resolve))
     bots.bOfficial.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', sessionId: 'exp-unblock-1', at: clock }
 
     // 2) Advance clock past cooldownUntil; readRouteQuota returns healthy snapshot.
@@ -3030,6 +3040,8 @@ test('Official route cooldown expiry preserves runtime entry until observeQuota 
     returnHealthy = true
     const view = await rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
     assert.equal(view.status, 'ok')
+    assert.ok(readCount >= 2, 'must run a fresh healthy probe after cooldown expiry')
+    assert.ok((view.groups?.[0]?.windows?.[0]?.remainingFraction ?? 0) > 0, 'fresh probe must return healthy remaining quota')
     assert.equal(bots.bOfficial.blocked, undefined, 'readRouteQuota must unblock Bot when healthy quota arrives after cooldown expiry')
     assert.deepEqual(kickoffs, ['bOfficial'])
   })
