@@ -2129,13 +2129,83 @@ test('an engine without levels reports none', async (t) => {
 })
 
 // Codex 0.153+ asks before every MCP tool call under on-request (#1089).
-test('codex app-server: approves tool calls on DS Bot\'s own MCP server, refuses others', async (t) => {
+test('codex app-server: auto-approves DS Bot MCP, bridges external MCP approvals, and refuses form elicitations', async (t) => {
   const adapter = makeAdapter()
-  t.after(() => adapter.dispose())
-  const answer = async (sessionId, text) => JSON.parse((await collect(adapter.stream(options(sessionId, [user('m1', text)], { provider: 'local-codex-cli' })))).text)
-  assert.deepEqual(await answer('s1', 'elicit dsbot mcp_tool_call'), { action: 'accept', content: null, _meta: null })
-  assert.deepEqual(await answer('s2', 'elicit github mcp_tool_call'), { error: -32601 })
-  assert.deepEqual(await answer('s3', 'elicit dsbot form'), { error: -32601 })
+  const readOnly = makeAdapter({ preset: 'read-only' })
+  const fullAccess = makeAdapter({ preset: 'danger-full-access' })
+  const review = makeAdapter({ preset: 'workspace-write' })
+  t.after(() => Promise.all([adapter.dispose(), readOnly.dispose(), fullAccess.dispose(), review.dispose()]))
+  const answer = async (target, sessionId, text) => {
+    const out = await collect(target.stream(options(sessionId, [user('m1', text)], { provider: 'local-codex-cli' })))
+    return { out, json: JSON.parse(out.text) }
+  }
+
+  // DS Bot's own loopback MCP stays auto-accepted with no approval card even in read-only mode.
+  const own = await answer(adapter, 's1', 'elicit dsbot mcp_tool_call')
+  assert.equal(own.out.calls.length, 0)
+  assert.deepEqual(own.json, { action: 'accept', content: null, _meta: null })
+  const ownReadOnly = await answer(readOnly, 's-ro-own', 'elicit dsbot mcp_tool_call')
+  assert.equal(ownReadOnly.out.calls.length, 0)
+  assert.deepEqual(ownReadOnly.json, { action: 'accept', content: null, _meta: null })
+
+  // External MCP tool-call approvals surface approve_agent_action and honor allow / deny (#4580).
+  const askAllow = await collect(adapter.stream(options('s2-allow', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(askAllow.calls[0]?.name, 'approve_agent_action')
+  const askArgs = JSON.parse(askAllow.calls[0].arguments)
+  assert.match(askArgs.action, /^\[external MCP "github"\] tool "list_bots": /)
+  assert.equal(JSON.parse(askArgs.detail).serverName, 'github')
+  assert.equal(JSON.parse(askArgs.detail)._meta.tool_name, 'list_bots')
+  const allowed = await collect(adapter.stream(options('s2-allow', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', askAllow.calls[0].id, JSON.stringify({ decision: 'allow' }))], { provider: 'local-codex-cli' })))
+  assert.deepEqual(JSON.parse(allowed.text), { action: 'accept', content: null, _meta: null })
+
+  const askDeny = await collect(adapter.stream(options('s2-deny', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(askDeny.calls[0]?.name, 'approve_agent_action')
+  const denied = await collect(adapter.stream(options('s2-deny', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', askDeny.calls[0].id, 'denied', true)], { provider: 'local-codex-cli' })))
+  assert.deepEqual(JSON.parse(denied.text), { action: 'decline', content: null, _meta: null })
+
+  // Stop / cancelApproval while suspended clears the card, ends the turn, and lets the next prompt start fresh.
+  const askStop = await collect(adapter.stream(options('s2-stop', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(askStop.calls[0]?.name, 'approve_agent_action')
+  assert.equal(adapter.live.get('s2-stop')?.state, 'suspended')
+  assert.equal(adapter.cancelApproval('s2-stop', askStop.calls[0].id, 'the turn was stopped'), true)
+  assert.equal(adapter.live.get('s2-stop')?.state, 'idle')
+  assert.equal(adapter.live.get('s2-stop')?.pending.size, 0)
+  const afterStop = await collect(adapter.stream(options('s2-stop', [user('m1', 'elicit github mcp_tool_call'), user('m2', 'elicit dsbot mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.deepEqual(JSON.parse(afterStop.text), { action: 'accept', content: null, _meta: null })
+
+  // closeLive without error (e.g. route change) settles pending approval callbacks instead of hanging.
+  const askClose = await collect(adapter.stream(options('s2-close', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(askClose.calls[0]?.name, 'approve_agent_action')
+  const liveClose = adapter.live.get('s2-close')
+  assert.equal(liveClose?.pending.size, 1)
+  let closedOutcome
+  const origResolve = liveClose.pending.get(askClose.calls[0].id).resolve
+  liveClose.pending.get(askClose.calls[0].id).resolve = (result) => {
+    closedOutcome = result
+    origResolve(result)
+  }
+  await adapter.closeLive(liveClose)
+  assert.equal(closedOutcome?.isError, true)
+  assert.equal(liveClose.pending.size, 0)
+
+  // Preset policies apply identically to external MCP tool-call approvals.
+  const roDenied = await answer(readOnly, 's-ro-ext', 'elicit github mcp_tool_call')
+  assert.equal(roDenied.out.calls.length, 0)
+  assert.match(roDenied.out.thinking, /Blocked in read-only mode/)
+  assert.deepEqual(roDenied.json, { action: 'decline', content: null, _meta: null })
+
+  const fullAllowed = await answer(fullAccess, 's-full-ext', 'elicit github mcp_tool_call')
+  assert.equal(fullAllowed.out.calls.length, 0)
+  assert.deepEqual(fullAllowed.json, { action: 'accept', content: null, _meta: null })
+
+  const reviewAsked = await collect(review.stream(options('s-full-review', [user('m1', 'elicit github mcp_tool_call')], { provider: 'local-codex-cli' })))
+  assert.equal(reviewAsked.calls[0]?.name, 'approve_agent_action')
+  const reviewDenied = await collect(review.stream(options('s-full-review', [user('m1', 'elicit github mcp_tool_call'), toolResult('m2', reviewAsked.calls[0].id, JSON.stringify({ decision: 'deny' }))], { provider: 'local-codex-cli' })))
+  assert.deepEqual(JSON.parse(reviewDenied.text), { action: 'decline', content: null, _meta: null })
+
+  // Non-tool-call elicitations keep returning -32601 on both internal and external servers.
+  assert.deepEqual((await answer(adapter, 's3', 'elicit dsbot form')).json, { error: -32601 })
+  assert.deepEqual((await answer(adapter, 's4', 'elicit github form')).json, { error: -32601 })
 })
 
 test('claude stream-json: thinking, activity line, usage', async (t) => {

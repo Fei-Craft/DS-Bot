@@ -277,8 +277,7 @@ test('Codex uses command execution cwd and the host thread cwd for file approval
   assert.equal((await ask('item/commandExecution/requestApproval', { input: { cwd } })).cwd, undefined)
 })
 
-test('missing external cwd opens an answerable manual card without invoking the reviewer', async t => {
-  const { rt } = setup(t)
+function installReviewCards(t, rt) {
   const listeners = new Map()
   const disposers = []
   const review = reviewer()
@@ -297,6 +296,12 @@ test('missing external cwd opens an answerable manual card without invoking the 
   Object.assign(rt.ctx.llm, review.ctx.llm)
   installApprovals(rt)
   t.after(() => disposers.forEach(dispose => dispose?.()))
+  return review
+}
+
+test('missing external cwd opens an answerable manual card without invoking the reviewer', async t => {
+  const { rt } = setup(t)
+  const review = installReviewCards(t, rt)
   const result = rt.localAgentTools[0].execute({ action: 'Run Bash', cwd, detail: JSON.stringify(request) }, {
     agent, name: 'approve_agent_action', callId: 'model-claimed',
   })
@@ -307,4 +312,191 @@ test('missing external cwd opens an answerable manual card without invoking the 
   assert.equal(review.inputs.length, 0)
   rt.answerApproval(entry.id, 'reject')
   assert.deepEqual(JSON.parse(await result), { decision: 'deny' })
+})
+
+test('approve_agent_action cancels the suspended local-agent turn on abort or cancelled outcome, not on normal reject', async t => {
+  const { adapter, rt } = setup(t)
+  const makeLive = () => {
+    let cancelCalls = 0
+    let resolved
+    const live = {
+      sessionId: 's',
+      dead: false,
+      state: 'suspended',
+      events: [],
+      queue: [],
+      scheduleIdle() {},
+      engineSession: { dead: false },
+      engine: { cancel: () => { cancelCalls += 1 } },
+      pending: new Map([['driver-call', { name: 'approve_agent_action', resolve: value => { resolved = value } }]]),
+    }
+    adapter.live.set('s', live)
+    return { live, getCancelCalls: () => cancelCalls, getResolved: () => resolved }
+  }
+
+  // Normal rejection leaves the turn alive so the CLI receives the decline and continues.
+  rt.requestActionApproval = async () => 'rejected'
+  const rejected = makeLive()
+  const rejectRes = JSON.parse(await rt.localAgentTools[0].execute(
+    { action: 'Run tool' },
+    { agent, name: 'approve_agent_action', callId: 'driver-call', signal: new AbortController().signal },
+  ))
+  assert.deepEqual(rejectRes, { decision: 'deny' })
+  assert.equal(rejected.getCancelCalls(), 0)
+  assert.equal(rejected.live.state, 'suspended')
+
+  // Cancelled outcome while waiting stops the suspended turn and settles the pending callback.
+  rt.requestActionApproval = async () => 'cancelled'
+  const cancelled = makeLive()
+  const cancelRes = JSON.parse(await rt.localAgentTools[0].execute(
+    { action: 'Run tool' },
+    { agent, name: 'approve_agent_action', callId: 'driver-call', signal: new AbortController().signal },
+  ))
+  assert.deepEqual(cancelRes, { decision: 'deny' })
+  assert.equal(cancelled.getCancelCalls(), 1)
+  assert.equal(cancelled.live.state, 'idle')
+  assert.equal(cancelled.live.pending.size, 0)
+  assert.equal(cancelled.getResolved()?.isError, true)
+
+  // Already-aborted exec.signal stops the suspended turn before opening a card.
+  const aborted = makeLive()
+  const ac = new AbortController()
+  ac.abort()
+  const abortRes = JSON.parse(await rt.localAgentTools[0].execute(
+    { action: 'Run tool' },
+    { agent, name: 'approve_agent_action', callId: 'driver-call', signal: ac.signal },
+  ))
+  assert.deepEqual(abortRes, { decision: 'deny' })
+  assert.equal(aborted.getCancelCalls(), 1)
+  assert.equal(aborted.live.state, 'idle')
+  assert.equal(aborted.live.pending.size, 0)
+})
+
+function mcpRequest(engine, thread, params = {}) {
+  return engine.onRequest('mcpServer/elicitation/request', {
+    threadId: thread.threadId, turnId: thread.turnId, serverName: 'notion',
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'update' }, ...params,
+  })
+}
+
+async function pendingMcp(adapter, engine, id, params) {
+  const thread = engine.threadFor(id)
+  thread.threadId = 'thread-' + id
+  thread.turnId = 'turn-' + id
+  thread.cwd = cwd
+  const response = mcpRequest(engine, thread, params)
+  const event = await thread.next()
+  const { call, live } = await bridge(adapter, event, id)
+  Object.assign(live, { engine, engineSession: thread, spec: { kind: 'codex' }, queue: [], waiters: [] })
+  return { live, thread, event, call, response }
+}
+
+for (const operation of ['close', 'stop']) {
+  test('Codex MCP ' + operation + ' cancels active and queued approvals on just one shared thread', async t => {
+    const { adapter } = setup(t)
+    const engine = new CodexEngine('local-codex-cli', {})
+    const sent = []
+    engine.peer = { request: async (method, params) => { sent.push([method, params]) } }
+    const a = await pendingMcp(adapter, engine, 'a')
+    const b = await pendingMcp(adapter, engine, 'b')
+    const queued = mcpRequest(engine, a.thread)
+    a.live.events.push(await a.thread.next())
+    adapter.recordApprovalDecision('a', a.call.id, 'allow')
+    if (operation === 'close') await adapter.closeLive(a.live)
+    else adapter.stopTurn(a.live, 'stopped')
+    assert.deepEqual((await Promise.all([a.response, queued])).map(r => r.action), ['cancel', 'cancel'])
+    assert.deepEqual(sent, [['turn/interrupt', { threadId: 'thread-a', turnId: 'turn-a' }]])
+    assert.equal(adapter.approvalDecisions.has('a'), false)
+    assert.equal(a.live.pending.size, 0)
+    assert.equal(b.event.isSettled(), false)
+    assert.equal(b.thread.turnId, 'turn-b')
+    assert.equal(engine.threads.get('b'), b.thread)
+    b.live.pending.get(b.call.id).resolve({ text: '{"decision":"allow"}' })
+    assert.equal((await b.response).action, 'accept')
+    engine.forget('a')
+  })
+}
+
+test('Codex MCP clean close retires only approvals and leaves ordinary tool callbacks alone', async t => {
+  const { adapter } = setup(t)
+  const engine = new CodexEngine('local-codex-cli', {})
+  const { live, call, response } = await pendingMcp(adapter, engine, 's')
+  const tool = { name: 'browser_task', resolve: () => assert.fail('ordinary tool answered as an approval') }
+  live.pending.set('browser-1', tool)
+  await adapter.closeLive(live)
+  assert.equal((await response).action, 'cancel')
+  assert.equal(live.pending.has(call.id), false)
+  assert.equal(live.pending.get('browser-1'), tool)
+})
+
+test('an aborted approve_agent_action cannot record a late allow under its root call', async t => {
+  const { adapter, rt } = setup(t)
+  const engine = new CodexEngine('local-codex-cli', {})
+  const { call, response } = await pendingMcp(adapter, engine, 's')
+  const controller = new AbortController()
+  rt.requestActionApproval = async () => { controller.abort(); return 'allowed-once' }
+  const result = await rt.localAgentTools[0].execute(JSON.parse(call.arguments), {
+    agent, name: call.name, rootCallId: call.id, callId: 'nested', signal: controller.signal,
+  })
+  assert.equal((await response).action, 'cancel')
+  assert.deepEqual(JSON.parse(result), { decision: 'deny' })
+  assert.equal(adapter.approvalDecisions.has('s'), false)
+})
+
+test('external MCP preview prioritizes masked tool parameters over long labels and metadata', async t => {
+  const { adapter, rt } = setup(t)
+  const engine = new CodexEngine('local-codex-cli', {})
+  rt.redactSecrets = value => value.replaceAll('fixture-secret', '[hidden]')
+  rt.redactGroupVault = (id, value) => value.replaceAll('fixture-room', '[room]')
+  let card
+  rt.requestActionApproval = async request => { card = request; return 'rejected' }
+  const { call } = await pendingMcp(adapter, engine, 's', {
+    serverName: 'notion'.repeat(90), message: 'm'.repeat(180),
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'update'.repeat(90), padding: 'x'.repeat(500),
+      tool_params: { page: 'page-1', token: 'fixture-secret', room: 'fixture-room', old_str: 'a'.repeat(500), new_str: 'replacement' } },
+  })
+  await rt.localAgentTools[0].execute(JSON.parse(call.arguments), { agent, callId: call.id, name: call.name })
+  assert.match(card.reason, /page-1/)
+  assert.match(card.reason, /replacement/)
+  assert.match(card.reason, /\[hidden\]/)
+  assert.match(card.reason, /\[room\]/)
+  assert.doesNotMatch(card.reason, /fixture-|padding/)
+  assert.equal(card.reason, card.displayReason.en)
+  assert.ok(card.reason.includes('…') && card.reason.length <= 500 && card.reason.isWellFormed())
+})
+
+test('closing a Codex MCP turn withdraws its pending review card before any late allow', async t => {
+  const { adapter, rt } = setup(t)
+  const review = installReviewCards(t, rt)
+  delete adapter.deps.reviewFor
+  const engine = new CodexEngine('local-codex-cli', {})
+  const { live, response, call } = await pendingMcp(adapter, engine, 's', {
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'update', tool_params: { page: 'page-1' } },
+  })
+  const result = rt.localAgentTools[0].execute(JSON.parse(call.arguments), { agent, name: call.name, callId: call.id })
+  for (let n = 0; n < 50 && rt.approvalsView()[0]?.review?.status !== 'manual'; n++) await new Promise(resolve => setImmediate(resolve))
+  const entry = rt.approvalsView()[0]
+  assert.equal(entry?.answerable, true)
+  assert.equal(entry.review?.status, 'manual')
+  assert.equal(review.inputs.length, 0)
+  await adapter.closeLive(live)
+  assert.equal(rt.approvalsView().length, 0)
+  assert.equal((await response).action, 'cancel')
+  assert.deepEqual(JSON.parse(await result), { decision: 'deny' })
+})
+
+test('MCP approval redacts a stored secret before the 500-character preview cuts through it', async t => {
+  const { adapter, rt } = setup(t)
+  const engine = new CodexEngine('local-codex-cli', {})
+  const secret = 'fixture-key-'.repeat(45)
+  rt.redactSecrets = value => value.replaceAll(secret, '[hidden]')
+  let card
+  rt.requestActionApproval = async request => { card = request; return 'rejected' }
+  const { call } = await pendingMcp(adapter, engine, 's', {
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'update', tool_params: { token: secret } },
+  })
+  await rt.localAgentTools[0].execute(JSON.parse(call.arguments), { agent, callId: call.id, name: call.name })
+  assert.doesNotMatch(card.reason, /fixture-key/)
+  assert.match(card.reason, /\[hidden\]/)
+  assert.equal(card.reason, card.displayReason.en)
 })

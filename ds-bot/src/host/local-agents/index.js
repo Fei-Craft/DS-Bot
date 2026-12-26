@@ -12,7 +12,7 @@ import { splitRef } from '../text.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
-import { CodexEngine } from './codex.js'
+import { CodexEngine, mcpApprovalReason } from './codex.js'
 import { ClaudeEngine } from './claude.js'
 import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf } from './accounts.js'
 import {
@@ -1038,6 +1038,7 @@ export function install(rt, {
     localAgentOnly: true,
     async execute(args, exec) {
       if (exec.signal?.aborted) {
+        adapter.cancelApproval?.(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'the turn was stopped')
         adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
         return JSON.stringify({ decision: 'deny' })
       }
@@ -1047,20 +1048,33 @@ export function install(rt, {
       }
       const approval = ctx.get?.('approval')
       if (approval === undefined || exec.agent?.session === undefined) return 'denied: approvals are not available here'
-      const text = `${args.action}${args.detail ? `\n${args.detail}` : ''}`
+      const sid = exec.agent.session.id
+      const pending = adapter.pendingApproval(sid, exec.callId)
+        ?? (exec.rootCallId !== undefined ? adapter.pendingApproval(sid, exec.rootCallId) : undefined)
+      const evidence = pending?.approvalEvidence
+      const mcp = pending?.mcpApproval
+      const signal = mcp && exec.signal ? AbortSignal.any([mcp.signal, exec.signal]) : mcp?.signal ?? exec.signal
+      const reason = mcp ? mcpApprovalReason(mcp.params, value => {
+        const masked = rt.redactSecrets?.(String(value)) ?? String(value)
+        return rt.redactGroupVault?.(sid, masked) ?? masked
+      }) : `${args.action}${args.detail ? `\n${args.detail}` : ''}`.slice(0, 500)
       const request = {
         agent: exec.agent,
         toolName: exec.name,
         ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
-        reason: text.slice(0, 500),
-        displayReason: { en: text.slice(0, 500) },
-        ...(exec.signal ? { signal: exec.signal } : {}),
+        reason,
+        displayReason: { en: reason },
+        ...(signal ? { signal } : {}),
       }
-      const evidence = adapter.approvalEvidence(exec.agent.session.id, exec.callId)
-        ?? (exec.rootCallId !== undefined ? adapter.approvalEvidence(exec.agent.session.id, exec.rootCallId) : undefined)
       const outcome = await (rt.requestActionApproval
         ? rt.requestActionApproval(request, evidence, { allowFullAccess: true })
         : approval.request(request))
+      // A retired elicitation must not stop its replacement turn.
+      if (mcp?.signal.aborted) return JSON.stringify({ decision: 'deny' })
+      if (exec.signal?.aborted || outcome === 'cancelled') {
+        adapter.cancelApproval(sid, exec.rootCallId ?? exec.callId, 'the turn was stopped')
+        return JSON.stringify({ decision: 'deny' })
+      }
       // The adapter decides the CLI's option from this structured result;
       // only an explicit {"decision":"allow"} counts. Report it in-process too:
       // under PTC the text DSH hands back is run_code's rendered output, not
