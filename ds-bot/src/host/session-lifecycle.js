@@ -244,17 +244,7 @@ export function install(rt) {
       }
     }
     if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
-      if (reason === 'idle-unload') {
-        if (forced) {
-          const existing = deferredSiblingReleases.get(sessionId)
-          if (existing !== undefined) {
-            existing.force = true
-          } else if (listeners.size > 0) {
-            deferredSiblingReleases.set(sessionId, { listeners: new Map(listeners), reason, force: true })
-          }
-        }
-        return true
-      }
+      if (reason === 'idle-unload') return true
       // Preserve live-turn runtime mounts (tools, command shields, capabilities, turn state)
       // while dsh-adapter retains an active turn across permanent release; flush them once
       // deferred release finalizes (or discard if the session unarchives first).

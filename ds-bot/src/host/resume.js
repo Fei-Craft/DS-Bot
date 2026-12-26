@@ -1306,7 +1306,7 @@ export function install(rt) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
       try {
-        const heldRecovery = rt.recoverUnarchivedHeldWorks?.({ coordDb, force: true })
+        const heldRecovery = rt.recoverUnarchivedHeldWorks?.({ coordDb, force: true, concurrency: deliveryConcurrency })
         if (heldRecovery?.promise !== undefined) await heldRecovery.promise
       } catch (error) {
         rt.warn?.('ds-bot: recovering unarchived held works on startup failed: %s', error?.message ?? error)
