@@ -299,10 +299,12 @@ export function Collapse({ open, className = '', innerClassName = '', children }
   }, open ? children : last.current))
 }
 
-// Moves keyboard focus through enabled menu items on ArrowDown, ArrowUp, Home and End.
-export function stepMenuFocus(menu, event, trigger) {
+const MENU_ITEMS = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'
+
+// Moves keyboard focus through enabled menu items, or the rows `rows` selects, on ArrowDown, ArrowUp, Home and End.
+export function stepMenuFocus(menu, event, trigger, rows = MENU_ITEMS) {
   if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
-  const items = Array.from(menu.querySelectorAll('button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'))
+  const items = Array.from(menu.querySelectorAll(rows))
   if (items.length === 0) return false
   const target = document.activeElement
   const current = items.indexOf(target)
