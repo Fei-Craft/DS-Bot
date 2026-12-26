@@ -1200,7 +1200,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const visibleCommunity = communityDiscover.slice(0, discoverLimit)
   const remainingCommunity = Math.max(0, communityDiscover.length - visibleCommunity.length)
 
-  return h('div', { className: 'bt-plugins-page', 'aria-busy': loading || undefined },
+  return h('div', { className: 'bt-plugins-page', 'aria-busy': (loading || (refreshing && !view)) || undefined },
     banners,
     h('div', { className: 'bt-plg-bar' },
       // Two filters that show the same list are no choice (unless deep-linked into a specific filter).
@@ -1248,7 +1248,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           onClick: () => { setSourceFilter(id); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
         }, label))) : null) : null,
     category === 'all' && !normalizedQuery && sourceFilter === 'all' ? windowPlugins : null,
-    loading && !view
+    (loading || refreshing) && !view
       ? h(DelayedLoading, null, h(PluginsSkeleton))
       : initialLoadError
         ? initialLoadErrorCard
@@ -1340,7 +1340,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               className: 'bt-soft bt-soft-sm',
               onClick: () => setDiscoverLimit(n => n + DISCOVER_PAGE_SIZE),
             }, t('Show more ({count})', { count: remainingCommunity }))) : null) : null,
-        !error && view !== null && !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
+        view !== null && !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],

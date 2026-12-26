@@ -1084,6 +1084,89 @@ test('PluginsPage keeps non-dismissible Retry when initial load fails inside Cus
   }
 })
 
+test('PluginsPage renders DelayedLoading skeleton when footer Refresh is clicked after initial load failure', async () => {
+  let resolveRefresh
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.reject(new Error('Initial catalog failed')),
+      pluginsCatalogRefresh: () => new Promise((resolve) => { resolveRefresh = resolve }),
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const failedTree = run.draw()
+    assert.match(textOf(failedTree), /Initial catalog failed/)
+    const refreshBtn = findAll(failedTree, n => n.type === 'button' && n.props?.className?.includes('bt-plg-refresh'))[0]
+    assert.ok(refreshBtn)
+
+    refreshBtn.props.onClick()
+    const refreshingImmediate = run.draw()
+    assert.equal(refreshingImmediate.props['aria-busy'], true, 'page must mark aria-busy while refreshing with view === null')
+    assert.equal(findAll(refreshingImmediate, n => n.props?.className === 'bt-plg-empty').length, 0)
+
+    await new Promise(r => setTimeout(r, 180))
+    const refreshingDelayed = run.draw()
+    const skeleton = findAll(refreshingDelayed, n => n.props?.className === 'bt-plg-skeleton')[0]
+    assert.ok(skeleton, 'DelayedLoading must render PluginsSkeleton while refreshing with view === null')
+
+    resolveRefresh(SAMPLE_VIEW)
+    await flush()
+    const recovered = run.draw()
+    assert.match(textOf(recovered), /Browser control/)
+  } finally {
+    run.unmount()
+  }
+})
+
+test('PluginsPage still shows No matching plugins when a catalog is loaded and a refresh error banner is active', async () => {
+  const largeView = {
+    ...SAMPLE_VIEW,
+    plugins: [
+      ...SAMPLE_VIEW.plugins,
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `dsh:@vendor/plugin-${i}`,
+        name: `Plugin ${i}`,
+        description: `Helper plugin ${i}`,
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: false,
+        enabled: false,
+        active: false,
+        status: 'available',
+      })),
+    ],
+  }
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => Promise.resolve(largeView),
+      pluginsCatalogRefresh: () => Promise.reject(new Error('Refresh error banner')),
+    },
+  })
+  try {
+    run.draw()
+    await flush()
+    const loadedTree = run.draw()
+    const refreshBtn = findAll(loadedTree, n => n.type === 'button' && n.props?.className?.includes('bt-plg-refresh'))[0]
+    assert.ok(refreshBtn)
+    refreshBtn.props.onClick()
+    await flush()
+    const afterRefreshFail = run.draw()
+    assert.match(textOf(afterRefreshFail), /Refresh error banner/)
+
+    // Filter with a query that matches no plugins while the error banner is still visible.
+    const searchInput = findAll(afterRefreshFail, n => n.type === 'input' && n.props?.type === 'search')[0]
+    assert.ok(searchInput, 'search input must be rendered')
+    searchInput.props.onChange({ target: { value: 'zzzz-no-such-plugin' } })
+    const filteredTree = run.draw()
+    assert.match(textOf(filteredTree), /Refresh error banner/)
+    assert.match(textOf(filteredTree), /No matching plugins/, 'No matching plugins must still render when view !== null even if an error banner is shown')
+  } finally {
+    run.unmount()
+  }
+})
+
 test('PluginsPage hides @deepseek-ai/dsh-cua-bundle, renders unsupported installed plugins cleanly without raw code, attaches browser error to stage, and uses full-width list for installed plugins', async () => {
   const linuxSandboxView = {
     managerAvailable: true,

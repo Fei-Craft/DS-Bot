@@ -84,24 +84,31 @@ export function FeedbackPage({ actions, run, Section, Row }) {
     }
     return next
   }, (failure) => {
-    if (aliveRef.current && ticket === latestRef.current) {
-      if (!hasReportRef.current) setLoadError(hostText(failure?.message ?? String(failure)))
-      setLoading(false)
+    if (!aliveRef.current || ticket !== latestRef.current) return null
+    setLoading(false)
+    if (!hasReportRef.current) {
+      setLoadError(hostText(failure?.message ?? String(failure)))
+      return null
     }
     throw failure
   })
   const load = () => fetchReport().then(() => undefined)
-  const loadInitial = () => {
+  const loadInitial = (clearOuter = false) => {
     const ticket = ++latestRef.current
     setLoading(true)
     setLoadError('')
     return fetchReport(ticket)
-      .then(() => undefined)
+      .then((next) => {
+        if (clearOuter && next && aliveRef.current && ticket === latestRef.current) {
+          void run(Promise.resolve())
+        }
+      })
       .catch(() => undefined)
   }
   useEffect(() => { void loadInitial() }, [])
 
   const copyReport = () => run(fetchReport().then(async (next) => {
+    if (!next) return
     const copied = await copy(next.markdown)
     setNote(copied ? t('Copied the diagnostics.') : t('Could not copy. Select the text below and copy it.'))
     if (!copied) setPreview(true)
@@ -110,6 +117,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   const openIssue = () => {
     const target = issueWindow()
     run(fetchReport().then(async (next) => {
+      if (!next) return
       const copied = await copy(next.markdown)
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown })
       if (target.go(url)) {
@@ -157,7 +165,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
       report === null && loadError
         ? h('div', { key: 'load-error', className: 'bt-set-row bt-fb-err-row', role: 'alert' },
             h('span', { className: 'bt-danger bt-set-hint' }, loadError),
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: loading, onClick: () => void loadInitial() }, t('Retry')))
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: loading, onClick: () => void loadInitial(true) }, t('Retry')))
         : report === null
           ? h(DelayedLoading, { key: 'loading' }, h(FeedbackErrorsSkeleton))
           : null,

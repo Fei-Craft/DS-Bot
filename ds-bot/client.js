@@ -89632,23 +89632,30 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
     }
     return next;
   }, (failure) => {
-    if (aliveRef.current && ticket === latestRef.current) {
-      if (!hasReportRef.current) setLoadError(hostText(failure?.message ?? String(failure)));
-      setLoading(false);
+    if (!aliveRef.current || ticket !== latestRef.current) return null;
+    setLoading(false);
+    if (!hasReportRef.current) {
+      setLoadError(hostText(failure?.message ?? String(failure)));
+      return null;
     }
     throw failure;
   });
   const load = () => fetchReport().then(() => void 0);
-  const loadInitial = () => {
+  const loadInitial = (clearOuter = false) => {
     const ticket = ++latestRef.current;
     setLoading(true);
     setLoadError("");
-    return fetchReport(ticket).then(() => void 0).catch(() => void 0);
+    return fetchReport(ticket).then((next) => {
+      if (clearOuter && next && aliveRef.current && ticket === latestRef.current) {
+        void run2(Promise.resolve());
+      }
+    }).catch(() => void 0);
   };
   (0, import_react78.useEffect)(() => {
     void loadInitial();
   }, []);
   const copyReport = () => run2(fetchReport().then(async (next) => {
+    if (!next) return;
     const copied = await copy(next.markdown);
     setNote(copied ? t("Copied the diagnostics.") : t("Could not copy. Select the text below and copy it."));
     if (!copied) setPreview(true);
@@ -89657,6 +89664,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   const openIssue = () => {
     const target = issueWindow();
     run2(fetchReport().then(async (next) => {
+      if (!next) return;
       const copied = await copy(next.markdown);
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown });
       if (target.go(url)) {
@@ -89719,7 +89727,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
         "div",
         { key: "load-error", className: "bt-set-row bt-fb-err-row", role: "alert" },
         (0, import_react78.createElement)("span", { className: "bt-danger bt-set-hint" }, loadError),
-        (0, import_react78.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: loading, onClick: () => void loadInitial() }, t("Retry"))
+        (0, import_react78.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: loading, onClick: () => void loadInitial(true) }, t("Retry"))
       ) : report === null ? (0, import_react78.createElement)(DelayedLoading, { key: "loading" }, (0, import_react78.createElement)(FeedbackErrorsSkeleton)) : null,
       report !== null && shown.length === 0 ? (0, import_react78.createElement)(Row4, { label: t("No errors recorded."), hint: t("Failed model calls and DS Bot problems show here, newest first.") }) : shown.map((entry, index) => (0, import_react78.createElement)(
         "div",
@@ -100924,7 +100932,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const remainingCommunity = Math.max(0, communityDiscover.length - visibleCommunity.length);
   return (0, import_react98.createElement)(
     "div",
-    { className: "bt-plugins-page", "aria-busy": loading || void 0 },
+    { className: "bt-plugins-page", "aria-busy": loading || refreshing && !view || void 0 },
     banners,
     (0, import_react98.createElement)(
       "div",
@@ -101004,7 +101012,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       ) : null
     ) : null,
     category === "all" && !normalizedQuery && sourceFilter === "all" ? windowPlugins : null,
-    loading && !view ? (0, import_react98.createElement)(DelayedLoading, null, (0, import_react98.createElement)(PluginsSkeleton)) : initialLoadError ? initialLoadErrorCard : [
+    (loading || refreshing) && !view ? (0, import_react98.createElement)(DelayedLoading, null, (0, import_react98.createElement)(PluginsSkeleton)) : initialLoadError ? initialLoadErrorCard : [
       showBrowserSection ? (0, import_react98.createElement)(
         "section",
         { key: "browser-slot", className: "bt-plg-section bt-plg-browser-sec" },
@@ -101131,7 +101139,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           }, t("Show more ({count})", { count: remainingCommunity }))
         ) : null
       ) : null,
-      !error && view !== null && !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 ? (0, import_react98.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
+      view !== null && !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0 ? (0, import_react98.createElement)("p", { key: "empty", className: "bt-plg-empty" }, t("No matching plugins")) : null
     ],
     openEnginePlugins || actions.pluginsList ? (0, import_react98.createElement)(
       "div",
