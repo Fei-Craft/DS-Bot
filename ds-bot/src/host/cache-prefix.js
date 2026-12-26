@@ -1066,7 +1066,9 @@ export function calibratedRetainTokens({
 } = {}) {
   const budgets = [maxRetainTokens]
   if (Number.isFinite(usable) && usable > 0) budgets.push(Math.floor(usable * 0.16))
-  if (Number.isFinite(check) && check > 0) budgets.push(Math.floor(check * 0.35))
+  if (Number.isFinite(check) && check > 0) {
+    budgets.push(Math.max(1, Math.floor(check * 0.35)))
+  }
   const targetReal = Math.min(...budgets)
   if (!Number.isFinite(targetReal) || targetReal <= 0) return 0
   const scale = measureDensityScale(session, { meter, fallbackMessageTokens })

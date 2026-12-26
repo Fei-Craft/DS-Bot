@@ -64,6 +64,15 @@ export const JA = {
   'X query timed out while waiting for Grok CLI.': 'Grok CLI の応答待ちがタイムアウトしました。',
   'X query output exceeded the maximum size limit.': 'X の検索結果が最大サイズを超えました。',
   'Code mode': 'コードモード',
+  "Context rotation": "コンテキストのローテーション",
+  "Check token limit": "チェックトークン上限",
+  "Check ratio": "チェック比率",
+  "Inherit global": "グローバルを継承",
+  "Inherit global: {value}": "グローバルを継承: {value}",
+  "Inherit global (no limit)": "グローバルを継承（上限なし）",
+  "This Bot uses its own token limit.": "この Bot は独自のトークン上限を使用します。",
+  "Stored value is ignored; clear it to inherit global.": "保存された値は無効のため無視されています。空にするとグローバルを継承します。",
+  "This Bot uses its own ratio.": "この Bot は独自の比率を使用します。",
   'Code mode: {mode}': 'コードモード：{mode}',
   'Follow the profile setting (Layered by default).': 'プロファイル設定に従います（デフォルトはレイヤー）。',
   Layered: 'レイヤー',
@@ -3984,6 +3993,9 @@ export const JA = {
 }
 
 export const HOST_ERRORS_JA = [
+  [/^Context check limit must be a whole number of at least 32768$/, "チェックトークン上限は 32768 以上の整数である必要があります"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "チェック比率は 0.01 以上 1 未満の数である必要があります"],
+  [/^Only the user can change context rotation for (.+)$/, "$1 のコンテキストローテーションを変更できるのはユーザーだけです"],
   [/^No model is available yet\. Add one in Settings\.$/, '使えるモデルがまだありません。設定で追加してください。'],
   [/^The request contains a secret$/, 'シークレットが含まれているため、モデルには送っていません。'],
   [/^The request contains a saved secret$/, '保存済みのシークレットが含まれているため、モデルには送っていません。'],

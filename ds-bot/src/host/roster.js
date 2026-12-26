@@ -9,12 +9,46 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { MIN_CHECK_RATIO, MIN_CHECK_TOKENS, isValidCheckRatio, isValidCheckTokens } from './steward.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
 const API_ROOM_FIELDS = new Set(['name', 'notice', 'mode', 'members', 'add', 'remove', 'avatar'])
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/
 const TERMINAL_COORD_STATUSES = new Set(['done', 'failed', 'stopped'])
+
+// Per-Bot rotation thresholds: an absent field inherits the global bot config; null/empty
+// clears the override. Tokens must be a whole number above zero; the ratio is a share of
+// the usable window between 0 and 1. Accept numeric strings from the settings inputs.
+function cleanCheckTokens(input) {
+  if (input === null || input === '') return null
+  let value = input
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (text === '') return null
+    if (!/^\d+$/.test(text)) throw new Error(`Context check limit must be a whole number of at least ${MIN_CHECK_TOKENS}`)
+    value = Number(text)
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < MIN_CHECK_TOKENS) {
+    throw new Error(`Context check limit must be a whole number of at least ${MIN_CHECK_TOKENS}`)
+  }
+  return value
+}
+
+function cleanCheckRatio(input) {
+  if (input === null || input === '') return null
+  let value = input
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (text === '') return null
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) throw new Error(`Context check ratio must be a number of at least ${MIN_CHECK_RATIO} and below 1`)
+    value = Number(text)
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < MIN_CHECK_RATIO || value >= 1) {
+    throw new Error(`Context check ratio must be a number of at least ${MIN_CHECK_RATIO} and below 1`)
+  }
+  return value
+}
 
 const OWN_RULES = 'Where your instructions say otherwise, follow them.'
 const writeIn = language => `Write in ${language ?? 'the user\'s language if known; otherwise Chinese'}.`
@@ -645,12 +679,14 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels, checkTokens, checkRatio }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
     const inherited = agentPreset === undefined
     let presetId = inherited ? await newBotPreset() : cleanPreset(agentPreset) ?? undefined
+    const checkTokensValue = checkTokens === undefined ? undefined : cleanCheckTokens(checkTokens)
+    const checkRatioValue = checkRatio === undefined ? undefined : cleanCheckRatio(checkRatio)
     async function cleanFolders() {
       const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
       const extras = extraDirs === undefined ? [] : await rt.cleanExtraDirs(extraDirs)
@@ -707,6 +743,8 @@ export function install(rt) {
         ...(presetId !== undefined ? { agentPreset: presetId } : {}),
         ...(modelRef ? { model: modelRef } : {}),
         ...(effortId ? { effort: effortId } : {}),
+        ...(checkTokensValue !== undefined && checkTokensValue !== null ? { checkTokens: checkTokensValue } : {}),
+        ...(checkRatioValue !== undefined && checkRatioValue !== null ? { checkRatio: checkRatioValue } : {}),
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
@@ -890,6 +928,10 @@ export function install(rt) {
       // A copy of a Bot on the model's own default stays on it (null marks the
       // explicit Default pick); else the create would inherit the profile level.
       effort: served ? (bot.effort ?? null) : undefined,
+      // Legacy persisted values below the new minimums are ignored at runtime,
+      // so the copy inherits the global setting instead of failing validation.
+      checkTokens: isValidCheckTokens(bot.checkTokens) ? bot.checkTokens : undefined,
+      checkRatio: isValidCheckRatio(bot.checkRatio) ? bot.checkRatio : undefined,
       // A preset that is gone or broken since fails the copy with a visible error,
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.
@@ -924,10 +966,15 @@ export function install(rt) {
     if (patch.codeMode !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
+    if ((patch.checkTokens !== undefined || patch.checkRatio !== undefined) && actorId !== undefined) {
+      throw new Error(`Only the user can change context rotation for ${bot.name}`)
+    }
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
       : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
       : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
+    const checkTokensPick = patch.checkTokens === undefined ? undefined : cleanCheckTokens(patch.checkTokens)
+    const checkRatioPick = patch.checkRatio === undefined ? undefined : cleanCheckRatio(patch.checkRatio)
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1119,6 +1166,14 @@ export function install(rt) {
     if (codeModePick !== undefined) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
+    }
+    if (checkTokensPick !== undefined) {
+      if (checkTokensPick === null) delete bot.checkTokens
+      else bot.checkTokens = checkTokensPick
+    }
+    if (checkRatioPick !== undefined) {
+      if (checkRatioPick === null) delete bot.checkRatio
+      else bot.checkRatio = checkRatioPick
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()

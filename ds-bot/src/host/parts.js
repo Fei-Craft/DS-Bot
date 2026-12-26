@@ -45,7 +45,7 @@ import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSki
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, linesFor, midTurnSoftFor, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
@@ -739,11 +739,7 @@ export function install(rt) {
       ? explicitRoute
       : session?.requestHeader?.()?.config
     if (!route?.provider || !route?.model) return undefined
-    return contextRuntime.linesForSession(session, {
-      route,
-      checkRatio: config.checkRatio,
-      checkTokens: config.checkTokens,
-    })
+    return contextRuntime.linesForSession(session, { route })
   }
 
   // Converts resolved target lines (usable + check) into the effective token ceiling
@@ -778,12 +774,16 @@ export function install(rt) {
       const sameLocal = sameRoute && localPart(session)
       const resolved = await contextRuntime.resolveWindow?.(sameLocal ? session : { route: targetRoute }, { route: targetRoute }).catch(() => undefined)
       if (Number.isInteger(resolved?.window) && resolved.window > 0) {
+        const targetCheck = typeof contextRuntime.checkSettingsFor === 'function'
+          ? contextRuntime.checkSettingsFor(session, { checkRatio: config.checkRatio, checkTokens: config.checkTokens })
+          : { checkRatio: config.checkRatio, checkTokens: config.checkTokens }
         const targetLines = linesFor({
           window: resolved.window,
           reserve: resolved.reserve,
           inputCeiling: resolved.inputCeiling,
-          checkRatio: config.checkRatio,
-          checkTokens: config.checkTokens,
+          checkRatio: targetCheck.checkRatio,
+          checkTokens: targetCheck.checkTokens,
+          botOverride: targetCheck.botOverride === true,
         })
         return budgetWindowFromLines(targetLines)
       }
@@ -3334,6 +3334,9 @@ export function install(rt) {
   // Parts whose mid-turn condensation succeeded below hard but stayed at or above check;
   // checkContext ignores the C/4 growth gate once when the turn finishes.
   const midTurnCondensed = new Set()
+  // A mid-turn soft condensation re-arms only after tokens fall back below the
+  // soft line; otherwise one committed pass could retrigger every step.
+  const softCondenseSpent = new Set()
   // Parts whose below-hard idle switch was deferred while live activity (jobs, approvals,
   // subagents, required waits) was active; checkContext/checkLocal bypasses the C/4 growth
   // gate once that live activity clears (or hard is crossed).
@@ -6905,15 +6908,22 @@ export function install(rt) {
         if (tokens >= lines.check) midTurnCondensed.add(agent.id)
       }
     }
-    const effectiveRatio = typeof config.checkRatio === 'number' && config.checkRatio > 0 && config.checkRatio < 1 ? config.checkRatio : DEFAULT_CHECK_RATIO
-    const capIsBinding = Number.isInteger(config.checkTokens) && config.checkTokens > 0 && lines !== undefined
-      && lines.check === config.checkTokens
-      && config.checkTokens < Math.min(Math.floor(lines.usable * effectiveRatio), lines.hard)
-    const midTurnSoft = capIsBinding ? Math.min(Math.floor(lines.check * 1.5), lines.hard) : lines?.hard
+    const effectiveCheck = typeof contextRuntime.checkSettingsFor === 'function'
+      ? contextRuntime.checkSettingsFor(agent.session)
+      : { checkRatio: config.checkRatio, checkTokens: config.checkTokens }
+    const midTurnSoft = midTurnSoftFor({
+      lines,
+      checkRatio: effectiveCheck.checkRatio,
+      checkTokens: effectiveCheck.checkTokens,
+      botOverride: effectiveCheck.botOverride === true,
+    })
     if (lines !== undefined && tokens !== undefined && (tokens < lines.hard || payload.step === 1)) hardPreStepBackoff.delete(agent.id)
+    if (lines !== undefined && tokens !== undefined && tokens < midTurnSoft) softCondenseSpent.delete(agent.id)
     if (lines === undefined || tokens === undefined || tokens < midTurnSoft || !grown(agent.id, tokens, lines) || readOnly()) return next()
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
+    // Tool-result pruning always runs first even after a spent compaction pass: the
+    // soft-line latch only suppresses condense, never cheap pruning.
     if (tokens < lines.hard) {
       const pruner = prunerOf(agent)
       const canCompact = engineOf(agent) !== undefined
@@ -6925,17 +6935,28 @@ export function install(rt) {
         : await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
       let afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
+        softCondenseSpent.delete(agent.id)
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
         else lowerPartBase(agent.id, afterPrune)
         return next()
       }
-      const condensed = canCompact
-        && await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+      // A cancelled step or a spent compaction pass stops before condense; the
+      // pruning above still ran.
+      if (payload.signal?.aborted || softCondenseSpent.has(agent.id)) return next()
+      let condensed = false
+      if (canCompact) {
+        condensed = await condense(agent, lines, { inTurn: true, signal: payload.signal, outcome: { overflow: false } })
+        // Cancellation is not a failed compaction: do not latch or mark the part.
+        if (payload.signal?.aborted) return next()
+      }
       if (!condensed && skipPruneForWarmCache) {
+        if (payload.signal?.aborted) return next()
         const fallback = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
+        if (payload.signal?.aborted) return next()
         if (fallback.pruned > 0) {
           afterPrune = tokensOf(agent.session)
           if (afterPrune !== undefined && afterPrune < midTurnSoft) {
+            softCondenseSpent.delete(agent.id)
             if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
             else lowerPartBase(agent.id, afterPrune)
             return next()
@@ -6947,6 +6968,13 @@ export function install(rt) {
         // Throttle further mid-turn retries below hard without suppressing the idle
         // checkContext pass when the turn ends (idle check can switch parts).
         midTurnCondensed.add(agent.id)
+        // Without a compaction engine there was no failed condense to latch, so
+        // every follow-up step can still prune back below the soft line.
+        if (canCompact) softCondenseSpent.add(agent.id)
+      } else {
+        const afterCondense = tokensOf(agent.session)
+        if (afterCondense !== undefined && afterCondense < midTurnSoft) softCondenseSpent.delete(agent.id)
+        else softCondenseSpent.add(agent.id)
       }
       return next()
     }
@@ -7472,6 +7500,7 @@ export function install(rt) {
     if (lines === undefined || tokens === undefined || tokens < lines.check) {
       if (tokens !== undefined && lines !== undefined && tokens < lines.check) {
         midTurnCondensed.delete(agent.id)
+        softCondenseSpent.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
         autoSwitchChains.delete(agent.id)
@@ -9958,6 +9987,7 @@ export function install(rt) {
     roomRetry.delete(sessionId)
     hardPreStepBackoff.delete(sessionId)
     midTurnCondensed.delete(sessionId)
+    softCondenseSpent.delete(sessionId)
     deferredSwitch.delete(sessionId)
     deferredPrune.delete(sessionId)
     folderRetry.delete(sessionId)

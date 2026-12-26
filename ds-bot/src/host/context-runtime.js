@@ -17,7 +17,7 @@ import {
   parseCombinedOutputReserve,
   parseContextWindowLimit,
 } from './overload.js'
-import { DEFAULT_WINDOW, linesFor } from './steward.js'
+import { DEFAULT_CHECK_RATIO, DEFAULT_WINDOW, isValidCheckRatio, isValidCheckTokens, isValidGlobalCheckRatio, isValidGlobalCheckTokens, linesFor } from './steward.js'
 import { splitRef } from './text.js'
 import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
@@ -1040,14 +1040,35 @@ export function install(rt) {
     return applyLearned(baseResolved, validDeclared, declaredMaxTokens)
   }
 
-  async function linesForSession(session, { route, info, checkRatio = config.checkRatio, checkTokens = config.checkTokens, cacheMs = DEFAULT_CACHE_MS } = {}) {
+  const validBotCheckRatio = value => (isValidCheckRatio(value) ? value : undefined)
+  const validBotCheckTokens = value => (isValidCheckTokens(value) ? value : undefined)
+  const validGlobalCheckRatio = value => (isValidGlobalCheckRatio(value) ? value : undefined)
+  const validGlobalCheckTokens = value => (isValidGlobalCheckTokens(value) ? value : undefined)
+  // Per-Bot rotation thresholds override the global config field by field. A Bot's
+  // own sessions (own chat, its group-member sessions and earlier parts) resolve to
+  // that Bot; sessions with no Bot owner (group orchestrator, subagents) use global.
+  // Bot fields enforce the new minimums; global config keeps its legacy validity.
+  const checkSettingsFor = (target, { checkRatio, checkTokens } = {}) => {
+    const sid = sessionIdOf(target)
+    const bot = sid === undefined ? undefined : rt.botOf?.(rt.selfOf?.(sid))
+    const botRatio = validBotCheckRatio(bot?.checkRatio)
+    const botTokens = validBotCheckTokens(bot?.checkTokens)
+    return {
+      checkRatio: botRatio ?? validGlobalCheckRatio(checkRatio) ?? validGlobalCheckRatio(config.checkRatio) ?? DEFAULT_CHECK_RATIO,
+      checkTokens: botTokens ?? validGlobalCheckTokens(checkTokens) ?? validGlobalCheckTokens(config.checkTokens),
+      // Only a valid Bot-level checkRatio/checkTokens override floors the effective
+      // check line; global config and inherited defaults keep their original semantics.
+      botOverride: botRatio !== undefined || botTokens !== undefined,
+    }
+  }
+
+  async function linesForSession(session, { route, info, checkRatio, checkTokens, cacheMs = DEFAULT_CACHE_MS } = {}) {
     const resolved = await resolveWindow(session, { route, info, cacheMs })
     if (resolved === undefined) return undefined
     const lines = linesFor({
       window: resolved.window,
       reserve: resolved.reserve,
-      checkRatio,
-      checkTokens,
+      ...checkSettingsFor(session, { checkRatio, checkTokens }),
       inputCeiling: resolved.inputCeiling,
     })
     return { ...lines, source: resolved.source, reported: resolved.reported, localContext: resolved.localContext }
@@ -1242,6 +1263,7 @@ export function install(rt) {
     isLocal,
     resolveWindow,
     linesForSession,
+    checkSettingsFor,
     routeGeneration,
     captureRouteEpoch,
     learnedCeilingOf,

@@ -64,6 +64,15 @@ export const KO = {
   'X query timed out while waiting for Grok CLI.': 'Grok CLI 응답을 기다리는 중 시간이 초과되었습니다.',
   'X query output exceeded the maximum size limit.': 'X 검색 결과가 최대 크기 제한을 초과했습니다.',
   'Code mode': '코드 모드',
+  "Context rotation": "컨텍스트 순환",
+  "Check token limit": "확인 토큰 한도",
+  "Check ratio": "확인 비율",
+  "Inherit global": "전역 설정 상속",
+  "Inherit global: {value}": "전역 설정 상속: {value}",
+  "Inherit global (no limit)": "전역 설정 상속(제한 없음)",
+  "This Bot uses its own token limit.": "이 Bot은 자체 토큰 한도를 사용합니다.",
+  "Stored value is ignored; clear it to inherit global.": "저장된 값이 유효하지 않아 무시됩니다. 비우면 전역 설정을 상속합니다.",
+  "This Bot uses its own ratio.": "이 Bot은 자체 비율을 사용합니다.",
   'Code mode: {mode}': '코드 모드: {mode}',
   'Follow the profile setting (Layered by default).': '프로필 설정을 따릅니다(기본값: 계층형).',
   Layered: '계층형',
@@ -4017,6 +4026,9 @@ export const KO = {
 }
 
 export const HOST_ERRORS_KO = [
+  [/^Context check limit must be a whole number of at least 32768$/, "확인 토큰 한도는 32768 이상의 정수여야 합니다"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "확인 비율은 0.01 이상 1 미만의 숫자여야 합니다"],
+  [/^Only the user can change context rotation for (.+)$/, "$1의 컨텍스트 순환은 사용자만 변경할 수 있습니다"],
   [/^No model is available yet\. Add one in Settings\.$/, '아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요.'],
   [/^The request contains a secret$/, '비밀 값이 있어 모델에 보내지 않았습니다.'],
   [/^The request contains a saved secret$/, '저장된 비밀 값이 있어 모델에 보내지 않았습니다.'],

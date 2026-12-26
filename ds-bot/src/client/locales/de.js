@@ -64,6 +64,15 @@ export const DE = {
   'X query timed out while waiting for Grok CLI.': 'Zeitüberschreitung beim Warten auf Grok CLI.',
   'X query output exceeded the maximum size limit.': 'Die Ausgabe der X-Abfrage hat das Größenlimit überschritten.',
   'Code mode': 'Code-Modus',
+  "Context rotation": "Kontextrotation",
+  "Check token limit": "Token-Prüfgrenze",
+  "Check ratio": "Prüfverhältnis",
+  "Inherit global": "Global übernehmen",
+  "Inherit global: {value}": "Global übernehmen: {value}",
+  "Inherit global (no limit)": "Global übernehmen (kein Limit)",
+  "This Bot uses its own token limit.": "Dieser Bot verwendet sein eigenes Token-Limit.",
+  "Stored value is ignored; clear it to inherit global.": "Der gespeicherte Wert ist ungültig und wird ignoriert; leeren, um den globalen Wert zu übernehmen.",
+  "This Bot uses its own ratio.": "Dieser Bot verwendet sein eigenes Verhältnis.",
   'Code mode: {mode}': 'Code-Modus: {mode}',
   'Follow the profile setting (Layered by default).': 'Folgt der Profileinstellung (standardmäßig Gestuft).',
   Layered: 'Gestuft',
@@ -4017,6 +4026,9 @@ export const DE = {
 }
 
 export const HOST_ERRORS_DE = [
+  [/^Context check limit must be a whole number of at least 32768$/, "Die Token-Prüfgrenze muss eine ganze Zahl von mindestens 32768 sein"],
+  [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Das Prüfverhältnis muss eine Zahl von mindestens 0.01 und unter 1 sein"],
+  [/^Only the user can change context rotation for (.+)$/, "Nur der Benutzer kann die Kontextrotation von $1 ändern"],
   [/^No model is available yet\. Add one in Settings\.$/, 'Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu.'],
   [/^The request contains a secret$/, 'Die Anfrage enthält ein Geheimnis und wurde nicht gesendet.'],
   [/^The request contains a saved secret$/, 'Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet.'],

@@ -113,6 +113,15 @@ var init_zh = __esm({
       "X query timed out while waiting for Grok CLI.": "等待 Grok CLI 响应超时。",
       "X query output exceeded the maximum size limit.": "X 查询返回内容超出大小上限。",
       "Code mode": "代码模式",
+      "Context rotation": "上下文轮转",
+      "Check token limit": "检查 token 上限",
+      "Check ratio": "检查比例",
+      "Inherit global": "继承全局",
+      "Inherit global: {value}": "继承全局：{value}",
+      "Inherit global (no limit)": "继承全局（无上限）",
+      "This Bot uses its own token limit.": "此 Bot 使用自己的 token 上限。",
+      "Stored value is ignored; clear it to inherit global.": "已保存的值无效，当前被忽略；清空后将继承全局。",
+      "This Bot uses its own ratio.": "此 Bot 使用自己的比例。",
       "Code mode: {mode}": "代码模式：{mode}",
       "Follow the profile setting (Layered by default).": "跟随配置默认设置（默认分层并发）。",
       Layered: "分层并发",
@@ -3547,6 +3556,9 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Context check limit must be a whole number of at least 32768$/, "检查 token 上限必须是至少 32768 的整数"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "检查比例必须是大于等于 0.01 且小于 1 的数"],
+      [/^Only the user can change context rotation for (.+)$/, "只有你能修改 $1 的上下文轮转"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -4454,6 +4466,15 @@ var init_ja = __esm({
       "X query timed out while waiting for Grok CLI.": "Grok CLI の応答待ちがタイムアウトしました。",
       "X query output exceeded the maximum size limit.": "X の検索結果が最大サイズを超えました。",
       "Code mode": "コードモード",
+      "Context rotation": "コンテキストのローテーション",
+      "Check token limit": "チェックトークン上限",
+      "Check ratio": "チェック比率",
+      "Inherit global": "グローバルを継承",
+      "Inherit global: {value}": "グローバルを継承: {value}",
+      "Inherit global (no limit)": "グローバルを継承（上限なし）",
+      "This Bot uses its own token limit.": "この Bot は独自のトークン上限を使用します。",
+      "Stored value is ignored; clear it to inherit global.": "保存された値は無効のため無視されています。空にするとグローバルを継承します。",
+      "This Bot uses its own ratio.": "この Bot は独自の比率を使用します。",
       "Code mode: {mode}": "コードモード：{mode}",
       "Follow the profile setting (Layered by default).": "プロファイル設定に従います（デフォルトはレイヤー）。",
       Layered: "レイヤー",
@@ -8371,6 +8392,9 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Context check limit must be a whole number of at least 32768$/, "チェックトークン上限は 32768 以上の整数である必要があります"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "チェック比率は 0.01 以上 1 未満の数である必要があります"],
+      [/^Only the user can change context rotation for (.+)$/, "$1 のコンテキストローテーションを変更できるのはユーザーだけです"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -9195,6 +9219,15 @@ var init_ko = __esm({
       "X query timed out while waiting for Grok CLI.": "Grok CLI 응답을 기다리는 중 시간이 초과되었습니다.",
       "X query output exceeded the maximum size limit.": "X 검색 결과가 최대 크기 제한을 초과했습니다.",
       "Code mode": "코드 모드",
+      "Context rotation": "컨텍스트 순환",
+      "Check token limit": "확인 토큰 한도",
+      "Check ratio": "확인 비율",
+      "Inherit global": "전역 설정 상속",
+      "Inherit global: {value}": "전역 설정 상속: {value}",
+      "Inherit global (no limit)": "전역 설정 상속(제한 없음)",
+      "This Bot uses its own token limit.": "이 Bot은 자체 토큰 한도를 사용합니다.",
+      "Stored value is ignored; clear it to inherit global.": "저장된 값이 유효하지 않아 무시됩니다. 비우면 전역 설정을 상속합니다.",
+      "This Bot uses its own ratio.": "이 Bot은 자체 비율을 사용합니다.",
       "Code mode: {mode}": "코드 모드: {mode}",
       "Follow the profile setting (Layered by default).": "프로필 설정을 따릅니다(기본값: 계층형).",
       Layered: "계층형",
@@ -13156,6 +13189,9 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Context check limit must be a whole number of at least 32768$/, "확인 토큰 한도는 32768 이상의 정수여야 합니다"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "확인 비율은 0.01 이상 1 미만의 숫자여야 합니다"],
+      [/^Only the user can change context rotation for (.+)$/, "$1의 컨텍스트 순환은 사용자만 변경할 수 있습니다"],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -13981,6 +14017,15 @@ var init_es = __esm({
       "X query timed out while waiting for Grok CLI.": "Se agotó el tiempo de espera de Grok CLI para la consulta de X.",
       "X query output exceeded the maximum size limit.": "La salida de la consulta de X superó el límite máximo de tamaño.",
       "Code mode": "Modo código",
+      "Context rotation": "Rotación de contexto",
+      "Check token limit": "Límite de tokens de comprobación",
+      "Check ratio": "Relación de comprobación",
+      "Inherit global": "Heredar global",
+      "Inherit global: {value}": "Heredar global: {value}",
+      "Inherit global (no limit)": "Heredar global (sin límite)",
+      "This Bot uses its own token limit.": "Este Bot usa su propio límite de tokens.",
+      "Stored value is ignored; clear it to inherit global.": "El valor guardado no es válido y se ignora; bórralo para heredar el ajuste global.",
+      "This Bot uses its own ratio.": "Este Bot usa su propia relación.",
       "Code mode: {mode}": "Modo código: {mode}",
       "Follow the profile setting (Layered by default).": "Sigue la configuración del perfil (Por capas por defecto).",
       Layered: "Por capas",
@@ -17942,6 +17987,9 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Context check limit must be a whole number of at least 32768$/, "El límite de tokens de comprobación debe ser un número entero de al menos 32768"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "La relación de comprobación debe ser un número de al menos 0.01 y menor que 1"],
+      [/^Only the user can change context rotation for (.+)$/, "Solo el usuario puede cambiar la rotación de contexto de $1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -18767,6 +18815,15 @@ var init_fr = __esm({
       "X query timed out while waiting for Grok CLI.": "Délai dépassé en attendant Grok CLI pour la requête X.",
       "X query output exceeded the maximum size limit.": "La réponse de la requête X a dépassé la taille maximale autorisée.",
       "Code mode": "Mode code",
+      "Context rotation": "Rotation du contexte",
+      "Check token limit": "Limite de tokens de vérification",
+      "Check ratio": "Ratio de vérification",
+      "Inherit global": "Hériter du réglage global",
+      "Inherit global: {value}": "Hériter du réglage global : {value}",
+      "Inherit global (no limit)": "Hériter du réglage global (sans limite)",
+      "This Bot uses its own token limit.": "Ce Bot utilise sa propre limite de tokens.",
+      "Stored value is ignored; clear it to inherit global.": "La valeur enregistrée n'est pas valide et ignorée ; effacez-la pour hériter du réglage global.",
+      "This Bot uses its own ratio.": "Ce Bot utilise son propre ratio.",
       "Code mode: {mode}": "Mode code : {mode}",
       "Follow the profile setting (Layered by default).": "Suit le réglage du profil (Par couches par défaut).",
       Layered: "Par couches",
@@ -22684,6 +22741,9 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Context check limit must be a whole number of at least 32768$/, "La limite de tokens de vérification doit être un nombre entier d'au moins 32768"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Le ratio de vérification doit être un nombre d'au moins 0.01 et inférieur à 1"],
+      [/^Only the user can change context rotation for (.+)$/, "Seul l'utilisateur peut modifier la rotation de contexte de $1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -23508,6 +23568,15 @@ var init_de = __esm({
       "X query timed out while waiting for Grok CLI.": "Zeitüberschreitung beim Warten auf Grok CLI.",
       "X query output exceeded the maximum size limit.": "Die Ausgabe der X-Abfrage hat das Größenlimit überschritten.",
       "Code mode": "Code-Modus",
+      "Context rotation": "Kontextrotation",
+      "Check token limit": "Token-Prüfgrenze",
+      "Check ratio": "Prüfverhältnis",
+      "Inherit global": "Global übernehmen",
+      "Inherit global: {value}": "Global übernehmen: {value}",
+      "Inherit global (no limit)": "Global übernehmen (kein Limit)",
+      "This Bot uses its own token limit.": "Dieser Bot verwendet sein eigenes Token-Limit.",
+      "Stored value is ignored; clear it to inherit global.": "Der gespeicherte Wert ist ungültig und wird ignoriert; leeren, um den globalen Wert zu übernehmen.",
+      "This Bot uses its own ratio.": "Dieser Bot verwendet sein eigenes Verhältnis.",
       "Code mode: {mode}": "Code-Modus: {mode}",
       "Follow the profile setting (Layered by default).": "Folgt der Profileinstellung (standardmäßig Gestuft).",
       Layered: "Gestuft",
@@ -27469,6 +27538,9 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Context check limit must be a whole number of at least 32768$/, "Die Token-Prüfgrenze muss eine ganze Zahl von mindestens 32768 sein"],
+      [/^Context check ratio must be a number of at least 0.01 and below 1$/, "Das Prüfverhältnis muss eine Zahl von mindestens 0.01 und unter 1 sein"],
+      [/^Only the user can change context rotation for (.+)$/, "Nur der Benutzer kann die Kontextrotation von $1 ändern"],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],
@@ -77979,6 +78051,43 @@ function deleteConsequences(bot, roster) {
   if (orphaned.length === 0) return [];
   return [t("{names} will have no admin.", { names: orphaned.map((room2) => room2.name).join(", ") })];
 }
+function ContextRotationCard({ bot, roster, readOnly, save }) {
+  const defaults = roster?.contextDefaults ?? { checkRatio: 0.8, checkTokens: null };
+  const ownTokens = Number.isSafeInteger(bot.checkTokens) && bot.checkTokens >= 32768;
+  const ownRatio = typeof bot.checkRatio === "number" && Number.isFinite(bot.checkRatio) && bot.checkRatio >= 0.01 && bot.checkRatio < 1;
+  const rawTokens = bot.checkTokens !== void 0 && bot.checkTokens !== null && bot.checkTokens !== "";
+  const rawRatio = bot.checkRatio !== void 0 && bot.checkRatio !== null && bot.checkRatio !== "";
+  const ignoredTokens = rawTokens && !ownTokens;
+  const ignoredRatio = rawRatio && !ownRatio;
+  const tokenHint = ownTokens ? t("This Bot uses its own token limit.") : ignoredTokens ? t("Stored value is ignored; clear it to inherit global.") : defaults.checkTokens === null ? t("Inherit global (no limit)") : t("Inherit global: {value}", { value: String(defaults.checkTokens) });
+  const ratioHint = ownRatio ? t("This Bot uses its own ratio.") : ignoredRatio ? t("Stored value is ignored; clear it to inherit global.") : t("Inherit global: {value}", { value: String(defaults.checkRatio) });
+  return (0, import_react61.createElement)(
+    SettingCard,
+    { title: t("Context rotation") },
+    (0, import_react61.createElement)(
+      Row,
+      { label: t("Check token limit"), hint: tokenHint },
+      (0, import_react61.createElement)(InlineText, {
+        label: t("Check token limit"),
+        value: ownTokens || ignoredTokens ? String(bot.checkTokens) : "",
+        placeholder: t("Inherit global"),
+        disabled: readOnly,
+        onSave: (value) => save({ checkTokens: String(value ?? "").trim() === "" ? null : String(value).trim() })
+      })
+    ),
+    (0, import_react61.createElement)(
+      Row,
+      { label: t("Check ratio"), hint: ratioHint },
+      (0, import_react61.createElement)(InlineText, {
+        label: t("Check ratio"),
+        value: ownRatio || ignoredRatio ? String(bot.checkRatio) : "",
+        placeholder: t("Inherit global"),
+        disabled: readOnly,
+        onSave: (value) => save({ checkRatio: String(value ?? "").trim() === "" ? null : String(value).trim() })
+      })
+    )
+  );
+}
 function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const readOnly = Boolean(roster?.readOnly);
   const [editing, setEditing] = (0, import_react61.useState)(false);
@@ -78101,6 +78210,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         })
       )
     ) : null,
+    (0, import_react61.createElement)(ContextRotationCard, { bot, roster, readOnly, save }),
     (0, import_react61.createElement)(BotConnectors, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react61.createElement)(
       SettingCard,

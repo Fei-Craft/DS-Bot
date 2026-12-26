@@ -1384,6 +1384,9 @@ test('calibratedRetainTokens keeps the retained tail proportional to the window 
   assert.equal(calibratedRetainTokens({ usable: 984_000, check: 787_200 }), Math.floor(984_000 * 0.16))
   // An explicit low check line caps the tail at 35% of it, as before.
   assert.equal(calibratedRetainTokens({ usable: 400_000, check: 100_000 }), 35_000)
+  // Direct small-check callers keep the 35% cap: never exceed 0.35 * check.
+  assert.equal(calibratedRetainTokens({ check: 100 }), 35)
+  assert.equal(calibratedRetainTokens({ usable: 1_500, check: 300 }), 105)
   // An explicit caller cap still applies.
   assert.equal(calibratedRetainTokens({ usable: 400_000, check: 320_000, maxRetainTokens: 20_000 }), 20_000)
   // Without a measurable window there is no tail budget.
