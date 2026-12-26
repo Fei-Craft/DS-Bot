@@ -1,7 +1,9 @@
 // Sandboxed `{ type: 'html' }` view node preserved from deep-view 0.1.2 (Apache-2.0)
 // for backward compatibility with DS Bot show_view blueprints.
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
+import { CARD_LINKS, createShellDocument } from './canvas/card-shell.js'
+import { CANVAS_FRAME_LOAD_EVENT } from './canvas/capture.js'
+import { INLINE_HTML_RESTORE_GRACE_MS, InlineHtmlCard } from './canvas/InlineHtmlCard.jsx'
 import { useViewUi } from './ui.jsx'
 
 const THEME_VARS = [
@@ -66,10 +68,11 @@ export function frameDocument(html, vars = {}, nonce = '') {
   const safeHtml = scrubNavigationTags(html)
   const report = `(()=>{try{window.open=()=>null}catch{}`
     + 'document.addEventListener(\'click\',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag===\'A\'||tag===\'AREA\'){const href=(t.getAttribute(\'href\')||t.getAttribute(\'xlink:href\')||\'\').trim();if(href&&!href.startsWith(\'#\'))e.preventDefault();return}t=t.parentNode}},true);'
+    + CARD_LINKS
     + 'document.addEventListener(\'submit\',e=>{e.preventDefault()},true);'
     + `const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');`
     + 'new ResizeObserver(send).observe(document.documentElement);addEventListener(\'load\',send);'
-    + `addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v))})})()`
+    + `addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v));send()})})()`
   return '<!doctype html><html><head><meta charset="utf-8">'
     + `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}">`
     + `<style>:root{${root}}html,body{margin:0;padding:0;background:transparent;color:var(--view-ink,var(--bt-ink));font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}*{box-sizing:border-box}</style>`
@@ -82,17 +85,29 @@ function SrcDocHtmlFrame({ node, tr }) {
   const [height, setHeight] = useState(() => clampFrameHeight(node.height))
   const [stopped, setStopped] = useState(false)
   const frameNonce = useMemo(() => `dvf-${Math.random().toString(36).slice(2)}`, [])
-  const doc = useMemo(() => frameDocument(String(node.html ?? ''), themeVars(), frameNonce), [node.html, frameNonce])
+  const doc = useMemo(() => {
+    const vars = themeVars()
+    return createShellDocument(frameDocument(String(node.html ?? ''), vars, frameNonce), { nonce: frameNonce, colorScheme: vars['color-scheme'] })
+  }, [node.html, frameNonce])
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    let leaving
+    const retheme = () => frame.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars() }, '*')
     const onMessage = (event) => {
-      if (event.source !== frame.current?.contentWindow || event.data?.type !== HEIGHT) return
-      if (event.data?.nonce !== frameNonce) return
+      if (event.source !== frame.current?.contentWindow || event.data?.nonce !== frameNonce) return
+      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) {
+        // Safari reports a load for a link within the card as well: a card that still answers stayed.
+        clearTimeout(leaving)
+        leaving = setTimeout(() => setStopped(true), INLINE_HTML_RESTORE_GRACE_MS)
+        retheme()
+        return
+      }
+      if (event.data.type !== HEIGHT) return
+      clearTimeout(leaving)
       const next = Number(event.data.height)
       if (Number.isFinite(next)) setHeight(clampFrameHeight(next))
     }
     window.addEventListener('message', onMessage)
-    const retheme = () => frame.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars() }, '*')
     const observer = typeof MutationObserver === 'function' && typeof document !== 'undefined'
       ? new MutationObserver(retheme)
       : null
@@ -102,6 +117,7 @@ function SrcDocHtmlFrame({ node, tr }) {
     const media = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null
     media?.addEventListener?.('change', retheme)
     return () => {
+      clearTimeout(leaving)
       window.removeEventListener('message', onMessage)
       observer?.disconnect()
       media?.removeEventListener?.('change', retheme)
