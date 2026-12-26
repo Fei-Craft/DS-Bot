@@ -1863,6 +1863,18 @@ export function install(rt) {
     pendingReleaseReconciles.delete(sessionId)
   }
 
+  function isWorkInPendingReleaseReconcile(workId, sessionIds) {
+    if (typeof workId !== 'string' || workId === '' || pendingReleaseReconciles.size === 0) return false
+    for (const sid of sessionIds) {
+      const tokens = pendingReleaseReconciles.get(sid)
+      if (tokens === undefined) continue
+      for (const tok of tokens) {
+        if (!tok.cancelled && tok.workIds?.has(workId)) return true
+      }
+    }
+    return false
+  }
+
   function retainDeferredWorkOnLiveAgent(sessionId, work, deliveryStatus, {
     releaseReason = 'released',
     claimRecord,
@@ -1956,7 +1968,12 @@ export function install(rt) {
       return
     }
     const dispatchLease = rt.teamWriteLease?.()
-    const token = { cancelled: false, timer: undefined, deferredSweepToken }
+    const token = {
+      cancelled: false,
+      timer: undefined,
+      deferredSweepToken,
+      workIds: new Set(evictedEntries.map(e => e?.work?.workId).filter(Boolean)),
+    }
     let handedOffSweepToken = false
     const requeuedWorkIds = []
     let tokens = pendingReleaseReconciles.get(sessionId)
@@ -1967,7 +1984,12 @@ export function install(rt) {
       const initialMs = Math.max(10, Number(rt.schedulerRetryInitialMs) || SCHEDULER_RETRY_INITIAL_MS)
       const maxMs = Math.max(initialMs, Number(rt.schedulerRetryMaxMs) || SCHEDULER_RETRY_MAX_MS)
       const delayMs = Math.min(initialMs * (2 ** Math.min(attempt, 5)), maxMs)
-      const retryToken = { cancelled: false, timer: undefined, deferredSweepToken }
+      const retryToken = {
+        cancelled: false,
+        timer: undefined,
+        deferredSweepToken,
+        workIds: new Set(evictedEntries.slice(fromIndex).map(e => e?.work?.workId).filter(Boolean)),
+      }
       handedOffSweepToken = deferredSweepToken !== undefined
       let activeTokens = pendingReleaseReconciles.get(sessionId)
       if (activeTokens === undefined) pendingReleaseReconciles.set(sessionId, activeTokens = new Set())
@@ -2040,7 +2062,11 @@ export function install(rt) {
 
           const reconcileEvictedWithD2 = async (workId, heldWork, currentWork, d2Status, entry) => {
             const { dead: d2Dead } = classifyD2(d2Status)
-            if (d2Dead && (isSessionKnownArchived(sessionId) || entry?.flushFailed === true || entry?.removeFailed === true)) {
+            const effectiveReason = entry?.releaseReason ?? releaseReason
+            const archiveRelease = isSessionKnownArchived(sessionId)
+              || effectiveReason === 'archived'
+              || effectiveReason === 'task-archived'
+            if (d2Dead && (archiveRelease || entry?.flushFailed === true || entry?.removeFailed === true)) {
               let paused
               try {
                 paused = coordDb.transaction(() => {
@@ -2069,7 +2095,7 @@ export function install(rt) {
               }
               if (paused !== undefined) {
                 if (paused.wokenParents?.length > 0) kickSchedulerSafe()
-                if (!isSessionKnownArchived(sessionId) && (entry?.flushFailed === true || entry?.removeFailed === true)) {
+                if (!archiveRelease && (entry?.flushFailed === true || entry?.removeFailed === true)) {
                   scheduleUnarchivedHeldRetry(sessionId, workId)
                 }
               }
@@ -2113,7 +2139,7 @@ export function install(rt) {
             if (reconciled.settled && (reconciled.action === 'settled' || reconciled.action === 'failed' || reconciled.action === 'stopped')) {
               emitWorkSettled({ outcome: reconciled.action === 'settled' ? 'done' : reconciled.action, ...reconciled })
               kickSchedulerSafe()
-            } else if ((reconciled.action === 'requeue' || reconciled.work?.status === 'queued') && !isSessionKnownArchived(sessionId)) {
+            } else if ((reconciled.action === 'requeue' || reconciled.work?.status === 'queued') && !archiveRelease) {
               if (deferredSweepToken !== undefined) requeuedWorkIds.push(workId)
               else kickSchedulerSafe({ workId })
             } else if (reconciled.action === 'needs_verification') {
@@ -2689,6 +2715,13 @@ export function install(rt) {
     }
   }
 
+  const hasPendingUnarchivedHeldRetries = () => {
+    for (const entry of unarchivedHeldRetryState.values()) {
+      if (entry.terminal !== true) return true
+    }
+    return false
+  }
+
   function scheduleUnarchivedHeldRetry(sessionId, workId) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return
     if (isSessionKnownArchived(sessionId)) {
@@ -2844,7 +2877,16 @@ export function install(rt) {
         } catch (error) {
           if (!disposed && sessionGuard.isValid() && !isWriteLeaseLossError(error)) {
             warnPersistenceError(rt, `hydrating unarchived session ${sessionId} for held work ${workId}`, error, { disposed })
-            if (!(isNotFoundSessionError(error) && error?.archived !== true)) {
+            if (isNotFoundSessionError(error) && error?.archived !== true) {
+              clearUnarchivedHeldRetry(workId)
+              unarchivedHeldRetryState.set(workId, {
+                sessionId,
+                attempts: 0,
+                nextRetryAt: Infinity,
+                timer: undefined,
+                terminal: true,
+              })
+            } else {
               scheduleUnarchivedHeldRetry(sessionId, workId)
               return 'retryable'
             }
@@ -3083,8 +3125,15 @@ export function install(rt) {
       }
       const releaseReason = work.pauseDetail?.releaseReason
       const archivePaused = releaseReason === undefined || releaseReason === 'archived' || releaseReason === 'task-archived'
-      const retry = unarchivedHeldRetryState.get(work.workId)
-      if (retry === undefined && !(archivePaused && hasRegistry)) continue
+      let retry = unarchivedHeldRetryState.get(work.workId)
+      let retryClearedForForce = false
+      if (retry?.terminal === true) {
+        if (!force && retry.sessionId === heldSid) continue
+        retryClearedForForce = force && retry.sessionId === heldSid
+        clearUnarchivedHeldRetry(work.workId)
+        retry = undefined
+      }
+      if (retry === undefined && !retryClearedForForce && !(archivePaused && hasRegistry)) continue
       const inFlight = inFlightUnarchivedHeldRecoveries.get(work.workId)
       if (inFlight !== undefined && (inFlight.sessionGuard?.isValid?.() === true || inFlight.rerunGuard?.isValid?.() === true)) {
         pending += 1
@@ -7403,6 +7452,9 @@ export function install(rt) {
     if (isExcludedStrandedWork(work)) return { requeued: false, reason: 'excluded_work', work }
     const claimSid = activeWorkClaims.get(workId)
     const candidateSids = candidateSessionsForWork(work, claimSid)
+    if (isWorkInPendingReleaseReconcile(workId, candidateSids)) {
+      return { requeued: false, reason: 'release_reconcile_in_flight' }
+    }
     if (anyCandidateSessionActive(candidateSids, work.workId, work) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
       return { requeued: false, reason: 'session_active' }
     }
@@ -7532,6 +7584,9 @@ export function install(rt) {
         }
         const currentSids = candidateSessionsForWork(current, currentClaimSid)
         if (typeof querySid === 'string' && querySid !== '') currentSids.add(querySid)
+        if (isWorkInPendingReleaseReconcile(workId, currentSids)) {
+          return { ok: false, result: { requeued: false, reason: 'release_reconcile_in_flight' } }
+        }
         if (anyCandidateSessionActive(currentSids, current.workId, current) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
           return { ok: false, result: { requeued: false, reason: 'session_active' } }
         }
@@ -7637,6 +7692,9 @@ export function install(rt) {
             let flushFailed = false
             let removeFailed = false
             if (liveAgentForArchived !== undefined) {
+              if (isWorkInPendingReleaseReconcile(workId, currentSids)) {
+                return { requeued: false, reason: 'release_reconcile_in_flight' }
+              }
               const inboxRes = await removeAndFlushParkedInboxDelivery(querySid, liveAgentForArchived, snapshot.activeDeliveryKey, {
                 claim: claimFromWork(latest),
                 isStillValid: () => isSessionKnownArchived(querySid),
@@ -8432,7 +8490,7 @@ export function install(rt) {
               && heldAdoptions.size === 0
               && adoptionRecoveryClaims.size === 0
               && inFlightUnarchivedHeldRecoveries.size === 0
-              && unarchivedHeldRetryState.size === 0
+              && !hasPendingUnarchivedHeldRetries()
             if (quiet) {
               quietReconcileTicks += 1
               if (quietReconcileTicks >= 3) {

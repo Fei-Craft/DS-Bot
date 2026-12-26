@@ -9420,4 +9420,224 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.isSessionReleaseDeferred(sid), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === sid), [{ sid, reason: 'archived' }])
   })
+
+  it('Round 13 Neon P2: reconcileEvictedWithD2 pauses on dead D2 and skips requeue kick on task-archived even when archivedSessionIds omits sessionId', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+
+    const sidDead = 'sess-r13-neon-task-arch-dead'
+    const agDead = makeFakeAgent(sidDead, { status: 'running', queueInInbox: true })
+    agents.set(sidDead, agDead)
+    const { work: wOwnerDead } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r13-owner1', sessionId: sidDead, deliveryKey: 'dk-r13-owner1', withUnreadFollowUp: false })
+    const { work: wHeldDead } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r13-held1', sessionId: sidDead, deliveryKey: 'dk-r13-held1', withUnreadFollowUp: false })
+    assert.equal((await rt.adoptActiveDelivery(wOwnerDead, sidDead, { status: 'running', turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wHeldDead, sidDead, { status: 'queued' })).held, true)
+
+    const sidRequeue = 'sess-r13-neon-task-arch-req'
+    const agRequeue = makeFakeAgent(sidRequeue, { status: 'running', queueInInbox: true })
+    agents.set(sidRequeue, agRequeue)
+    const { work: wOwnerReq } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r13-owner2', sessionId: sidRequeue, deliveryKey: 'dk-r13-owner2', withUnreadFollowUp: false })
+    const { work: wHeldReq } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r13-held2', sessionId: sidRequeue, deliveryKey: 'dk-r13-held2', withUnreadFollowUp: true })
+    assert.equal((await rt.adoptActiveDelivery(wOwnerReq, sidRequeue, { status: 'running', turn: 1 })).adopted, true)
+    assert.equal((await rt.adoptActiveDelivery(wHeldReq, sidRequeue, { status: 'queued' })).held, true)
+
+    const resolvedIds = []
+    rt.resolveAgent = async (id) => {
+      resolvedIds.push(id)
+      const ag = makeFakeAgent(id, { status: 'idle', queueInInbox: true })
+      agents.set(id, ag)
+      return ag
+    }
+    ctx.sessionController.deliveryStatus = async ({ idempotencyKey } = {}) => {
+      if (idempotencyKey === 'dk-r13-held2') {
+        return { status: 'completed', consumed: true, turn: 1, assistantText: 'done batch 1' }
+      }
+      return { status: 'not_found', consumed: false }
+    }
+
+    // Drop the live agents (no deferredReleaseSessions entry, archivedSessionIds still omits both)
+    // and release with reason: 'task-archived' so reconcileEvictedWithD2 runs with isSessionKnownArchived === false.
+    agents.delete(sidDead)
+    agents.delete(sidRequeue)
+    assert.equal(rt.releaseSession(sidDead, { reason: 'task-archived' }), true)
+    assert.equal(rt.releaseSession(sidRequeue, { reason: 'task-archived' }), true)
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    const afterDead = rt.coordDb.getWork(wHeldDead.workId)
+    assert.equal(afterDead.status, 'needs_verification', 'dead D2 on task-archived release must pause instead of requeuing')
+    assert.equal(afterDead.pauseReason, 'session_released_while_held')
+    assert.equal(afterDead.pauseDetail?.releaseReason, 'task-archived')
+    assert.equal(resolvedIds.includes(sidDead), false)
+
+    const afterReq = rt.coordDb.getWork(wHeldReq.workId)
+    assert.equal(afterReq.status, 'queued', 'completed D2 with unread follow-up requeues in DB without dispatching onto task-archived session')
+    assert.equal(resolvedIds.includes(sidRequeue), false, 'task-archived release must NOT kick scheduler to re-hydrate/dispatch onto the released session')
+  })
+
+  it('Round 13 Helium P2-1: non-archived session/not-found sets terminal marker so non-forced ticks skip resolveAgent, idle timer backs off, and force/unarchive retries', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'completed', consumed: true, turn: 1, assistantText: 'done' })
+
+    let resolveCalls = 0
+    let failNotFound = true
+    rt.resolveAgent = async (id) => {
+      resolveCalls += 1
+      if (failNotFound) {
+        const err = new Error(`Session ${id} not found`)
+        err.code = 'session/not-found'
+        throw err
+      }
+      const ag = makeFakeAgent(id, { status: 'idle', queueInInbox: true })
+      agents.set(id, ag)
+      return ag
+    }
+
+    const seedPaused = (sid, botId, dk) => {
+      const { work } = createStrandedRunningWork(rt.coordDb, { botId, sessionId: sid, deliveryKey: dk, withUnreadFollowUp: false })
+      rt.coordDb.pauseWork(work.workId, {
+        status: 'needs_verification',
+        reason: 'session_released_while_held',
+        detail: { sessionId: sid, deliveryKey: dk, releaseReason: 'archived', deliveryStatus: 'queued' },
+      })
+      return work
+    }
+    const sid1 = 'sess-r13-notfound-1'
+    const sid2 = 'sess-r13-notfound-2'
+    const w1 = seedPaused(sid1, 'b-r13-nf1', 'dk-r13-nf1')
+    const w2 = seedPaused(sid2, 'b-r13-nf2', 'dk-r13-nf2')
+
+    const first = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb })
+    assert.equal(first.launched, 2)
+    await first.promise
+    assert.equal(resolveCalls, 2)
+
+    // Subsequent non-forced tick must NOT re-call resolveAgent and must report pending === 0.
+    const second = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb })
+    assert.equal(second.launched, 0)
+    assert.equal(second.pending, 0)
+    await second.promise
+    assert.equal(resolveCalls, 2, 'terminal session/not-found marker must suppress repeated non-forced resolveAgent polling')
+
+    // Adaptive idle reconcile timer must consider terminal markers quiet and back off past 10_000ms.
+    const scheduledDelays = []
+    let nextTimerCb = null
+    const origSetTimeout = globalThis.setTimeout
+    const origClearTimeout = globalThis.clearTimeout
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      if (typeof delay === 'number' && delay >= 10_000) {
+        scheduledDelays.push(delay)
+        nextTimerCb = () => fn(...args)
+        return { unref() {} }
+      }
+      return origSetTimeout(fn, delay, ...args)
+    }
+    globalThis.clearTimeout = (handle) => {
+      if (handle && typeof handle === 'object' && typeof handle.unref === 'function') return
+      return origClearTimeout(handle)
+    }
+    try {
+      rt.schedulerReconcileIntervalMs = undefined
+      await rt.kickScheduler()
+      for (let i = 0; i < 3; i += 1) {
+        assert.ok(typeof nextTimerCb === 'function', `expected adaptive reconcile timer callback on tick ${i + 1}`)
+        const cb = nextTimerCb
+        nextTimerCb = null
+        cb()
+      }
+      assert.ok(scheduledDelays.length >= 4, `expected 4 scheduled delays, got ${scheduledDelays.join(',')}`)
+      assert.equal(scheduledDelays[0], 10_000)
+      assert.equal(scheduledDelays[3], 20_000, 'terminal unarchivedHeldRetryState entries must NOT block adaptive idle backoff')
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+      globalThis.clearTimeout = origClearTimeout
+      rt.schedulerReconcileIntervalMs = 0
+    }
+    assert.equal(resolveCalls, 2, 'periodic reconcile ticks must not re-poll terminal session/not-found works')
+
+    // Explicit force: true clears terminal marker and retries recovery.
+    failNotFound = false
+    const forced = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb, force: true })
+    assert.equal(forced.launched, 2)
+    await forced.promise
+    assert.equal(resolveCalls, 4, 'force: true must clear terminal marker and retry resolveAgent')
+    assert.notEqual(rt.coordDb.getWork(w1.workId).status, 'needs_verification')
+    assert.notEqual(rt.coordDb.getWork(w2.workId).status, 'needs_verification')
+
+    // Also verify workspace/session-unarchiving clears a terminal marker and retries cleanly.
+    const sid3 = 'sess-r13-notfound-3'
+    const w3 = seedPaused(sid3, 'b-r13-nf3', 'dk-r13-nf3')
+    failNotFound = true
+    const nf3 = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb })
+    await nf3.promise
+    const callsAfterNf3 = resolveCalls
+    assert.equal(rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb }).launched, 0)
+
+    failNotFound = false
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid3 })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(resolveCalls, callsAfterNf3 + 1, 'session-unarchiving must clear terminal marker and retry resolveAgent')
+    assert.notEqual(rt.coordDb.getWork(w3.workId).status, 'needs_verification')
+  })
+
+  it('Round 13 Helium P2-2: recoverStrandedRunningWorkAsync yields release_reconcile_in_flight while pendingReleaseReconciles is sweeping workId, preserving inboxRemoved: true', async () => {
+    const agents = new Map()
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+    ctx.sessionController.deliveryStatus = async () => ({ status: 'queued', consumed: false })
+
+    let releaseFlush
+    let signalFlushStarted
+    const flushStarted = new Promise(resolve => { signalFlushStarted = resolve })
+    const flushGate = new Promise(resolve => { releaseFlush = resolve })
+    let flushCalls = 0
+    ctx.sessions = {
+      async flush() {
+        flushCalls += 1
+        signalFlushStarted()
+        await flushGate
+        return true
+      },
+    }
+
+    const sid = 'sess-r13-helium-race'
+    const ag = makeFakeAgent(sid, { status: 'running', queueInInbox: true })
+    agents.set(sid, ag)
+    const { work: w } = createStrandedRunningWork(rt.coordDb, { botId: 'b-r13-race', sessionId: sid, deliveryKey: 'dk-r13-race', withUnreadFollowUp: false })
+    ag.inbox.nextTurn.push({
+      id: 'm-r13-race',
+      content: 'queued race',
+      source: { idempotencyKey: 'dk-r13-race', coordWorkId: w.workId, coordClaimToken: w.claimToken, coordDeliveryKey: 'dk-r13-race' },
+    })
+    assert.equal((await rt.adoptActiveDelivery(w, sid, { status: 'queued' })).adopted, true)
+
+    ag.status = 'idle'
+    archivedSet.add(sid)
+    ctx.emit('workspace/session-archived', { sessionId: sid })
+    await flushStarted
+    assert.equal(flushCalls, 1)
+
+    // While scheduleReleasedHeldAdoptionReconciliation is mid-flush, stranded recovery must back off.
+    const syncRec = rt.recoverStrandedRunningWork(w.workId)
+    assert.equal(syncRec.requeued, false)
+    assert.equal(syncRec.reason, 'release_reconcile_in_flight')
+
+    const asyncRec = await rt.recoverStrandedRunningWorkAsync(w.workId)
+    assert.equal(asyncRec.requeued, false)
+    assert.equal(asyncRec.reason, 'release_reconcile_in_flight')
+
+    releaseFlush()
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    const after = rt.coordDb.getWork(w.workId)
+    assert.equal(after.status, 'needs_verification')
+    assert.equal(after.pauseReason, 'session_released_while_held')
+    assert.equal(after.pauseDetail?.inboxRemoved, true, 'preserving release reconcile sweep must keep inboxRemoved: true on pauseWork')
+    assert.equal(ag.inbox.nextTurn.length, 0)
+  })
 })
