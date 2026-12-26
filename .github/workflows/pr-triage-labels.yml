@@ -15,13 +15,23 @@ permissions:
 
 # Base-retarget events and scheduled/manual reconciliation use dedicated concurrency
 # lanes so comments, body edits, synchronize pushes, or background sweeps never collide.
+# Skipped noop events (bot comments, untrusted authors, non-verdict comments, closed PRs,
+# title-only edits, fork schedule runs) land in a unique per-run noop lane so they never
+# queue behind or evict a pending real sync run.
 concurrency:
   group: >-
-    ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    ${{
+      ((github.event_name == 'schedule' && github.repository == 'Fei-Craft/DS-Bot') || github.event_name == 'workflow_dispatch')
         && 'pr-triage-reconcile'
-        || (github.event_name == 'pull_request_target' && github.event.action == 'edited' && github.event.changes.base != null
-            && format('pr-triage-retarget-{0}', github.event.pull_request.number)
-            || format('pr-triage-labels-{0}', github.event.pull_request.number || github.event.issue.number)) }}
+      || (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)
+        && format('pr-triage-retarget-{0}', github.event.pull_request.number)
+      || (
+        (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null))
+        || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：')))
+      )
+        && format('pr-triage-labels-{0}', github.event.pull_request.number || github.event.issue.number)
+      || format('pr-triage-noop-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -34,10 +44,9 @@ jobs:
       issues: write
       pull-requests: write
     if: >-
+      ((github.event_name == 'schedule' && github.repository == 'Fei-Craft/DS-Bot') || github.event_name == 'workflow_dispatch') ||
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open') ||
-      (github.event_name == 'schedule' && github.repository == 'Fei-Craft/DS-Bot') ||
-      github.event_name == 'workflow_dispatch'
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：')))
     steps:
       - name: Checkout pure-sync verifier from trusted base
         if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
