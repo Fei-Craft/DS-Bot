@@ -24,6 +24,7 @@ const KOTLIN_FILES = [
   'DsBotNotificationsModule.kt',
   'DsBotNotifyHelper.kt',
   'DsBotRelaySockets.kt',
+  'DsBotSpeechModule.kt',
   'DsBotSyncJobService.kt',
   'DsBotUnifiedPushReceiver.kt',
   'DsBotUpdaterModule.kt',
@@ -32,6 +33,7 @@ const KOTLIN_FILES = [
 ]
 
 const REQUIRED_PERMISSIONS = [
+  'android.permission.RECORD_AUDIO',
   'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',
@@ -78,7 +80,17 @@ function patchManifest(manifest) {
   const root = manifest.manifest
   const perms = ensureList(root, 'uses-permission')
   for (const name of REQUIRED_PERMISSIONS) {
-    if (!perms.some(item => item?.$?.['android:name'] === name)) {
+    let found = false
+    for (let i = perms.length - 1; i >= 0; i -= 1) {
+      const attrs = perms[i]?.$
+      if (attrs?.['android:name'] !== name) continue
+      if (attrs['tools:node'] === 'remove' || found) {
+        perms.splice(i, 1)
+      } else {
+        found = true
+      }
+    }
+    if (!found) {
       perms.push({ $: { 'android:name': name } })
     }
   }
@@ -106,6 +118,10 @@ function patchManifest(manifest) {
         data: [{ $: { 'android:scheme': scheme } }],
       })
     }
+  }
+  const speechAction = 'android.speech.RecognitionService'
+  if (!queryIntents.some(intent => intent?.action?.some(a => a?.$?.['android:name'] === speechAction))) {
+    queryIntents.push({ action: [{ $: { 'android:name': speechAction } }] })
   }
 
   const app = root.application?.[0]
