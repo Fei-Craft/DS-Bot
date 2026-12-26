@@ -136,7 +136,9 @@ function canvasRouteOf(rawUrl, origin) {
 
 // Static, zero-query sandboxed Deep View HTML bootstrap route (`/api/bot/deep-view-html-frame.html`).
 // Runs in an opaque sandbox (`sandbox="allow-scripts"`) with its own `connect-src 'none'` CSP;
-// only an initial direct child mount initiated by the trusted app origin is permitted.
+// only an initial direct child mount initiated by the trusted app origin is permitted. It is
+// the shell around a page card (ds-bot/src/deep-view/react/canvas/card-shell.js): the card is
+// one `about:srcdoc` frame in it, which the srcdoc rule below then keeps where it is.
 function isDeepViewHtmlFrameUrl(rawUrl, origin) {
   if (typeof rawUrl !== 'string' || rawUrl === '' || typeof origin !== 'string' || origin === '') return false
   let parsed
@@ -293,8 +295,19 @@ export function subframeNavigationAllowed(url, origin, frame = null, details = u
         && initiatorOrigin === origin
     }
 
+    // The card in the Deep View HTML shell: the first load of a sandboxed frame directly in
+    // the shell, by the shell itself, with the shell directly beneath the top-level app frame.
+    if (chain.length === 2 && isDeepViewHtmlFrameUrl(chain[0].url, origin) && url === 'about:srcdoc') {
+      return !isRedirect
+        && (frameUrl === '' || frameUrl === 'about:blank')
+        && frameOrigin === 'null'
+        && chain[0].origin === 'null'
+        && chain[1].origin === origin
+        && initiatorOrigin === 'null'
+    }
+
     // Once a frame (or any ancestor) is on the Deep View HTML sandbox route, refuse every
-    // subsequent navigation fail-closed before any request can leave the frame.
+    // other navigation fail-closed before any request can leave the frame.
     if (isDeepViewHtmlFrameUrl(frameUrl, origin) || chain.some(entry => isDeepViewHtmlFrameUrl(entry.url, origin))) {
       return false
     }
