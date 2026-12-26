@@ -55,16 +55,26 @@ export function install(rt) {
   const writeIndex = async (items) => {
     await mkdir(root, { recursive: true })
     const temp = `${indexPath}.${process.pid}.${randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), 'utf8')
-    await replaceFile(temp, indexPath)
+    try {
+      await writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), 'utf8')
+      await replaceFile(temp, indexPath)
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => {})
+      throw error
+    }
   }
 
   const writeImage = async (entry, bytes) => {
     await mkdir(files, { recursive: true })
     const path = fileOf(entry)
     const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
-    await writeFile(temp, bytes)
-    await replaceFile(temp, path)
+    try {
+      await writeFile(temp, bytes)
+      await replaceFile(temp, path)
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => {})
+      throw error
+    }
   }
 
   const there = async path => stat(path).then(() => true, () => false)
@@ -81,6 +91,11 @@ export function install(rt) {
     let dirty = false
     let flushed = false
     let writeError
+    const rollbackStagedFiles = async () => {
+      for (const entry of stagedById.values()) {
+        await rm(fileOf(entry), { force: true }).catch(() => {})
+      }
+    }
     try {
       for (const item of items) {
         const name = String(item?.name ?? '').trim().slice(0, 120)
@@ -115,15 +130,21 @@ export function install(rt) {
       if (dirty) {
         try {
           await writeIndex(index)
-          flushed = true
         } catch (error) {
-          flushed = true
           writeError = error?.message ?? String(error)
+          await rollbackStagedFiles()
+        } finally {
+          flushed = true
         }
       }
     } finally {
       if (dirty && !flushed) {
-        await writeIndex(index)
+        try {
+          await writeIndex(index)
+        } catch (error) {
+          rt.warn?.('ds-bot: avatar library partial index flush failed: %s', error)
+          await rollbackStagedFiles()
+        }
       }
     }
     const result = { imported: [], duplicates: [], failed: [] }

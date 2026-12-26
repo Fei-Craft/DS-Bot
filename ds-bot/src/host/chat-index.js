@@ -1899,6 +1899,7 @@ export function install(rt) {
   }
 
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))
+  const chatIndexStats = () => ({ sessionOps: sessionOps.size, forgetGen: forgetGen.size })
 
   Object.assign(rt, {
     eventsBackwards,
@@ -1911,6 +1912,7 @@ export function install(rt) {
     recallToolOutput,
     forgetChatIndexSession,
     checkpointChatIndex,
+    chatIndexStats,
     partIndex,
     ownChatBrief,
   })

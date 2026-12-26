@@ -768,7 +768,7 @@ export function install(rt) {
     for (const key of keys) {
       const current = appRevokeEpochOf(botId, key)
       if (Object.hasOwn(seen, key)) {
-        if (current !== seen[key]) return true
+        if (current > seen[key]) return true
       } else if (current > capturedAt) {
         return true
       }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -278,21 +278,63 @@ test('avatar-library: importPhotos flushes index.json once per batch, preserves 
   assert.equal(indexWrites, 1, 'partial progress before unexpected mid-batch throw must flush index once')
   assert.equal((await rt.avatarLibraryView()).total, 28)
 
-  // 3) Unwritable index.json: pre-existing dup stays duplicate, staged imports + intra-batch dup become failed.
+  // 3) Unwritable index.json: pre-existing dup stays duplicate, staged imports + intra-batch dup become failed,
+  //    AND newly staged image files + temp files are rolled back (zero orphans left on disk).
   const home2 = makeHome('avlib-fail')
   t.after(() => rmSync(home2, { recursive: true, force: true, maxRetries: 5 }))
-  const rt2 = { home: home2 }
+  const rt2 = { home: home2, warn() {} }
   installAvatarLibrary(rt2)
   const indexDir = join(home2, 'avatars', 'index.json')
   mkdirSync(indexDir, { recursive: true })
   const failedRes = await rt2.avatarLibraryImport([
     { name: 'a.png', image: asPngDataUrl(10) },
     { name: 'a-dup.png', image: asPngDataUrl(10) },
+    { name: 'b.png', image: asPngDataUrl(11) },
   ])
   assert.equal(failedRes.imported.length, 0)
   assert.equal(failedRes.duplicates.length, 0)
-  assert.equal(failedRes.failed.length, 2)
-  assert.deepEqual(failedRes.failed.map(f => f.name), ['a.png', 'a-dup.png'])
+  assert.equal(failedRes.failed.length, 3)
+  assert.deepEqual(failedRes.failed.map(f => f.name), ['a.png', 'a-dup.png', 'b.png'])
+  assert.deepEqual(
+    readdirSync(join(home2, 'avatars', 'files')),
+    [],
+    'failed writeIndex must rollback newly staged image files instead of leaving disk orphans',
+  )
+  assert.deepEqual(
+    readdirSync(join(home2, 'avatars')).filter(name => name.endsWith('.tmp')),
+    [],
+    'failed writeIndex must not leave orphan .tmp files in avatars directory',
+  )
+
+  // 4) When BOTH the input iterable throws mid-batch AND the finally partial-progress writeIndex fails,
+  //    the original iterable error must propagate unmasked AND staged files must be rolled back.
+  const home3 = makeHome('avlib-both-fail')
+  t.after(() => rmSync(home3, { recursive: true, force: true, maxRetries: 5 }))
+  const warnings = []
+  const rt3 = { home: home3, warn: (...args) => warnings.push(args) }
+  installAvatarLibrary(rt3)
+  mkdirSync(join(home3, 'avatars', 'index.json'), { recursive: true })
+  function* throwingItemsWithBadIndex() {
+    yield { name: 'orphan-1.png', image: asPngDataUrl(601) }
+    yield { name: 'orphan-2.png', image: asPngDataUrl(602) }
+    throw new Error('original iterable boom')
+  }
+  await assert.rejects(
+    () => rt3.avatarLibraryImport(throwingItemsWithBadIndex()),
+    /original iterable boom/,
+    'finally writeIndex failure must not mask the original iterable error',
+  )
+  assert.ok(warnings.length >= 1, 'finally writeIndex failure should log a warning')
+  assert.deepEqual(
+    readdirSync(join(home3, 'avatars', 'files')),
+    [],
+    'staged image files must be rolled back when finally partial-progress flush fails',
+  )
+  assert.deepEqual(
+    readdirSync(join(home3, 'avatars')).filter(name => name.endsWith('.tmp')),
+    [],
+    'failed finally writeIndex must not leave orphan .tmp files',
+  )
 })
 
 test('channel: waitForHandoffSettlement polls at 150ms, wakes immediately on session/event, and caches unchanged session event replays', async (t) => {
@@ -447,6 +489,84 @@ test('channel: waitForHandoffSettlement polls at 150ms, wakes immediately on ses
   delete rt.sendConfirmWaitMs
   assert.equal(afterPop.ok, false, 'shrunk snapshotEvents must invalidate cached user/message evidence')
   assert.equal(replacementTypeReads, 400, 'shrunk snapshotEvents must rebuild once (400 reads) and reuse cache thereafter')
+
+  // Verify large `inserted` splices (>150k items) do not overflow the JS call stack (`...inserted` spread).
+  // Keep admittedSid on retired s-old so confirmLiveCandidate strictly gates on sessionRequestState('s-big', ...).
+  const bigInserted = Array.from({ length: 150_000 }, (_, i) => ({
+    id: i === 123_456 ? 'req-huge-mid' : `filler-${i}`,
+  }))
+  const bigEvents = [
+    { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] } },
+    { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 1, removedCount: 1, inserted: bigInserted } },
+    { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } },
+  ]
+  const bigSession = { id: 's-big', snapshotEvents: () => [...bigEvents] }
+  agents.set('s-big', { id: 's-big', status: 'idle', session: bigSession, inbox: { nextStep: [], nextTurn: [] } })
+  rt.chatOwners.delete('s-third')
+  rt.chatOwners.set('s-big', 'b1')
+  rt.state.bots.b1.sessionId = 's-big'
+  admittedSid = 's-old'
+  rt.confirmSessionFlushed = async (sid) => sid === 's-big'
+  rt.sendConfirmWaitMs = 40
+  const hugeHit = await rt.channelCall('send', { sessionId: 'b1', requestId: 'req-huge-mid', text: 'hello' })
+  assert.deepEqual(hugeHit, { ok: true, value: true })
+  const tailPreserved = await rt.channelCall('send', { sessionId: 'b1', requestId: 'c', text: 'hello' })
+  assert.deepEqual(tailPreserved, { ok: true, value: true })
+  const splicedOut = await rt.channelCall('send', { sessionId: 'b1', requestId: 'b', text: 'hello' })
+  assert.equal(splicedOut.ok, false, 'replaced item must be removed during large mid-array splice')
+  const canceledHead = await rt.channelCall('send', { sessionId: 'b1', requestId: 'a', text: 'hello' })
+  assert.equal(canceledHead.ok, false, 'canceled head item must not remain pending')
+
+  // Verify an error mid-incremental-replay evicts the half-mutated cache entry so the next replay rebuilds cleanly.
+  const errEvents = [
+    { seq: 1, type: 'assistant/text', data: { text: 'warmup' } },
+  ]
+  const errSession = { id: 's-err', snapshotEvents: () => [...errEvents] }
+  agents.set('s-err', { id: 's-err', status: 'idle', session: errSession, inbox: { nextStep: [], nextTurn: [] } })
+  rt.chatOwners.delete('s-big')
+  rt.chatOwners.set('s-err', 'b1')
+  rt.state.bots.b1.sessionId = 's-err'
+  admittedSid = 's-old'
+  rt.confirmSessionFlushed = async (sid) => sid === 's-err'
+  rt.sendConfirmWaitMs = 20
+  // Warm cache at len = 1.
+  const warmErr = await rt.channelCall('send', { sessionId: 'b1', requestId: 'req-err-evict', text: 'hello' })
+  assert.equal(warmErr.ok, false)
+
+  // Append seq 2 (pushes req-err-evict into pending) and seq 3 (throws on first read, then cancels req-err-evict).
+  // Without cache eviction on throw, seq 2 would be replayed a second time onto the corrupted pending queue,
+  // leaving a phantom duplicate after seq 3 removes only 1 item (which would falsely return ok: true!).
+  let throwOnce = true
+  const flakyEvent = {
+    seq: 3,
+    data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' },
+    get type() {
+      if (throwOnce) {
+        throwOnce = false
+        throw new Error('transient replay boom')
+      }
+      return 'agent/inbox/spliced'
+    },
+  }
+  errEvents.push(
+    { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: 'req-err-evict' }] } },
+    flakyEvent,
+  )
+  const errCall = await rt.channelCall('send', { sessionId: 'b1', requestId: 'req-err-evict', text: 'hello' })
+  assert.equal(errCall.ok, false)
+  assert.match(String(errCall.error?.message ?? errCall.error ?? ''), /transient replay boom/)
+
+  const afterErr = await rt.channelCall('send', { sessionId: 'b1', requestId: 'req-err-evict', text: 'hello' })
+  assert.equal(
+    afterErr.ok,
+    false,
+    'evicted cache must rebuild cleanly from 0 so seq 2 is not replayed twice into pending inbox',
+  )
+  // Positive control: a real pending item appended after recovery is still confirmed on s-err.
+  errEvents.push({ seq: 4, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: 'req-err-recovered' }] } })
+  const recovered = await rt.channelCall('send', { sessionId: 'b1', requestId: 'req-err-recovered', text: 'hello' })
+  delete rt.sendConfirmWaitMs
+  assert.deepEqual(recovered, { ok: true, value: true })
 })
 
 test('handoffs: result file tracking maps stay bounded at 1024 while pinning actively staged files', async (t) => {
@@ -510,11 +630,106 @@ test('handoffs: result file tracking maps stay bounded at 1024 while pinning act
   assert.equal(readFileSync(join(home, 'handoff-results', activeRef), 'utf8'), body)
   rt.commitStagedResultFile('w-pinned', activeRef, body, { expectedGen: activeGen })
 
-  // Evicted inactive file is no longer in publishedFileGen (currentGen === 0 !== 1), so ensureStagedResultFile
-  // republishes body2 to disk with fresh gen === 1 (proving the bounded LRU actually evicted inactive entries).
-  const ensuredEvicted = rt.ensureStagedResultFile('w-evictable', oldRef, body2, { expectedGen: 1 })
-  assert.deepEqual(ensuredEvicted, { ref: oldRef, gen: 1 })
+  // Evicted inactive file is no longer in publishedFileGen (currentGen === 0 !== oldGen), so ensureStagedResultFile
+  // republishes body2 to disk with a strictly monotonic generation (> 1, never ABA reset back to 1).
+  const ensuredEvicted = rt.ensureStagedResultFile('w-evictable', oldRef, body2, { expectedGen: 2 })
+  assert.equal(ensuredEvicted.ref, oldRef)
+  assert.ok(
+    ensuredEvicted.gen > 1100,
+    `expected monotonic publishedFileGen > 1100 after eviction (no ABA reset to 1), got ${ensuredEvicted.gen}`,
+  )
   assert.equal(readFileSync(join(home, 'handoff-results', oldRef), 'utf8'), body2)
+})
+
+test('handoffs: commitStagedResultFile and discardStagedResultFile do not self-evict pinned entries when >1024 inactive entries exist', async (t) => {
+  const home = makeHome('handoff-self-evict')
+  const db = openCoordinationDb({ home })
+  const rt = {
+    home,
+    coordDb: db,
+    state: {},
+    botOf: () => undefined,
+    readOnly: () => undefined,
+    warn() {},
+    save: async () => {},
+  }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    db.close()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const commitBody = `COMMIT-PINNED-${'C'.repeat(2500)}`
+  const discardBody = `DISCARD-PINNED-${'D'.repeat(2500)}`
+
+  // Stage two works FIRST so both sit at the oldest (head) positions of publishedFileGen and resultFileGen.
+  let commitGen
+  const commitRef = await rt.keepResultAsync('w-commit-pinned', commitBody, {
+    stage: true,
+    onStaged: (gen) => { commitGen = gen },
+  })
+  assert.equal(commitRef, 'w-commit-pinned.txt')
+  assert.ok(Number.isInteger(commitGen) && commitGen >= 1)
+
+  const discardRef = await rt.keepResultAsync('w-discard-pinned', discardBody, { stage: true })
+  assert.equal(discardRef, 'w-discard-pinned.txt')
+  assert.equal(existsSync(join(home, 'handoff-results', discardRef)), true)
+
+  // Fill >1024 inactive entries while skipping kernel fsync in the temp-dir stress loop.
+  const origWriteFileSync = fs.writeFileSync
+  const patchWrite = t.mock.method(fs, 'writeFileSync', (path, data, opts) => {
+    if (opts && typeof opts === 'object' && opts.flush === true) {
+      return origWriteFileSync(path, data, { ...opts, flush: false })
+    }
+    return origWriteFileSync(path, data, opts)
+  })
+  const patchFsync = t.mock.method(fs, 'fsyncSync', () => {})
+  syncBuiltinESMExports()
+  t.after(() => {
+    patchWrite.mock.restore()
+    patchFsync.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  for (let i = 0; i < 1100; i += 1) {
+    assert.equal(rt.keepResultFile(`w-fill-${i}`, commitBody), `w-fill-${i}.txt`)
+  }
+
+  // 1) commitStagedResultFile must NOT self-evict `w-commit-pinned.txt` before checking `expectedGen`:
+  //    setWhole('w-commit-pinned', commitBody) must run so answerText returns the full body even after disk removal.
+  const { work: parentWork } = db.createWork({
+    workId: 'w-parent-check',
+    kind: 'task',
+    botId: 'chief',
+    title: 'Parent',
+    meta: {
+      legacyResults: [{
+        id: 'w-commit-pinned',
+        name: 'Helper',
+        resultRef: commitRef,
+        resultSummary: 'SHORT-SUMMARY',
+        length: commitBody.length,
+      }],
+    },
+  })
+  rt.commitStagedResultFile('w-commit-pinned', commitRef, commitBody, { expectedGen: commitGen })
+  rmSync(join(home, 'handoff-results', commitRef), { force: true })
+  const answer = rt.answerText(parentWork.workId, 'ok', 'Chief')
+  assert.ok(
+    answer.includes(commitBody),
+    'commitStagedResultFile must validate expectedGen before pruning and cache full body in whole',
+  )
+
+  // 2) discardStagedResultFile must NOT self-evict `w-discard-pinned.txt` from resultFileGen before enqueueResultFileOp:
+  //    the queued discard op must match `gen`, return true, and unlink the orphan file on disk.
+  const discarded = await rt.discardStagedResultFile('w-discard-pinned', discardRef)
+  assert.equal(discarded, true, 'discardStagedResultFile must unlink staged file even with >1024 inactive entries')
+  assert.equal(
+    existsSync(join(home, 'handoff-results', discardRef)),
+    false,
+    'discarded staged file must be removed from disk',
+  )
 })
 
 test('chat-index: forgetGen still guards in-flight catchUp races and does not accumulate for idle forgotten sessions', async (t) => {
@@ -561,11 +776,21 @@ test('chat-index: forgetGen still guards in-flight catchUp races and does not ac
   })
 
   // Start catchUp on s-race, pause mid-read, then call forgetChatIndexSession('s-race') concurrently.
+  assert.deepEqual(rt.chatIndexStats(), { sessionOps: 0, forgetGen: 0 })
   const searchPromise = rt.searchOwnChat('b1', 'probe')
   await pageEntered
+  assert.equal(rt.chatIndexStats().sessionOps, 1)
+  assert.equal(rt.chatIndexStats().forgetGen, 0)
   rt.forgetChatIndexSession('s-race')
+  assert.equal(rt.chatIndexStats().forgetGen, 1, 'forgetGen must track active in-flight session')
   releasePage()
   await searchPromise
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(
+    rt.chatIndexStats(),
+    { sessionOps: 0, forgetGen: 0 },
+    'sessionOps and forgetGen must return to 0 after in-flight catchUp settles',
+  )
 
   // Because forgetChatIndexSession ran while catchUp was reading, catchUp skipped syncing stale tool rows.
   // Subsequent tool recall/search rebuilds tool outputs cleanly once the in-flight op has drained and cleared forgetGen.
@@ -581,8 +806,13 @@ test('chat-index: forgetGen still guards in-flight catchUp races and does not ac
   assert.equal(rebuilt.found, true)
   assert.match(rebuilt.text, /rebuilt-needle/)
 
-  // Idle forget calls on many archived sessions succeed cleanly without retaining generation state.
+  // Idle forget calls on many archived sessions must NOT allocate or retain any forgetGen entries.
   for (let i = 0; i < 1000; i += 1) rt.forgetChatIndexSession(`archived-session-${i}`)
+  assert.deepEqual(
+    rt.chatIndexStats(),
+    { sessionOps: 0, forgetGen: 0 },
+    'idle forgetChatIndexSession calls must leave forgetGen strictly at 0',
+  )
 })
 
 test('computer/index: appRevokeEpochs is bounded fail-closed via per-bot evicted floor and cleaned on bot delete', async (t) => {
@@ -657,6 +887,59 @@ test('computer/index: appRevokeEpochs is bounded fail-closed via per-bot evicted
   assert.equal(rt.botOf('w1'), undefined)
 })
 
+test('computer/index: cross-bot appRevokeEpochs eviction does not falsely revoke another bot\'s fresh ask', async (t) => {
+  const home = makeHome('computer-cross-bot')
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Lead', instructions: '', createdAt: 1 },
+      w1: { id: 'w1', sessionId: 'w1', name: 'Writer', role: '', instructions: '', createdAt: 2, computer: { level: 'foreground' } },
+      w2: { id: 'w2', sessionId: 'w2', name: 'Runner', role: '', instructions: '', createdAt: 3, computer: { level: 'foreground' } },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, memory: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  const gate = ctx.listeners.get('tools/pre-execute').find(fn => fn.name === 'computerGate')
+  const execute = ctx.listeners.get('tools/execute').find(fn => fn.name === 'computerTrack')
+
+  await execute({ name: 'cua_driver_native__list_windows', arguments: {}, agent: { id: 'w1' }, callId: 'lw-cross' }, async () => ({
+    windows: [{ pid: 70, name: 'Notes', path: '/Applications/Notes.app' }],
+  }))
+
+  // 1) w1 revokes Notes (recording a non-zero epoch for w1\0/Applications/Notes.app).
+  await rt.computerEndpoint('revoke-app', { botId: 'w1', appKey: '/Applications/Notes.app' })
+
+  // 2) w1 opens a FRESH ask for Notes (captures seen['/Applications/Notes.app'] > 0 and at >= revoke epoch).
+  const freshAskPending = gate(
+    { name: 'cua_driver_native__click', arguments: { pid: 70 }, agent: { id: 'w1' }, callId: 'c-cross-fresh' },
+    async () => 'allowed',
+  )
+  await new Promise(resolve => setImmediate(resolve))
+  const freshAsk = Object.values(rt.computerLive().asks).find(item => item.callId === 'c-cross-fresh')
+  assert.ok(freshAsk)
+
+  // 3) w2 revokes 2,100 apps, evicting w1\0/Applications/Notes.app from shared appRevokeEpochs.
+  for (let i = 0; i < 2100; i += 1) {
+    await rt.computerEndpoint('revoke-app', { botId: 'w2', appKey: `w2-app-${i}` })
+  }
+
+  // 4) w1 answers 'always': MUST return 'allowed' (eviction to 0 must NOT look like a new revoke!).
+  assert.equal(await rt.computerEndpoint('app-answer', { id: freshAsk.id, answer: 'always' }), true)
+  assert.equal(await freshAskPending, 'allowed')
+})
+
 test('im/index: serializedConnectionOp serializes concurrent ops and recovers cleanly after rejection without leaking chains', async (t) => {
   const home = makeHome('im-ops')
   writeFileSync(join(home, 'state.json'), JSON.stringify({
@@ -728,23 +1011,32 @@ test('im/index: serializedConnectionOp serializes concurrent ops and recovers cl
   // Give op2 a turn on the event loop; it must remain queued behind op1.
   await new Promise(resolve => setTimeout(resolve, 25))
   assert.deepEqual(events, ['op1-save-start'])
+  assert.equal(rt.imStats().connectionOps, 1, 'in-flight connection ops must be tracked in connectionOps')
   releaseFirstSave()
 
   const [r1, r2] = await Promise.all([op1, op2])
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(r1.ok, true)
   assert.equal(r2.ok, true)
   assert.deepEqual(events, ['op1-save-start', 'op1-save-end', 'op2-done'])
   assert.equal(r2.value.botId, 'b2')
   assert.equal(r2.value.enabled, false)
+  assert.equal(rt.imStats().connectionOps, 0, 'connectionOps must drain back to 0 after successful im-update')
 
   // A rejected im-update cleans up its connectionOps tail so a subsequent update still succeeds.
   const bad = await rt.channelCall('im-update', { id: connId, botId: 'nonexistent-bot' })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(bad.ok, false)
+  assert.equal(rt.imStats().connectionOps, 0, 'connectionOps must drain back to 0 after rejected im-update')
   const afterBad = await rt.channelCall('im-update', { id: connId, enabled: true })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(afterBad.ok, true)
   assert.equal(afterBad.value.enabled, true)
+  assert.equal(rt.imStats().connectionOps, 0, 'connectionOps must drain back to 0 after follow-up im-update')
 
-  // Removal also settles cleanly after prior updates.
+  // Removal also settles cleanly and leaves connectionOps empty.
   const removed = await rt.channelCall('im-remove', { id: connId })
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(removed.ok, true)
+  assert.equal(rt.imStats().connectionOps, 0, 'connectionOps must drain back to 0 after im-remove')
 })

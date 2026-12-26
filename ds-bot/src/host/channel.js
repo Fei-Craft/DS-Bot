@@ -2404,7 +2404,19 @@ export function install(rt) {
           const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
           if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
             && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
-            const removed = inbox.splice(start, removedCount, ...inserted)
+            let removed
+            if (inserted.length === 0) {
+              removed = inbox.splice(start, removedCount)
+            } else if (start === inbox.length) {
+              removed = []
+              for (const item of inserted) inbox.push(item)
+            } else {
+              const tail = inbox.slice(start + removedCount)
+              removed = inbox.slice(start, start + removedCount)
+              inbox.length = start
+              for (const item of inserted) inbox.push(item)
+              for (const item of tail) inbox.push(item)
+            }
             if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
               for (const msg of removed) {
                 if (msg?.id !== undefined) claimed.add(msg.id)
@@ -2463,13 +2475,19 @@ export function install(rt) {
     if (canReuse) {
       entry = cached
       if (len > entry.len) {
-        replayRequestEvents(entry.replay, events, entry.len)
+        try {
+          replayRequestEvents(entry.replay, events, entry.len)
+        } catch (error) {
+          sessionEventsStateCache.delete(session)
+          throw error
+        }
         entry.len = len
         entry.first = events[0]
         entry.last = events[len - 1]
         entry.lastSeq = events[len - 1]?.seq
       }
     } else {
+      if (cached !== undefined) sessionEventsStateCache.delete(session)
       const replay = replayRequestEvents(createRequestEventsState(), events, 0)
       entry = {
         snapshotFn,

@@ -302,6 +302,8 @@ export interface HostRuntime {
   chatgptSignOut: any
   /** @owner src/host/chatgpt.js */
   chatgptStatus: any
+  /** @owner src/host/chat-index.js */
+  chatIndexStats: any
   /** @owner src/host/store.js */
   chatOf: any
   /** @owner src/host/store.js */
@@ -860,6 +862,8 @@ export interface HostRuntime {
   imPromptAttribution: any
   /** @owner src/host/handoffs.js */
   imReplyOrigin: any
+  /** @owner src/host/im/index.js */
+  imStats: any
   /** @owner src/host/im/index.js */
   imStatusView: any
   /** @owner src/host/im/index.js */
