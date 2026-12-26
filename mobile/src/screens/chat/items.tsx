@@ -1,6 +1,6 @@
-import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { t, clockLabel } from '../../ui/i18n.ts'
@@ -408,7 +408,7 @@ function ImageGrid({ refs, sessionId, p }: { refs: ImageRef[]; sessionId: string
 // Full-screen photos, swiped side to side: the preview at once, the original once it arrives.
 export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs: ImageRef[]; index: number } | null; onClose: () => void }) {
   const insets = useSafeAreaInsets()
-  const width = Dimensions.get('window').width
+  const { width } = useWindowDimensions()
   // The page comes from `open.index` in the very render that opens the viewer, and a swipe
   // moves it from there. Waiting for an effect would let the first frame act on the page the
   // previous opening left behind, so the photo shown, its name and its bytes could differ.
@@ -420,13 +420,80 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
   // The computer's name for the photo, which the image itself does not carry.
   const activeName = refs[at]?.name
   const photo = useMemo(() => photoFromCachedImage(whole, activeName), [whole, activeName])
+  const pagerRef = useRef<ComponentRef<typeof ScrollView> | null>(null)
+  // Android ignores ScrollView's initial `contentOffset`, so we scroll once per open session
+  // after layout/content measurement and never reset back to `open.index` after user swipes.
+  const alignedOpenRef = useRef<typeof open>(null)
+  const prevWidthRef = useRef(width)
+  const openRef = useRef(open)
+  openRef.current = open
+  const widthRef = useRef(width)
+  widthRef.current = width
+  const atRef = useRef(at)
+  atRef.current = at
+  const resizeAlignedRef = useRef<{ open: NonNullable<typeof open>; at: number } | null>(null)
+
+  const alignInitial = () => {
+    if (open === null || width <= 0 || alignedOpenRef.current === open || pagerRef.current === null) return
+    alignedOpenRef.current = open
+    pagerRef.current.scrollTo({ x: open.index * width, y: 0, animated: false })
+  }
+
+  useEffect(() => {
+    if (open === null) {
+      alignedOpenRef.current = null
+      resizeAlignedRef.current = null
+      return
+    }
+    if (alignedOpenRef.current !== null && alignedOpenRef.current !== open && width > 0 && pagerRef.current !== null) {
+      alignedOpenRef.current = open
+      resizeAlignedRef.current = null
+      pagerRef.current.scrollTo({ x: open.index * width, y: 0, animated: false })
+    }
+  }, [open, width])
+
+  useEffect(() => {
+    const prevWidth = prevWidthRef.current
+    prevWidthRef.current = width
+    if (open === null || width <= 0 || prevWidth === width || pagerRef.current === null) return
+    alignedOpenRef.current = open
+    const target = atRef.current
+    resizeAlignedRef.current = prevWidth > 0 ? { open, at: target } : null
+    pagerRef.current.scrollTo({ x: target * width, y: 0, animated: false })
+  }, [width, open])
+
   return (
     <Modal visible={open !== null} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.viewer}>
         {open !== null ? (
-          <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
-            contentOffset={{ x: open.index * width, y: 0 }}
-            onMomentumScrollEnd={event => setSwiped({ open, at: Math.round(event.nativeEvent.contentOffset.x / width) })}>
+          <ScrollView ref={pagerRef} horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+            contentOffset={{ x: width > 0 ? open.index * width : 0, y: 0 }}
+            onLayout={event => {
+              const measured = event?.nativeEvent?.layout?.width
+              if (measured !== undefined && measured <= 0) return
+              alignInitial()
+            }}
+            onContentSizeChange={contentWidth => {
+              if (contentWidth !== undefined && contentWidth <= 0) return
+              alignInitial()
+            }}
+            onScrollBeginDrag={() => {
+              resizeAlignedRef.current = null
+            }}
+            onMomentumScrollEnd={event => {
+              if (width <= 0 || refs.length === 0 || openRef.current !== open) return
+              const next = Math.max(0, Math.min(refs.length - 1, Math.round(event.nativeEvent.contentOffset.x / width)))
+              atRef.current = next
+              setSwiped({ open, at: next })
+              const resized = resizeAlignedRef.current
+              if (resized !== null) {
+                resizeAlignedRef.current = null
+                const currentWidth = widthRef.current
+                if (resized.open === open && resized.at !== next && currentWidth > 0) {
+                  pagerRef.current?.scrollTo({ x: next * currentWidth, y: 0, animated: false })
+                }
+              }
+            }}>
             {refs.map((ref, index) => {
               const uri = (index === at ? whole?.uri : undefined) ?? states[index]?.uri
               return (
