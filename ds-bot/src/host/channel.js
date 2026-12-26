@@ -964,6 +964,10 @@ export function install(rt) {
       if (body.runningEnter === 'steer') state.prefs.runningEnter = 'steer'
       else if (body.runningEnter === 'queue' || body.runningEnter === null) delete state.prefs.runningEnter
     }
+    if (body.settingsExpanded !== undefined) {
+      if (body.settingsExpanded === true) state.prefs.settingsExpanded = true
+      else if (body.settingsExpanded === false || body.settingsExpanded === null) delete state.prefs.settingsExpanded
+    }
     if (body.backgroundAfterSec !== undefined) {
       const seconds = body.backgroundAfterSec
       if (seconds === null) delete state.prefs.backgroundAfterSec
@@ -3602,6 +3606,15 @@ export function install(rt) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.(({ sessionId, card, outcome }) => {
+    resolveUserQuestionWait({
+      sessionId,
+      kind: card?.view !== undefined ? 'view' : 'question',
+      cardId: card?.id,
+      status: outcome === 'replied' ? 'resolved' : 'cancelled',
+      resolution: { outcome },
+    })
+  })
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
@@ -3638,6 +3651,7 @@ export function install(rt) {
       },
     })
     return () => {
+      offCardClosed?.()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()
