@@ -12,6 +12,7 @@ export function install(rt) {
   const unarchivingListeners = new Set()
   const pendingReleases = new Map()
   const deferredSiblingReleases = new Map()
+  const preListenerFlushScopes = new Map()
   let disposed = false
 
   const isActiveOwner = (sessionId) => (
@@ -71,6 +72,14 @@ export function install(rt) {
     return pending.length > 0 ? Promise.all(pending).then(() => {}) : undefined
   }
 
+  function markPreListenerFlushed(sessionId, targetListeners) {
+    const scopes = preListenerFlushScopes.get(sessionId)
+    if (scopes === undefined) return
+    for (const scope of scopes) {
+      for (const listener of targetListeners) scope.flushedListeners.add(listener)
+    }
+  }
+
   function flushDeferredSessionRelease(sessionId, { deferMicrotask = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
     const deferred = deferredSiblingReleases.get(sessionId)
@@ -85,11 +94,14 @@ export function install(rt) {
         return dispatchListeners(Array.from(entry.listeners), sessionId, { agent, reason: entry.reason })
       })
       trackPendingRelease(sessionId, scheduled)
+      markPreListenerFlushed(sessionId, entry.listeners)
       return true
     }
     deferredSiblingReleases.delete(sessionId)
+    const flushed = Array.from(deferred.listeners)
+    markPreListenerFlushed(sessionId, flushed)
     const agent = liveAgentOf(sessionId)
-    dispatchListeners(Array.from(deferred.listeners), sessionId, { agent, reason: deferred.reason })
+    dispatchListeners(flushed, sessionId, { agent, reason: deferred.reason })
     return true
   }
 
@@ -98,8 +110,19 @@ export function install(rt) {
     if (!force && isActiveOwner(sessionId)) return false
     if (preListeners.size === 0 && listeners.size === 0) return false
     const agent = liveAgentOf(sessionId)
+    let flushedDuringPre
     if (preListeners.size > 0) {
-      dispatchListeners(Array.from(preListeners), sessionId, { agent, reason })
+      const scope = { flushedListeners: new Set() }
+      let scopes = preListenerFlushScopes.get(sessionId)
+      if (scopes === undefined) preListenerFlushScopes.set(sessionId, scopes = new Set())
+      scopes.add(scope)
+      try {
+        dispatchListeners(Array.from(preListeners), sessionId, { agent, reason })
+      } finally {
+        scopes.delete(scope)
+        if (scopes.size === 0) preListenerFlushScopes.delete(sessionId)
+        flushedDuringPre = scope.flushedListeners
+      }
     }
     if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
       if (reason === 'idle-unload') return true
@@ -120,7 +143,12 @@ export function install(rt) {
     }
     deferredSiblingReleases.delete(sessionId)
     if (listeners.size > 0) {
-      dispatchListeners(Array.from(listeners), sessionId, { agent, reason })
+      const remaining = flushedDuringPre !== undefined && flushedDuringPre.size > 0
+        ? Array.from(listeners).filter(fn => !flushedDuringPre.has(fn))
+        : Array.from(listeners)
+      if (remaining.length > 0) {
+        dispatchListeners(remaining, sessionId, { agent, reason })
+      }
     }
     return true
   }
@@ -164,6 +192,7 @@ export function install(rt) {
     unarchivingListeners.clear()
     pendingReleases.clear()
     deferredSiblingReleases.clear()
+    preListenerFlushScopes.clear()
   }, 'ds-bot: session lifecycle')
 
   Object.assign(rt, { onSessionReleased, onSessionUnarchiving, releaseSession, awaitSessionRelease, flushDeferredSessionRelease })

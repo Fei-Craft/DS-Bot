@@ -1274,6 +1274,9 @@ export function install(rt) {
         rt.releaseSession?.(sessionId, { reason: archived ? 'archived' : 'idle-unload', force: true })
         await rt.awaitSessionRelease?.(sessionId)
         await handle.dispose()
+        // Drain any deferred sibling cleanup triggered by `agent/disposed` inside `handle.dispose()`
+        // before marking disposal finished and clearing `disposing`.
+        await rt.awaitSessionRelease?.(sessionId)
         unloadedCount += 1
         if (!archived && coldSummary !== undefined && !stopped
           && ownerAgents()?.get?.(sessionId) === undefined
@@ -1291,6 +1294,7 @@ export function install(rt) {
         }
         return false
       } finally {
+        await rt.awaitSessionRelease?.(sessionId)?.catch?.(() => {})
         tearingDown.delete(sessionId)
         if (!archived) idleUnloading.delete(sessionId)
         if (disposing.get(sessionId) === disposePromise) disposing.delete(sessionId)

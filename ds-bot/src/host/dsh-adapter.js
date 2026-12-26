@@ -447,6 +447,8 @@ export function install(rt) {
   const activeSessionGenerations = new Map()
   /** @type {Set<string>} sessions permanently released while a live Agent still owns a running or admitted/queued turn */
   const deferredReleaseSessions = new Set()
+  /** @type {Map<string, Set<object>>} sessions whose live Agent is currently unwinding an `abortWorkExecution` cancel before deferred release finalizes */
+  const unwindingCancelledSessions = new Map()
   /** @type {Map<string, Map<string, {work:object, deliveryStatus:object, releaseReason:string}>>} held adoptions evicted during a deferred release, reconciled if the session finalizes without unarchiving */
   const deferredEvictedHeldAdoptions = new Map()
   /** @type {Map<string, Set<{cancelled:boolean}>>} in-flight release-eviction reconciliations cancelled if the session unarchives */
@@ -961,23 +963,41 @@ export function install(rt) {
     if (parkedEntries.length === 0) {
       const pendingKeys = sessionKey !== undefined ? unflushedRemovedInboxKeys.get(sessionKey) : undefined
       const hasPendingKey = pendingKeys !== undefined && pendingKeys.has(deliveryKey)
-      if (sessionKey !== undefined && hasSessionFlush && (hasPendingKey || flushPendingIfMissing)) {
+      if (hasSessionFlush && (hasPendingKey || flushPendingIfMissing)) {
         try {
-          const flushedPending = await boundedDispatchStage(
-            () => ensureSessionInboxFlushed(ctx, agent.session, {
-              markDirty: false,
-              label: logContext ?? `removed parked inbox entry on ${sessionId}`,
-            }),
-            'session flush',
-            sessionId,
-            flushTimeoutMs(),
-          )
+          let flushedPending = false
+          if (sessionKey !== undefined) {
+            flushedPending = await boundedDispatchStage(
+              () => ensureSessionInboxFlushed(ctx, agent.session, {
+                markDirty: false,
+                label: logContext ?? `removed parked inbox entry on ${sessionId}`,
+              }),
+              'session flush',
+              sessionId,
+              flushTimeoutMs(),
+            ) === true
+          }
+          if (!flushedPending) {
+            // Reloaded Session instances (or callers without a prior `markSessionInboxDirty`
+            // entry in `services.js`) return `false` from `ensureSessionInboxFlushed(..., { markDirty: false })`;
+            // explicitly flush before treating the removal as durable.
+            const directFlushed = await boundedDispatchStage(
+              () => sessionsSvc.flush(agent.session),
+              'session flush',
+              sessionId,
+              flushTimeoutMs(),
+            )
+            if (directFlushed === false) {
+              return { status: 'flush_failed', removed: false }
+            }
+            flushedPending = true
+          }
           if (hasPendingKey) {
             pendingKeys.delete(deliveryKey)
             if (pendingKeys.size === 0) unflushedRemovedInboxKeys.delete(sessionKey)
             return { status: 'removed_and_flushed', removed: true }
           }
-          return { status: 'not_parked', removed: false, flushedPending: flushedPending === true }
+          return { status: 'not_parked', removed: false, flushedPending: true }
         } catch (error) {
           if (!disposed && isStillValid?.() !== false && !isWriteLeaseLossError(error)) {
             warnPersistenceError(rt, `${logContext ?? 'flushing pending removed inbox entry'} on ${sessionId}`, error, { disposed })
@@ -2060,6 +2080,8 @@ export function install(rt) {
             }
 
             let inboxRemoved = false
+            let flushFailed = false
+            let removeFailed = false
             if (liveAgent !== undefined) {
               const inboxRes = await removeAndFlushParkedInboxDelivery(sessionId, liveAgent, current.activeDeliveryKey, {
                 claim: claimFromWork(current),
@@ -2084,14 +2106,26 @@ export function install(rt) {
 
               if (inboxRes.status === 'removed_and_flushed') {
                 inboxRemoved = true
-              } else if (inboxRes.status === 'remove_failed' || inboxRes.status === 'flush_failed') {
-                retainDeferredWorkOnLiveAgent(sessionId, current, d2Status ?? entry.deliveryStatus, {
-                  releaseReason: entry.releaseReason ?? 'released',
-                  provenRunning: false,
-                  allowUnrelatedEndReconcile: false,
-                  parkedInLiveInbox: inboxRes.status === 'remove_failed',
-                })
-                continue
+              } else if (inboxRes.status === 'flush_failed') {
+                // Entry was already removed from memory and marked dirty in `unflushedRemovedInboxKeys`;
+                // do not attach a phantom active claim — pause with `flushFailed: true` so unarchive flushes first.
+                flushFailed = true
+              } else if (inboxRes.status === 'remove_failed') {
+                liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+                const liveTurnActive = liveAgent !== undefined
+                  && (liveAgent.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined || latestObservedTurn.get(sessionId)?.active === true)
+                if (liveTurnActive) {
+                  retainDeferredWorkOnLiveAgent(sessionId, current, d2Status ?? entry.deliveryStatus, {
+                    releaseReason: entry.releaseReason ?? 'released',
+                    provenRunning: false,
+                    allowUnrelatedEndReconcile: false,
+                    parkedInLiveInbox: true,
+                  })
+                  continue
+                }
+                // Idle Agent with no active turn will not drain this inbox item on an archived session;
+                // pause without inserting a phantom claim that would wedge `anyCandidateSessionActive`.
+                removeFailed = true
               } else {
                 liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
                 const liveTurnActive = liveAgent !== undefined
@@ -2159,6 +2193,8 @@ export function install(rt) {
                     releaseReason: entry.releaseReason ?? 'released',
                     deliveryStatus: d2Status?.status ?? entry.deliveryStatus?.status ?? 'queued',
                     ...(inboxRemoved ? { inboxRemoved: true } : {}),
+                    ...(flushFailed ? { flushFailed: true } : {}),
+                    ...(removeFailed ? { removeFailed: true } : {}),
                   },
                 })
               })
@@ -2191,6 +2227,7 @@ export function install(rt) {
   function canFinalizeDeferredSessionRelease(sessionId, { endedTurn, ignoreDeliveryKey } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return false
     if (!deferredReleaseSessions.has(sessionId)) return false
+    if ((unwindingCancelledSessions.get(sessionId)?.size ?? 0) > 0) return false
     if (activeClaims.get(sessionId) !== undefined) return false
     return !hasOpenDirectTurnEvidenceOnLiveAgent(sessionId, endedTurn, { ignoreDeliveryKey })
   }
@@ -2204,6 +2241,7 @@ export function install(rt) {
   function finalizeDeferredSessionRelease(sessionId, { releaseReason = 'released', deferPostTurnCleanup = false } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     deferredReleaseSessions.delete(sessionId)
+    unwindingCancelledSessions.delete(sessionId)
     clearSessionClaims(sessionId)
     const justEvicted = clearSessionSchedulingState(sessionId)
     const deferredEvicted = deferredEvictedHeldAdoptions.get(sessionId)
@@ -2812,6 +2850,7 @@ export function install(rt) {
       unarchivingSessions.delete(sessionId)
     }
     deferredReleaseSessions.delete(sessionId)
+    unwindingCancelledSessions.delete(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
     cancelPendingReleaseReconciles(sessionId)
     clearUnarchivedHeldRetriesForSession(sessionId)
@@ -2866,6 +2905,7 @@ export function install(rt) {
     const currentAgent = serviceOf(ctx, 'agents')?.get?.(sid)
     if (currentAgent !== undefined && agent !== undefined && currentAgent !== agent) return
     claimedInboxEvidence.delete(sid)
+    unwindingCancelledSessions.delete(sid)
     if (deferredReleaseSessions.has(sid)) {
       finalizeDeferredSessionRelease(sid)
     }
@@ -4981,7 +5021,7 @@ export function install(rt) {
   // Reserve the successor for the exact delivery being handed on. A refused
   // enqueue puts ownership back; after admission even a failed flush can leave
   // a live turn on the successor, so the claim must stay with that turn.
-  function movePartDeliveryClaim(message, target, heldSessionId) {
+  function movePartDeliveryClaim(message, target, heldSessionId, { explicitCommit = false } = {}) {
     const source = message.source
     const direct = source?.kind === REPLY_KIND && source.coordDirectContinuation === true
     if ((!direct && source?.kind !== SOURCE_KIND) || !source.coordWorkId || !source.idempotencyKey) return
@@ -5000,21 +5040,32 @@ export function install(rt) {
       activeWorkClaims.set(claim.workId, newId)
     }
     let rolledBack = false
+    let committed = false
     const previousTransfer = claim.transferredMessageId
     if (direct) claim.transferredMessageId = message.id
     move(from, target)
-    if (deferredReleaseSessions.has(from)) {
-      queueMicrotask(() => {
-        if (disposed || rolledBack) return
+    const finalizeFrom = () => {
+      if (disposed || rolledBack) return
+      if (deferredReleaseSessions.has(from)) {
         maybeFinalizeDeferredSessionRelease(from)
-      })
+      }
     }
-    return () => {
+    if (!explicitCommit && deferredReleaseSessions.has(from)) {
+      queueMicrotask(finalizeFrom)
+    }
+    const rollback = () => {
+      if (committed) return
       rolledBack = true
       if (activeClaims.get(target) !== claim) return
       if (direct) claim.transferredMessageId = previousTransfer
       move(target, from)
     }
+    rollback.commit = () => {
+      if (rolledBack || committed) return
+      committed = true
+      finalizeFrom()
+    }
+    return rollback
   }
 
   const liveInboxHasPendingMessages = (sessionId) => {
@@ -7112,6 +7163,7 @@ export function install(rt) {
             let liveAgentForArchived = serviceOf(ctx, 'agents')?.get?.(querySid)
             let inboxRemoved = false
             let flushFailed = false
+            let removeFailed = false
             if (liveAgentForArchived !== undefined) {
               const inboxRes = await removeAndFlushParkedInboxDelivery(querySid, liveAgentForArchived, snapshot.activeDeliveryKey, {
                 claim: claimFromWork(latest),
@@ -7157,13 +7209,19 @@ export function install(rt) {
                 // so unarchive flushes or removes it durably instead of requeuing onto an archived session.
                 flushFailed = true
               } else if (inboxRes.status === 'remove_failed') {
-                retainDeferredWorkOnLiveAgent(querySid, latest, status, {
-                  releaseReason: 'archived',
-                  provenRunning: false,
-                  allowUnrelatedEndReconcile: false,
-                  parkedInLiveInbox: true,
-                })
-                return { requeued: false, reason: `inbox_${inboxRes.status}` }
+                liveAgentForArchived = serviceOf(ctx, 'agents')?.get?.(querySid)
+                const liveTurnActive = liveAgentForArchived !== undefined
+                  && (liveAgentForArchived.status === 'running' || rt.live?.get?.(querySid)?.turn !== undefined || latestObservedTurn.get(querySid)?.active === true)
+                if (liveTurnActive) {
+                  retainDeferredWorkOnLiveAgent(querySid, latest, status, {
+                    releaseReason: 'archived',
+                    provenRunning: false,
+                    allowUnrelatedEndReconcile: false,
+                    parkedInLiveInbox: true,
+                  })
+                  return { requeued: false, reason: `inbox_${inboxRes.status}` }
+                }
+                removeFailed = true
               } else {
                 liveAgentForArchived = serviceOf(ctx, 'agents')?.get?.(querySid)
                 if (isLiveAgentDrainingOrRunningDelivery(querySid, snapshot.activeDeliveryKey, liveAgentForArchived, status, { wasParkedInLiveInbox: parkedLiveSid === querySid })) {
@@ -7198,6 +7256,7 @@ export function install(rt) {
                     deliveryStatus: 'queued',
                     ...(inboxRemoved ? { inboxRemoved: true } : {}),
                     ...(flushFailed ? { flushFailed: true } : {}),
+                    ...(removeFailed ? { removeFailed: true } : {}),
                   },
                 })
               })
@@ -7207,6 +7266,7 @@ export function install(rt) {
             }
             if (paused !== undefined) {
               releaseAllWorkClaims(workId, currentSids)
+              if (deferredReleaseSessions.has(querySid)) maybeFinalizeDeferredSessionRelease(querySid)
               if (shouldKick && paused.wokenParents?.length > 0) kickSchedulerSafe()
               return { requeued: false, paused: true, action: 'needs_verification', reason: 'needs_verification', work: paused.work }
             }
@@ -8648,22 +8708,73 @@ export function install(rt) {
     return false
   }
 
+  function cleanupTerminalTurnMemoryWithoutDb(event, capturedTurnEvidence) {
+    const sessionId = event?.sessionId
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    unwindingCancelledSessions.delete(sessionId)
+    clearPreStepAcceptedContinuations(sessionId)
+    if (Number.isInteger(event.turn)) {
+      const prev = latestObservedTurn.get(sessionId)
+      if (prev === undefined || event.turn >= prev.turn) {
+        latestObservedTurn.set(sessionId, { turn: event.turn, active: false })
+      }
+    }
+    const fallbackYield = fallbackYieldedSessions.get(sessionId)
+    if (fallbackYield !== undefined) {
+      fallbackYieldedSessions.delete(sessionId)
+      if (Number.isInteger(event.turn)) recentFallbackYieldTurns.set(sessionId, event.turn)
+    }
+    pendingFallbackNoteAcks.delete(sessionId)
+    const turnEvidence = capturedTurnEvidence ?? turnDeliveryEvidence.get(sessionId)?.get(event.turn)
+    clearTurnDeliveryEvidence(sessionId, event.turn)
+    const active = activeClaims.get(sessionId)
+    if (active !== undefined) {
+      const exact = exactTurnDeliveryEvidence(sessionId, event, active.deliveryKey, turnEvidence)
+      const openedForWork = infoMatchesClaim(event.info, active)
+      const deliveryStillParked = isDeliveryQueuedInLiveInbox(sessionId, active)
+      const deliveryStillRunning = hasOpenTurnDeliveryEvidence(sessionId, active.deliveryKey)
+      if (exact || openedForWork || (active.verifyingSend !== true && !deliveryStillParked && !deliveryStillRunning)) {
+        if (!exact && !openedForWork && active.reconcileOnUnrelatedTurnEnd !== undefined) {
+          const pendingReconcile = active.reconcileOnUnrelatedTurnEnd
+          delete active.reconcileOnUnrelatedTurnEnd
+          let byWork = deferredEvictedHeldAdoptions.get(sessionId)
+          if (byWork === undefined) deferredEvictedHeldAdoptions.set(sessionId, byWork = new Map())
+          byWork.set(pendingReconcile.work.workId, pendingReconcile)
+        }
+        releaseClaimRecord(sessionId, active)
+      }
+    }
+  }
+
   // Normalized turn lifecycle handler invoked by `turns.js`.
   function notifyTurnLifecycle(event) {
     const sessionId = event?.sessionId
     const terminal = isTerminalTurnLifecycleEvent(event?.type)
+    if (terminal && typeof sessionId === 'string' && sessionId !== '') {
+      unwindingCancelledSessions.delete(sessionId)
+    }
+    const state = { dbWritable: false, completedNormally: false, turnEvidence: undefined }
     try {
-      notifyTurnLifecycleInner(event)
+      notifyTurnLifecycleInner(event, state)
+      state.completedNormally = true
     } finally {
       if (terminal && typeof sessionId === 'string' && sessionId !== '') {
+        if (!state.dbWritable || !state.completedNormally) {
+          try {
+            cleanupTerminalTurnMemoryWithoutDb(event, state.turnEvidence)
+          } catch (cleanupError) {
+            warnPersistenceError(rt, `cleaning terminal turn state for ${sessionId}`, cleanupError, { disposed })
+          }
+        }
         maybeFinalizeDeferredSessionRelease(sessionId, { endedTurn: event?.turn, deferPostTurnCleanup: true })
       }
     }
   }
 
-  function notifyTurnLifecycleInner(event) {
+  function notifyTurnLifecycleInner(event, state) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
+    if (state) state.dbWritable = true
     hookCoordDbTimerCleanup(coordDb)
     const sessionId = event?.sessionId
     if (typeof sessionId !== 'string' || sessionId === '') return
@@ -8811,6 +8922,7 @@ export function install(rt) {
       const turnEvidence = turnDeliveryEvidence.get(sessionId)?.get(event.turn)
       const turnHadObservedUserMessage = Number.isInteger(event.turn)
         && turnObservedUserMessages.get(sessionId)?.has(event.turn) === true
+      if (state) state.turnEvidence = turnEvidence
       clearTurnDeliveryEvidence(sessionId, event.turn)
 
       const initialActive = pruneStaleActiveClaim(sessionId, { turnEnded: true })
@@ -9718,6 +9830,8 @@ export function install(rt) {
       }
 
       let inboxRemoved = false
+      let flushFailed = false
+      let removeFailed = false
       let d2Recheck
       if (liveAgent !== undefined) {
         const wasParkedInLiveInbox = preWakeRelease.parkedInLiveInbox === true
@@ -9770,18 +9884,26 @@ export function install(rt) {
         }
         if (inboxRes.status === 'removed_and_flushed') {
           inboxRemoved = true
-        } else if (inboxRes.status === 'remove_failed' || inboxRes.status === 'flush_failed') {
-          const latestWork = coordDb.getWork(work.workId)
-          if (latestWork && snapshotStillMatches()) {
-            retainDeferredWorkOnLiveAgent(sessionId, latestWork, deliveryStatus, {
-              releaseReason: preWakeRelease.releaseReason ?? 'released',
-              claimRecord,
-              provenRunning: false,
-              allowUnrelatedEndReconcile: false,
-              parkedInLiveInbox: inboxRes.status === 'remove_failed',
-            })
+        } else if (inboxRes.status === 'flush_failed') {
+          flushFailed = true
+        } else if (inboxRes.status === 'remove_failed') {
+          liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+          const liveTurnActive = liveAgent !== undefined
+            && (liveAgent.status === 'running' || rt.live?.get?.(sessionId)?.turn !== undefined || latestObservedTurn.get(sessionId)?.active === true)
+          if (liveTurnActive) {
+            const latestWork = coordDb.getWork(work.workId)
+            if (latestWork && snapshotStillMatches()) {
+              retainDeferredWorkOnLiveAgent(sessionId, latestWork, deliveryStatus, {
+                releaseReason: preWakeRelease.releaseReason ?? 'released',
+                claimRecord,
+                provenRunning: false,
+                allowUnrelatedEndReconcile: false,
+                parkedInLiveInbox: true,
+              })
+            }
+            return { adopted: false, woken: false }
           }
-          return { adopted: false, woken: false }
+          removeFailed = true
         } else {
           liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
           const liveTurnActive = liveAgent !== undefined
@@ -9840,6 +9962,8 @@ export function install(rt) {
               releaseReason: preWakeRelease.releaseReason ?? 'released',
               deliveryStatus: d2Recheck?.status ?? deliveryStatus?.status ?? 'queued',
               ...(inboxRemoved ? { inboxRemoved: true } : {}),
+              ...(flushFailed ? { flushFailed: true } : {}),
+              ...(removeFailed ? { removeFailed: true } : {}),
             },
           })
         })
@@ -10259,6 +10383,8 @@ export function install(rt) {
     let legacyDirectCancel = false
     let ownedDeferredTurn = false
     let cancelledLiveAgent = false
+    let cancelledAgentRef
+    let unwindingTrack
     let claimSnapshot
     let directDeliveryKey
     const ownedSubagentChildIds = new Set()
@@ -10400,7 +10526,15 @@ export function install(rt) {
               agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
               cancelledAgent = true
               cancelledLiveAgent = true
+              cancelledAgentRef = agent
               ownedDeferredTurn = true
+              if (typeof agent.whenIdle === 'function' && deferredReleaseSessions.has(sessionId)) {
+                let tokens = unwindingCancelledSessions.get(sessionId)
+                if (tokens === undefined) unwindingCancelledSessions.set(sessionId, tokens = new Set())
+                const token = {}
+                tokens.add(token)
+                unwindingTrack = { sessionId, token }
+              }
               if (Number.isInteger(turn)) cancelledTurns.push({ sessionId, turn })
             } catch (error) {
               warnPersistenceError(rt, `cancelling running agent for ${sessionId}`, error, { disposed })
@@ -10422,9 +10556,14 @@ export function install(rt) {
           }
           if (cancelledAgent && typeof rt.redriveInbox === 'function'
             && !(typeof by === 'string' && by.startsWith('roster:'))
+            && !deferredReleaseSessions.has(sessionId)
+            && !isSessionKnownArchived(sessionId)
             && ((agent.inbox?.nextTurn?.length ?? 0) > 0 || (agent.inbox?.nextStep?.length ?? 0) > 0)) {
             const redrive = rt.redriveInbox
-            void agent.whenIdle?.().then(() => { redrive(agent) }).catch((error) => {
+            void agent.whenIdle?.().then(() => {
+              if (disposed || deferredReleaseSessions.has(sessionId) || isSessionKnownArchived(sessionId)) return
+              redrive(agent)
+            }).catch((error) => {
               warnPersistenceError(rt, `redriving inbox for ${sessionId}`, error, { disposed })
             })
           }
@@ -10447,17 +10586,37 @@ export function install(rt) {
         if (holds > 0) stoppingWorkIds.set(workId, holds)
         else stoppingWorkIds.delete(workId)
       }
+      const releaseUnwindingHold = () => {
+        if (unwindingTrack === undefined) return
+        const tokens = unwindingCancelledSessions.get(unwindingTrack.sessionId)
+        if (tokens !== undefined) {
+          tokens.delete(unwindingTrack.token)
+          if (tokens.size === 0) unwindingCancelledSessions.delete(unwindingTrack.sessionId)
+        }
+        unwindingTrack = undefined
+      }
       if (ownedDeferredTurn
         && typeof sessionId === 'string' && sessionId !== ''
         && deferredReleaseSessions.has(sessionId)
         && (activeClaims.get(sessionId) === undefined || (workId === undefined && cancelledLiveAgent))) {
-        if (workId === undefined && cancelledLiveAgent) {
-          finalizeDeferredSessionRelease(sessionId)
-        } else {
-          maybeFinalizeDeferredSessionRelease(sessionId, {
-            ignoreDeliveryKey: cancelledLiveAgent ? (claimSnapshot?.deliveryKey ?? directDeliveryKey) : undefined,
-          })
+        const forceLegacyFinalize = workId === undefined && cancelledLiveAgent
+        const ignoreKey = cancelledLiveAgent ? (claimSnapshot?.deliveryKey ?? directDeliveryKey) : undefined
+        const finishDeferredRelease = () => {
+          releaseUnwindingHold()
+          if (disposed || !deferredReleaseSessions.has(sessionId)) return
+          if (forceLegacyFinalize) {
+            finalizeDeferredSessionRelease(sessionId)
+          } else {
+            maybeFinalizeDeferredSessionRelease(sessionId, { ignoreDeliveryKey: ignoreKey })
+          }
         }
+        if (cancelledLiveAgent && typeof cancelledAgentRef?.whenIdle === 'function') {
+          void Promise.resolve(cancelledAgentRef.whenIdle()).catch(() => {}).then(finishDeferredRelease)
+        } else {
+          finishDeferredRelease()
+        }
+      } else {
+        releaseUnwindingHold()
       }
       queueMicrotask(() => kickSchedulerSafe())
     }
@@ -10485,6 +10644,7 @@ export function install(rt) {
     offNoteCacheArchived?.()
     sessionNoteCacheById.clear()
     deferredReleaseSessions.clear()
+    unwindingCancelledSessions.clear()
     deferredEvictedHeldAdoptions.clear()
     inFlightPreWakeAdoptions.clear()
     unarchivingSessions.clear()
