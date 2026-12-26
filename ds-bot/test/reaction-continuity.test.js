@@ -904,24 +904,42 @@ for (const entry of ['plugin handoff', 'session-aware opener']) {
       useSession: hook({}), useActivity: hook({}), useLive: hook({}), roster,
     }
     const handoff = entry === 'plugin handoff'
+    let snapshot = { ...roster, ready: false, byId: {}, bots: [] }
     const inst = mount(handoff ? TriggerCell : EarlierParts, {
       ...props,
       ...(handoff ? {
+        useRoster: select => select(snapshot),
         node: { key: 'handoff:1', data: { seq: 1, time: 9000, source: { kind: 'bot', handoff: true }, content: [] } },
         openFile: () => assert.fail('the current workspace must not open an archived file'),
       } : {}),
     })
     t.after(() => inst.unmount())
     const button = (tree, label) => all(tree, n => n.type === 'button' && (n.props?.['aria-label'] === label || textOf(n).trim() === label))[0]
+    if (handoff) {
+      inst.render()
+      await tick()
+      // A ready roster can still describe the old part until the next poll.
+      const prior = { ...bot, sessionId: previous, parts: [oldest] }
+      snapshot = { ...roster, ready: true, bots: [prior], byId: { b1: prior, [previous]: prior } }
+      inst.render()
+      await tick()
+      snapshot = { ...roster, ready: true }
+    }
     inst.render()
     await tick()
     let tree = inst.render()
-    assert.equal(requests[0]?.[2], true, 'earlier history must request presented files')
+    assert.deepEqual(requests, [[sessionId, undefined, true]], 'request history once with files when the new part is known')
     assert.equal(all(tree, n => n.type === 'button' && n.props?.title === path).length, 2, 'both files with valid locators render')
     assert.equal(all(tree, n => n.type === 'button' && n.props?.title === ' ').length, 0, 'blank paths stay out of history')
 
     for (let i = 0; i < 2; i += 1) {
       button(tree, 'Load earlier').props.onClick()
+      await tick()
+      tree = inst.render()
+    }
+    if (handoff) {
+      snapshot = { ...snapshot, byId: { ...snapshot.byId } }
+      inst.render()
       await tick()
       tree = inst.render()
     }
@@ -952,6 +970,28 @@ for (const entry of ['plugin handoff', 'session-aware opener']) {
     }
   })
 }
+
+test('#3544: malformed earlier file rows do not hide valid cards', async (t) => {
+  const bot = { id: 'b1', sessionId: 'current', parts: ['previous'] }
+  const inst = mount(EarlierParts, {
+    sessionId: bot.sessionId,
+    roster: { bots: [bot], byId: { current: bot }, roomsById: {}, closedCards: {}, exchangeTurns: {}, prefs: {} },
+    actions: {
+      earlier: async () => ({
+        items: [
+          { kind: 'deliverables', sessionId: 'previous', seq: 1, files: {} },
+          { kind: 'deliverables', sessionId: 'previous', seq: 2, files: [null, { path: '/work/ok.md', index: 4 }] },
+        ],
+      }),
+    },
+  })
+  t.after(() => inst.unmount())
+  inst.render()
+  await tick()
+  const cards = all(inst.render(), n => n.props?.['aria-label']?.startsWith('Open '))
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].props['aria-label'], 'Open ok.md')
+})
 
 test('group Earlier messages keep a group post’s file card once', async (t) => {
   const sessionId = 'room-current'

@@ -1019,7 +1019,9 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
   const renderFiles = renderDeliverables ?? (bot !== undefined && room === undefined
     ? row => h(PresentedFiles, {
       actions,
-      files: row.files.map(file => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq })),
+      files: (Array.isArray(row.files) ? row.files : [])
+        .filter(file => typeof file?.path === 'string' && file.path.trim() !== '')
+        .map(file => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq })),
     })
     : undefined)
   const includeDeliverables = typeof renderFiles === 'function'
@@ -1734,7 +1736,12 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
   function triggerBody() {
     if (source.kind === 'bot') {
       // A part opens with its handoff package, so the earlier parts go right above it.
-      if (source.handoff === true) return h(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments })
+      if (source.handoff === true) {
+        // The new part can arrive before its roster entry. Wait for its owner so the
+        // first page requests the right files without resetting pagination on the next poll.
+        if (!roster.byId[sessionId] && !roster.roomsById[sessionId]) return null
+        return h(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments })
+      }
       // Group turns belong to the group chat; the member's own chat stays one-to-one.
       // Background task handoff notices and computer handback notices are model-only context.
       if (source.role === 'kickoff' || source.role === 'room' || source.role === 'goal' || source.role === 'task-handoff' || source.role === 'handback') return null

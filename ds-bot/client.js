@@ -85283,7 +85283,7 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
   const ownerId = bot?.id ?? room2?.id ?? null;
   const renderFiles = renderDeliverables ?? (bot !== void 0 && room2 === void 0 ? (row) => (0, import_react71.createElement)(PresentedFiles, {
     actions,
-    files: row.files.map((file) => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq }))
+    files: (Array.isArray(row.files) ? row.files : []).filter((file) => typeof file?.path === "string" && file.path.trim() !== "").map((file) => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq }))
   }) : void 0);
   const includeDeliverables = typeof renderFiles === "function";
   const partIndexFor = (cursor) => {
@@ -85913,7 +85913,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   return unreadOpening ? (0, import_react71.createElement)(import_react71.Fragment, null, (0, import_react71.createElement)("div", { className: "bt-open-new" }, (0, import_react71.createElement)(NewDivider), (0, import_react71.createElement)("div", { className: "bt-time-sep", role: "separator" }, unreadOpening)), body) : body ?? (0, import_react71.createElement)(CellEmpty);
   function triggerBody() {
     if (source.kind === "bot") {
-      if (source.handoff === true) return (0, import_react71.createElement)(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments });
+      if (source.handoff === true) {
+        if (!roster.byId[sessionId] && !roster.roomsById[sessionId]) return null;
+        return (0, import_react71.createElement)(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments });
+      }
       if (source.role === "kickoff" || source.role === "room" || source.role === "goal" || source.role === "task-handoff" || source.role === "handback") return null;
       if (source.role === "secret" || deferred) return null;
       if (source.role === "update") return (0, import_react71.createElement)(ProfileUpdateCell, { node });
