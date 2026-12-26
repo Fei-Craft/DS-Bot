@@ -4094,6 +4094,15 @@ export const HOST_ERRORS_DE = [
   [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden'],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, 'Ein Bot oder ein Gruppenchat kann höchstens $1 zusätzliche Ordner haben'],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, '$1 läuft auf einem lokalen Agenten, der seine eigenen Dateiberechtigungen verwaltet, und hat daher keine zusätzlichen Ordner'],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, '$1 arbeitet in zusätzlichen Ordnern, aber ein privater Bot arbeitet nur in seinem eigenen Ordner. Entferne zuerst die zusätzlichen Ordner'],
+  // DeepSeek services: host status reasons, shown where the capability is not ready.
+  [/^The DeepSeek API key \((.+)\) is not set$/, 'Der DeepSeek-API-Schlüssel ($1) ist nicht festgelegt'],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, 'Dieses DSH verfügt über keinen Sprache-zu-Text-Dienst (Spracheingabe ist nicht eingebunden)'],
+  [/^The speech provider is registering$/, 'Der Sprachanbieter wird gerade registriert'],
+  [/^This DSH has no credential store\.$/, 'Dieses DSH verfügt über keinen Anmeldedatenspeicher.'],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, 'DS Bot kann den DeepSeek-Schlüssel nicht von dem eines anderen Servers unterscheiden; diese Dienste bleiben daher deaktiviert.'],
   // Memory changes the memory panel asked for; the whole message is matched.
   [/^This looks like a key, token, or password[\s\S]*$/, 'Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert'],
   [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, 'Ein Eintrag darf höchstens $1 Zeichen lang sein; dieser hat $2 Zeichen'],

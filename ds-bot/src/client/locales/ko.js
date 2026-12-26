@@ -4094,6 +4094,15 @@ export const HOST_ERRORS_KO = [
   [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
   [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, 'Bot 또는 그룹 채팅에는 최대 $1개의 추가 폴더만 지정할 수 있습니다'],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, '$1은(는) 자체 파일 권한을 관리하는 로컬 에이전트에서 실행되므로 추가 폴더를 사용할 수 없습니다'],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, '$1에 추가 폴더가 설정되어 있지만, 비공개 Bot은 전용 폴더에서만 작업할 수 있습니다. 먼저 추가 폴더를 제거하세요'],
+  // DeepSeek services: host status reasons, shown where the capability is not ready.
+  [/^The DeepSeek API key \((.+)\) is not set$/, 'DeepSeek API 키($1)가 설정되어 있지 않습니다'],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, '이 DSH에는 음성 인식 서비스가 없습니다(음성 입력 플러그인이 마운트되지 않음)'],
+  [/^The speech provider is registering$/, '음성 제공자를 등록하는 중입니다'],
+  [/^This DSH has no credential store\.$/, '이 DSH에는 자격 증명 저장소가 없습니다.'],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, 'DS Bot이 DeepSeek 키와 다른 서버의 키를 구분할 수 없어 이 서비스들은 꺼진 상태로 유지됩니다.'],
   // Memory changes the memory panel asked for; the whole message is matched.
   [/^This looks like a key, token, or password[\s\S]*$/, '키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다'],
   [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, '메모리 항목 하나는 최대 $1자까지 저장할 수 있으며 현재 $2자입니다'],
