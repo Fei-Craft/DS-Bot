@@ -431,7 +431,7 @@ test('Feishu bounds admission retries and leaves unkeyed, permanent and unrelate
 test('Feishu retries a timed-out receipt scan only once before releasing the chat (#3619)', async t => {
   const fake = fixture(t, 'feishu', {
     onMessage({ messageId }) {
-      if (messageId === 'slow') throw Object.assign(new Error('observation aborted'), { code: 'SESSION_QUERY_ABORTED' })
+      if (messageId === 'slow') throw new Error('wrapped scan', { cause: new Error('Session observation was aborted') })
     },
   })
   await fake.settle()

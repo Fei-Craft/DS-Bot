@@ -6,7 +6,7 @@
 // access token: interactive cards with a markdown element and buttons, edited
 // by PATCH. The tiny protobuf codec below implements only this frame shape.
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
-import timers from 'node:timers/promises'
+import { isSessionObservationAbort } from '../../errors.js'
 import { chunkMarkdown } from '../format.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
@@ -379,17 +379,12 @@ export default {
         } catch (error) {
           if (stopped || error?.stopped || error?.staleRunner || error?.permanent) throw error
           if (!id?.trim() || !event.chat.key.trim() || attempt >= MAX_ADMISSION_RETRIES) throw error
-          if (error?.code === 'SESSION_QUERY_ABORTED') {
+          if (isSessionObservationAbort(error)) {
             // A single scan can already take the full history deadline.
             if (retriedScan) throw error
             retriedScan = true
           } else if (error?.durable !== false) throw error
-          try {
-            await timers.setTimeout(retryDelay(attempt), undefined, { signal: stopping.signal, ref: false })
-          } catch (cause) {
-            if (stopping.signal.aborted) return
-            throw cause
-          }
+          await retryWait(retryDelay(attempt), stopping.signal)
         }
       }
     }
