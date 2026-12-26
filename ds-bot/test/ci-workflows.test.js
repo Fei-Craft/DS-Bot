@@ -2206,6 +2206,17 @@ function evalGithubExpression(rawExpr, ctx) {
   return result
 }
 
+function normalizeGithubExpr(rawExpr) {
+  return String(rawExpr || '')
+    .trim()
+    .replace(/^\$\{\{\s*/u, '')
+    .replace(/\s*\}\}$/u, '')
+    .replace(/\s+/gu, ' ')
+    .replace(/\(\s+/gu, '(')
+    .replace(/\s+\)/gu, ')')
+    .trim()
+}
+
 describe('PR triage labels and PR merge guard event-storm filtering', () => {
   it('filters pr-triage-labels.yml empty inline reviews, bot/untrusted comments, and non-verdict prose while preserving every valid verdict and lifecycle event', () => {
     const wf = loadWorkflow('pr-triage-labels.yml')
@@ -2213,6 +2224,22 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
     const groupExpr = wf.concurrency.group
     assert.ok(jobIf, 'pr-triage-labels.yml must define sync-labels.if')
     assert.ok(groupExpr, 'pr-triage-labels.yml must define concurrency.group')
+
+    // Structural consistency: concurrency.group's active condition clause must stay identical to
+    // jobs.sync-labels.if after whitespace normalization so the two expressions never silently drift.
+    const normalizedTriageGroup = normalizeGithubExpr(groupExpr)
+    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
+    assert.ok(triageGroupMatch, `pr-triage-labels.yml concurrency.group structure changed unexpectedly: ${normalizedTriageGroup}`)
+    assert.equal(
+      triageGroupMatch[1],
+      "(github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)",
+      'pr-triage-labels.yml concurrency.group retarget clause must stay a strict subset of jobs.sync-labels.if',
+    )
+    assert.equal(
+      triageGroupMatch[2],
+      normalizeGithubExpr(jobIf),
+      'pr-triage-labels.yml concurrency.group active clause must match jobs.sync-labels.if after whitespace normalization',
+    )
 
     const evalCase = (github) => ({
       runs: Boolean(evalGithubExpression(jobIf, { github })),
@@ -2286,6 +2313,16 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         event_name: 'pull_request_target',
         event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { base: { ref: { from: 'main' } } } },
       }],
+      ['closed PR opened', {
+        run_id: '114',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 42, state: 'closed' } },
+      }],
+      ['closed PR body edit', {
+        run_id: '115',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { body: { from: 'old' } } },
+      }],
     ]) {
       const res = evalCase(github)
       assert.equal(res.runs, false, `pr-triage-labels must skip: ${label}`)
@@ -2334,6 +2371,11 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         event_name: 'pull_request_target',
         event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { base: { ref: { from: 'main' } } } },
       }, 'pr-triage-retarget-42'],
+      ['open PR edited with both body and base changes routes to retarget lane', {
+        run_id: '209',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' }, base: { ref: { from: 'main' } } } },
+      }, 'pr-triage-retarget-42'],
     ]) {
       const res = evalCase(github)
       assert.equal(res.runs, true, `pr-triage-labels must run: ${label}`)
@@ -2348,6 +2390,17 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
     const groupExpr = wf.concurrency.group
     assert.ok(jobIf, 'pr-merge-guard.yml must define evaluate-merge-guard.if')
     assert.ok(groupExpr, 'pr-merge-guard.yml must define concurrency.group')
+
+    // Structural consistency: concurrency.group's active condition clauses must stay identical to
+    // jobs.evaluate-merge-guard.if after whitespace normalization so the two expressions never drift.
+    const normalizedGuardGroup = normalizeGithubExpr(groupExpr)
+    const guardGroupMatch = /^(.+?) && 'pr-merge-guard-milestone' \|\| (.+?) && format\('pr-merge-guard-pr-\{0\}', github\.event\.pull_request\.number\) \|\| format\('pr-merge-guard-noop-\{0\}', github\.run_id\)$/u.exec(normalizedGuardGroup)
+    assert.ok(guardGroupMatch, `pr-merge-guard.yml concurrency.group structure changed unexpectedly: ${normalizedGuardGroup}`)
+    assert.equal(
+      `${guardGroupMatch[1]} || ${guardGroupMatch[2]}`,
+      normalizeGithubExpr(jobIf),
+      'pr-merge-guard.yml concurrency.group active clauses must match jobs.evaluate-merge-guard.if after whitespace normalization',
+    )
 
     const { PRODUCT_OK_LABEL, UI_SLOT_APPROVED_LABEL } = await import(
       pathToFileURL(join(REPO_ROOT, 'scripts', 'check-release-milestone.mjs')).href
@@ -2463,6 +2516,16 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         event_name: 'milestone',
         event: { action: 'closed', milestone: { title: 'v0.5.0' } },
       }, 'pr-merge-guard-milestone'],
+      ['labeled Needs-Product-Ok (mixed-case)', {
+        run_id: '412',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'Needs-Product-Ok' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['edited with empty changes.base object alongside changes.title', {
+        run_id: '413',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { title: { from: 'old' }, base: {} } },
+      }, 'pr-merge-guard-pr-99'],
     ]) {
       const res = evalCase(github)
       assert.equal(res.runs, true, `pr-merge-guard must run: ${label}`)
