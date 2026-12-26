@@ -13,7 +13,7 @@ export { within }
 export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from 'ds-bot/process-identity'
 
 const { existsSync, readdirSync, readFileSync, statSync } = disk
-const { chmod, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, writeFile } = disk.promises
+const { chmod, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } = disk.promises
 
 // The rows of a profile patch that hold model settings: DeepSeek's API and account, other
 // providers, the default model and the agent presets. Rows of other plugins may name plugins
@@ -517,34 +517,65 @@ async function cleanupCreated(paths) {
   }
 }
 
+async function resolveModelPatchTarget(file) {
+  let cur = file
+  for (let depth = 0; depth < 40; depth += 1) {
+    let info
+    try {
+      info = await lstat(cur)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { target: cur, targetExisted: false }
+      throw error
+    }
+    if (!info.isSymbolicLink()) return { target: cur, targetExisted: true, mode: info.mode & 0o777 }
+    try {
+      const realTarget = await realpath(cur)
+      const statInfo = await stat(realTarget)
+      return { target: realTarget, targetExisted: true, mode: statInfo.mode & 0o777 }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+      const raw = await readlink(cur)
+      cur = resolve(dirname(cur), raw)
+    }
+  }
+  return { target: cur, targetExisted: false }
+}
+
 async function prepareModelRows(to, rows) {
   const dir = join(to, 'profiles', 'ds-bot')
   const file = join(dir, 'cordis.patch.yml')
-  const existed = existsSync(file)
-  const previousContent = existed ? await readFile(file, 'utf8') : undefined
-  const current = previousContent !== undefined ? load(previousContent, { schema: entryListSchema }) : undefined
-  const ids = new Set(rows.map(row => row.id))
-  const kept = Array.isArray(current) ? current.filter(row => !ids.has(row?.id)) : []
-  return { dir, file, content: dump([...kept, ...rows], { schema: entryListSchema }), existed, previousContent }
-}
-
-async function writeModelPatch({ dir, file, content }) {
-  let target = file
-  let mode
+  let isSymlink = false
+  let linkTarget
   try {
     const linkInfo = await lstat(file)
     if (linkInfo.isSymbolicLink()) {
-      try {
-        target = await realpath(file)
-      } catch {
-        target = resolve(dirname(file), await readlink(file))
-      }
+      isSymlink = true
+      linkTarget = await readlink(file)
     }
-    const statInfo = await stat(target).catch(() => undefined)
-    if (statInfo !== undefined) mode = statInfo.mode & 0o777
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
   }
+  const { target, targetExisted } = await resolveModelPatchTarget(file)
+  const previousContent = targetExisted ? await readFile(target, 'utf8') : undefined
+  const targetDirRootCreated = targetExisted ? undefined : firstMissingAncestor(dirname(target))
+  const current = previousContent !== undefined ? load(previousContent, { schema: entryListSchema }) : undefined
+  const ids = new Set(rows.map(row => row.id))
+  const kept = Array.isArray(current) ? current.filter(row => !ids.has(row?.id)) : []
+  return {
+    dir,
+    file,
+    target,
+    isSymlink,
+    linkTarget,
+    targetDirRootCreated,
+    content: dump([...kept, ...rows], { schema: entryListSchema }),
+    existed: targetExisted,
+    previousContent,
+  }
+}
+
+async function writeModelPatch({ dir, file, content }) {
+  const { target, mode } = await resolveModelPatchTarget(file)
   const targetDir = target === file ? dir : dirname(target)
   await mkdir(targetDir, { recursive: true })
   const temp = join(targetDir, `.cordis.patch.yml.import-${String(Date.now())}-${String(process.pid)}`)
@@ -558,9 +589,20 @@ async function writeModelPatch({ dir, file, content }) {
   }
 }
 
-async function restoreModelPatch({ dir, file, existed, previousContent }) {
+async function restoreModelPatch({ dir, file, target = file, isSymlink = false, linkTarget, targetDirRootCreated, existed, previousContent }) {
   if (!existed) {
-    await rm(file, { force: true })
+    await rm(target, { force: true })
+    if (targetDirRootCreated !== undefined) {
+      await cleanupEmptyAncestors(dirname(target), targetDirRootCreated)
+    }
+    if (isSymlink && linkTarget !== undefined) {
+      try {
+        await lstat(file)
+      } catch (error) {
+        if (error?.code === 'ENOENT') await symlink(linkTarget, file)
+        else throw error
+      }
+    }
     return
   }
   await writeModelPatch({ dir, file, content: previousContent })
@@ -694,6 +736,9 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
           await restoreModelPatch(modelPatch)
         } catch (restoreError) {
           console.error(restoreError)
+          const message = error instanceof Error ? error.message : String(error)
+          const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+          throw new Error(`${message} (failed to restore model settings at ${modelPatch.target}: ${restoreMessage})`, { cause: error })
         }
       }
       throw error
@@ -756,7 +801,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
         await restoreModelPatch(modelPatch)
       } catch (restoreError) {
         const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
-        restoreErrors.push(`failed to restore model settings at ${modelPatch.file}: ${restoreMessage}`)
+        restoreErrors.push(`failed to restore model settings at ${modelPatch.target}: ${restoreMessage}`)
         console.error(restoreError)
       }
     }

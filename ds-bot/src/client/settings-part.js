@@ -261,6 +261,7 @@ function LocationsSection({ actions, run, readOnly = false }) {
   const pickTeam = path => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
     setTeam(answer.team)
     app?.teamWorkspaceChanged(answer.team)
+    void refreshImportStatus()
   }))
   const moveData = () => {
     if (typeof app?.moveData !== 'function') return
@@ -273,7 +274,9 @@ function LocationsSection({ actions, run, readOnly = false }) {
       if (started === false) {
         const latest = await refreshImportStatus()
         if (latest !== null && !latest.available) {
-          throw new Error(t('No DeepSeek Harness team found to import.'))
+          throw new Error(latest.reason === 'workspace'
+            ? t('Choose a different team workspace before importing.')
+            : t('No DeepSeek Harness team found to import.'))
         }
       }
     }))

@@ -1638,6 +1638,15 @@ test('General Locations refreshes importStatus on false return and recovers when
   const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async () => {
     const prevApp = globalThis.dsBotApp
+    const prevAdd = globalThis.window.addEventListener
+    const prevRemove = globalThis.window.removeEventListener
+    const focusListeners = new Set()
+    globalThis.window.addEventListener = (type, fn) => {
+      if (type === 'focus') focusListeners.add(fn)
+    }
+    globalThis.window.removeEventListener = (type, fn) => {
+      if (type === 'focus') focusListeners.delete(fn)
+    }
     let available = true
     let throwSync = true
     let statusCalls = 0
@@ -1692,8 +1701,30 @@ test('General Locations refreshes importStatus on false return and recovers when
       assert.ok(importBtn, 'Import… button remains rendered after synchronous throw')
       assert.equal(importBtn.props.disabled, false, 'button re-enabled after synchronous task throw')
 
-      // 2. When source team disappears and importTeam returns false, status refreshes, row hides, and error displays.
-      available = false
+      // 2. When workspace becomes invalid and importTeam returns false, status refreshes with reason: 'workspace', surfaces workspace error, and hides row.
+      let statusResult = { available: false, fixed: false, reason: 'workspace' }
+      globalThis.dsBotApp.importStatus = () => {
+        statusCalls += 1
+        return Promise.resolve(statusResult)
+      }
+      const beforeWsCalls = statusCalls
+      importBtn.props.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const wsErrTree = draw()
+      assert.ok(statusCalls > beforeWsCalls, 'importStatus refreshed after false return for invalid workspace')
+      assert.match(textOf(wsErrTree), /Choose a different team workspace before importing\./)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw()
+      assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
+
+      // 3. When source team disappears and importTeam returns false, status refreshes, row hides, and error displays.
+      statusResult = { available: true, from: '/tmp/user-dsh', bots: 2, rooms: 1, fixed: false }
+      for (const fn of focusListeners) fn()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw()
+      importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.ok(importBtn, 'Import… button reappears after focus refresh')
+      statusResult = { available: false, fixed: false }
       const beforeCalls = statusCalls
       importBtn.props.onClick()
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -1705,6 +1736,8 @@ test('General Locations refreshes importStatus on false return and recovers when
       assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
       harness.unmount()
     } finally {
+      globalThis.window.addEventListener = prevAdd
+      globalThis.window.removeEventListener = prevRemove
       if (prevApp === undefined) delete globalThis.dsBotApp
       else globalThis.dsBotApp = prevApp
     }

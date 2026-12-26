@@ -2102,6 +2102,7 @@ function resolveImportWorkspace(offer) {
 function importStatusOf(fixed) {
   const found = detectDshTeam()
   if (found === undefined) return { available: false, fixed }
+  if (resolveImportWorkspace(found) === undefined) return { available: false, fixed, reason: 'workspace' }
   return { available: true, from: found.from, bots: found.bots, rooms: found.rooms, fixed }
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -1937,5 +1937,105 @@ describe('finding the team', () => {
       },
     )
     assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+  })
+
+  test('dangling symlink cordis.patch.yml rollback removes external target and preserves symlink in both modes', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-dangling-patch-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    for (const replaceMode of [false, true]) {
+      const to = join(root, replaceMode ? 'data-replace' : 'data-first-run')
+      const workspace = join(root, replaceMode ? 'ws-replace' : 'ws-first-run')
+      const patchLink = join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')
+      const externalParent = join(root, replaceMode ? 'ext-replace' : 'ext-first-run')
+      const externalTarget = join(externalParent, 'nested', 'cordis.patch.yml')
+      const relTarget = relative(dirname(patchLink), externalTarget)
+
+      write(
+        join(to, 'bot', 'state.json'),
+        JSON.stringify({ bots: replaceMode ? { old1: { id: 'old1', name: 'Existing' } } : {}, rooms: {} }),
+      )
+      mkdirSync(dirname(patchLink), { recursive: true })
+      symlinkSync(relTarget, patchLink)
+
+      const controller = new AbortController()
+      const realRename = disk.promises.rename
+      t.mock.method(disk.promises, 'rename', async (src, dst) => {
+        if (!replaceMode && typeof dst === 'string' && dst.endsWith(join('sessions', 'g', 's1'))) {
+          throw Object.assign(new Error('simulated session move failure'), { code: 'EIO' })
+        }
+        const result = await realRename(src, dst)
+        if (replaceMode && dst === externalTarget) controller.abort()
+        return result
+      })
+      const { importTeam: importWithDanglingSymlink } = await import(`../src/import.mjs?dangling-patch-${String(replaceMode)}`)
+
+      await assert.rejects(
+        () => importWithDanglingSymlink({ from, to, workspace, profile: 'desktop', replace: replaceMode, signal: controller.signal }),
+        (error) => (replaceMode ? error?.name === 'AbortError' : /simulated session move failure/u.test(error.message)),
+      )
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+
+      assert.equal(lstatSync(patchLink).isSymbolicLink(), true, 'original dangling symlink preserved')
+      assert.equal(readlinkSync(patchLink), relTarget, 'symlink target unchanged')
+      assert.equal(existsSync(externalTarget), false, 'newly created external target removed')
+      assert.equal(existsSync(externalParent), false, 'newly created empty external parent dirs cleaned up')
+    }
+  })
+
+  test('replace: false surfaces restoreModelPatch failure in thrown rollback error', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-first-run-patch-restore-err-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const realRename = disk.promises.rename
+    let patchRenameCalls = 0
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        patchRenameCalls += 1
+        if (patchRenameCalls === 1) return realRename(src, dst)
+        throw Object.assign(new Error('simulated non-replace patch restore EPERM'), { code: 'EPERM' })
+      }
+      if (typeof dst === 'string' && dst.endsWith(join('sessions', 'g', 's1'))) {
+        throw Object.assign(new Error('simulated session move failure'), { code: 'EIO' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithNonReplaceRestoreFailure } = await import('../src/import.mjs?first-run-patch-restore-err')
+
+    await assert.rejects(
+      () => importWithNonReplaceRestoreFailure({ from, to, workspace, profile: 'desktop' }),
+      (error) => {
+        assert.match(error.message, /simulated session move failure/u)
+        assert.match(error.message, /failed to restore model settings at .*cordis\.patch\.yml: simulated non-replace patch restore EPERM/u)
+        assert.ok(error.cause instanceof Error)
+        assert.match(error.cause.message, /simulated session move failure/u)
+        return true
+      },
+    )
   })
 })

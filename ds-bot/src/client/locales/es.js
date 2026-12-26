@@ -2248,6 +2248,7 @@ export const ES = {
   Locations: 'Ubicaciones',
   'Data location': 'Ubicación de datos',
   'DeepSeek Harness team': 'Equipo de DeepSeek Harness',
+  'Choose a different team workspace before importing.': 'Elige otro espacio de trabajo del equipo antes de importar.',
   'No DeepSeek Harness team found to import.': 'No se encontró ningún equipo de DeepSeek Harness para importar.',
   '{count} Bot': '{count} Bot',
   '{count} group chat': '{count} chat grupal',

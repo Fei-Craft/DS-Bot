@@ -2380,6 +2380,7 @@ var init_zh = __esm({
       Locations: "位置",
       "Data location": "数据位置",
       "DeepSeek Harness team": "DeepSeek Harness 团队",
+      "Choose a different team workspace before importing.": "导入前请先更换其他团队工作目录。",
       "No DeepSeek Harness team found to import.": "未找到可导入的 DeepSeek Harness 团队。",
       "{count} Bot": "{count} 个 Bot",
       "{count} group chat": "{count} 个群聊",
@@ -6613,6 +6614,7 @@ var init_ja = __esm({
       "Locations": "場所",
       "Data location": "データの保存場所",
       "DeepSeek Harness team": "DeepSeek Harness チーム",
+      "Choose a different team workspace before importing.": "インポートする前に別のチームワークスペースを選択してください。",
       "No DeepSeek Harness team found to import.": "インポートできる DeepSeek Harness チームが見つかりません。",
       "{count} Bot": "{count} 体の Bot",
       "{count} group chat": "{count} 件のグループチャット",
@@ -11402,6 +11404,7 @@ var init_ko = __esm({
       Locations: "위치",
       "Data location": "데이터 위치",
       "DeepSeek Harness team": "DeepSeek Harness 팀",
+      "Choose a different team workspace before importing.": "가져오기 전에 다른 팀 작업 공간을 선택하세요.",
       "No DeepSeek Harness team found to import.": "가져올 DeepSeek Harness 팀을 찾을 수 없습니다.",
       "{count} Bot": "Bot {count}개",
       "{count} group chat": "그룹 채팅 {count}개",
@@ -16194,6 +16197,7 @@ var init_es = __esm({
       Locations: "Ubicaciones",
       "Data location": "Ubicación de datos",
       "DeepSeek Harness team": "Equipo de DeepSeek Harness",
+      "Choose a different team workspace before importing.": "Elige otro espacio de trabajo del equipo antes de importar.",
       "No DeepSeek Harness team found to import.": "No se encontró ningún equipo de DeepSeek Harness para importar.",
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} chat grupal",
@@ -20944,6 +20948,7 @@ var init_fr = __esm({
       "Locations": "Emplacements",
       "Data location": "Emplacement des données",
       "DeepSeek Harness team": "Équipe DeepSeek Harness",
+      "Choose a different team workspace before importing.": "Choisissez un autre espace de travail d’équipe avant d’importer.",
       "No DeepSeek Harness team found to import.": "Aucune équipe DeepSeek Harness trouvée à importer.",
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} groupe",
@@ -25733,6 +25738,7 @@ var init_de = __esm({
       Locations: "Speicherorte",
       "Data location": "Datenverzeichnis",
       "DeepSeek Harness team": "DeepSeek Harness-Team",
+      "Choose a different team workspace before importing.": "Wählen Sie vor dem Importieren einen anderen Team-Arbeitsbereich.",
       "No DeepSeek Harness team found to import.": "Kein DeepSeek Harness-Team zum Importieren gefunden.",
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} Gruppenchat",
@@ -110279,6 +110285,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const pickTeam = (path2) => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
     setTeam(answer.team);
     app?.teamWorkspaceChanged(answer.team);
+    void refreshImportStatus();
   }));
   const moveData = () => {
     if (typeof app?.moveData !== "function") return;
@@ -110291,7 +110298,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       if (started === false) {
         const latest = await refreshImportStatus();
         if (latest !== null && !latest.available) {
-          throw new Error(t("No DeepSeek Harness team found to import."));
+          throw new Error(latest.reason === "workspace" ? t("Choose a different team workspace before importing.") : t("No DeepSeek Harness team found to import."));
         }
       }
     }));

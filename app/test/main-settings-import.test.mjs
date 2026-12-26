@@ -73,6 +73,18 @@ test('Settings Locations import status, confirmation cancel, and full backup + I
     rmSync(nestedDsh, { recursive: true, force: true })
   }
 
+  // 1b. importStatus aligns with resolveImportWorkspace when places.workspace is rejected
+  // (e.g. an ancestor of Electron userData or a non-allowlisted subfolder of dataDir).
+  const userDataParent = dirname(state.paths.userData)
+  state.ipc.get('ds-bot:team-workspace')(event, userDataParent)
+  assert.deepEqual(await state.ipc.get('ds-bot:import-status')(event), { available: false, fixed: false, reason: 'workspace' })
+  assert.equal(await state.ipc.get('ds-bot:import-team')(event), false)
+
+  state.ipc.get('ds-bot:team-workspace')(event, join(dataDir, 'sessions'))
+  assert.deepEqual(await state.ipc.get('ds-bot:import-status')(event), { available: false, fixed: false, reason: 'workspace' })
+  assert.equal(await state.ipc.get('ds-bot:import-team')(event), false)
+
+  state.ipc.get('ds-bot:team-workspace')(event, workspace)
   const status = await state.ipc.get('ds-bot:import-status')(event)
   assert.deepEqual(status, { available: true, from: dsh, bots: 2, rooms: 1, fixed: false })
 

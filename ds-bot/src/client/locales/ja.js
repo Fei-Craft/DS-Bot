@@ -2217,6 +2217,7 @@ export const JA = {
   "Locations": "場所",
   "Data location": "データの保存場所",
   "DeepSeek Harness team": "DeepSeek Harness チーム",
+  "Choose a different team workspace before importing.": "インポートする前に別のチームワークスペースを選択してください。",
   "No DeepSeek Harness team found to import.": "インポートできる DeepSeek Harness チームが見つかりません。",
   "{count} Bot": "{count} 体の Bot",
   "{count} group chat": "{count} 件のグループチャット",
