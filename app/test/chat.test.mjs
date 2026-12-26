@@ -2834,3 +2834,292 @@ test('room chat renders pendingInbox separately from paginated items so rolled-o
     sandbox.__testCall = origCall
   }
 })
+
+test('ChatTranscript keeps role="feed" on .dsb-flow and announces completed DM replies via sibling polite live region without streaming spam', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const flowNode = (t) => all(t, n => n.props?.className === 'dsb-flow')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({ type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false })
+    await tick()
+    const initial = tree()
+    const flow = flowNode(initial)
+    assert.equal(flow.props.role, 'feed')
+    assert.equal(flow.props['aria-live'], undefined, '.dsb-flow must not carry aria-live directly')
+    const live = liveNode(initial)
+    assert.ok(live, 'sibling polite live region is pre-mounted')
+    assert.equal(live.props.role, 'status')
+    assert.equal(live.props['aria-live'], 'polite')
+    assert.equal(live.props['aria-atomic'], 'true')
+    assert.equal(liveText(initial), '', 'no announcement on initial load')
+
+    // Stream token chunks: live region must stay silent during active streaming.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', revision: 2, index: 0, time: 110, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', revision: 3, index: 1, time: 111, chunk: { type: 'text-delta', index: 0, text: 'Hello ' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', revision: 4, index: 2, time: 112, chunk: { type: 'text-delta', index: 0, text: 'world' } } })
+    await tick()
+    await tick()
+    assert.equal(liveText(tree()), '', 'streaming chunks must not announce')
+
+    // Finish turn: stream ends and assistant/message commits -> polite turn-completion announcement fires.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a1', revision: 5, index: 3 } })
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 2, time: 120, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Hello world' }] } } } })
+    await tick()
+    tree()
+    await tick()
+    assert.equal(liveText(tree()), 'New reply from Bot')
+
+    // Race condition: turn 2 stream ends (writing=false) one render BEFORE assistant/message lands.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 3, time: 200, data: { turn: 2 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a2', revision: 6, turn: 2, step: 1, startedAfterSeq: 3 } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', revision: 7, index: 0, time: 210, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', revision: 8, index: 1, time: 211, chunk: { type: 'text-delta', index: 0, text: 'Second reply' } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'new turn clears previous announcement while streaming')
+
+    // Stream end arrives first, without assistant/message yet.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a2', revision: 9, index: 2 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'does not announce before assistant/message lands')
+
+    // assistant/message lands on a later frame -> pending turn consumes and announces once.
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 4, time: 220, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: 'Second reply' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'announces once assistant/message lands after writing=false')
+
+    // Multi-step tool-calling turn (turn 3): step 1 is a tool-call, step 2 is the final text reply.
+    // Neither step 1's stream end nor step 2's pre-commit stream end may announce early or repeat.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 5, time: 300, data: { turn: 3 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3-1', revision: 10, turn: 3, step: 1, startedAfterSeq: 5 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'turn 3 step 1 clears previous announcement')
+
+    pushFrame({
+      type: 'event',
+      event: {
+        type: 'assistant/message',
+        seq: 6,
+        time: 310,
+        data: {
+          turn: 3,
+          step: 1,
+          message: {
+            content: [
+              { type: 'text', text: 'Checking files...' },
+              { type: 'tool-call', id: 'call-3-1', name: 'bash', input: { command: 'ls' } },
+            ],
+          },
+        },
+      },
+    })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a3-1', revision: 11, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'tool-calling step must not announce as a completed reply')
+
+    // Step 2 streams the actual reply; stream ends before step 2's assistant/message commits.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3-2', revision: 12, turn: 3, step: 2, startedAfterSeq: 6 } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3-2', revision: 13, index: 0, time: 320, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3-2', revision: 14, index: 1, time: 321, chunk: { type: 'text-delta', index: 0, text: 'All done.' } } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a3-2', revision: 15, index: 2 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'step 2 stream end must not match step 1 assistant/message on the same turn')
+
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 7, time: 330, data: { turn: 3, step: 2, message: { content: [{ type: 'text', text: 'All done.' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'announces once when final text step commits')
+  } finally {
+    unmount()
+  }
+})
+
+test('ChatTranscript suppresses [PASS] and Bot-triggered silent filler announcements in Bot DM while preserving Classic verbatim', async () => {
+  const { pushFrame, tree, unmount } = view({})
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    pushFrame({ type: 'snapshot', header: { id: 'b1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false })
+    await tick()
+    tree()
+
+    // Turn 1 (human): [PASS] is hidden in Bot DM transcript -> must not announce.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    pushFrame({ type: 'event', event: { type: 'user/message', seq: 2, time: 101, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'p1', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 3, time: 102, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'p1', revision: 2, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'Bot DM [PASS] must not announce as a new reply')
+
+    // Turn 2 (Bot-triggered): step 1 silent filler stays silent even if a human
+    // interjects on the same turn before step 2 starts writing; step 2 real reply announces once.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 4, time: 200, data: { turn: 2 } } })
+    pushFrame({ type: 'event', event: { type: 'user/message', seq: 5, time: 201, data: { turn: 2, source: { kind: 'bot', role: 'reply', senderSessionId: 'b2' }, content: [{ type: 'text', text: '[Work done]' }] } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'p2-1', revision: 3, turn: 2, step: 1, startedAfterSeq: 5 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 6, time: 202, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: '[静默]' }] } } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'p2-1', revision: 4, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'Bot-triggered silent filler must not announce')
+
+    // Human interjects on turn 2 before the next step starts writing, clearing turn 2's
+    // Bot-triggered marker: the already-settled step 1 [静默] must NOT retroactively announce.
+    pushFrame({ type: 'event', event: { type: 'user/message', seq: 7, time: 202.5, data: { turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: '补充一下' }] } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'same-turn human interjection must not retroactively announce settled silent step')
+
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'p2-2', revision: 5, turn: 2, step: 2, startedAfterSeq: 7 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 8, time: 203, data: { turn: 2, step: 2, message: { content: [{ type: 'text', text: 'Real update' }] } } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'p2-2', revision: 6, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'real reply after silent step announces once')
+  } finally {
+    unmount()
+  }
+
+  // Classic session preserves [PASS] verbatim in transcript and announces it on completion.
+  const classicRoster = { ready: true, readOnly: null, prefs: {}, byId: {}, roomsById: {}, agentOf: { 'classic-s1': 'agent-1' }, exchangeTurns: {}, questions: {} }
+  const classicSessions = { byId: { 'classic-s1': { id: 'classic-s1', title: 'Classic' } }, order: ['classic-s1'] }
+  const classicInst = mount({
+    sessionId: 'classic-s1',
+    team: {
+      actions: {
+        noteSent() {},
+        send: async () => {},
+        speech: () => undefined,
+        openVoice() {},
+        clearQuote() {},
+        canReferenceChat: () => false,
+        answerQuestion: async () => {},
+        dismissQuestion() {},
+      },
+      hooks: {
+        useRoster: select => select(classicRoster),
+        useSessions: select => select(classicSessions),
+        useUi: select => select({}),
+        useTurnClock: select => select({}),
+        useSessionStatus: select => select(new Map()),
+      },
+      chat: { on: () => () => {} },
+    },
+  })
+  const pushClassic = frame => sse.get('classic-s1')?.push('frame', frame)
+  try {
+    classicInst.render()
+    await tick()
+    pushClassic({ type: 'snapshot', header: { id: 'classic-s1', cwd: '/tmp' }, cursor: 0, records: [], hasMore: false })
+    await tick()
+    classicInst.render()
+
+    pushClassic({ type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    pushClassic({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'c1', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } })
+    await tick()
+    await tick()
+    classicInst.render()
+    pushClassic({ type: 'event', event: { type: 'assistant/message', seq: 2, time: 102, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } } } })
+    pushClassic({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'c1', revision: 2, index: 0 } })
+    await tick()
+    await tick()
+    classicInst.render()
+    await tick()
+    const classicTree = classicInst.render()
+    assert.equal(liveText(classicTree), 'New reply from DSH Agent', 'Classic session preserves [PASS] reply announcement')
+  } finally {
+    classicInst.unmount()
+  }
+})
+
+test('ChatTranscript announces newly arrived room bot replies without announcing initial history or prepended earlier pages', async () => {
+  let pageItems = [
+    { id: '2', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Initial message', time: 2000 },
+  ]
+  const olderItems = [
+    { id: '1', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Older message', time: 1000 },
+  ]
+  const room = mountRoom(async (endpoint, body) => {
+    if (endpoint === 'room-chat') {
+      if (body?.cursor) return { roomId: 'r1', items: olderItems, cursor: null }
+      return { roomId: 'r1', items: pageItems, cursor: { part: 0, beforeSeq: 2 } }
+    }
+    return {}
+  })
+  const liveNode = (t) => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = (t) => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'initial room history must not announce')
+
+    // Loading earlier history prepends older items without announcing them.
+    const loadEarlierBtn = all(room.rowsOf().tree, n => n.type === 'button' && n.props?.children?.[0] === 'Load earlier')[0]
+    assert.ok(loadEarlierBtn, 'Load earlier button renders')
+    loadEarlierBtn.props.onClick()
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), '', 'prepended earlier room history must not announce')
+
+    // A new bot reply arrives at the tail -> announces sender.
+    pageItems = [
+      ...pageItems,
+      { id: '3', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Fresh reply', time: 3000 },
+    ]
+    room.emit('room', { roomId: 'r1' })
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta')
+
+    // Multiple bot replies arriving within the same incremental batch announce all senders in arrival order.
+    pageItems = [
+      ...pageItems,
+      { id: '4', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'First in batch', time: 4000 },
+      { id: '5', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Second in batch', time: 4050 },
+    ]
+    room.emit('room', { roomId: 'r1' })
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Alpha, Beta')
+  } finally {
+    room.unmount()
+  }
+})

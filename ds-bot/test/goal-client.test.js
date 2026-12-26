@@ -39,16 +39,25 @@ const { TriggerCell } = cells
 const plain = value => JSON.parse(JSON.stringify(value))
 const hook = value => select => select(value)
 
+const callComponent = node => node.type(node.children?.length ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children } : node.props)
 const all = (node, cls, out = []) => {
   if (node === null || node === undefined || typeof node !== 'object') return out
-  if (typeof node.type === 'function') return all(node.type(node.props), cls, out)
+  if (Array.isArray(node)) { for (const child of node) all(child, cls, out); return out }
+  if (typeof node.type === 'function') return all(callComponent(node), cls, out)
   if ((node.props?.className ?? '').split(' ').includes(cls)) out.push(node)
   for (const child of node.children ?? []) all(child, cls, out)
   return out
 }
 const find = (node, cls) => {
   if (node === null || node === undefined || typeof node !== 'object') return null
-  if (typeof node.type === 'function') return find(node.type(node.props), cls)
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = find(child, cls)
+      if (found) return found
+    }
+    return null
+  }
+  if (typeof node.type === 'function') return find(callComponent(node), cls)
   if ((node.props?.className ?? '').split(' ').includes(cls)) return node
   for (const child of node.children ?? []) {
     const found = find(child, cls)
@@ -58,8 +67,9 @@ const find = (node, cls) => {
 }
 const text = (node) => {
   if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (Array.isArray(node)) return node.map(text).join('')
   if (typeof node !== 'object') return String(node)
-  if (typeof node.type === 'function') return text(node.type(node.props))
+  if (typeof node.type === 'function') return text(callComponent(node))
   return (node.children ?? []).map(text).join('')
 }
 
@@ -337,9 +347,16 @@ test('a goal turn trigger draws nothing', () => {
 // A component node by name, evaluating function components on the way down.
 const findComp = (node, name) => {
   if (node === null || node === undefined || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findComp(child, name)
+      if (found) return found
+    }
+    return null
+  }
   if (typeof node.type === 'function') {
     if (node.type.name === name) return node
-    return findComp(node.type(node.props), name)
+    return findComp(callComponent(node), name)
   }
   for (const child of node.children ?? []) {
     const found = findComp(child, name)
