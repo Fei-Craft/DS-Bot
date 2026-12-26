@@ -492,7 +492,15 @@ test('switched on without saying for what, the Bot looks for it and asks', async
   await host.close()
   host = await start(t, { home: host.home })
   assert.match((await host.look()).content[0].text, /has not said what/)
-  host.say('b', undefined, 'ask_user'); host.end('b')
+  // Not when it was cut off right after it asked.
+  host.say('b', undefined, 'ask_user')
+  host.rt.state.questions.b = { question: 'What should I take care of?', askedAt: Date.now() }
+  await host.rt.save()
+  await host.close()
+  host = await start(t, { home: host.home })
+  await host.quiet()
+  assert.deepEqual([host.started('own-time').length, host.bot().pace.turn, host.bot().pace.look?.at], [0, undefined, undefined])
+  delete host.rt.state.questions.b
   // Typed in time, nothing is asked.
   await host.rt.updateBot('b', { duty: { on: false } })
   assert.equal(host.bot().duty, undefined)
@@ -993,6 +1001,20 @@ test('a round for a Bot in its own time stays that until it is over, and the nex
   const { sessionId: member, message: event } = await host.until(() => turns()[before], 'the turn for the event')
   host.open(member, event)
   assert.equal(refused(member), false)
+  host.say(member, 'Fine'); host.end(member)
+  while (host.rt.roomActive('g')) {
+    const turn = turns().at(-1)
+    if (turn.sessionId !== member) { host.open(turn.sessionId, turn.message); host.say(turn.sessionId, 'Fine'); host.end(turn.sessionId) }
+    await delay(20)
+  }
+  // Nor is a reminder the user set for the group.
+  const soFar = turns().length
+  host.rt.roomOf('g').forDuty = true
+  host.open('g', { content: textBlock('Read the numbers'), source: { kind: 'schedule', id: 's1' } }); relay()
+  const { sessionId: reminded, message: reminder } = await host.until(() => turns()[soFar], 'the turn for the reminder')
+  host.open(reminded, reminder)
+  assert.equal(host.rt.roomOf('g').forDuty, undefined)
+  assert.equal(refused(reminded), false)
 })
 
 test('when a teammate or a group reports back, the Bot can set what wakes it next', async (t) => {
@@ -1017,6 +1039,15 @@ test('a phone hears of what a Bot did by itself when it is done, and nothing of 
   host.say('b', 'Let me see what is open.', 'read')
   host.say('b', 'Nothing new.\n[PASS]')
   host.end('b')
+  // Also when it left a file behind, however it closes.
+  for (const last of ['Nothing new.\n[PASS]', '[PASS]', '<think>Nothing.</think>\n[PASS]']) {
+    host.bot().pace.look.at = Date.now()
+    await host.look()
+    host.say('b', 'Let me see what is open.', 'write')
+    host.emit('b', 'workspace/changes', { turn: host.rt.live.get('b').turn })
+    host.say('b', last); host.end('b')
+  }
+  assert.deepEqual(await heard(), [])
   host.bot().pace.look.at = Date.now()
   await host.look()
   host.say('b', 'Let me see what is open.', 'bash')
@@ -1081,6 +1112,15 @@ test('a watch the user switches while it rests is theirs from then on', async (t
   host.worked()
   await host.until(() => router.getWatch(two).enabled, 'the other one watches again')
   assert.equal(router.getWatch(one).enabled, false)
+  // It is not switched or dropped with the duty any more.
+  host.bot().pace.look.at = Date.now()
+  await host.look(); host.stop()
+  assert.deepEqual(host.bot().pace.resting, [two])
+  await host.api('events-watch-toggle', { id: two, enabled: true })
+  await host.rt.updateBot('b', { duty: { on: false } })
+  await host.rt.updateBot('b', { duty: { text: '' } })
+  await host.rt.save()
+  assert.deepEqual([router.getWatch(two)?.enabled, router.getWatch(two)?.duty], [true, undefined])
 })
 
 test('what a Bot takes care of stands in its own prompt, and only there', async (t) => {
@@ -2027,6 +2067,24 @@ test('a turn that goes on while the plugin is loaded again is not started twice'
   agent.status = 'idle'
   await second.quiet()
   assert.deepEqual([second.bot().pace.turn, second.bot().pace.next], [undefined, undefined])
+})
+
+test('a return that did not arrive is kept, though the user wrote just then', async (t) => {
+  const host = await start(t)
+  host.open('b', host.userWrites('b'))
+  await host.comeBack({ in_minutes: 5, for: 'See the build' })
+  host.end('b')
+  const { deliver } = host.rt
+  let went = false
+  host.rt.deliver = async ({ shouldEnqueue }) => {
+    went = shouldEnqueue()
+    host.rt.initiativeUserWrote('b')
+    throw new Error('not now')
+  }
+  host.bot().pace.next.at = Date.now()
+  await host.until(() => went && host.bot().pace.turn === undefined, 'the return that failed')
+  host.rt.deliver = deliver
+  assert.equal(host.bot().pace.next.for, 'See the build')
 })
 
 test('a return the user joined is not given back by a restart', async (t) => {

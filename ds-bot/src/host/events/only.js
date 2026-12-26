@@ -5,6 +5,9 @@
 // (initiative.js). So a word too few makes something late and never loses it.
 import { sanitizeFrameField } from './envelope.js'
 
+// The parameter of the `watch` tool.
+export const ONLY_PARAM = { type: 'array', items: { type: 'string' }, description: 'Wake only for what has one of these words in its title, text, author or labels. For a place where much comes in that is not your business, such as the issues of a busy repository or a mailbox: give every word people use for yours, in each language they write there. The rest wakes nobody and is not lost: you get its titles with the next thing that wakes you.' }
+
 // How many titles one message brings along. Of older ones only the number is told.
 export const ASIDE_KEPT = 100
 const TITLE_MAX = 160

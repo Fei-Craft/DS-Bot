@@ -9,7 +9,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isPassSentinelText, isTakenBack, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
@@ -19,7 +19,7 @@ import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
-import { textOf } from './text.js'
+import { stripReasoning, textOf } from './text.js'
 import { hourKeys } from './usage.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -678,6 +678,9 @@ export function install(rt) {
     const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
       && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff', 'own-time', 'come-back'].includes(info.role)
     const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const said = stripReasoning(textOf(content))
+    // Nothing for the user after all, also not what it said on the way.
+    if (botTriggered && info.role === 'own-time' && (isPassSentinelText(said) || isTakenBack(said, info.role))) return void heldNotices.delete(id)
     const text = content
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text)

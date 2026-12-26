@@ -5,6 +5,7 @@
 //   - `read_event`   : read the full EventEnvelope and routing decisions of an event by ID
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { canBotReadEvent } from './envelope.js'
+import { ONLY_PARAM } from './only.js'
 import { WATCH_KINDS } from './router.js'
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -52,7 +53,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         once: { type: 'boolean', description: 'Trigger once then auto-complete (status: completed).' },
         intervalSec: { type: 'number', description: 'Optional polling interval in seconds for polling/watchdog kinds.' },
         config: { type: 'object', additionalProperties: true, description: 'Kind-specific config: session{botId,events}, work{workRef,events}, room{roomId,events}, watchdog{botId?,workRef?,staleAfterSec}, github{repo,watch,prNumbers}, http{url,mode}, folder{path,extensions}, mail{folder,from}, push{match}.' },
-        only: { type: 'array', items: { type: 'string' }, description: 'Wake only for what has one of these words in its title, text, author or labels. For a place where much comes in that is not your business, such as the issues of a busy repository or a mailbox: give every word people use for yours, in each language they write there. The rest wakes nobody and is not lost: you get its titles with the next thing that wakes you.' },
+        only: ONLY_PARAM,
         target: {
           type: 'object',
           description: 'Optional delivery target (defaults to your own chat, or current group when in a group).',

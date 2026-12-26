@@ -561,6 +561,8 @@ export function install(rt) {
       const changed = back === undefined && bot.pace?.look !== look
       const failed = !busy && turn.joined !== true
       if (failed && look !== undefined) delete look.soon
+      // The user wrote right as it went in, and it did not arrive: they never heard of it.
+      if (back !== undefined) turn.back ??= back
       if (!changed) putBack(bot, turn, failed ? turn.at + settings.quietMs : turn.at)
       else if (bot.pace?.turn === turn) delete bot.pace.turn
     }
@@ -572,8 +574,10 @@ export function install(rt) {
     const pace = bot.pace
     if (pace?.turn !== turn) return
     delete pace.turn
+    // One that has asked what to take care of waits for the answer.
+    const asked = bot.duty?.text === '' && rt.own(state.questions, rt.chatOf(bot.id)) !== undefined
     if (turn.back !== undefined) pace.next ??= { ...turn.back, at: turn.joined === true ? turn.back.at : at }
-    else if (turn.kind === OWN_TIME && bot.duty?.on === true && pace.look?.held !== true) pace.look = { ...pace.look, at }
+    else if (turn.kind === OWN_TIME && bot.duty?.on === true && pace.look?.held !== true && !asked) pace.look = { ...pace.look, at }
   }
 
   function tick() {

@@ -1329,7 +1329,8 @@ export function createEventRouter(rt, eventLedger, {
     return { ...record }
   }
 
-  function toggleWatch(id, enabled, { isUser = true, callerBotId, token: explicitToken } = {}) {
+  // `release`: from now on it no longer belongs to what the Bot takes care of.
+  function toggleWatch(id, enabled, { isUser = true, callerBotId, release = false, token: explicitToken } = {}) {
     const token = captureToken(explicitToken)
     const watch = watches.find(w => w.id === id)
     if (!watch) throw invalid(`Unknown watch "${id}"`)
@@ -1349,6 +1350,7 @@ export function createEventRouter(rt, eventLedger, {
         verifyWatchEnable(watch, { isUser, callerBotId })
       }
     }
+    if (release) delete watch.duty
     const wasEnabled = watch.enabled
     watch.enabled = nextEnabled
     watch.version = (watch.version ?? 1) + 1
