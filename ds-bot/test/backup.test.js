@@ -2492,6 +2492,113 @@ test('restore validates multi-frame zstd session logs and every JSONL event row'
   }
 })
 
+test('runBackup queues manual backups with different passphrase or overrideTarget instead of coalescing with in-flight scheduled backup', async () => {
+  const home = makeTempHome()
+  const localDest = mkdtempSync(join(tmpdir(), 'ds-bot-queue-local-'))
+  try {
+    rmSync(join(home, 'state.lock'), { force: true })
+    writeFileSync(
+      join(home, 'secrets.json'),
+      JSON.stringify({ version: 1, secrets: [{ name: 'API_KEY', value: 'top-secret' }] }),
+    )
+
+    let releaseFirstUpload
+    const firstUploadStarted = new Promise((resolve) => {
+      releaseFirstUpload = resolve
+    })
+    let unblockFirstUpload
+    const firstUploadGate = new Promise((resolve) => {
+      unblockFirstUpload = resolve
+    })
+    let putCount = 0
+
+    const fetchImpl = async (url, init = {}) => {
+      const method = (init.method || 'GET').toUpperCase()
+      if (method === 'PUT') {
+        putCount += 1
+        if (putCount === 1) {
+          releaseFirstUpload()
+          await firstUploadGate
+        }
+        return new Response('', { status: 201 })
+      }
+      if (method === 'PROPFIND') {
+        return new Response('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>', { status: 207 })
+      }
+      return new Response('', { status: 200 })
+    }
+
+    const scheduler = createBackupScheduler({
+      home,
+      readSecrets: () => ({ webdavPassword: 'dav-password' }),
+      fetchImpl,
+    })
+
+    await scheduler.saveConfig({
+      target: 'webdav',
+      local: { dir: localDest },
+      webdav: { url: 'https://dav.example.com/backups/', username: 'alice' },
+      includeSecrets: true,
+      schedule: { enabled: false, retention: 10 },
+    })
+
+    // 1. Start a scheduled backup (no passphrase -> skips secrets.json) and pause it mid-upload.
+    const schedPromise = scheduler.runBackup({ trigger: 'scheduled' })
+    await firstUploadStarted
+    assert.equal(scheduler.status().scheduler.running, true)
+
+    // 2. While scheduled backup is in flight, trigger manual backups with passphrase and overrideTarget.
+    //    Also trigger an identical manual backup to verify identical manual calls still coalesce.
+    const manualWithPassPromise = scheduler.runBackup({
+      trigger: 'manual',
+      passphrase: 'strong-pass-123',
+    })
+    const manualWithPassDuplicate = scheduler.runBackup({
+      trigger: 'manual',
+      passphrase: 'strong-pass-123',
+    })
+
+    const manualLocalOverridePromise = scheduler.runBackup({
+      trigger: 'manual',
+      passphrase: 'strong-pass-123',
+      overrideTarget: 'local',
+    })
+
+    unblockFirstUpload()
+    const [schedRes, manualRes, manualDupRes, localRes] = await Promise.all([
+      schedPromise,
+      manualWithPassPromise,
+      manualWithPassDuplicate,
+      manualLocalOverridePromise,
+    ])
+
+    assert.equal(schedRes.ok, true)
+    assert.equal(schedRes.entry.trigger, 'scheduled')
+    assert.equal(schedRes.entry.includesSecrets, false)
+    assert.match(schedRes.warning ?? '', /skipped secrets\.json/i)
+
+    assert.equal(manualRes.ok, true)
+    assert.equal(manualRes, manualDupRes, 'identical concurrent manual backups must coalesce onto the same result')
+    assert.equal(manualRes.entry.trigger, 'manual')
+    assert.equal(manualRes.entry.target, 'webdav')
+    assert.equal(manualRes.entry.includesSecrets, true)
+    assert.notEqual(manualRes.entry.filename, schedRes.entry.filename)
+    assert.equal(putCount, 2, 'coalesced duplicate manual backup must not trigger a third WebDAV upload')
+
+    assert.equal(localRes.ok, true)
+    assert.equal(localRes.entry.trigger, 'manual')
+    assert.equal(localRes.entry.target, 'local')
+    assert.equal(localRes.entry.includesSecrets, true)
+    assert.equal(existsSync(join(localDest, localRes.entry.filename)), true)
+
+    assert.equal(scheduler.status().scheduler.running, false)
+    scheduler.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(localDest, { recursive: true, force: true })
+  }
+})
+
 
 
 

@@ -175,6 +175,7 @@ export function createBackupScheduler({
   let config = loadConfigSync()
   let timer = null
   let running = null
+  let activeBackupCount = 0
   let restoringCount = 0
   let opQueue = Promise.resolve()
   let pendingScheduledReschedule = false
@@ -418,33 +419,49 @@ export function createBackupScheduler({
   }
 
   async function runBackup({ trigger = 'manual', passphrase = '', overrideTarget = null } = {}) {
+    const normalizedTrigger = trigger === 'scheduled' ? 'scheduled' : 'manual'
+    const normalizedPassphrase = typeof passphrase === 'string' ? passphrase : ''
+    const normalizedOverrideTarget = typeof overrideTarget === 'string' && overrideTarget !== '' ? overrideTarget : null
     if (disposed) {
-      if (trigger === 'scheduled') {
+      if (normalizedTrigger === 'scheduled') {
         return { ok: false, cancelled: true, reason: 'disposed' }
       }
       assertNotDisposed()
     }
     if (running !== null) {
-      if (trigger === 'scheduled') pendingScheduledReschedule = true
-      return running
+      if (normalizedTrigger === 'scheduled') {
+        pendingScheduledReschedule = true
+        return running.promise
+      }
+      if (
+        running.trigger === normalizedTrigger
+        && running.passphrase === normalizedPassphrase
+        && running.overrideTarget === normalizedOverrideTarget
+      ) {
+        return running.promise
+      }
     }
+    activeBackupCount += 1
+    let jobEntry = null
     const job = opQueue.catch(() => {}).then(async () => {
       if (disposed) {
-        if (trigger === 'scheduled') {
+        if (normalizedTrigger === 'scheduled') {
           return { ok: false, cancelled: true, reason: 'disposed' }
         }
         assertNotDisposed()
       }
-      const effectiveConfig = overrideTarget ? normalizeConfig({ ...config, target: overrideTarget }, home) : config
+      const effectiveConfig = normalizedOverrideTarget
+        ? normalizeConfig({ ...config, target: normalizedOverrideTarget }, home)
+        : config
       const effectiveSecrets = resolvedSecrets()
       const nowDate = new Date(nowFn())
 
       let includeSecretsEffective = false
       let secretsWarning = ''
       if (effectiveConfig.includeSecrets) {
-        if (typeof passphrase === 'string' && passphrase.trim() !== '') {
+        if (normalizedPassphrase.trim() !== '') {
           includeSecretsEffective = true
-        } else if (trigger === 'manual') {
+        } else if (normalizedTrigger === 'manual') {
           throw new Error('Archive passphrase is required when "Include encrypted secrets" is enabled.')
         } else {
           secretsWarning = 'Scheduled backup skipped secrets.json because no archive passphrase is stored for unattended runs.'
@@ -457,7 +474,7 @@ export function createBackupScheduler({
         dshHome,
         includeSessions: effectiveConfig.includeSessions,
         includeSecrets: includeSecretsEffective,
-        passphrase,
+        passphrase: normalizedPassphrase,
         ownLockToken: ownLockToken(),
         readOnly: isReadOnly(),
         keepTempFile: true,
@@ -466,7 +483,7 @@ export function createBackupScheduler({
 
       if (archive.deferred) {
         deferredCount += 1
-        if (trigger === 'scheduled' && config.schedule.enabled) {
+        if (normalizedTrigger === 'scheduled' && config.schedule.enabled) {
           scheduleTimer(deferDelayMs, 'defer')
         }
         return {
@@ -483,7 +500,7 @@ export function createBackupScheduler({
       let pruneWarning = ''
       try {
         if (disposed) {
-          if (trigger === 'scheduled') {
+          if (normalizedTrigger === 'scheduled') {
             return { ok: false, cancelled: true, reason: 'disposed' }
           }
           assertNotDisposed()
@@ -522,7 +539,7 @@ export function createBackupScheduler({
         includesSecrets: archive.manifest.includesSecrets,
         ...(combinedWarning ? { warning: combinedWarning } : {}),
         location: uploaded.location,
-        trigger,
+        trigger: normalizedTrigger,
       }
 
       consecutiveFailures = 0
@@ -540,7 +557,7 @@ export function createBackupScheduler({
       })
       saveQueue = recordRun.catch(() => {})
       await recordRun
-      if (trigger === 'scheduled' && config.schedule.enabled) {
+      if (normalizedTrigger === 'scheduled' && config.schedule.enabled) {
         reconcileSchedule()
       }
 
@@ -553,7 +570,7 @@ export function createBackupScheduler({
       }
     }).catch((error) => {
       consecutiveFailures += 1
-      if (trigger === 'scheduled' && config.schedule.enabled) {
+      if (normalizedTrigger === 'scheduled' && config.schedule.enabled) {
         const retryIdx = Math.min(consecutiveFailures - 1, retryDelaysMs.length - 1)
         const backoff = retryDelaysMs[retryIdx]
         if (consecutiveFailures <= retryDelaysMs.length && Number.isFinite(backoff)) {
@@ -564,8 +581,9 @@ export function createBackupScheduler({
       }
       throw error
     }).finally(() => {
-      if (running === job) running = null
-      if (pendingScheduledReschedule) {
+      activeBackupCount = Math.max(0, activeBackupCount - 1)
+      if (running === jobEntry) running = null
+      if (pendingScheduledReschedule && activeBackupCount === 0) {
         pendingScheduledReschedule = false
         if (!disposed && restoringCount === 0 && config.schedule.enabled && timer === null) {
           reconcileSchedule()
@@ -573,8 +591,14 @@ export function createBackupScheduler({
       }
     })
 
+    jobEntry = {
+      promise: job,
+      trigger: normalizedTrigger,
+      passphrase: normalizedPassphrase,
+      overrideTarget: normalizedOverrideTarget,
+    }
     opQueue = job.catch(() => {})
-    running = job
+    running = jobEntry
     return job
   }
 
@@ -757,7 +781,7 @@ export function createBackupScheduler({
       },
       scheduler: {
         active: timer !== null,
-        running: running !== null,
+        running: activeBackupCount > 0,
         nextRunAt,
         consecutiveFailures,
         deferredCount,
