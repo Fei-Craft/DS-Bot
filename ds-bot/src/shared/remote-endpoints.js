@@ -107,6 +107,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Live Realtime voice mints short-lived tokens for local computer audio sessions.
   'live-realtime-status',
   'live-realtime-session',
+  // On-demand lookup of resolved show_view snapshots for local desktop and plugin cells;
+  // paired phones and browsers receive pre-projected views through chat/room-chat/earlier/feed.
+  'resolved-views',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

@@ -9,7 +9,8 @@ import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
 import { isWaitingCall } from '../shared/closed-cards.js'
-import { savedView } from '../shared/view-in-place.js'
+import { savedView, savedViewQuery } from '../shared/view-in-place.js'
+import { useResolvedViews } from './resolved-views.js'
 import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
 import { wrapCellBoundary } from './error-boundary.js'
@@ -227,9 +228,12 @@ export function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision,
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   // Display-only and closed interactive cards draw from the recorded call arguments,
-  // or the persisted resolved snapshot when the call drew or updated a view with a `view_id`.
-  const saved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId] : undefined
-  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId })
+  // or the persisted resolved snapshot loaded on demand when the call drew or updated a view with a `view_id`.
+  const viewCall = { turn, step, callTime, revision, refused, done, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId }
+  const query = !skipShown && callId !== undefined ? savedViewQuery(viewCall) : null
+  const refreshKey = done ? `${modelCallId ?? ''}:${step ?? revision ?? callTime ?? ''}:${revision ?? ''}` : ''
+  const { saved, loading: loadingSaved } = useResolvedViews({ sessionId, query, roster, actions, done, refreshKey })
+  const savedResolved = loadingSaved ? null : savedView(saved, viewCall)
   const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
   const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
   const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })

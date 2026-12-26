@@ -488,6 +488,8 @@ export interface HostRuntime {
   deleteBot: any
   /** @owner src/host/roster.js */
   deleteEmptySection: any
+  /** @owner src/host/resolved-views.js */
+  deleteResolvedViews: any
   /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
@@ -1072,6 +1074,8 @@ export interface HostRuntime {
   loadedPacksOf: any
   /** @owner src/host/capabilities.js */
   loadedPackStatusesOf: any
+  /** @owner src/host/resolved-views.js */
+  loadResolvedViews: any
   /** @owner src/host/secrets.js */
   loadSecrets: any
   /** @owner src/host/local-agents/index.js */
@@ -1428,6 +1432,8 @@ export interface HostRuntime {
   purgeRemovedRoomTombstones: any
   /** @owner src/host/dsh-adapter.js */
   queryDeliveryStatus: any
+  /** @owner src/host/resolved-views.js */
+  queryResolvedViews: any
   /** @owner src/host/im/index.js */
   questionImWithheld: any
   /** @owner src/host/store.js */
@@ -1584,6 +1590,12 @@ export interface HostRuntime {
   resolvableExtraDirs: any
   /** @owner src/host/session-pool.js */
   resolveAgent: any
+  /** @owner src/host/resolved-views.js */
+  resolvedViewsOf: any
+  /** @owner src/host/resolved-views.js */
+  resolvedViewsRevOf: any
+  /** @owner src/host/resolved-views.js */
+  resolvedViewsRevView: any
   /** @owner src/host/models.js */
   resolveEffort: any
   /** @owner src/host/secrets.js */
@@ -1804,6 +1816,8 @@ export interface HostRuntime {
   setPermission: any
   /** @owner src/host/providers.js */
   setProviderKey: any
+  /** @owner src/host/resolved-views.js */
+  setResolvedViews: any
   /** @owner src/host/permissions.js */
   setRoomPermission: any
   /** @owner src/host/roster.js */

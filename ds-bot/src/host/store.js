@@ -2037,7 +2037,9 @@ export function install(rt) {
     delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
-    if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
+    if (state.resolvedViews !== undefined) {
+      for (const sid of sessionIds) delete state.resolvedViews[sid]
+    }
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)
