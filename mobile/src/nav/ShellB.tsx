@@ -11,8 +11,8 @@ import { useTeam } from '../team/context.tsx'
 import { useAppUpdate } from '../team/app-update-store.ts'
 import { useLiveActivitySync } from '../team/live-activity-bridge.ts'
 import { clearChatNotifications, deliverSystemNotice } from '../team/notification-bridge.ts'
-import { ALL_NOTICE_KINDS, readNotifyPrefsFromRecord, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
-import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
+import { ALL_NOTICE_KINDS, type NoticeEntry, type OpenChatLink } from '../team/notifications.ts'
+import { bannerNotice, dismissNotice, inAppBannersEnabled, noticeAccessibilityLabel, noticeSender, noticeTarget, type BannerNotice } from './notice-banner.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
@@ -422,8 +422,7 @@ function NoticeBanner() {
   bootRef.current = hello?.boot
   useEffect(() => {
     const read = () => void readPrefs().then(prefs => {
-      const parsed = readNotifyPrefsFromRecord(prefs)
-      banners.current = Platform.OS === 'android' ? parsed.enabled && parsed.banners : parsed.banners
+      banners.current = inAppBannersEnabled(prefs)
     })
     read()
     return onPrefsChange(read)

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import type { Bot, Room } from '../connection.ts'
 import { setLang } from '../ui/i18n.ts'
-import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget } from './notice-banner.ts'
+import { bannerNotice, dismissNotice, inAppBannersEnabled, noticeAccessibilityLabel, noticeSender, noticeTarget } from './notice-banner.ts'
 
 setLang('en')
 
@@ -66,4 +68,18 @@ test('an older timer does not dismiss a newer notice', () => {
   assert.equal(dismissNotice(second, 1), second)
   assert.equal(dismissNotice(first, 1), null)
   assert.equal(dismissNotice(null, 1), null)
+})
+
+test('in-app banners stay enabled when system notifications are off, and turn off only via banners preference', () => {
+  assert.equal(inAppBannersEnabled({}), true)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'off', banners: 'on' }), true)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'off' }), true)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'on', banners: 'off' }), false)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'off', banners: 'off' }), false)
+})
+
+test('ShellB evaluates foreground banner preference via inAppBannersEnabled without Android coupling', () => {
+  const shellSource = readFileSync(fileURLToPath(new URL('./ShellB.tsx', import.meta.url)), 'utf8')
+  assert.match(shellSource, /banners\.current\s*=\s*inAppBannersEnabled\(prefs\)/)
+  assert.doesNotMatch(shellSource, /banners\.current\s*=\s*Platform\.OS\s*===\s*['"]android['"]/)
 })

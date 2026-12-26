@@ -3,7 +3,13 @@
 
 import type { Bot, Room } from '../connection.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
-import { formatNoticeNotification, type NoticeEntry } from '../team/notifications.ts'
+import { formatNoticeNotification, readNotifyPrefsFromRecord, type NoticeEntry } from '../team/notifications.ts'
+
+// In-app banners are controlled independently of system notifications on every
+// platform, matching the standalone "In-app banners" toggle in NotificationsSettings.
+export function inAppBannersEnabled(prefs: Record<string, string>): boolean {
+  return readNotifyPrefsFromRecord(prefs).banners
+}
 
 export interface NoticeCopy { title: string; body: string }
 
