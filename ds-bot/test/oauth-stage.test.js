@@ -122,6 +122,60 @@ test('buildInteractiveCanvasScript emits valid, 100% static JS variants with zer
   assert.ok(!injected.includes('alert('))
 })
 
+test('buildOAuthStageCss enforces static-CSS boundary and rejects tag breakout or malformed values', () => {
+  const validCss = sharedStage.buildOAuthStageCss({
+    bodyPadding: '40px 24px 52px',
+    stageMaxWidth: '360px',
+    markHeroSelector: '.stage-center .mark-hero',
+    markHeroMarginBottom: '30px',
+    headingMarginBottom: '8px',
+    subMarginBottom: '32px',
+    extraRootVars: '      --custom: #111;',
+    extraDarkRootVars: '        --custom: #eee;',
+    extraCss: '    .fallback > summary { color: var(--ink); }',
+  })
+  assert.ok(validCss.includes('padding: 40px 24px 52px;'))
+  assert.ok(validCss.includes('.fallback > summary { color: var(--ink); }'))
+
+  // Reject `<` across every CSS option to prevent closing `</style>` or injecting HTML tags.
+  for (const field of [
+    'bodyPadding',
+    'stageMaxWidth',
+    'markHeroSelector',
+    'markHeroMarginBottom',
+    'headingMarginBottom',
+    'subMarginBottom',
+    'extraRootVars',
+    'extraDarkRootVars',
+    'extraCss',
+  ]) {
+    assert.throws(
+      () => sharedStage.buildOAuthStageCss({ [field]: '</style><script>alert(1)</script>' }),
+      RangeError,
+      `expected ${field} containing "<" to be rejected`,
+    )
+    assert.throws(
+      () => sharedStage.buildOAuthStageCss({ [field]: 123 }),
+      TypeError,
+      `expected non-string ${field} to be rejected`,
+    )
+  }
+
+  // Single-value declaration fields reject `;`, `{`, `}`, and newlines; selector rejects `{`, `}`, and newlines.
+  assert.throws(() => sharedStage.buildOAuthStageCss({ bodyPadding: '0; background: red' }), RangeError)
+  assert.throws(() => sharedStage.buildOAuthStageCss({ stageMaxWidth: '380px } body { display: none' }), RangeError)
+  assert.throws(() => sharedStage.buildOAuthStageCss({ markHeroSelector: '.a { color: red } .b' }), RangeError)
+
+  // renderOAuthStagePage propagates the same fail-closed check via cssOptions.
+  assert.throws(
+    () => sharedStage.renderOAuthStagePage({
+      title: 'Test',
+      cssOptions: { extraCss: '</style><script>alert(1)</script>' },
+    }),
+    RangeError,
+  )
+})
+
 test('cross-package contract: ds-bot loopback and cloud-auth share primitives with zero local duplication', () => {
   assert.strictEqual(loopbackPage.escapeHtml, sharedStage.escapeHtml)
   assert.strictEqual(cloudPages.escapeHtml, sharedStage.escapeHtml)

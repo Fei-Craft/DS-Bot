@@ -626,6 +626,26 @@ export function buildInteractiveCanvasScript({ includeHandoffControls = false, f
   return handoff ? STATIC_SCRIPTS.desktopHandoff : STATIC_SCRIPTS.desktopBase
 }
 
+// Trusted static-CSS boundary: callers of buildOAuthStageCss / renderOAuthStagePage({ cssOptions })
+// must only pass hardcoded static layout/style literals, never untrusted or user-derived input.
+// Defense-in-depth guards reject non-strings, `<` (preventing `</style>` breakout), and
+// declaration/rule-breaking punctuation in single-value or selector slots.
+function assertTrustedStaticCss(name, value, { singleValue = false, selector = false } = {}) {
+  if (typeof value !== 'string') {
+    throw new TypeError(`buildOAuthStageCss: ${name} must be a trusted static CSS string`)
+  }
+  if (value.includes('<')) {
+    throw new RangeError(`buildOAuthStageCss: ${name} must not contain "<"`)
+  }
+  if (singleValue && /[;{}\r\n]/.test(value)) {
+    throw new RangeError(`buildOAuthStageCss: ${name} must be a single CSS declaration value`)
+  }
+  if (selector && /[{}\r\n]/.test(value)) {
+    throw new RangeError(`buildOAuthStageCss: ${name} must be a CSS selector without braces`)
+  }
+  return value
+}
+
 export function buildOAuthStageCss({
   bodyPadding = '40px 24px 72px',
   stageMaxWidth = '380px',
@@ -638,6 +658,16 @@ export function buildOAuthStageCss({
   extraDarkRootVars = '',
   extraCss = '',
 } = {}) {
+  const safeBodyPadding = assertTrustedStaticCss('bodyPadding', bodyPadding, { singleValue: true })
+  const safeStageMaxWidth = assertTrustedStaticCss('stageMaxWidth', stageMaxWidth, { singleValue: true })
+  const safeMarkHeroSelector = assertTrustedStaticCss('markHeroSelector', markHeroSelector, { selector: true })
+  const safeMarkHeroMarginBottom = assertTrustedStaticCss('markHeroMarginBottom', markHeroMarginBottom, { singleValue: true })
+  const safeHeadingMarginBottom = assertTrustedStaticCss('headingMarginBottom', headingMarginBottom, { singleValue: true })
+  const safeSubMarginBottom = assertTrustedStaticCss('subMarginBottom', subMarginBottom, { singleValue: true })
+  const safeExtraRootVars = assertTrustedStaticCss('extraRootVars', extraRootVars)
+  const safeExtraDarkRootVars = assertTrustedStaticCss('extraDarkRootVars', extraDarkRootVars)
+  const safeExtraCss = assertTrustedStaticCss('extraCss', extraCss)
+
   return `    :root {
       color-scheme: light dark;
       --bg: #ffffff;
@@ -649,7 +679,7 @@ export function buildOAuthStageCss({
       --glow-3: rgba(124, 158, 255, 0.05);
       --whale-drop: drop-shadow(0 16px 24px rgba(22, 32, 90, 0.18));
       --green: #00c972;
-      --danger: #e02135;${extraRootVars ? `\n${extraRootVars}` : ''}
+      --danger: #e02135;${safeExtraRootVars ? `\n${safeExtraRootVars}` : ''}
     }
     @media (prefers-color-scheme: dark) {
       :root {
@@ -662,7 +692,7 @@ export function buildOAuthStageCss({
         --glow-3: rgba(91, 123, 255, 0.07);
         --whale-drop: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.52));
         --green: #00c972;
-        --danger: #ff5c6c;${extraDarkRootVars ? `\n${extraDarkRootVars}` : ''}
+        --danger: #ff5c6c;${safeExtraDarkRootVars ? `\n${safeExtraDarkRootVars}` : ''}
       }
     }
     * { box-sizing: border-box; }
@@ -673,7 +703,7 @@ export function buildOAuthStageCss({
       min-height: 100dvh;
       display: grid;
       place-items: center;
-      padding: ${bodyPadding};
+      padding: ${safeBodyPadding};
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
       background-color: var(--bg);
       background-image:
@@ -698,13 +728,13 @@ export function buildOAuthStageCss({
       position: relative;
       z-index: 1;
       width: 100%;
-      max-width: ${stageMaxWidth};${centerStage ? '\n      text-align: center;' : ''}
+      max-width: ${safeStageMaxWidth};${centerStage ? '\n      text-align: center;' : ''}
     }
     .stage-center {
       text-align: center;
     }
-    ${markHeroSelector} {
-      margin: 0 auto ${markHeroMarginBottom};
+    ${safeMarkHeroSelector} {
+      margin: 0 auto ${safeMarkHeroMarginBottom};
       display: flex;
       justify-content: center;
     }
@@ -793,18 +823,18 @@ export function buildOAuthStageCss({
     .mark-badge-ok { background: var(--green); }
     .mark-badge-err { background: var(--danger); }
     h1 {
-      margin: 0 0 ${headingMarginBottom};
+      margin: 0 0 ${safeHeadingMarginBottom};
       font-size: 26px;
       font-weight: 600;
       letter-spacing: -0.03em;
       line-height: 1.22;
     }
     .sub {
-      margin: 0 0 ${subMarginBottom};
+      margin: 0 0 ${safeSubMarginBottom};
       font-size: 15px;
       color: var(--ink-2);
       line-height: 1.55;
-    }${extraCss ? `\n${extraCss}` : ''}`
+    }${safeExtraCss ? `\n${safeExtraCss}` : ''}`
 }
 
 export function renderOAuthStagePage({
