@@ -417,7 +417,7 @@ export function localeKey() {
 }
 
 // Simplified wording that has no dictionary entry, in the script the reader chose.
-export const inReaderScript = text => (resolveLangKey(language()) === 'zh-TW' && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text)
+export const inReaderScript = (text, active = language()) => (resolveLangKey(active) === 'zh-TW' && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text)
 
 export const dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? 'en-US'
 
