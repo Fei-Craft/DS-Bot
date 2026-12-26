@@ -226,6 +226,12 @@ export interface HostRuntime {
   callSeq: any
   /** @owner src/host/groups.js */
   callsRoomMember: any
+  /** @owner src/host/turns.js */
+  callStep: any
+  /** @owner src/host/turns.js */
+  callTime: any
+  /** @owner src/host/turns.js */
+  callTurn: any
   /** @owner src/host/bot-tasks.js */
   canBackgroundView: any
   /** @owner src/host/approvals.js */
@@ -936,6 +942,8 @@ export interface HostRuntime {
   isHandingOff: any
   /** @owner src/host/turns.js */
   isHiddenBotWorkTurn: any
+  /** @owner src/host/parts.js */
+  isHiddenNow: any
   /** @owner src/host/session-pool.js */
   isIdleUnloading: any
   /** @owner src/host/mcp-lazy.js */
