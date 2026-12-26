@@ -3348,7 +3348,7 @@ export function install(rt) {
       jobs.push({ heldSid, work })
     }
     if (unarchivedHeldRetryState.size > 0) {
-      for (const workId of [...unarchivedHeldRetryState.keys()]) {
+      for (const workId of Array.from(unarchivedHeldRetryState.keys())) {
         if (!activePausedHeldIds.has(workId)) clearUnarchivedHeldRetry(workId)
       }
     }
