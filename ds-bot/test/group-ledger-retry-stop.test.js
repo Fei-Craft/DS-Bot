@@ -711,7 +711,7 @@ test('Margo-3 (#3726): retry timer firing while an explicit recovery is in fligh
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.after(() => t.mock.timers.reset())
 
-  // Drive attempts up to 15 (one away from ROOM_LEDGER_MAX_RETRIES = 16).
+  // One initial read, then 14 real retries. The timer for retry 15 is pending.
   await rt.recoverPendingRoomLedgerDispatches('r1')
   assert.equal(memberReads, 1)
   await flushTimersAndMicrotasks(t, 14, 30_000)
@@ -728,11 +728,14 @@ test('Margo-3 (#3726): retry timer firing while an explicit recovery is in fligh
   assert.equal(memberReads, 16, 'deferred timer must not run overlapping recovery while explicit recovery is in flight')
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0, 'in-flight deferral must not burn attempts into exhausted')
 
-  // Explicit recovery fails; attempt #16 must still be scheduled and executed.
+  // The collision did not spend retry 15. The explicit read is outside the timer budget.
   holdGate.resolve({ status: 'error', error: new Error('session observation was aborted') })
   await explicit
   await flushTimersAndMicrotasks(t, 1, 30_000)
-  assert.equal(memberReads, 17, 'room must still get its final real retry after the in-flight recovery finishes')
+  assert.equal(memberReads, 17, 'the deferred retry must run after the explicit recovery')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
+  await flushTimersAndMicrotasks(t, 2, 30_000)
+  assert.equal(memberReads, 18, 'one initial read, one explicit read and exactly sixteen retries')
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1, 'retry cap still converges cleanly after the real 16th retry fails')
 })
 
@@ -1385,5 +1388,307 @@ for (const method of ['hasBookAsync', 'openAsync']) {
     assert.equal(rt.ledger.records(book).some(r => r.reason === 'unverifiable' && r.targetSeq === 2), false,
       'the old scan must not mark the new line unverifiable')
     assert.equal(opens.mock.callCount(), 0, 'stale recovery must not open the ledger again')
+  })
+}
+
+// Timer callbacks start asynchronous ledger I/O. Advance virtual time separately
+// from waiting for the observable write or delivery on the real event loop.
+async function waitForLedgerEffect(ready) {
+  for (let turn = 0; turn < 200 && !ready(); turn++) await loopTurn()
+}
+
+const readableRoom = { status: 'ok', events: [], persisted: true }
+const unreadableRoom = { status: 'error', error: new Error('receipt unavailable') }
+
+async function retryRoom(t, options) {
+  const harness = await createColdRoomHarness(t, options)
+  const { rt, ctx, recordDeliveredReceipt } = harness
+  const room = rt.roomOf('r1')
+  const delivered = []
+  rt.deliver = async args => {
+    recordDeliveredReceipt(args)
+    delivered.push(args.text)
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('done'))
+    return { ok: true }
+  }
+  const append = async seq => {
+    rt.ledger.append('group-r1', {
+      seq, who: 'User', text: 'pending ' + seq, messageId: 'm' + seq, rpcId: 'rpc' + seq,
+      dispatch: 'pending', time: 100 * seq,
+    })
+    await rt.ledger.written('group-r1')
+    room.seq = seq
+  }
+  const emit = async (name, ...args) => {
+    for (const fn of ctx.listeners.get(name) ?? []) await fn(...args)
+  }
+  const recover = () => rt.recoverPendingRoomLedgerDispatches('r1')
+  const tick = async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      t.mock.timers.tick(30_000)
+      await loopTurn(20)
+      await Promise.all(rt.roomRounds('r1'))
+      await loopTurn(4)
+    }
+  }
+  rt.readSessionEvidence = async () => readableRoom
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => t.mock.timers.reset())
+  return { ...harness, room, append, emit, recover, tick, delivered }
+}
+
+function suspendOnce(t, obj, key, matches = () => true) {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const original = obj[key]
+  obj[key] = async function (...args) {
+    if (matches(...args)) {
+      obj[key] = original
+      started.resolve()
+      await release.promise
+    }
+    return original?.apply(this, args)
+  }
+  t.after(() => release.resolve())
+  return { started: started.promise, resume: release.resolve, fail: release.reject }
+}
+
+for (const phase of ['opening', 'finalizing', 'queued']) {
+  test('R5: stopped ' + phase + ' round preserves later recovery', async t => {
+    const { rt, ctx, append, recover, tick, delivered } = await retryRoom(t)
+    const { agent } = await ctx.sessionController.resolveAgent('r1')
+    const hold = suspendOnce(t, rt, phase === 'opening' ? 'imagesForGroup' : 'goalDrive')
+    rt.roomInbox.set('r1', [{ text: 'previous', rpcId: 'old', messageId: 'old', images: [] }])
+    await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'previous', concludeTurn() {} })
+    await hold.started
+    await rt.stopRoomWork('r1')
+    delivered.length = 0
+    await append(20)
+    if (phase !== 'queued') rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+    assert.equal(await recover(), phase === 'queued' ? 1 : 0)
+    hold.resume()
+    await Promise.all(rt.roomRounds('r1'))
+    rt.readSessionEvidence = async () => readableRoom
+    await tick(3)
+    await waitForLedgerEffect(() => delivered.length > 0)
+    await Promise.all(rt.roomRounds('r1'))
+    assert.equal(delivered.length, 1, 'retiring old work must leave the new dispatch runnable')
+    assert.match(delivered[0], /pending 20/)
+  })
+}
+
+test('R5: stop pass two preserves a failed post-stop opening with no ledger row', async t => {
+  const { rt, ctx, agents, tick, warnings } = await retryRoom(t)
+  const hold = suspendOnce(t, rt, 'resolveAgent', sid => sid === 'r1')
+  const stopping = rt.stopRoomWork('r1')
+  await hold.started
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  rt.imagesForGroup = async () => { throw new Error('opening failed') }
+  rt.roomInbox.set('r1', [{ text: 'fresh', rpcId: 'fresh', messageId: 'fresh', images: [] }])
+  await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'fresh', concludeTurn() {} })
+  await Promise.all(rt.roomRounds('r1'))
+  assert.ok(warnings.some(line => line.includes('opening failed')))
+  hold.resume()
+  await stopping
+  agents.delete('r1')
+  const read = t.mock.method(rt, 'readSessionEvidence')
+  await tick()
+  assert.ok(read.mock.callCount() > 0, 'retry must scan the session for the unlogged message')
+})
+
+test('R5: status from stopping a room cannot replay a failed cancellation', async t => {
+  const { installLedgerAppendHook } = await import('./web-dm-send-durability-helpers.js')
+  const { rt, ctx, append, tick, emit, delivered } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await append(1)
+  const hook = installLedgerAppendHook(async (path, data, proceed) => {
+    if (data.includes('"cancelled":true')) throw new Error('cancel write failed')
+    return proceed()
+  })
+  t.after(() => hook.restore())
+  // Stop awaits this save after both failed cancel writes, before leaving the stop.
+  rt.goalUserStopped = () => ({ then: resolve => resolve(emit('agent/status', { agent, status: 'idle' })) })
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  await tick(3)
+  assert.deepEqual(delivered, [], 'a failed stop must not silently resume the old turn')
+})
+
+test('R5: agent created during stop schedules uncancelled work after the stop', async t => {
+  const { rt, ctx, emit, append, tick, delivered } = await retryRoom(t)
+  const hold = suspendOnce(t, rt, 'resolveAgent', sid => sid === 'r1')
+  const stopping = rt.stopRoomWork('r1')
+  await hold.started
+  await append(1)
+  await emit('agent/created', await ctx.sessionController.resolveAgent('r1'))
+  hold.resume()
+  await stopping
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1, 'new agent must resume the post-stop row')
+})
+
+test('R5: stale scan cannot retire unverified evidence after a failed cold stop', async t => {
+  const { rt, recover, agents, tick } = await retryRoom(t)
+  rt.readSessionEvidence = async () => unreadableRoom
+  await recover()
+  const hold = suspendOnce(t, rt, 'readSessionEvidence')
+  const stale = recover()
+  await hold.started
+  await assert.rejects(rt.stopRoomWork('r1'), /receipt unavailable/)
+  hold.resume()
+  await stale
+  agents.delete('r1')
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  await tick(2)
+  assert.equal(reads.mock.callCount(), 0, 'a failed stop must not restart an unverified scan')
+  await assert.rejects(rt.stopRoomWork('r1'), /receipt unavailable/, 'the unverified scan must remain pending')
+})
+
+test('R5: rejected retry spanning stopOtherRoomWork still runs under the new generation', async t => {
+  const { rt, append, recover, tick, delivered, warnings } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  const hold = suspendOnce(t, rt.ledger, 'hasBookAsync', book => book === 'group-r1')
+  t.mock.timers.tick(200)
+  await hold.started
+  await rt.stopOtherRoomWork('r1', 'a')
+  rt.readSessionEvidence = async () => readableRoom
+  hold.fail(new Error('book unavailable'))
+  await loopTurn(20)
+  assert.ok(warnings.some(line => line.includes('scheduled room ledger recovery retry')))
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1, 'a rejected timer must re-arm after a partial stop')
+})
+
+test('R5: a collision with an explicit recovery leaves the sixteenth retry available', async t => {
+  const { rt, append, recover, tick, warnings } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  await tick(15)
+  const hold = suspendOnce(t, rt, 'readSessionEvidence', sid => sid === 'gb')
+  const explicit = recover()
+  await hold.started
+  await tick()
+  hold.resume()
+  await explicit
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  await tick(2)
+  assert.equal(reads.mock.calls.filter(c => c.arguments[0] === 'gb').length, 1, 'only actual retries consume the budget')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+})
+
+test('R5: failed automatic rounds do not restart the budget for the same pending row', async t => {
+  const { rt, append, recover, tick, warnings } = await retryRoom(t)
+  await append(1)
+  let attempts = 0
+  rt.ensureCapabilities = async () => { attempts++; throw new Error('member unavailable') }
+  await recover()
+  await Promise.all(rt.roomRounds('r1'))
+  await tick(21)
+  assert.equal(attempts, 17, 'one initial round and sixteen retries')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+})
+
+test('R5: a newly persisted member receipt wakes the next row after exhaustion', async t => {
+  const { rt, append, recover, emit, tick, delivered, recordDeliveredReceipt, warnings } = await retryRoom(t)
+  await append(1)
+  await append(2)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  await tick(17)
+  assert.ok(warnings.some(line => line.includes('pausing pending room ledger')))
+  rt.readSessionEvidence = async () => readableRoom
+  const source = { kind: 'bot', role: 'room', roomId: 'r1', ledgerDispatchSeqs: [1] }
+  recordDeliveredReceipt({ ...source, sessionId: 'gb' })
+  await emit('session/event', { id: 'gb' }, { type: 'user/message', data: { source } })
+  await waitForLedgerEffect(() => rt.ledger.records('group-r1').some(r => r.event === 'dispatched' && r.targetSeq === 1))
+  await rt.ledger.written('group-r1')
+  assert.ok(rt.ledger.records('group-r1').some(r => r.event === 'dispatched' && r.targetSeq === 1))
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0], /pending 2/)
+})
+
+const freshTurn = [{
+  type: 'user/message', seq: 1, time: 101,
+  data: { id: 'm-late', content: [{ type: 'text', text: 'native input' }], source: { kind: 'user', rpcId: 'late' } },
+}]
+
+for (const entry of ['created', 'explicit']) {
+  test('R5: partial stop during ' + entry + ' scan retries an unlogged native turn', async t => {
+    const { rt, ctx, recover, emit, tick, delivered } = await retryRoom(t, { roomSessionEvents: freshTurn })
+    const { agent } = await ctx.sessionController.resolveAgent('r1')
+    const hold = suspendOnce(t, ctx.get('sessionPersistence'), 'open', sid => sid === 'r1')
+    const scan = entry === 'created' ? emit('agent/created', { agent }) : recover()
+    await hold.started
+    await rt.stopOtherRoomWork('r1', 'a')
+    hold.resume()
+    await scan
+    await tick(3)
+    await waitForLedgerEffect(() => delivered.length > 0)
+    await Promise.all(rt.roomRounds('r1'))
+    assert.equal(delivered.length, 1)
+    assert.match(delivered[0], /native input/)
+  })
+}
+
+test('R5: explicit recovery during stop still scans a new turn without a ledger row', async t => {
+  const { rt, ctx, recover, tick, delivered } = await retryRoom(t, { roomSessionEvents: freshTurn })
+  const hold = suspendOnce(t, rt, 'resolveAgent', sid => sid === 'r1')
+  const stopping = rt.stopRoomWork('r1')
+  await hold.started
+  await ctx.sessionController.resolveAgent('r1')
+  await recover()
+  hold.resume()
+  await stopping
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0], /native input/)
+})
+
+for (const progress of ['handoff', 'supersede']) {
+  test('R5: a durable ' + progress + ' resumes an exhausted room', async t => {
+    const { rt, ctx, append, recover, tick, warnings, emit, delivered } = await retryRoom(t)
+    const { agent } = await ctx.sessionController.resolveAgent('r1')
+    await append(1)
+    rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+    await recover()
+    await tick(17)
+    assert.ok(warnings.some(line => line.includes('pausing pending room ledger')))
+    rt.readSessionEvidence = async () => readableRoom
+    await append(2)
+    if (progress === 'handoff') {
+      rt.roomInbox.set('r1', [{ messageId: 'm2', rpcId: 'rpc2', text: 'pending 2' }])
+      await emit('agent/status', { agent, status: 'idle' })
+      assert.equal(rt.roomInbox.has('r1'), false)
+    } else {
+      const event = { type: 'user/message', data: { id: 'm1', source: { kind: 'user', rpcId: 'rpc1' } } }
+      const persistence = ctx.get('sessionPersistence')
+      const open = persistence.open
+      persistence.open = async sid => sid !== 'r1' ? open(sid) : {
+        read: async () => {
+          // The native consumer drains the inbox while its persisted event is being read.
+          rt.roomInbox.delete('r1')
+          return { events: [event] }
+        },
+      }
+      await emit('session/event', agent.session, event)
+      await waitForLedgerEffect(() => rt.ledger.records('group-r1').some(r => r.event === 'supersede' && r.targetSeq === 1))
+      await rt.ledger.written('group-r1')
+      assert.ok(rt.ledger.records('group-r1').some(r => r.event === 'supersede' && r.targetSeq === 1))
+    }
+    await tick(3)
+    await waitForLedgerEffect(() => delivered.some(text => text.includes('pending 2')))
+    await Promise.all(rt.roomRounds('r1'))
+    assert.ok(delivered.some(text => text.includes('pending 2')), 'new durable progress must wake remaining work')
   })
 }
