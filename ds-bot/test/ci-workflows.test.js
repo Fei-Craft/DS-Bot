@@ -253,6 +253,7 @@ describe('CI workflow separation and path classification', () => {
       ['forward publish', {}, true, true],
       ['older rerun', { COMPARE: 'behind' }, true, false],
       ['missing digest', { REPO_DIGESTS: '' }, false, false],
+      ['malformed digest', { REPO_DIGESTS: 'ghcr.io/fei-craft/ds-bot@sha256:not-a-valid-digest' }, false, false],
       ['token-failure', {}, false, false],
       ['transport-failure', {}, false, false],
       ['blob-failure', {}, false, false],

@@ -71,8 +71,8 @@ jobs:
           docker tag ds-bot:test "$image:sha-$GHCR_SHA"
           docker push "$image:sha-$GHCR_SHA"
           digest="$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "$image:sha-$GHCR_SHA" | awk -F'@' -v img="$image" '$1 == img { print $2; exit }')"
-          if [ -z "$digest" ]; then
-            echo "::error::Failed to resolve pushed image digest for $image:sha-$GHCR_SHA"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to resolve pushed image digest for $image:sha-$GHCR_SHA (got: ${digest:-<empty>})"
             exit 1
           fi
           {
