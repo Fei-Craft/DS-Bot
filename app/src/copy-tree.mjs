@@ -83,13 +83,14 @@ async function linkTarget(source, roots, to, inspected, refresh) {
  * fails the copy.
  * @param {string} from
  * @param {string} into
- * @param {{ force?: boolean, skip?: boolean, leave?: (path: string) => boolean, as?: string, signal?: AbortSignal, seen?: (bytes: number) => void }} [options]
+ * @param {{ force?: boolean, skip?: boolean, leave?: (path: string) => boolean, as?: string, signal?: AbortSignal, seen?: (bytes: number) => void, created?: string[] }} [options]
  *   force: false keeps what is there already; leave: relative paths not to copy; as: where the
  *   copy will end up, when `into` is a staging folder that takes that name later; seen: the size
- *   of each file as it is about to be copied
+ *   of each file as it is about to be copied; created: optional list populated with newly created
+ *   destination paths (for rollback when `force: false`)
  * @returns {Promise<string[]>} the relative paths that were skipped
  */
-export async function copyTree(from, into, { force = true, skip = false, leave = () => false, as = into, signal, seen } = {}) {
+export async function copyTree(from, into, { force = true, skip = false, leave = () => false, as = into, signal, seen, created } = {}) {
   // The folder can itself be a link; its contents are what is copied.
   const origin = real(from)
   const links = []
@@ -105,7 +106,14 @@ export async function copyTree(from, into, { force = true, skip = false, leave =
       const info = await lstat(source).catch((error) => { if (!skip) throw error })
       if (info === undefined) skipped.push(path)
       else if (info.isSymbolicLink()) links.push(path)
-      else if (info.isFile()) seen?.(info.size)
+      else {
+        if (info.isFile()) seen?.(info.size)
+        if (created !== undefined) {
+          const target = join(into, path)
+          const exists = await lstat(target).then(() => true, () => false)
+          if (!exists) created.push(target)
+        }
+      }
       return info?.isSymbolicLink() === false
     },
   })
@@ -143,6 +151,7 @@ export async function copyTree(from, into, { force = true, skip = false, leave =
           if (!signal?.aborted) {
             writes++
             await symlink(target, at, type)
+            created?.push(at)
           }
         } catch (error) {
           if (!skip) throw error

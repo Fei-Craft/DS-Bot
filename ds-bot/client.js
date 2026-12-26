@@ -2379,6 +2379,13 @@ var init_zh = __esm({
       "Where Bots without a folder of their own work.": "没有单独设置文件夹的 Bot 在这里工作。",
       Locations: "位置",
       "Data location": "数据位置",
+      "DeepSeek Harness team": "DeepSeek Harness 团队",
+      "Choose a different team workspace before importing.": "导入前请先更换其他团队工作目录。",
+      "No DeepSeek Harness team found to import.": "未找到可导入的 DeepSeek Harness 团队。",
+      "{count} Bot": "{count} 个 Bot",
+      "{count} group chat": "{count} 个群聊",
+      "{count} group chats": "{count} 个群聊",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "在 {path} 找到 {bots}、{groups} · 会备份 bot/ 及被替换的同 ID 聊天并重启 DS Bot",
       "Change…": "更改…",
       "Each Bot's own folder": "各 Bot 自己的文件夹",
       "Choose a folder…": "选择文件夹…",
@@ -6606,6 +6613,13 @@ var init_ja = __esm({
       "Where Bots without a folder of their own work.": "個別の作業フォルダを持たない Bot が作業する場所です。",
       "Locations": "場所",
       "Data location": "データの保存場所",
+      "DeepSeek Harness team": "DeepSeek Harness チーム",
+      "Choose a different team workspace before importing.": "インポートする前に別のチームワークスペースを選択してください。",
+      "No DeepSeek Harness team found to import.": "インポートできる DeepSeek Harness チームが見つかりません。",
+      "{count} Bot": "{count} 体の Bot",
+      "{count} group chat": "{count} 件のグループチャット",
+      "{count} group chats": "{count} 件のグループチャット",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{path} で {bots}、{groups} が見つかりました · bot/ と置き換えられる同 ID チャットをバックアップして DS Bot を再起動します",
       "Change…": "変更…",
       "Each Bot's own folder": "各 Bot の個別フォルダ",
       "Choose a folder…": "フォルダを選択…",
@@ -11389,6 +11403,13 @@ var init_ko = __esm({
       "Where Bots without a folder of their own work.": "개별 폴더가 지정되지 않은 Bot이 작업하는 공간입니다.",
       Locations: "위치",
       "Data location": "데이터 위치",
+      "DeepSeek Harness team": "DeepSeek Harness 팀",
+      "Choose a different team workspace before importing.": "가져오기 전에 다른 팀 작업 공간을 선택하세요.",
+      "No DeepSeek Harness team found to import.": "가져올 DeepSeek Harness 팀을 찾을 수 없습니다.",
+      "{count} Bot": "Bot {count}개",
+      "{count} group chat": "그룹 채팅 {count}개",
+      "{count} group chats": "그룹 채팅 {count}개",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{path}에서 {bots}, {groups} 발견 · bot/ 및 교체되는 같은 ID 채팅을 백업하고 DS Bot을 다시 시작합니다",
       "Change…": "변경…",
       "Each Bot's own folder": "각 Bot의 개별 폴더",
       "Choose a folder…": "폴더 선택…",
@@ -16175,6 +16196,13 @@ var init_es = __esm({
       "Where Bots without a folder of their own work.": "Donde trabajan los Bots que no tienen carpeta propia.",
       Locations: "Ubicaciones",
       "Data location": "Ubicación de datos",
+      "DeepSeek Harness team": "Equipo de DeepSeek Harness",
+      "Choose a different team workspace before importing.": "Elige otro espacio de trabajo del equipo antes de importar.",
+      "No DeepSeek Harness team found to import.": "No se encontró ningún equipo de DeepSeek Harness para importar.",
+      "{count} Bot": "{count} Bot",
+      "{count} group chat": "{count} chat grupal",
+      "{count} group chats": "{count} chats grupales",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "Se encontraron {bots}, {groups} en {path} · Respalda bot/ y los chats reemplazados con el mismo ID, y reinicia DS Bot",
       "Change…": "Cambiar…",
       "Each Bot's own folder": "Carpeta propia de cada Bot",
       "Choose a folder…": "Elegir una carpeta…",
@@ -20919,6 +20947,13 @@ var init_fr = __esm({
       "Where Bots without a folder of their own work.": "Là où travaillent les Bots qui n’ont pas de dossier dédié.",
       "Locations": "Emplacements",
       "Data location": "Emplacement des données",
+      "DeepSeek Harness team": "Équipe DeepSeek Harness",
+      "Choose a different team workspace before importing.": "Choisissez un autre espace de travail d’équipe avant d’importer.",
+      "No DeepSeek Harness team found to import.": "Aucune équipe DeepSeek Harness trouvée à importer.",
+      "{count} Bot": "{count} Bot",
+      "{count} group chat": "{count} groupe",
+      "{count} group chats": "{count} groupes",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{bots}, {groups} trouvés dans {path} · Sauvegarde bot/ et les discussions de même ID remplacées, puis redémarre DS Bot",
       "Change…": "Modifier…",
       "Each Bot's own folder": "Dossier propre à chaque Bot",
       "Choose a folder…": "Choisir un dossier…",
@@ -25702,6 +25737,13 @@ var init_de = __esm({
       "Where Bots without a folder of their own work.": "Hier arbeiten Bots und Gruppen ohne eigenen Ordner.",
       Locations: "Speicherorte",
       "Data location": "Datenverzeichnis",
+      "DeepSeek Harness team": "DeepSeek Harness-Team",
+      "Choose a different team workspace before importing.": "Wählen Sie vor dem Importieren einen anderen Team-Arbeitsbereich.",
+      "No DeepSeek Harness team found to import.": "Kein DeepSeek Harness-Team zum Importieren gefunden.",
+      "{count} Bot": "{count} Bot",
+      "{count} group chat": "{count} Gruppenchat",
+      "{count} group chats": "{count} Gruppenchats",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{bots}, {groups} in {path} gefunden · Sichert bot/ und ersetzte Chats mit gleicher ID und startet DS Bot neu",
       "Change…": "Ändern…",
       "Each Bot's own folder": "Eigener Ordner jedes Bots",
       "Choose a folder…": "Ordner auswählen…",
@@ -110193,29 +110235,97 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const app = globalThis.dsBotApp;
   const [team, setTeam] = (0, import_react111.useState)(null);
   const [data, setData] = (0, import_react111.useState)(null);
+  const [importInfo, setImportInfo] = (0, import_react111.useState)(null);
   const [moving, setMoving] = (0, import_react111.useState)(false);
   const busy = (0, import_react111.useRef)(false);
+  const mounted2 = (0, import_react111.useRef)(true);
+  const refreshImportStatus = () => {
+    if (typeof app?.importStatus !== "function") return Promise.resolve(null);
+    return Promise.resolve(app.importStatus()).then((info) => {
+      if (mounted2.current) setImportInfo(info);
+      return info;
+    }).catch(() => null);
+  };
   (0, import_react111.useEffect)(() => {
+    mounted2.current = true;
+    let active = true;
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return;
       setTeam(info?.team ?? null);
       if (app === void 0 && info?.data) setData({ path: info.data, fixed: true });
     }).catch(() => {
     });
-    if (app !== void 0) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {
-    });
+    if (app !== void 0) {
+      void Promise.resolve(app.dataLocation()).then((info) => {
+        if (active) setData(info);
+      }).catch(() => {
+      });
+      void refreshImportStatus();
+    }
+    const onFocus = () => {
+      void refreshImportStatus();
+    };
+    const onVisible = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void refreshImportStatus();
+    };
+    if (app !== void 0 && typeof app.importStatus === "function") {
+      globalThis.window?.addEventListener?.("focus", onFocus);
+      globalThis.document?.addEventListener?.("visibilitychange", onVisible);
+    }
+    return () => {
+      active = false;
+      mounted2.current = false;
+      globalThis.window?.removeEventListener?.("focus", onFocus);
+      globalThis.document?.removeEventListener?.("visibilitychange", onVisible);
+    };
   }, []);
-  const pickTeam = (path2) => {
+  const runExclusive = (task) => {
     if (busy.current || readOnly) return void 0;
     busy.current = true;
     setMoving(true);
-    return run2(Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
-      setTeam(answer.team);
-      app?.teamWorkspaceChanged(answer.team);
-    }).finally(() => {
+    let pending;
+    try {
+      pending = Promise.resolve(task());
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    return run2(pending.finally(() => {
       busy.current = false;
       setMoving(false);
     }));
   };
+  const pickTeam = (path2) => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
+    setTeam(answer.team);
+    app?.teamWorkspaceChanged(answer.team);
+    void refreshImportStatus();
+  }));
+  const moveData = () => {
+    if (typeof app?.moveData !== "function") return;
+    void runExclusive(() => app.moveData(team ?? void 0));
+  };
+  const importDisabled = moving || readOnly || Boolean(data?.fixed) || Boolean(importInfo?.fixed);
+  const startImport = () => {
+    if (importDisabled || typeof app?.importTeam !== "function") return;
+    void runExclusive(() => Promise.resolve(app.importTeam()).then(async (started) => {
+      if (started === false) {
+        const latest = await refreshImportStatus();
+        if (latest !== null && !latest.available) {
+          throw new Error(latest.reason === "workspace" ? t("Choose a different team workspace before importing.") : t("No DeepSeek Harness team found to import."));
+        }
+      }
+    }));
+  };
+  const importHint = importInfo?.available ? (() => {
+    const fromPath = importInfo.from ?? "";
+    const pathToken = "\0PATH\0";
+    const template = t("Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot", {
+      bots: t(importInfo.bots === 1 ? "{count} Bot" : "{count} Bots", { count: importInfo.bots ?? 0 }),
+      groups: t(importInfo.rooms === 1 ? "{count} group chat" : "{count} group chats", { count: importInfo.rooms ?? 0 }),
+      path: pathToken
+    });
+    const parts = template.split(pathToken);
+    return parts.length === 2 ? [parts[0], (0, import_react111.createElement)(MiddleEllipsis, { key: "path", text: fromPath, kind: "path" }), parts[1]] : template.replaceAll(pathToken, fromPath);
+  })() : null;
   return (0, import_react111.createElement)(
     SettingSection,
     { title: t("Locations"), className: "bt-set-places", tour: "locations", settingId: "locations" },
@@ -110227,10 +110337,13 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     data === null ? null : (0, import_react111.createElement)(
       SettingRow,
       { label: t("Data location"), hint: data.path, settingId: "data-location" },
-      data.fixed ? null : (0, import_react111.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: () => {
-        if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0));
-      } }, t("Change…"))
-    )
+      data.fixed ? null : (0, import_react111.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: moveData }, t("Change…"))
+    ),
+    app !== void 0 && importInfo?.available ? (0, import_react111.createElement)(
+      SettingRow,
+      { label: t("DeepSeek Harness team"), hint: importHint, settingId: "dsh-team-import" },
+      (0, import_react111.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: importDisabled, onClick: startImport }, t("Import…"))
+    ) : null
   );
 }
 var PROXY_OPTIONS = [
