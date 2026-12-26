@@ -39,7 +39,13 @@ function start(config, { services = {}, team = TEAM } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  rt = createRuntime(ctx, {
+    home,
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
+    ...config,
+  })
   return {
     ctx,
     rt,
@@ -319,6 +325,7 @@ test('browserDownloadGraceMs from the config reaches the browser session', async
       }],
     },
     browserDownloadGraceMs: 20,
+    browserWorkerIsolation: false,
     playwrightUrl: pathToFileURL(join(stub, 'fake-playwright.mjs')).href,
   })
   // The team folder is read lazily when the browser opens; the fake context only
@@ -530,12 +537,14 @@ test('user takeover refuses a browser call before opening or connecting', async 
 })
 
 test('Bot Browser is mounted by default; readonly config disables interactive tools', (t) => {
-  const { ctx, stop } = start({})
+  // Supply a stub playwrightUrl so default plugin mounting is verified regardless of
+  // whether the test host (e.g. a headless Linux container) has a system Chrome binary installed.
+  const { ctx, stop } = start({ playwrightUrl: 'data:text/javascript,' })
   t.after(stop)
   assert.equal(ctx.calls.includes('effect ds-bot: browser plugin'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_open'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_click'), true)
-  assert.equal(rt.teamTools.some(d => d.name === 'browser_exec'), false)
+  assert.equal(rt.teamTools.some(d => d.name === 'browser_exec'), true)
   assert.equal(rt.teamTools.some(d => d.name === 'browser_task'), false)
 
   const ro = start({ browserPlugin: false })

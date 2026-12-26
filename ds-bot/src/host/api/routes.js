@@ -1257,50 +1257,121 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       const eventId = String(body.eventId ?? idempotencyKey ?? '').trim().slice(0, 200)
       const threadKey = String(body.threadKey ?? '').trim().slice(0, 160)
       const dryRun = body.dryRun === true
+      let eventUrl = ''
+      if (body.url !== undefined && body.url !== null) {
+        if (typeof body.url !== 'string') throw httpError(400, 'api/invalid', 'url must be a string')
+        const trimmedUrl = body.url.trim()
+        if (trimmedUrl !== '') {
+          for (let i = 0; i < trimmedUrl.length; i += 1) {
+            const code = trimmedUrl.charCodeAt(i)
+            if (code <= 0x1f || code === 0x7f) {
+              throw httpError(400, 'api/invalid', 'url must not contain control characters')
+            }
+          }
+          let parsedUrl
+          try {
+            parsedUrl = new URL(trimmedUrl)
+          } catch {
+            throw httpError(400, 'api/invalid', 'url must be a valid http(s) URL')
+          }
+          if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+            throw httpError(400, 'api/invalid', 'url must use http: or https: scheme')
+          }
+          eventUrl = trimmedUrl.slice(0, 500)
+        }
+      }
 
-      if (summary === '' && body.payload === undefined && !body.body) {
+      const hasRawBody = body.body !== undefined && body.body !== null && (typeof body.body !== 'string' || body.body.trim() !== '')
+      if (summary === '' && body.payload === undefined && !hasRawBody) {
         throw httpError(400, 'api/invalid', 'Event requires title, summary, body, or payload')
       }
 
-      // Authorize explicit target if provided; private Bots always 404 when unauthorized.
-      let privateBotId
-      let target = null
-      const rawTarget = body.target
-      if (rawTarget && typeof rawTarget === 'object') {
-        if (rawTarget.kind === 'bot' && rawTarget.id) {
-          const bot = findAuthorizedBot(principal, String(rawTarget.id))
-          if (bot.private === true) privateBotId = bot.id
-          target = { kind: 'bot', id: bot.id }
-        } else if ((rawTarget.kind === 'group' || rawTarget.kind === 'room') && rawTarget.id) {
-          const room = findAuthorizedGroup(principal, String(rawTarget.id))
-          target = { kind: 'group', id: room.id }
+      // Parse explicit target strictly: reject malformed or multiple/conflicting target fields
+      // so raw target smuggling (e.g., authorized roomId + unauthorized/private botId) can
+      // never bypass authorization.
+      const specifiedTargets = []
+      if (body.target !== undefined && body.target !== null) {
+        const rawTarget = body.target
+        if (typeof rawTarget !== 'object' || Array.isArray(rawTarget)) {
+          throw httpError(400, 'api/invalid', 'Event target must be an object with kind and id')
         }
-      } else if (typeof body.botId === 'string' && body.botId !== '') {
-        const bot = findAuthorizedBot(principal, body.botId)
-        if (bot.private === true) privateBotId = bot.id
-        target = { kind: 'bot', id: bot.id }
-      } else if (typeof body.roomId === 'string' && body.roomId !== '') {
-        const room = findAuthorizedGroup(principal, body.roomId)
-        target = { kind: 'group', id: room.id }
+        const rawKind = typeof rawTarget.kind === 'string' ? rawTarget.kind.trim() : ''
+        const rawId = typeof rawTarget.id === 'string' ? rawTarget.id.trim() : ''
+        if ((rawKind !== 'bot' && rawKind !== 'group' && rawKind !== 'room') || rawId === '') {
+          throw httpError(400, 'api/invalid', 'Event target requires kind ("bot" or "group") and a non-empty id')
+        }
+        specifiedTargets.push({ kind: rawKind === 'bot' ? 'bot' : 'group', id: rawId })
+      }
+      if (body.botId !== undefined && body.botId !== null) {
+        if (typeof body.botId !== 'string') throw httpError(400, 'api/invalid', 'botId must be a string')
+        const id = body.botId.trim()
+        if (id !== '') specifiedTargets.push({ kind: 'bot', id })
+      }
+      if (body.roomId !== undefined && body.roomId !== null) {
+        if (typeof body.roomId !== 'string') throw httpError(400, 'api/invalid', 'roomId must be a string')
+        const id = body.roomId.trim()
+        if (id !== '') specifiedTargets.push({ kind: 'group', id })
+      }
+      if (body.groupId !== undefined && body.groupId !== null) {
+        if (typeof body.groupId !== 'string') throw httpError(400, 'api/invalid', 'groupId must be a string')
+        const id = body.groupId.trim()
+        if (id !== '') specifiedTargets.push({ kind: 'group', id })
+      }
+      if (specifiedTargets.length > 1) {
+        throw httpError(400, 'api/invalid', 'Event cannot specify multiple target fields; provide only one of target, botId, roomId, or groupId')
       }
 
-      // If the v0.4.0 event-driven router is installed on this host, delegate directly to it.
+      // Authorize the single explicit target if provided; private Bots always 404 when unauthorized.
+      let privateBotId
+      let target = null
+      if (specifiedTargets.length === 1) {
+        const requested = specifiedTargets[0]
+        if (requested.kind === 'bot') {
+          const bot = findAuthorizedBot(principal, requested.id)
+          if (bot.private === true) privateBotId = bot.id
+          target = { kind: 'bot', id: bot.id }
+        } else {
+          const room = findAuthorizedGroup(principal, requested.id)
+          target = { kind: 'group', id: room.id }
+        }
+      }
+
+      // If the unified event-driven router is installed on this host, delegate with an
+      // allowlisted canonical payload containing ONLY the single authorized target (never raw ...body).
       if (typeof rt.eventsIngest === 'function') {
         const delegated = await rt.eventsIngest({
-          ...body,
           sourceId: source,
           sourceName: principal.name,
           eventType: type,
           eventId: eventId || undefined,
           threadKey,
+          ...(typeof body.entityKey === 'string' && body.entityKey !== '' ? { entityKey: body.entityKey } : {}),
+          title,
           summary,
+          ...(body.body !== undefined ? { body: body.body } : {}),
+          ...(body.payload !== undefined ? { payload: body.payload } : {}),
+          ...(typeof body.actor === 'string' && body.actor !== '' ? { actor: body.actor } : {}),
+          ...(eventUrl !== '' ? { url: eventUrl } : {}),
           dryRun,
           ...(target?.kind === 'bot' ? { botId: target.id } : {}),
           ...(target?.kind === 'group' ? { roomId: target.id } : {}),
         }, { keyId: principal.keyId, tokenName: principal.name, principal })
+        const ledgerEventId = delegated?.event?.id ?? delegated?.ledgerEventId ?? null
+        const status = delegated?.status ?? (dryRun ? 'dry_run' : 'accepted')
+        if (status !== 'duplicate') {
+          emitGlobal('external.event', {
+            ledgerEventId,
+            source,
+            type,
+            title,
+            summary,
+            target,
+            dryRun,
+          })
+        }
         return {
-          ledgerEventId: delegated?.event?.id ?? delegated?.ledgerEventId ?? null,
-          status: delegated?.status ?? (dryRun ? 'dry_run' : 'accepted'),
+          ledgerEventId,
+          status,
           matchedSubscriptions: delegated?.matchedSubscriptions ?? [],
         }
       }
@@ -1320,6 +1391,32 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       }
 
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
+      if (disposed) throw httpError(503, 'api/shutting-down', 'API server is shutting down')
+      if (rt.ledger?.isDisposed?.() === true) throw httpError(503, 'ledger/disposed', 'Host ledger is disposed')
+      if (!writes()) throw httpError(503, 'bot/read-only', 'Host is read-only')
+      assertPrincipalCurrent(principal)
+      if (privateBotId !== undefined) {
+        const livePrivateBot = rt.botOf?.(privateBotId)
+        if (livePrivateBot === undefined) throw httpError(404, 'bot/not-found', 'Bot not found')
+        if (typeof principal.assertBotAccess === 'function') assertBotAccess(principal, privateBotId)
+        if (livePrivateBot.private !== true) {
+          throw httpError(409, 'bot/privacy-changed', 'Bot privacy changed while opening event ledger; please retry')
+        }
+      }
+      if (target?.kind === 'bot') {
+        const liveBot = rt.botOf?.(target.id)
+        if (liveBot === undefined) throw httpError(404, 'bot/not-found', 'Bot not found')
+        if (typeof principal.assertBotAccess === 'function') assertBotAccess(principal, target.id)
+        if ((liveBot.private === true) !== (privateBotId !== undefined)) {
+          throw httpError(409, 'bot/privacy-changed', 'Bot privacy changed while opening event ledger; please retry')
+        }
+      }
+      if (target?.kind === 'group') {
+        if (rt.roomOf?.(target.id) === undefined || rt.deletingRooms?.has(target.id)) {
+          throw httpError(404, 'group/not-found', 'Group not found')
+        }
+        if (typeof principal.assertRoomAccess === 'function') assertRoomAccess(principal, target.id)
+      }
 
       if (dedupeKey !== '') {
         const prior = rt.ledger.records(book).find(r => r?.recordKind === 'event' && r.dedupeKey === dedupeKey)
@@ -1343,12 +1440,18 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         dedupeKey,
         title,
         summary,
-        body: typeof body.body === 'string' ? body.body : (body.payload !== undefined ? JSON.stringify(body.payload) : ''),
+        body: typeof body.body === 'string'
+          ? body.body
+          : (body.body !== undefined && body.body !== null
+            ? JSON.stringify(body.body)
+            : (body.payload !== undefined ? JSON.stringify(body.payload) : '')),
         ...(body.payload !== undefined ? { payload: body.payload } : {}),
+        ...(eventUrl !== '' ? { meta: { url: eventUrl } } : {}),
         ...(target ? { target } : {}),
         ...(privateBotId ? { privateBotId } : {}),
         dryRun,
       }
+      if (rt.ledger?.isDisposed?.() === true) throw httpError(503, 'ledger/disposed', 'Host ledger is disposed')
       rt.ledger.append(book, record)
       await rt.ledger.written(book)
       if (dedupeKey !== '') {

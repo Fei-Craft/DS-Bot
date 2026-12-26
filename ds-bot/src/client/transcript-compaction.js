@@ -2,12 +2,12 @@
 // earlier-part / group `ChatRows`, and `GroupReplies`:
 //   1. Collapse consecutive identical failures into one entry carrying `repeatCount`.
 //   2. Group runs of >= 2 consecutive quiet system/collaboration events into one `event-group`.
-//   3. Attach a same-turn DM `changes` row to its owning assistant reply for one unified timestamp.
+//   3. Attach a same-turn DM `changes` row to its owning assistant reply as one changes group.
 import { extractProviderReason, shouldShowProviderReason } from './diagnostics.js'
 import { contentText, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
 const GAP_MS = 18e5
-export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script'.split(','))
+export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search'.split(','))
 export const CARD_TOOLS = new Set('group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader'.split(','))
 const FOLD_EVENTS = new Set('update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer'.split(','))
 const FOLD_RELAYS = new Set('goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done'.split(','))
@@ -177,7 +177,6 @@ export function compactSessionRows(rows, { classic = false, roster = null, sessi
     if (next?.kind === 'changes' && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
       changed = true
       const groupTime = Number.isFinite(row.time) ? row.time : next.time
-      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true }
       out[p] = { ...next, attachedToAssistant: true, ...(Number.isFinite(groupTime) ? { groupTime } : {}) }
     }
   }

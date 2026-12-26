@@ -9,12 +9,13 @@ import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
+import { CATALOG, RETIRED_OAUTH_CATALOG, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
 import * as oauth from './oauth.js'
 import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
 import { install as installX, X_TOOL_NAMES } from './x/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
+import { own } from '../store.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
@@ -73,26 +74,107 @@ export function install(rt) {
     if (custom.oauth !== true || custom.url === undefined) return added
     return { ...added, auth: { kind: 'oauth' }, remote: { url: custom.url } }
   }
-  const entries = () => {
-    const list = [...CATALOG.filter(entry => entry.id !== 'github' || options !== null)]
-    for (const [id, saved] of Object.entries(state.connectors ?? {})) {
-      if (saved?.custom) list.push(customEntry(id, saved.custom))
+  const legacyCustomFor = (id, saved) => {
+    if (saved === undefined || saved === null || saved.custom !== undefined || entryOf(id) !== undefined) return undefined
+    if (!Object.hasOwn(RETIRED_OAUTH_CATALOG, id)) return undefined
+    const hasSavedConnection = saved.connectedAt !== undefined
+      || saved.oauth !== undefined
+      || saved.client !== undefined
+      || rt.secretValue(tokenSecretOf(id)) !== undefined
+      || rt.secretValue(refreshSecretOf(id)) !== undefined
+      || rt.secretValue(clientSecretOf(id)) !== undefined
+    if (!hasSavedConnection) return undefined
+    const spec = RETIRED_OAUTH_CATALOG[id]
+    return { name: spec.name, url: spec.url, headers: {}, oauth: true }
+  }
+  const hasCustomConnector = (id, saved = own(state.connectors, id)) =>
+    saved?.custom !== undefined || legacyCustomFor(id, saved) !== undefined
+  const savedMcpCapability = (id) => {
+    const item = own(state.capabilities?.items, String(id ?? ''))
+    return item?.kind === 'mcp' ? item : undefined
+  }
+  // A pre-existing saved MCP capability owns the `mcp__<id>__*` namespace; a
+  // newly added built-in catalog entry with the same ID must stay blocked until
+  // that capability is removed or renamed.
+  const isCatalogCapabilityCollision = (id) => {
+    const key = String(id ?? '')
+    if (key === '' || key === 'mail' || key === 'x') return false
+    if (entryOf(key) === undefined) return false
+    if (hasCustomConnector(key)) return false
+    return savedMcpCapability(key) !== undefined
+  }
+  const capabilityCollisionError = (id) => {
+    const key = String(id ?? '')
+    const label = entryOf(key)?.name ?? key
+    return Object.assign(
+      new Error(`Cannot use the built-in ${label} connector while a saved MCP capability named "${key}" exists. Delete or rename the "${key}" capability first.`),
+      { code: 'bot/conflict' },
+    )
+  }
+  const takenConnectorIds = () => {
+    const taken = new Set(Object.keys(state.connectors ?? {}))
+    for (const [name, item] of Object.entries(state.capabilities?.items ?? {})) {
+      if (item?.kind === 'mcp') taken.add(name)
     }
+    return taken
+  }
+  let lastCollidingCapIds = null
+  const collidingCapabilityIdsFingerprint = () => {
+    const items = state.capabilities?.items
+    if (!items || typeof items !== 'object') return ''
+    const ids = []
+    for (const entry of CATALOG) {
+      if (entry.id === 'mail' || entry.id === 'x') continue
+      if (!hasCustomConnector(entry.id) && own(items, entry.id)?.kind === 'mcp') ids.push(entry.id)
+    }
+    return ids.join(',')
+  }
+  const entries = () => {
+    const customIds = new Set()
+    const customs = []
+    for (const [id, saved] of Object.entries(state.connectors ?? {})) {
+      const custom = saved?.custom ?? legacyCustomFor(id, saved)
+      if (custom !== undefined) {
+        CONNECTOR_IDS.add(id)
+        customIds.add(id)
+        customs.push(customEntry(id, custom))
+      }
+    }
+    // Existing user-defined custom connectors and saved MCP capabilities always
+    // win over newly introduced catalog entries with the same ID so private
+    // endpoints and `mcp__<id>__*` namespaces are never shadowed after upgrade.
+    const list = CATALOG.filter(entry =>
+      (entry.id !== 'github' || options !== null)
+      && !customIds.has(entry.id)
+      && !isCatalogCapabilityCollision(entry.id),
+    )
+    list.push(...customs)
     return list
   }
   const entryFor = (id) => {
+    const saved = state.connectors?.[id]
+    if (saved?.custom !== undefined) {
+      CONNECTOR_IDS.add(id)
+      return customEntry(id, saved.custom)
+    }
+    if (isCatalogCapabilityCollision(id)) return undefined
     const catalog = entryOf(id)
     // rt.config.github keeps its url/api overrides from the old single connector.
     if (catalog !== undefined && id === 'github' && options?.url !== undefined) {
       return { ...catalog, remote: { url: options.url } }
     }
     if (catalog !== undefined) return catalog
-    const custom = state.connectors?.[id]?.custom
-    if (custom !== undefined) return customEntry(id, custom)
+    const legacy = legacyCustomFor(id, saved)
+    if (legacy !== undefined) {
+      CONNECTOR_IDS.add(id)
+      return customEntry(id, legacy)
+    }
     return undefined
   }
   const known = (id) => {
-    const entry = entryFor(String(id ?? ''))
+    const key = String(id ?? '')
+    if (isCatalogCapabilityCollision(key)) throw capabilityCollisionError(key)
+    const entry = entryFor(key)
     if (entry === undefined || entry.id === 'github' && options === null) throw new Error('No such connector')
     return entry
   }
@@ -189,8 +271,10 @@ export function install(rt) {
   const resolveRefs = (value) => String(value).replace(SECRET_REF, (_m, name) => rt.secretValue(name) ?? '')
 
   async function configFor(id) {
+    if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
     const entry = entryFor(id)
-    if (entry?.custom !== undefined && entry.custom.command !== undefined) {
+    if (entry === undefined) throw new Error('No such connector')
+    if (entry.custom !== undefined && entry.custom.command !== undefined) {
       const env = {}
       for (const [key, raw] of Object.entries(entry.custom.env ?? {})) env[key] = resolveRefs(raw)
       const args = (entry.custom.args ?? []).map(resolveRefs)
@@ -302,15 +386,19 @@ export function install(rt) {
   }
 
   async function mountOne(id) {
+    if (isCatalogCapabilityCollision(id)) {
+      await unmount(id, { invalidate: true })
+      return
+    }
     const fp = await fingerprint(id)
     if (mounts.get(id)?.fp === fp) return
     await unmount(id)
     statuses.set(id, { state: 'connecting', owner: 'mount' })
     try {
       const plugin = await loadMcpPlugin()
-      if (stopped) return
+      if (stopped || isCatalogCapabilityCollision(id)) return
       const config = { ...(await configFor(id)), failOnStartupError: true }
-      if (stopped) return
+      if (stopped || isCatalogCapabilityCollision(id)) return
       const fiber = ctx.plugin(plugin, config)
       const mount = { fp, fiber, connecting: true }
       mounts.set(id, mount)
@@ -359,10 +447,179 @@ export function install(rt) {
     }
   }
 
+  const isReleasableConnectorId = (id) =>
+    entryOf(id) === undefined && id !== 'github' && id !== 'mail' && id !== 'x'
+  const matchesEntryIdentity = (expected, actual) => {
+    if (actual === undefined) return false
+    const expectedCustom = expected.custom !== undefined
+    const actualCustom = actual.custom !== undefined
+    if (expectedCustom !== actualCustom) return false
+    if (!expectedCustom) return true
+    return actual.custom.url === expected.custom.url && actual.custom.command === expected.custom.command
+  }
+
+  const pendingRequestsMatching = (predicate) => {
+    const matched = []
+    for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
+      if (!Array.isArray(list)) continue
+      for (const request of list) {
+        if (request?.status !== 'pending' || !predicate(request)) continue
+        matched.push({
+          botId,
+          request,
+          prevStatus: request.status,
+          hadSettledAt: Object.hasOwn(request, 'settledAt'),
+          prevSettledAt: request.settledAt,
+        })
+      }
+    }
+    return matched
+  }
+
+  const saveTransactional = async (prepare) => {
+    let tx = null
+    let applied = false
+    const ensureTx = () => {
+      if (tx === null) tx = prepare()
+      return tx
+    }
+    const apply = () => {
+      if (applied) return
+      const current = ensureTx()
+      applied = true
+      current.apply()
+    }
+    const rollback = () => {
+      if (!applied || tx === null) return
+      applied = false
+      tx.rollback()
+    }
+    const stage = () => {
+      apply()
+      return rollback
+    }
+    const commit = () => {
+      apply()
+    }
+    try {
+      await rt.save({ required: true, stage, commit })
+    } catch (error) {
+      rollback()
+      throw error
+    }
+    commit()
+    return tx?.result
+  }
+
+  const deliverCanceledRequests = async (settled, textFor) => {
+    for (const { botId, request } of settled) {
+      await rt.deliver({
+        toId: botId,
+        role: 'connector',
+        text: textFor(request),
+        ...(request.callId ? { callId: request.callId } : {}),
+        ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
+      }).catch(error => rt.warn('ds-bot: connector note to %s failed: %s', botId, reason(error)))
+    }
+  }
+
+  const cancelPendingRequests = async (predicate, textFor) => {
+    if (pendingRequestsMatching(predicate).length === 0) return
+    const settled = await saveTransactional(() => {
+      const matched = pendingRequestsMatching(predicate)
+      const now = Date.now()
+      return {
+        apply() {
+          for (const item of matched) {
+            item.request.status = 'canceled'
+            item.request.settledAt = now
+          }
+        },
+        rollback() {
+          for (const item of matched) {
+            item.request.status = item.prevStatus
+            if (item.hadSettledAt) item.request.settledAt = item.prevSettledAt
+            else delete item.request.settledAt
+          }
+        },
+        result: matched.map(({ botId, request }) => ({ botId, request })),
+      }
+    })
+    if (settled.length > 0) await deliverCanceledRequests(settled, textFor)
+  }
+
+  // Migrates legacy state left by retired catalog entries before mounting so
+  // users with active Slack/Asana/Box/HubSpot/Figma connections keep working
+  // under the same ID and tool prefix, unconnected shells are cleaned up to
+  // free their IDs, and dead-end pending requests for removed built-ins settle.
+  let retiredMigration = null
+  const migrateRetiredCatalog = () => {
+    if (retiredMigration !== null) return retiredMigration
+    const run = (async () => {
+      if (stopped || rt.readOnly?.() !== undefined) return
+      const snapshot = state.connectors
+      const candidates = snapshot && typeof snapshot === 'object'
+        ? Object.entries(snapshot).filter(([id, saved]) =>
+          entryOf(id) === undefined
+          && saved?.custom === undefined
+          && Object.hasOwn(RETIRED_OAUTH_CATALOG, id),
+        )
+        : []
+      const hasPendingRetiredRequests = Object.values(state.connectorRequests ?? {}).some(list =>
+        Array.isArray(list) && list.some(req => req?.status === 'pending' && Object.hasOwn(RETIRED_OAUTH_CATALOG, req.connectorId)),
+      )
+      if (candidates.length === 0 && !hasPendingRetiredRequests) return
+      await rt.loadSecrets()
+      if (stopped || rt.readOnly?.() !== undefined) return
+      const vaultUnavailable = rt.groupVaultUnavailable?.() === true
+      for (const [id, saved] of candidates) {
+        if (stopped || rt.readOnly?.() !== undefined) return
+        await mutateConnector(id, async () => {
+          if (stopped || rt.readOnly?.() !== undefined) return
+          const current = state.connectors?.[id]
+          if (current !== saved || current?.custom !== undefined) return
+          const migrated = legacyCustomFor(id, current)
+          if (migrated !== undefined) {
+            state.connectors = { ...state.connectors, [id]: { ...current, custom: migrated } }
+            CONNECTOR_IDS.add(id)
+            await rt.save()
+          } else if (!vaultUnavailable) {
+            const next = { ...state.connectors }
+            delete next[id]
+            state.connectors = next
+            await rt.save()
+          }
+        })
+      }
+      if (stopped || rt.readOnly?.() !== undefined) return
+      // Settle dead-end pending connectorRequests pointing at retired built-ins
+      // that have no active or migrated connector entry, and notify their Bots.
+      await cancelPendingRequests(
+        (request) => {
+          const cid = request.connectorId
+          if (!Object.hasOwn(RETIRED_OAUTH_CATALOG, cid)) return false
+          if (entryFor(cid) !== undefined) return false
+          if (vaultUnavailable && state.connectors?.[cid] !== undefined) return false
+          return true
+        },
+        (request) => {
+          const label = request.name ?? RETIRED_OAUTH_CATALOG[request.connectorId]?.name ?? request.connectorId
+          return `The ${label} built-in connector is no longer available. Carry on without it, or ask the user to add a custom MCP server if needed.`
+        },
+      )
+    })().finally(() => {
+      if (retiredMigration === run) retiredMigration = null
+    })
+    retiredMigration = run
+    return run
+  }
+
   async function reconcile(force = false) {
+    lastCollidingCapIds = collidingCapabilityIdsFingerprint()
+    await migrateRetiredCatalog()
     await resolveConnectorSecrets()
     for (const id of mounts.keys()) {
-      const missing = !hasCredential(id)
+      const missing = !hasCredential(id) || isCatalogCapabilityCollision(id)
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
@@ -420,10 +677,12 @@ export function install(rt) {
     const account = await readAccount(id, entry, tokens.access_token).catch(() => undefined)
     return updateCredentials(id, async () => {
       if (typeof extra.canCommit === 'function' && !extra.canCommit()) return false
+      if (isCatalogCapabilityCollision(id) || !matchesEntryIdentity(entry, entryFor(id))) return false
       await rt.loadSecrets()
       // Re-verify attempt ownership AFTER `await rt.loadSecrets()` with zero awaits
       // before our first mutation so a cancel/replacement during loadSecrets aborts cleanly.
       if (typeof extra.canCommit === 'function' && !extra.canCommit()) return false
+      if (isCatalogCapabilityCollision(id) || !matchesEntryIdentity(entry, entryFor(id))) return false
       const purpose = `${entry.name} connector`
       const prevConnector = state.connectors?.[id]
       const prevSecrets = {
@@ -787,7 +1046,9 @@ export function install(rt) {
     try {
       if (result.error !== null && result.error !== undefined) throw new Error(result.errorDescription ?? result.error)
       if (result.state !== pending.expectedState) throw new Error('The sign-in answer did not match this attempt (state mismatch). Try again.')
+      if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
       const entry = entryFor(id)
+      if (entry === undefined || (pending.expectedEntry !== undefined && !matchesEntryIdentity(pending.expectedEntry, entry))) throw new Error('No such connector')
       const tokens = await oauth.exchange(pending.discovery, pending.clientInformation, { code: result.code, codeVerifier: pending.codeVerifier, redirectUri: pending.redirectUri, iss: result.iss ?? undefined })
       // Re-confirm this attempt was not cancelled or superseded while `exchange()`
       // was in flight so a late callback can never overwrite credentials or wipe a
@@ -854,11 +1115,15 @@ export function install(rt) {
     if (isAllowlistBlocked(entry)) throw new Error(allowlistMessage(entry))
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
+    if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
+    if (!matchesEntryIdentity(entry, entryFor(id))) throw new Error('No such connector')
     const currentStatus = statuses.get(id)
     const previousStatus = pendings.get(id)?.previousStatus
       ?? (currentStatus?.owner === 'refresh' ? currentStatus : undefined)
     if (pendings.has(id)) await endPending(id)
-    const marker = { previousStatus }
+    if (isCatalogCapabilityCollision(id)) throw capabilityCollisionError(id)
+    if (!matchesEntryIdentity(entry, entryFor(id))) throw new Error('No such connector')
+    const marker = { previousStatus, expectedEntry: entry }
     pendings.set(id, marker)
     statuses.set(id, { state: 'connecting', owner: 'sign-in' })
     try {
@@ -883,7 +1148,7 @@ export function install(rt) {
         issuer: typeof discovery.metadata.issuer === 'string' ? discovery.metadata.issuer : undefined,
         tokenEndpointOrigin: oauth.tokenEndpointOrigin(discovery.authorizationServerUrl, discovery.metadata),
       }
-      await startBrowserFlow(id, entry, { discovery, pendingOauth, previousStatus }, marker)
+      await startBrowserFlow(id, entry, { discovery, pendingOauth, previousStatus, expectedEntry: entry }, marker)
     } catch (error) {
       await endPending(id, { state: 'error', error: reason(error), owner: 'sign-in' }, marker)
     }
@@ -891,6 +1156,7 @@ export function install(rt) {
 
   // One refresh per connector at a time; read-only windows never write.
   function refreshConnector(id) {
+    if (isCatalogCapabilityCollision(id)) return Promise.resolve(false)
     if (refreshes.has(id)) return refreshes.get(id)
     const job = (async () => {
       const readOnly = rt.readOnly()
@@ -924,12 +1190,16 @@ export function install(rt) {
           rt.warn('ds-bot: connector %s token refresh discarded: the connection changed while it was in flight', id)
           return false
         }
-        // Refresh with the client that signed in: catalog → the current catalog id,
+        // Refresh with the client that signed in: catalog → the current catalog id
+        // (or the saved public client id for a migrated retired catalog grant),
         // CIMD → the published document id, DCR/manual → the stored id (+ secret).
         // Rows signed in before clients were persisted have no `client`: fall back to
         // CIMD when the AS supports it, otherwise ask the user to sign in again.
         const via = saved.client?.via
-        const clientId = via === 'catalog' ? entryFor(id)?.auth?.client?.id
+        const currentEntry = entryFor(id)
+        const migratedCatalogPublicClient = via === 'catalog' && currentEntry?.auth?.client?.id === undefined && currentEntry?.custom !== undefined
+        const clientId = via === 'catalog'
+          ? (currentEntry?.auth?.client?.id ?? (migratedCatalogPublicClient ? saved.client?.clientId : undefined))
           : via === 'cimd' ? oauth.CIMD_CLIENT_ID
           : saved.client?.clientId ?? (discovery.metadata?.client_id_metadata_document_supported === true ? oauth.CIMD_CLIENT_ID : undefined)
         const clientVia = via ?? (saved.client?.clientId ? 'manual' : 'cimd')
@@ -943,7 +1213,7 @@ export function install(rt) {
         const storedClientForScope = saved.client !== undefined
           ? { ...saved.client, ...(secret !== undefined ? { clientSecret: secret } : {}) }
           : undefined
-        if (storedClientForScope !== undefined && clientVia !== 'cimd' && clientVia !== 'catalog' && !oauth.clientScopeMatches(storedClientForScope, discovery)) {
+        if (storedClientForScope !== undefined && clientVia !== 'cimd' && (clientVia !== 'catalog' || migratedCatalogPublicClient) && !oauth.clientScopeMatches(storedClientForScope, discovery)) {
           throw oauth.lockError()
         }
         const client = { client_id: clientId, ...(secret !== undefined ? { client_secret: secret } : {}) }
@@ -1038,6 +1308,7 @@ export function install(rt) {
       ? (xApi?.activeToolNames?.().join(', ') || X_TOOL_NAMES.join(', '))
       : `mcp__${id}__*`)
   const settleRequests = async (id) => {
+    if (isCatalogCapabilityCollision(id)) return
     const notes = []
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
       for (const request of list) {
@@ -1141,6 +1412,7 @@ export function install(rt) {
   function retryRefusal(id, agentId) {
     const bot = rt.botOf(rt.selfOf(agentId))
     if (bot === undefined) return 'Only Bots on the team can use retry_connector.'
+    if (isCatalogCapabilityCollision(id)) return capabilityCollisionError(id).message
     const entry = entryFor(id)
     if (entry === undefined || id === 'github' && options === null) return `No connector named ${id}.`
     if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
@@ -1219,6 +1491,10 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = String(args.id ?? '').trim()
+      if (isCatalogCapabilityCollision(id)) {
+        const label = entryOf(id)?.name ?? id
+        return `Cannot connect the built-in ${label} connector while a saved MCP capability named "${id}" exists. Ask the user to delete or rename the "${id}" capability first, or use the existing mcp__${id}__* capability tools.`
+      }
       const entry = id === 'mail' ? entryOf('mail') : entryFor(id)
       if (entry === undefined) return `No connector named ${id}.`
       const agentId = exec.agent?.id
@@ -1380,6 +1656,70 @@ export function install(rt) {
     if (typeof value === 'string' && matchSecretRefs(value).length > 0) throw new Error(HTTP_SECRET_REF_ERROR)
   }
 
+  const disconnectEntry = async (entry) => {
+    if (entry.id === 'x') {
+      await xApi.disconnect()
+      return connectorsView()
+    }
+    if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
+    let canceledRequests = []
+    await updateCredentials(entry.id, async () => {
+      const current = state.connectors?.[entry.id]
+      const isCustom = entry.custom !== undefined && current !== undefined
+        && (current.custom !== undefined || legacyCustomFor(entry.id, current) !== undefined)
+      await endPending(entry.id)
+      await dropSecrets(entry.id)
+      if (state.connectors?.[entry.id] !== undefined) {
+        canceledRequests = await saveTransactional(() => {
+          const prevRow = state.connectors?.[entry.id]
+          const hadConnectors = state.connectors !== undefined
+          // Cancel pending requests atomically with deleting the custom row so a
+          // colliding built-in connector can never claim and settle them, and roll
+          // both back cleanly if persistence fails.
+          const matched = isCustom ? pendingRequestsMatching(request => request.connectorId === entry.id) : []
+          const now = Date.now()
+          return {
+            apply() {
+              if (prevRow !== undefined && state.connectors?.[entry.id] === prevRow) {
+                delete state.connectors[entry.id]
+              }
+              for (const item of matched) {
+                item.request.status = 'canceled'
+                item.request.settledAt = now
+              }
+            },
+            rollback() {
+              for (const item of matched) {
+                item.request.status = item.prevStatus
+                if (item.hadSettledAt) item.request.settledAt = item.prevSettledAt
+                else delete item.request.settledAt
+              }
+              if (prevRow !== undefined) {
+                if (state.connectors === undefined && hadConnectors) state.connectors = {}
+                if (state.connectors !== undefined) state.connectors[entry.id] = prevRow
+              }
+            },
+            result: matched.map(({ botId, request }) => ({ botId, request })),
+          }
+        })
+      }
+      taintedCredentials.delete(entry.id)
+      if (state.connectors?.[entry.id] === undefined && isReleasableConnectorId(entry.id)) {
+        CONNECTOR_IDS.delete(entry.id)
+      }
+      gateways.gw?.forget(entry.id)
+    })
+    rt.reapplyToolMasks?.()
+    await sync()
+    if (canceledRequests.length > 0) {
+      await deliverCanceledRequests(
+        canceledRequests,
+        request => `The custom connector ${request.name ?? entry.name} was removed. Carry on without it, or ask the user to connect another service.`,
+      )
+    }
+    return connectorsView()
+  }
+
   const endpoints = {
     async 'connector-connect'(body) {
       const entry = known(body.id)
@@ -1423,7 +1763,14 @@ export function install(rt) {
         if (entry.id === 'github') account = (await signIn(rawToken, { api: options.api })).login
         else if (entry.whoami !== undefined) account = await readAccount(entry.id, entry, rawToken)
         await updateCredentials(entry.id, async () => {
-          await writeSecret(tokenSecretOf(entry.id), rawToken, `${entry.name} connector`)
+          if (isCatalogCapabilityCollision(entry.id)) throw capabilityCollisionError(entry.id)
+          const liveEntry = entryFor(entry.id)
+          if (!matchesEntryIdentity(entry, liveEntry)) {
+            throw new Error(entry.custom !== undefined
+              ? 'This custom connector was removed before the token could be saved'
+              : 'No such connector')
+          }
+          await writeSecret(tokenSecretOf(entry.id), rawToken, `${liveEntry.name} connector`)
           // A pasted static token replaces any prior OAuth grant; drop stale
           // refresh credentials so a later 401 cannot overwrite it with an old account.
           if (await keptSecret(refreshSecretOf(entry.id))) {
@@ -1439,23 +1786,7 @@ export function install(rt) {
       return connectorsView()
     },
     async 'connector-disconnect'(body) {
-      const entry = known(body.id)
-      if (entry.id === 'x') {
-        await xApi.disconnect()
-        return connectorsView()
-      }
-      await updateCredentials(entry.id, async () => {
-        await endPending(entry.id)
-        await dropSecrets(entry.id)
-        taintedCredentials.delete(entry.id)
-        if (state.connectors?.[entry.id] !== undefined) {
-          delete state.connectors[entry.id]
-          await rt.save()
-        }
-        gateways.gw?.forget(entry.id)
-      })
-      await sync()
-      return connectorsView()
+      return disconnectEntry(known(body.id))
     },
     async 'connector-retry'(body) {
       const entry = known(body.id)
@@ -1542,6 +1873,8 @@ export function install(rt) {
       // a failing WAL write or rollback can never overwrite a concurrent readOnly/offFor update,
       // and per-Bot toggles merge atomically against the latest persisted offFor list.
       await mutateConnector(entry.id, () => {
+        if (isCatalogCapabilityCollision(entry.id)) throw capabilityCollisionError(entry.id)
+        if (!matchesEntryIdentity(entry, entryFor(entry.id))) throw new Error('No such connector')
         const patch = {}
         if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
         if (hasBotToggle) {
@@ -1588,7 +1921,8 @@ export function install(rt) {
         for (const arg of body.args ?? []) rejectSecretRefText(String(arg))
         for (const val of Object.values(body.env ?? {})) rejectSecretRefText(String(val))
       }
-      const taken = new Set(Object.keys(state.connectors ?? {}))
+      await migrateRetiredCatalog()
+      const taken = takenConnectorIds()
       const id = customId(name, taken)
       const custom = url !== undefined
         ? { name, url, headers: body.headers && typeof body.headers === 'object' ? body.headers : {}, ...(oauth ? { oauth: true } : {}) }
@@ -1601,20 +1935,20 @@ export function install(rt) {
     async 'connector-remove'(body) {
       const entry = known(body.id)
       if (entry.custom === undefined) throw new Error('Only added connectors can be removed')
-      await endpoints['connector-disconnect']({ id: entry.id })
-      return connectorsView()
+      return disconnectEntry(entry)
     },
     async 'connector-import-scan'() {
       return importScan()
     },
     async 'connector-import'(body) {
+      await migrateRetiredCatalog()
       const picked = await importPick(body.items)
       const created = []
       // Other apps keep arbitrary addresses in their settings; one that is neither
       // https nor loopback is skipped and reported instead of being connected to.
       const skipped = []
       for (const { name, spec } of picked) {
-        const taken = new Set(Object.keys(state.connectors ?? {}))
+        const taken = takenConnectorIds()
         const id = customId(name, taken)
         const custom = { name }
         const address = importUrl(spec)
@@ -1641,6 +1975,7 @@ export function install(rt) {
           }
         } else continue
         await saveState(id, { custom, connectedAt: Date.now() })
+        CONNECTOR_IDS.add(id)
         created.push(id)
       }
       await sync(true)
@@ -1673,6 +2008,7 @@ export function install(rt) {
   const mailApi = installMail(rt, { entries: () => entries().find(e => e.id === 'mail'), offFor, secrets: { writeSecret, value: name => rt.secretValue(name) }, reason })
   const mailHasAccounts = () => mailApi.hasAccounts()
   rt.mailView = mailApi.mailView
+  rt.mailSearchUnread = mailApi.searchUnread
   const deleteSecret = async (name) => {
     await rt.loadSecrets()
     if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
@@ -1695,14 +2031,35 @@ export function install(rt) {
     return endpoints[endpoint](body ?? {})
   }
 
+  const syncOnCapabilityCollisionChange = () => {
+    if (stopped) return
+    const next = collidingCapabilityIdsFingerprint()
+    if (lastCollidingCapIds === null) {
+      lastCollidingCapIds = next
+      if (next === '') return
+    } else if (next === lastCollidingCapIds) {
+      return
+    } else {
+      lastCollidingCapIds = next
+    }
+    rt.reapplyToolMasks?.()
+    void sync()
+  }
   const offSecretsChanged = rt.onSecretsChanged?.(() => { if (!stopped) void sync() })
+  const offSaved = rt.onSaved?.(syncOnCapabilityCollisionChange)
+  const offRefresh = rt.onRefresh?.(syncOnCapabilityCollisionChange)
 
   ctx.effect(() => {
     stopped = false
-    void rt.load().then(() => rt.loadSecrets()).then(() => sync())
+    void rt.load().then(() => {
+      lastCollidingCapIds = collidingCapabilityIdsFingerprint()
+      return rt.loadSecrets()
+    }).then(() => sync())
     return () => {
       stopped = true
       offSecretsChanged?.()
+      offSaved?.()
+      offRefresh?.()
       const released = [...pendings.values()].map(pending => {
         if (pending.timer !== undefined) clearTimeout(pending.timer)
         return closeListener(pending.listener)
@@ -1723,6 +2080,7 @@ export function install(rt) {
     connectorOffFor: (botId) => {
       const prefixes = []
       for (const entry of entries()) {
+        if (isCatalogCapabilityCollision(entry.id)) continue
         if (!offFor(entry.id).includes(botId)) continue
         if (entry.id === 'mail') prefixes.push('mail_')
         else if (entry.id === 'x') prefixes.push(...X_TOOL_NAMES)
@@ -1731,6 +2089,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
+    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync },
   })
 }

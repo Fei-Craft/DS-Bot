@@ -168,6 +168,8 @@ node scripts/build-link.mjs --check    # checks link.js
 npm run lint                           # oxlint
 ```
 
+For faster local feedback, run `npm run test:changed` to run only the top-level unit tests affected by your current git changes (staged, unstaged and untracked files; use `--base <ref>` to compare from a merge base, `--list` to print the selection). It follows static imports to find affected `test/*.test.js` files and falls back to the full top-level suite for shared test infrastructure changes. This is a local helper only: it does not replace `npm test`, and CI never runs it.
+
 Run checks for any other package you touch:
 
 ```sh
@@ -185,7 +187,7 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint; the path filter covers `ds-bot/`, `link/`, and the source launcher `start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, `telemetry`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
+CI (`.github/workflows/test.yml`) runs path-filtered PR jobs for `ds-bot` (sharded Linux unit tests + bundle checks + lint; the path filter covers `ds-bot/`, `link/`, and the source launcher `start.cmd`, `start.command`, `start.sh`, `start.ps1`, `scripts/start.mjs`), `ds-bot-browser`, `app`, `mobile`, `link`, `cloud-auth`, `telemetry`, and `docker`, plus `scan` on every PR—all rolled up into the required **Test result** check alongside **PR merge guard** (`.github/workflows/pr-merge-guard.yml`). Draft PRs run in **draft light** mode: only `changes` and `scan` execute while heavy/release jobs are skipped, and **Test result** intentionally fails with a prompt to mark the PR ready before merging. Add the `ci/run-draft` label to a draft PR to run the full matrix via `.github/workflows/run-draft.yml`; the label remains active on subsequent pushes (`synchronize`) and `reopened` events while the PR stays a draft. Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, release/hotfix PRs to `main`, manual workflow dispatch, or opt-in `ci/full-package` PRs. To run the leak/hygiene scan locally from the repository root:
 
 ```sh
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
