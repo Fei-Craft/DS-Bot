@@ -231,6 +231,7 @@ function mountNeedsYou(options: {
     },
     './chat/settled.ts': { cleanPreview: (s: string) => s },
     './chat/view.tsx': { ViewBlueprintBody: 'ViewBlueprintBody' },
+    './use-foreground-active.ts': { useForegroundActive: () => true },
   }
 
   const exports: Record<string, any> = {}
