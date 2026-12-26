@@ -6,7 +6,7 @@
 // typing there covers the page with what was found, and clearing the words brings the page
 // back. A control the user moves by hand saves at
 // once, like everywhere else in Settings; what the model proposes waits for one Enter.
-import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, CloseIcon, SearchIcon, SlidersIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
@@ -530,7 +530,7 @@ const firstFocusable = (item) => {
  * @param {{ current: HTMLElement | null }} props.frameRef - the box that holds the input and the pages
  * @param {{ current: { dismissTour?: () => void } | null }} props.pagesRef
  */
-export function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
+export function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, onSavingChange, pages = null, frameRef, pagesRef }) {
   // Install before child commit/useLayoutEffect so LiquidSurface and SettingsPages never
   // measure unstyled DOM on the first open; subsequent renders short-circuit on isConnected.
   ensureIntentStyles()
@@ -571,6 +571,20 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const asked = useRef({ text: '', at: Infinity, abort: null, settling: false })
   const latest = useRef({})
   Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving })
+  const saving = phase === 'saving'
+  // Share saving state with host/store close paths so shortcuts and external callers cannot
+  // dismiss Settings mid-save; always clear on cleanup so a crashed or unmounted dialog never sticks.
+  useLayoutEffect(() => {
+    onSavingChange?.(saving)
+    actions.setSettingsSaving?.(saving)
+    return () => {
+      onSavingChange?.(false)
+      actions.setSettingsSaving?.(false)
+    }
+  }, [saving, onSavingChange, actions])
+  const closeIfIdle = useCallback(() => {
+    if (latest.current.phase !== 'saving') onClose()
+  }, [onClose])
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === 'function'
 
   const toInput = useCallback((select = false) => {
@@ -878,7 +892,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top })
 
   const env = {
-    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: onClose,
+    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: closeIfIdle,
     startTour: () => open({ tour: true }),
   }
   const blockNode = (block) => {
@@ -920,7 +934,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
           phase === 'done' ? h('span', { className: 'bt-intent-said', role: 'status' }, doneLine)
             : ready ? (phase === 'plan' || phase === 'saving' || phase === 'thinking' ? null : send())
               : h('kbd', { className: 'bt-intent-kbd', 'aria-hidden': true }, isMac() ? '⌘K' : 'Ctrl K'),
-          h('button', { key: 'close', type: 'button', className: 'bt-round bt-intent-go bt-settings-close', 'aria-label': t('Close settings'), title: t('Close settings'), disabled: phase === 'saving', onClick: () => { if (phase !== 'saving') onClose() } }, h(CloseIcon)))
+          h('button', { key: 'close', type: 'button', className: 'bt-round bt-intent-go bt-settings-close', 'aria-label': t('Close settings'), title: t('Close settings'), disabled: saving, onClick: closeIfIdle }, h(CloseIcon)))
       : phase === 'plan' || phase === 'saving' ? round('drop', t('Cancel'), CloseIcon, { disabled: phase === 'saving', onClick: stop })
         : ready ? send()
           : round('all', t('All settings'), SlidersIcon, { onClick: () => open(null) }))
@@ -945,7 +959,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     label: t('Settings'),
     onClose: stop,
     // A save under way may still have something to say.
-    onBackdrop: () => { if (phase !== 'saving') onClose() },
+    onBackdrop: closeIfIdle,
     autoFocus: false,
     className: 'bt-intent',
     dataAttrs: { 'data-shortcut-modal': 'settings', 'data-phase': phase, 'data-entry': entry, 'data-pages': paged ? '' : undefined },

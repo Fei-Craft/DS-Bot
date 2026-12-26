@@ -34059,6 +34059,7 @@ function createTeamStore({
     paste: {},
     pendingOpen: null,
     settings: null,
+    settingsSaving: false,
     releaseNotes: null,
     memory: null,
     toast: null,
@@ -41319,8 +41320,13 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings("models"),
+    // Do not dismiss Settings mid-save or failure alerts and Undo controls are dropped.
     closeSettings: () => {
-      ui.set((state) => state.settings ? { ...state, settings: null } : state);
+      ui.set((state) => state.settings && !state.settingsSaving ? { ...state, settings: null } : state);
+    },
+    setSettingsSaving: (saving) => {
+      const next = Boolean(saving);
+      ui.set((state) => state.settingsSaving === next ? state : { ...state, settingsSaving: next });
     },
     openReleaseNotes: (options = {}) => {
       ui.set((state) => ({ ...state, releaseNotes: { mode: "manual", current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null }));
@@ -113744,7 +113750,7 @@ var firstFocusable = (item) => {
   const all = [...item.querySelectorAll(FOCUSABLE)];
   return all.find((node) => node.getClientRects().length > 0) ?? all[0];
 };
-function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
+function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, onSavingChange, pages = null, frameRef, pagesRef }) {
   ensureIntentStyles();
   const { roster, actions, dsh } = base;
   const paged = pages !== null;
@@ -113785,6 +113791,18 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const asked = (0, import_react116.useRef)({ text: "", at: Infinity, abort: null, settling: false });
   const latest = (0, import_react116.useRef)({});
   Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving });
+  const saving = phase === "saving";
+  (0, import_react116.useLayoutEffect)(() => {
+    onSavingChange?.(saving);
+    actions.setSettingsSaving?.(saving);
+    return () => {
+      onSavingChange?.(false);
+      actions.setSettingsSaving?.(false);
+    };
+  }, [saving, onSavingChange, actions]);
+  const closeIfIdle = (0, import_react116.useCallback)(() => {
+    if (latest.current.phase !== "saving") onClose();
+  }, [onClose]);
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react116.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
@@ -114101,7 +114119,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     useUpdate,
     deviceSaves,
     plugins: device.plugins,
-    close: onClose,
+    close: closeIfIdle,
     startTour: () => open({ tour: true })
   };
   const blockNode = (block) => {
@@ -114159,9 +114177,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       import_react116.Fragment,
       null,
       phase === "done" ? (0, import_react116.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react116.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
-      (0, import_react116.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), disabled: phase === "saving", onClick: () => {
-        if (phase !== "saving") onClose();
-      } }, (0, import_react116.createElement)(CloseIcon))
+      (0, import_react116.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), disabled: saving, onClick: closeIfIdle }, (0, import_react116.createElement)(CloseIcon))
     ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
   );
   const list = filled || needsModel && !paged;
@@ -114197,9 +114213,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       label: t("Settings"),
       onClose: stop,
       // A save under way may still have something to say.
-      onBackdrop: () => {
-        if (phase !== "saving") onClose();
-      },
+      onBackdrop: closeIfIdle,
       autoFocus: false,
       className: "bt-intent",
       dataAttrs: { "data-shortcut-modal": "settings", "data-phase": phase, "data-entry": entry, "data-pages": paged ? "" : void 0 }
@@ -114302,11 +114316,16 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
   const [arrival, setArrival] = (0, import_react117.useState)(null);
   const frameRef = (0, import_react117.useRef)(null);
   const pagesRef = (0, import_react117.useRef)(null);
+  const savingRef = (0, import_react117.useRef)(false);
+  const onSavingChange = (0, import_react117.useCallback)((saving) => {
+    savingRef.current = saving;
+  }, []);
   const open = (0, import_react117.useCallback)((hit) => {
     setArrival(hit === null ? null : { ...hit });
     setOpened(true);
   }, []);
   const close = (0, import_react117.useCallback)(() => {
+    if (savingRef.current) return;
     pagesRef.current?.dismissTour();
     actions.closeSettings();
   }, [actions]);
@@ -114326,6 +114345,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
+    onSavingChange,
     pages: opened || direct ? ({ covered, leave, deviceSaves }) => (0, import_react117.createElement)(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
@@ -116347,7 +116367,7 @@ function settingsShellMirror({ actions, ui, sections }) {
       else actions.openSettings("overview");
     },
     close: () => {
-      if (!live2) return;
+      if (!live2 || ui.getSnapshot().settingsSaving) return;
       staged = void 0;
       actions.closeSettings();
       recompute();
@@ -116665,8 +116685,12 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
         regions: ["page", "editable", "terminal"],
         modals: ["settings"],
         resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: "blocked", reason: "modal" };
-          if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+          const snap = ui.getSnapshot();
+          if (snap.releaseNotes) return { status: "blocked", reason: "modal" };
+          if (snap.settings) {
+            if (snap.settingsSaving) return { status: "blocked", reason: "modal" };
+            return { status: "handled", run: () => actions.closeSettings() };
+          }
           if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
           return { status: "handled", run: () => actions.openSettings("overview") };
         }

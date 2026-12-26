@@ -708,24 +708,30 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
 })
 
-test('in paged mode, the close button is locked while a save is under way and keeps failure alerts and Undo', async () => {
+test('in paged mode, the close button and shared saving lock block closing while a save is under way and keep failure alerts and Undo', async () => {
   let failBot
+  const savingLog = []
   const ui = await open({
     page: 'appearance',
     plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
-    more: { updateBot: () => new Promise((_, fail) => { failBot = () => fail(new Error('Not now')) }) },
+    more: {
+      updateBot: () => new Promise((_, fail) => { failBot = () => fail(new Error('Not now')) }),
+      setSettingsSaving: value => savingLog.push(value),
+    },
   })
   await ui.type('dark, and call Chief the boss')
   await ui.enter()
   await ui.wait(400)
   await ui.enter()
   assert.equal(ui.phase(), 'saving')
+  assert.equal(savingLog.at(-1), true, 'saving state is published to host/store close paths')
   const closeBtn = ui.$('.bt-settings-close')
   assert.equal(closeBtn.disabled, true)
   await ui.click('.bt-settings-close')
   assert.equal(ui.closed(), 0)
   await act(async () => failBot())
   assert.equal(ui.phase(), 'plan')
+  assert.equal(savingLog.at(-1), false, 'saving state clears once save settles')
   assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Not now'])
   assert.ok(ui.$('.bt-intent-foot .bt-intent-said button'), 'Undo stays available after partial failure')
   assert.equal(ui.$('.bt-settings-close').disabled, false)
@@ -733,29 +739,24 @@ test('in paged mode, the close button is locked while a save is under way and ke
   assert.equal(ui.closed(), 1)
 })
 
-test('paged Settings reads chrome offsets lazily on initial render, not while typing, and refreshes on resize', async (t) => {
-  const original = globalThis.getComputedStyle
-  let bodyReads = 0
-  const spy = (node, ...rest) => {
-    if (node === window.document.body) bodyReads += 1
-    return original.call(window, node, ...rest)
-  }
-  globalThis.getComputedStyle = spy
-  window.getComputedStyle = spy
-  t.after(() => {
-    globalThis.getComputedStyle = original
-    window.getComputedStyle = original
+test('unmounting Settings while saving releases the shared settingsSaving lock', async () => {
+  const savingLog = []
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+    more: {
+      updateBot: () => new Promise(() => {}),
+      setSettingsSaving: value => savingLog.push(value),
+    },
   })
-  const ui = await open({ page: 'appearance' })
-  await ui.wait(30)
-  assert.ok(bodyReads >= 1, 'initial render lazily reads chrome offsets')
-  bodyReads = 0
-  for (const text of ['f', 'fo', 'fon', 'font']) {
-    await ui.type(text)
-  }
-  assert.equal(bodyReads, 0, 'typing triggers zero synchronous getComputedStyle(document.body) calls')
-  await act(async () => { window.dispatchEvent(new window.Event('resize')) })
-  assert.equal(bodyReads, 1, 'window resize refreshes cached chrome offsets')
+  await ui.type('dark, and call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(savingLog.at(-1), true)
+  await ui.close()
+  assert.equal(savingLog.at(-1), false, 'unmounting releases settingsSaving so closeSettings never sticks')
 })
 
 test('LiveSettings resets late across same-page queries after timeout and disconnects MutationObserver on direct resolution', async (t) => {

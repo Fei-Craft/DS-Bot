@@ -200,7 +200,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
-    closeSettings: () => { ui.set(state => (state.settings ? { ...state, settings: null } : state)) },
+    // Do not dismiss Settings mid-save or failure alerts and Undo controls are dropped.
+    closeSettings: () => { ui.set(state => (state.settings && !state.settingsSaving ? { ...state, settings: null } : state)) },
+    setSettingsSaving: (saving) => {
+      const next = Boolean(saving)
+      ui.set(state => (state.settingsSaving === next ? state : { ...state, settingsSaving: next }))
+    },
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
     closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
     claimReleaseNotes: version => after(call('release-notes-claim', { version })),

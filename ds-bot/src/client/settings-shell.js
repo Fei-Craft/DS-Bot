@@ -408,7 +408,7 @@ export function settingsShellMirror({ actions, ui, sections }) {
       else actions.openSettings('overview')
     },
     close: () => {
-      if (!live) return
+      if (!live || ui.getSnapshot().settingsSaving) return
       staged = undefined
       actions.closeSettings()
       recompute()
@@ -696,8 +696,12 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
         regions: ['page', 'editable', 'terminal'],
         modals: ['settings'],
         resolve: ({ modal }) => {
-          if (ui.getSnapshot().releaseNotes) return { status: 'blocked', reason: 'modal' }
-          if (ui.getSnapshot().settings) return { status: 'handled', run: () => actions.closeSettings() }
+          const snap = ui.getSnapshot()
+          if (snap.releaseNotes) return { status: 'blocked', reason: 'modal' }
+          if (snap.settings) {
+            if (snap.settingsSaving) return { status: 'blocked', reason: 'modal' }
+            return { status: 'handled', run: () => actions.closeSettings() }
+          }
           if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
           return { status: 'handled', run: () => actions.openSettings('overview') }
         },
