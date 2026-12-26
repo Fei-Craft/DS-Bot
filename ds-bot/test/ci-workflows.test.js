@@ -388,6 +388,51 @@ describe('CI workflow separation and path classification', () => {
     assert.match(macMatrixInclude, /macos-26-intel/u)
     assert.match(macMatrixInclude, /macos-latest/u)
 
+    // app/package.json keeps predist for standalone `npm run dist` and exposes `dist:nobuild`
+    // without a pre-hook so CI packaging jobs that already ran `npm run build` never run vite twice.
+    const appPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'app', 'package.json'), 'utf8'))
+    assert.equal(appPkg.scripts.predist, 'npm run build')
+    assert.equal(appPkg.scripts.dist, 'node scripts/dist.mjs')
+    assert.equal(appPkg.scripts['dist:nobuild'], 'node scripts/dist.mjs')
+    assert.equal(appPkg.scripts['predist:nobuild'], undefined)
+
+    // app-package (Windows) builds UI once, skips duplicate nightly npm test (covered by
+    // test.yml app-windows via publish-docker.yml on the same schedule cron), and packages via dist:nobuild.
+    const winSteps = pkgWf.jobs['app-package'].steps
+    const winBuildIdx = winSteps.findIndex((s) => s.name === 'Build desktop UI bundle (Windows)')
+    const winTestStep = winSteps.find((s) => s.name === 'Run desktop app unit tests (Windows)')
+    const winDistIdx = winSteps.findIndex((s) => String(s.run || '').trim() === 'npm run dist:nobuild')
+    assert.ok(winBuildIdx >= 0 && winDistIdx > winBuildIdx, 'app-package must run npm run build before npm run dist:nobuild')
+    assert.equal(winSteps[winBuildIdx].if, undefined, 'app-package must always build ui/dist before dist:nobuild')
+    assert.equal(String(winSteps[winBuildIdx].run || '').trim(), 'npm run build')
+    assert.equal(winSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), false, 'app-package must not re-run vite build via npm run dist')
+    assert.equal(winTestStep?.if, "github.event_name != 'schedule'", 'app-package must skip duplicate Windows unit tests on schedule while keeping them on PRs/dispatch')
+    assert.deepEqual(pkgWf.on.schedule, publishWf.on.schedule, 'package.yml and publish-docker.yml must share the nightly schedule that runs test.yml app-windows')
+
+    // app-package-macos builds UI once for both arm64 and x64, packages via dist:nobuild, keeps
+    // full install + codesign + arch + check-packed verification on x64, and gates the second
+    // update build/test pass to arm64 so slow 10x-billed macos-26-intel stays well under 45m.
+    const macSteps = pkgWf.jobs['app-package-macos'].steps
+    const macBuildIdx = macSteps.findIndex((s) => s.name === 'Build desktop UI bundle (macOS)')
+    const macTestStep = macSteps.find((s) => s.name === 'Run desktop app unit tests (macOS)')
+    const macDistIdx = macSteps.findIndex((s) => String(s.run || '').trim() === 'npm run dist:nobuild')
+    const macInstallStep = macSteps.find((s) => s.name === 'Install from the zip and check')
+    const macNextStep = macSteps.find((s) => s.name === 'Build the next version')
+    const macUpdateStep = macSteps.find((s) => s.name === 'The installed app takes the update')
+    assert.ok(macBuildIdx >= 0 && macDistIdx > macBuildIdx, 'app-package-macos must run npm run build before npm run dist:nobuild')
+    assert.equal(macSteps[macBuildIdx].if, undefined, 'app-package-macos must build ui/dist once on both arm64 and x64 before dist:nobuild')
+    assert.equal(String(macSteps[macBuildIdx].run || '').trim(), 'npm run build')
+    assert.equal(macSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), false, 'app-package-macos must not re-run vite build via npm run dist')
+    assert.equal(macTestStep?.if, "matrix.arch == 'arm64'", 'app-package-macos unit tests stay gated to arm64')
+    assert.equal(macInstallStep?.if, undefined, 'app-package-macos must still verify ditto, codesign, arch, and check-packed on both arm64 and x64')
+    assert.equal(macNextStep?.if, "matrix.arch == 'arm64' && needs.changes.outputs.app_update == 'true'", 'app-package-macos must gate the 2nd update build to arm64')
+    assert.equal(macUpdateStep?.if, "matrix.arch == 'arm64' && needs.changes.outputs.app_update == 'true'", 'app-package-macos must gate the self-update check to arm64')
+
+    // app-package-linux has no separate npm run build step and keeps `npm run dist` (single predist build).
+    const linuxSteps = pkgWf.jobs['app-package-linux'].steps
+    assert.equal(linuxSteps.some((s) => String(s.run || '').trim() === 'npm run build'), false)
+    assert.equal(linuxSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), true)
+
     // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
     assert.equal(testWf.jobs.scan.needs, 'changes')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
