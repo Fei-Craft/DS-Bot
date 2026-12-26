@@ -644,6 +644,8 @@ export interface HostRuntime {
   findRooms: any
   /** @owner src/host/groups.js */
   finishLateRoomExchange: any
+  /** @owner src/host/session-lifecycle.js */
+  flushDeferredSessionRelease: any
   /** @owner src/host/tools.js */
   flushPendingToolMasks: any
   /** @owner src/host/folders.js */
@@ -988,6 +990,10 @@ export interface HostRuntime {
   isSamePartStalledSwitch: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
+  /** @owner src/host/dsh-adapter.js */
+  isSessionReleaseDeferred: any
+  /** @owner src/host/session-lifecycle.js */
+  isSessionUnarchiving: any
   /** @owner src/host/bot-tasks.js */
   isStartupLegacyTaskWork: any
   /** @owner src/host/bot-tasks.js */
@@ -1492,6 +1498,8 @@ export interface HostRuntime {
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWorkAsync: any
+  /** @owner src/host/dsh-adapter.js */
+  recoverUnarchivedHeldWorks: any
   /** @owner src/host/secrets.js */
   redactGroupVault: any
   /** @owner src/host/secrets.js */
