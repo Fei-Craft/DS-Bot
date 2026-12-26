@@ -1753,7 +1753,7 @@ export function install(rt) {
     started.delete(id)
     noted.delete(id)
     if (reason !== 'idle-unload') forgetSessionCursors(id)
-  })
+  }, { includeActiveOwnerOnArchive: true })
 
   // The user's answer to a card. Serialized per proposal id so double-clicks or
   // concurrent windows cannot run applySkill / applyAgents twice for the same proposal.

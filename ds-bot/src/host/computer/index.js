@@ -1726,7 +1726,7 @@ export function install(rt) {
     if (targetAgent !== undefined && targetAgent !== null) releasedAgents.add(targetAgent)
     forgetMountedComputer(id, targetAgent)
     if (reason !== 'idle-unload') forgetSessionComputer(id)
-  })
+  }, { includeActiveOwnerOnArchive: true })
   const offUnarchiving = rt.onSessionUnarchiving?.((id, { agent } = {}) => {
     const targetAgent = agent ?? service('agents')?.get?.(id)
     if (targetAgent !== undefined && targetAgent !== null) {

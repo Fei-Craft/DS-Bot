@@ -8,7 +8,8 @@ import { serviceOf } from './services.js'
 export function install(rt) {
   const { ctx } = rt
   const preListeners = new Set()
-  const listeners = new Set()
+  /** @type {Map<Function, {includeActiveOwnerOnArchive: boolean}>} */
+  const listeners = new Map()
   const unarchivingListeners = new Set()
   const pendingReleases = new Map()
   const deferredSiblingReleases = new Map()
@@ -65,11 +66,19 @@ export function install(rt) {
 
   const liveAgentOf = (sessionId) => serviceOf(ctx, 'agents')?.get?.(sessionId)
 
-  function onSessionReleased(listener, { beforeSiblings = false } = {}) {
+  /**
+   * Subscribe to permanent or idle session release.
+   * @param {(sessionId: string, info: { agent: any, reason: string }) => any} listener
+   * @param {{ beforeSiblings?: boolean, includeActiveOwnerOnArchive?: boolean }} [options]
+   */
+  function onSessionReleased(listener, { beforeSiblings = false, includeActiveOwnerOnArchive = false } = {}) {
     if (disposed || typeof listener !== 'function') return () => {}
-    const target = beforeSiblings ? preListeners : listeners
-    target.add(listener)
-    return () => { target.delete(listener) }
+    if (beforeSiblings) {
+      preListeners.add(listener)
+      return () => { preListeners.delete(listener) }
+    }
+    listeners.set(listener, { includeActiveOwnerOnArchive: Boolean(includeActiveOwnerOnArchive) })
+    return () => { listeners.delete(listener) }
   }
 
   function onSessionUnarchiving(listener) {
@@ -121,6 +130,16 @@ export function install(rt) {
     }
   }
 
+  const selectDeferredFlushListeners = (sessionId, entry) => {
+    if (entry.force || !isActiveOwner(sessionId)) return Array.from(entry.listeners.keys())
+    if (entry.reason !== 'archived') return []
+    const selected = []
+    for (const [listener, meta] of entry.listeners.entries()) {
+      if (meta?.includeActiveOwnerOnArchive === true) selected.push(listener)
+    }
+    return selected
+  }
+
   function flushDeferredSessionRelease(sessionId, { deferMicrotask = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
     const deferred = deferredSiblingReleases.get(sessionId)
@@ -131,19 +150,19 @@ export function install(rt) {
         if (disposed || deferredSiblingReleases.get(sessionId) !== entry) return
         if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
         deferredSiblingReleases.delete(sessionId)
-        if (!entry.force && isActiveOwner(sessionId)) return
+        const toDispatch = selectDeferredFlushListeners(sessionId, entry)
+        if (toDispatch.length === 0) return
         const agent = liveAgentOf(sessionId)
-        return dispatchListeners(Array.from(entry.listeners), sessionId, { agent, reason: entry.reason })
+        return dispatchListeners(toDispatch, sessionId, { agent, reason: entry.reason })
       })
       trackPendingRelease(sessionId, scheduled)
-      if (entry.force || !isActiveOwner(sessionId)) {
-        markPreListenerFlushed(sessionId, entry.listeners)
-      }
+      const preview = selectDeferredFlushListeners(sessionId, entry)
+      if (preview.length > 0) markPreListenerFlushed(sessionId, preview)
       return true
     }
     deferredSiblingReleases.delete(sessionId)
-    if (!deferred.force && isActiveOwner(sessionId)) return false
-    const flushed = Array.from(deferred.listeners)
+    const flushed = selectDeferredFlushListeners(sessionId, deferred)
+    if (flushed.length === 0) return false
     markPreListenerFlushed(sessionId, flushed)
     const agent = liveAgentOf(sessionId)
     dispatchListeners(flushed, sessionId, { agent, reason: deferred.reason })
@@ -173,17 +192,27 @@ export function install(rt) {
       }
     }
     if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
-      if (reason === 'idle-unload') return true
+      if (reason === 'idle-unload') {
+        if (forced) {
+          const existing = deferredSiblingReleases.get(sessionId)
+          if (existing !== undefined) {
+            existing.force = true
+          } else if (listeners.size > 0) {
+            deferredSiblingReleases.set(sessionId, { listeners: new Map(listeners), reason, force: true })
+          }
+        }
+        return true
+      }
       // Preserve live-turn runtime mounts (tools, command shields, capabilities, turn state)
       // while dsh-adapter retains an active turn across permanent release; flush them once
       // deferred release finalizes (or discard if the session unarchives first).
       if (listeners.size > 0) {
         let entry = deferredSiblingReleases.get(sessionId)
         if (entry === undefined) {
-          entry = { listeners: new Set(listeners), reason, force: forced }
+          entry = { listeners: new Map(listeners), reason, force: forced }
           deferredSiblingReleases.set(sessionId, entry)
         } else {
-          for (const listener of listeners) entry.listeners.add(listener)
+          for (const [listener, meta] of listeners.entries()) entry.listeners.set(listener, meta)
           entry.reason = reason
           if (forced) entry.force = true
         }
@@ -194,8 +223,8 @@ export function install(rt) {
     deferredSiblingReleases.delete(sessionId)
     if (listeners.size > 0) {
       const remaining = flushedDuringPre !== undefined && flushedDuringPre.size > 0
-        ? Array.from(listeners).filter(fn => !flushedDuringPre.has(fn))
-        : Array.from(listeners)
+        ? Array.from(listeners.keys()).filter(fn => !flushedDuringPre.has(fn))
+        : Array.from(listeners.keys())
       if (remaining.length > 0) {
         dispatchListeners(remaining, sessionId, { agent, reason })
       }

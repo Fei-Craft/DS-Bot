@@ -979,7 +979,7 @@ export function install(rt) {
     if (parkedEntries.length === 0) {
       const pendingKeys = sessionKey !== undefined ? unflushedRemovedInboxKeys.get(sessionKey) : undefined
       const hasPendingKey = pendingKeys !== undefined && pendingKeys.has(deliveryKey)
-      if (hasSessionFlush && (hasPendingKey || flushPendingIfMissing)) {
+      if (hasSessionFlush && agent?.session !== undefined && agent?.session !== null && (hasPendingKey || flushPendingIfMissing)) {
         try {
           let flushedPending = false
           if (sessionKey !== undefined) {
@@ -9276,7 +9276,7 @@ export function install(rt) {
             // and the active delivery is neither queued in the live inbox nor open on another
             // still-running turn: release the claim immediately so it cannot corrupt
             // `recordActiveTurn` or grant false cancellation authority over a newer unrelated turn.
-            releaseClaimRecord(sessionId, active)
+            releaseClaimRecord(sessionId, active, { deferFinalize: true })
           }
           if (!handedOffDeferredReconcile && event.type === 'turn/failed' && !turnCommittedAny && !deliveryStillParked && !deliveryStillRunning && event.verifiedDeliveryKey === undefined) {
             // A pre-commit failure carries no user/message evidence yet. Prove ownership from D2
