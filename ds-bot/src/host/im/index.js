@@ -1736,12 +1736,18 @@ export function install(rt) {
     }
     const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
     const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
-    const senderIds = [msg.sender.id]
-    const sender = label(pairedName, senderIds) || label(msg.sender.name, senderIds) || `participant ${alias('sender', msg.sender.id)}`
-    if (msg.chat.kind !== 'group') return `Sender ${JSON.stringify(sender)} in a direct chat.`
-    const groupIds = [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)]
-    const group = label(chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
-    return `Sender ${JSON.stringify(sender)} in group chat ${JSON.stringify(group)}.`
+    const inGroup = msg.chat.kind === 'group'
+    const qqGroup = inGroup && conn.platform === 'qq'
+    const groupIds = inGroup ? [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)] : []
+    const senderIds = qqGroup ? groupIds : [msg.sender.id]
+    const name = label(pairedName, senderIds) || label(msg.sender.name, senderIds)
+    const sender = name || `participant ${alias('sender', msg.sender.id)}`
+    if (!inGroup) return `Sender ${JSON.stringify(sender)} in a direct chat.`
+    // QQ nicknames can collide or change. Keep the same opaque tag even when a name is available.
+    const tag = qqGroup && name ? ` (participant ${alias('sender', msg.sender.id)})` : ''
+    // A legacy QQ chat title may still be the OpenID of a member who has since unpaired.
+    const group = label(qqGroup ? msg.chat.title : chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
+    return `Sender ${JSON.stringify(sender)}${tag} in group chat ${JSON.stringify(group)}.`
   }
   const rememberRequestChannel = (requestId, conn, attribution) => {
     const channel = channelNameOfConnection(conn)
