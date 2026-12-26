@@ -31,7 +31,7 @@ async function fixture(t, behavior = {}) {
   }
   const relay = await createChatGPTRelay({ signIn, maxBytes: behavior.maxBytes,
     responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
-    fetch: (url, init) => { assert.equal(init.redirect, 'manual'); return fetch(url, init) },
+    fetch: behavior.fetch ?? ((url, init) => { assert.equal(init.redirect, 'manual'); return fetch(url, init) }),
   })
   t.after(async () => { await relay.close(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   const { baseURL, secret } = relay.route()
@@ -691,7 +691,7 @@ test('relay passes non-matching and oversized 400 responses through unchanged wi
   assert.equal(recorded, 0)
 })
 
-test('relay passes request-start authEpoch to recordUnsupportedEffort so delayed 400 after signOut/re-login never pollutes new epoch', async t => {
+test('PR #3861 R5: late 400 keeps its original epoch and never retries under a new login', async t => {
   let currentEpoch = 1
   let signedOut = false
   let releaseUpstream
@@ -736,7 +736,49 @@ test('relay passes request-start authEpoch to recordUnsupportedEffort so delayed
   signedOut = false
   finishUpstream()
   const response = await pendingReq
-  assert.equal(response.status, 200)
+  assert.equal(response.status, 400)
+  assert.equal(await response.text(), unsupportedPayload)
+  assert.equal(f.requests.length, 1)
   assert.equal(recordedCalls.length, 1)
   assert.equal(recordedCalls[0].opts?.epoch, 1, 'relay must pass the authEpoch captured when the request obtained its token')
+})
+
+test('PR #3861 R5: disconnect before overflow replay releases the upstream error reader', async t => {
+  const started = Promise.withResolvers()
+  const disconnected = Promise.withResolvers()
+  let source, cancellations = 0
+  const body = new ReadableStream({
+    start(controller) { source = controller },
+    cancel() { cancellations++ },
+  })
+  const f = await fixture(t, {
+    fetch: async (_, { signal }) => {
+      signal.addEventListener('abort', disconnected.resolve, { once: true })
+      started.resolve()
+      return new Response(body, { status: 400 })
+    },
+  })
+  const client = new AbortController()
+  const post = f.post({ model: 'gpt-6.3-astra', reasoning: { effort: 'none' }, input: 'test' }, { signal: client.signal })
+  await bounded(started.promise)
+  await tick()
+  assert.equal(body.locked, true)
+  client.abort()
+  await assert.rejects(post, { name: 'AbortError' })
+  await bounded(disconnected.promise)
+  source.enqueue(new Uint8Array(65537))
+  await tick()
+  assert.equal(body.locked, false)
+  assert.equal(cancellations, 1)
+})
+
+test('PR #3861 R5: a late 401 cannot refresh and replay under the replacement account', async t => {
+  let epoch = 1
+  const f = await fixture(t, {
+    authEpoch: () => epoch,
+    handle(_req, res) { epoch++; res.writeHead(401); res.end() },
+  })
+  assert.equal((await f.post()).status, 401)
+  assert.equal(f.refreshes, 0)
+  assert.equal(f.requests.length, 1)
 })

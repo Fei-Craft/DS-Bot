@@ -227,13 +227,11 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     set.add(slug)
     return true
   }
-  const clearDroppedOff = ({ resetStored = false } = {}) => {
+  const clearDroppedOff = () => {
     accountEpoch += 1
-    if (resetStored) {
-      for (const slug of droppedOffModels) rememberBoundedSlug(resetEffortsPending, slug)
-      for (const slug of learnedOffSlugs) rememberBoundedSlug(resetEffortsPending, slug)
-      learnedOffSlugs.clear()
-    }
+    for (const slug of droppedOffModels) rememberBoundedSlug(resetEffortsPending, slug)
+    for (const slug of learnedOffSlugs) rememberBoundedSlug(resetEffortsPending, slug)
+    learnedOffSlugs.clear()
     droppedOffModels.clear()
   }
   const stripResetEffortsFromModels = (models, slugs) => {
@@ -280,13 +278,13 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     let resetStored = false
     if (status.state === 'signed-out' || status.state === 'needs-sign-in') {
       resetStored = true
-      clearDroppedOff({ resetStored: true })
+      clearDroppedOff()
       if (status.state === 'signed-out') lastAccountKey = undefined
     } else if (status.state === 'signing-in') {
-      clearDroppedOff({ resetStored: false })
+      accountEpoch += 1 // Invalidate pending writes without forgetting the current account on cancellation.
     } else if (lastAccountKey !== undefined && nextKey !== undefined && nextKey !== lastAccountKey) {
       resetStored = true
-      clearDroppedOff({ resetStored: true })
+      clearDroppedOff()
     }
     if (nextKey !== undefined) lastAccountKey = nextKey
     return resetStored
@@ -323,7 +321,9 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   }
   const section = settings => settings.describe({ redactSecrets: true }).find(item => item.ns === 'llm-pi-ai')
   const dropOffLocally = (modelSlug) => {
+    const expectedEpoch = accountEpoch
     const work = async () => {
+      if (expectedEpoch !== accountEpoch) return
       const settings = serviceOf(rt.ctx, 'settings')
       if (!settings) return
       const current = section(settings)
@@ -350,7 +350,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       } else {
         rt.dropCatalog()
       }
-      await rt.syncModels?.()
+      if (expectedEpoch === accountEpoch) await rt.syncModels?.()
     }
     const prev = effortPendingByModel.get(modelSlug) ?? Promise.resolve()
     const result = prev.then(() => withWrites(work))
@@ -362,18 +362,20 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     return result
   }
   const synchronize = (status, refreshModels = false) => {
+    trackAccount(status)
+    const syncEpoch = accountEpoch
+    const writeIfCurrent = fn => withWrites(() => syncEpoch === accountEpoch ? fn() : undefined)
     const work = async () => {
-      trackAccount(status)
-      const syncEpoch = accountEpoch
+      if (syncEpoch !== accountEpoch) return []
       const settings = serviceOf(rt.ctx, 'settings')
       const credentials = serviceOf(rt.ctx, 'credentials')
       if (!settings || !credentials) throw unavailable()
       const current = section(settings)
       const previous = current?.value?.providers?.[CHATGPT_PROVIDER]
       if (status.state === 'signed-out' && !status.account) {
-        resetEffortsPending.clear()
         if (current?.user?.providers?.[CHATGPT_PROVIDER]) {
-          await withWrites(async () => {
+          await writeIfCurrent(async () => {
+            resetEffortsPending.clear()
             const latest = section(settings)
             await settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', CHATGPT_PROVIDER] }], latest?.revision)
             await credentials.unset(KEY_REF)
@@ -386,8 +388,9 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       if (!previous && status.state !== 'connected' && !refreshModels) return []
       let models = previous?.models ?? []
       const route = await call('chatgpt:route')
+      if (syncEpoch !== accountEpoch) return []
       await credentials.set(KEY_REF, route.secret)
-      const write = list => withWrites(async () => {
+      const write = list => writeIfCurrent(async () => {
         // The sync owns the route's connection and models; what the provider page set
         // beside them (its retry policy) stays. Always re-read live models inside the
         // write lock so a concurrent dropOffLocally is never overwritten by an old snapshot.
@@ -416,9 +419,11 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       })
       if (previous) await write(undefined)
       const shouldFetchModels = refreshModels || status.state === 'connected'
+      if (syncEpoch !== accountEpoch) return []
       if (shouldFetchModels) models = await call('chatgpt:models')
+      if (syncEpoch !== accountEpoch) return []
       let hydratedAny = false
-      if (shouldFetchModels && Array.isArray(models) && syncEpoch === accountEpoch) {
+      if (shouldFetchModels && Array.isArray(models)) {
         for (const item of models) {
           if (item?.unsupportedOff === true && typeof item?.id === 'string') {
             if (recordDroppedOff(item.id)) hydratedAny = true
@@ -443,7 +448,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       // could restore a stale `off` entry stripped by a concurrent dropOffLocally.
       if (shouldFetchModels && cleanModels.length) {
         let strippedOff = false
-        await withWrites(() => {
+        await writeIfCurrent(() => {
           const latestModels = section(settings)?.value?.providers?.[CHATGPT_PROVIDER]?.models
           const sanitized = stripDroppedOffFromModels(cleanModels, latestModels)
           if (Array.isArray(latestModels) && latestModels.some((entry) => {
@@ -452,6 +457,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
           })) strippedOff = true
           return rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: sanitized })
         })
+        if (syncEpoch !== accountEpoch) return []
         if (hydratedAny || strippedOff) await rt.syncModels?.()
       }
       return cleanModels
@@ -551,9 +557,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       try {
         yield* stream
       } finally {
-        if (originalEffort === 'off') {
-          await waitEffortPending(modelSlug, options.signal)
-        } else if (originalEffort === undefined) {
+        if (originalEffort === 'off' || originalEffort === undefined) {
           const currentPending = modelSlug ? effortPendingByModel.get(modelSlug) : undefined
           if (currentPending !== undefined && currentPending !== initialPending) {
             await waitEffortPending(modelSlug, options.signal)

@@ -1046,3 +1046,43 @@ test('recordUnsupportedEffort rejects slugs over 128 chars, guards queued store 
   assert.equal(delayed, true, 'custom fs rename hook must intercept the queued effort write')
   assert.equal('unsupportedEfforts' in await f2.stored(), false, 'sign-out must not retain unsupportedEfforts from an earlier write')
 })
+
+for (const failure of ['network', 'plan-usage-off']) {
+  test(`PR #3861 R5: learned models survive reauthorization failure (${failure}) and later writes`, async t => {
+    const f = await fixture(t, { models: astraModels })
+    await f.login()
+    f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none')
+    f.client.recordUnsupportedEffort('other', 'none')
+    if (failure === 'network') {
+      f.behavior.networkError = true
+      await assert.rejects(f.login({}, { consent: true }), typed('temporarily-unavailable'))
+      f.behavior.networkError = false
+      await f.client.getAccessToken()
+    } else {
+      f.behavior.scope = 'openid profile email'
+      assert.equal((await f.client.refresh()).state, 'plan-usage-off')
+      await assert.rejects(f.client.signIn({ openExternal: async () => { throw new Error('closed') } }),
+        typed('plan-usage-off', 'browser-failed'))
+      f.behavior.scope = scope
+      await f.client.refresh()
+    }
+    const [model] = await f.client.listModels()
+    assert.equal(model.unsupportedOff, true)
+    assert.equal(model.reasoningEfforts.off, undefined)
+    assert.equal(f.client.recordUnsupportedEffort('third', 'none'), true)
+    await f.client.refresh() // Serialize behind the encrypted write.
+    assert.deepEqual((await f.stored()).unsupportedEfforts, { 'gpt-6.3-astra': ['none'], other: ['none'], third: ['none'] })
+  })
+}
+
+test('queued learning skips persistence if reauthorization advanced the epoch before the write began', async t => {
+  const f = await fixture(t)
+  await f.login()
+  const epoch = f.client.authEpoch()
+  const login = f.login({}, { consent: true })
+  assert.equal(f.client.recordUnsupportedEffort('old', 'none', { epoch }), true)
+  await login
+  assert.ok(f.client.authEpoch() > epoch)
+  await f.client.refresh()
+  assert.equal((await f.stored()).unsupportedEfforts, undefined)
+})

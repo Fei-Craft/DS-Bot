@@ -259,11 +259,15 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         'content-type': 'application/json',
         ...affinityHeaders(req.headers, parsed),
       }
-      let requestEpoch
+      const requestEpoch = signIn.authEpoch?.()
+      const currentAccount = () => requestEpoch === undefined || requestEpoch === signIn.authEpoch?.()
+      const requireCurrentAccount = () => {
+        if (!currentAccount()) throw Object.assign(new Error('ChatGPT account changed'), { state: 'needs-sign-in' })
+      }
       const sendWithAuthRetry = async (payload) => {
         const forward = async () => {
-          requestEpoch = signIn.authEpoch?.()
           const token = await signIn.getAccessToken()
+          requireCurrentAccount()
           return fetcher(responsesUrl, {
             method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` },
             body: payload, redirect: 'manual', signal: controller.signal,
@@ -272,6 +276,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         let response = await forward()
         if (response.status === 401) {
           await response.body?.cancel()
+          requireCurrentAccount()
           await signIn.refresh()
           response = await forward()
         }
@@ -298,35 +303,32 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
               break
             }
           }
-        } catch (error) {
-          await reader.cancel().catch(() => {})
-          reader.releaseLock()
-          throw error
-        }
-        if (overflowed) {
-          res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream' })
-          res.flushHeaders()
-          const replay = Readable.from((async function* () {
-            for (const chunk of errorChunks) yield chunk
-            try {
+          if (overflowed) {
+            res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream' })
+            res.flushHeaders()
+            const replay = Readable.from((async function* () {
+              yield* errorChunks
               for (;;) {
                 const { done, value } = await reader.read()
                 if (done) break
                 yield Buffer.from(value.buffer, value.byteOffset, value.byteLength)
               }
-            } finally {
-              await reader.cancel().catch(() => {})
-              reader.releaseLock()
-            }
-          })())
-          await pipeline(replay, res, { signal: controller.signal })
-          return
+            })())
+            await pipeline(replay, res, { signal: controller.signal })
+            return
+          }
+        } finally {
+          // The client can disconnect before the replay generator ever starts.
+          await reader.cancel().catch(() => {})
+          reader.releaseLock()
         }
-        reader.releaseLock()
         const errorBuffer = Buffer.concat(errorChunks)
-        if (isUnsupportedReasoningEffortError(upstream.status, errorBuffer.toString('utf8'))) {
+        const unsupported = isUnsupportedReasoningEffortError(upstream.status, errorBuffer.toString('utf8'))
+        if (unsupported) {
           signIn.recordUnsupportedEffort?.(parsed.model, 'none', { epoch: requestEpoch })
           if (controller.signal.aborted) return
+        }
+        if (unsupported && currentAccount()) {
           const reasoningModel = signIn.isReasoningModel?.(parsed.model)
           const retryBody = JSON.stringify(previewRequest(parsed, {
             reasoningModel,
@@ -334,6 +336,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
           }))
           upstream = await sendWithAuthRetry(retryBody)
         } else {
+          if (unsupported && signIn.status?.().state === 'signed-out') return localError(res, 401, 'chatgpt_needs-sign-in')
           res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream' })
           res.end(errorBuffer)
           return

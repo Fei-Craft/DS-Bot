@@ -151,7 +151,10 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
   // Entering sign-in, a lockout or a sign-out invalidates every operation still holding
   // credentials or catalog data minted before it.
   const applyState = next => {
-    if ((next === 'needs-sign-in' || next === 'signed-out' || next === 'signing-in') && state !== next) bumpAuthEpoch()
+    // A consent attempt invalidates pending work, but the old account still owns
+    // its learned efforts until sign-out, lockout or a successful replacement.
+    if (next === 'signing-in' && state !== next) authEpoch += 1
+    if ((next === 'needs-sign-in' || next === 'signed-out') && state !== next) bumpAuthEpoch()
     setState(next)
   }
   const checkSupported = () => {
@@ -383,17 +386,14 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
         if (combined.aborted) {
           const fallback = connectionState()
           applyState(fallback)
-          if (fallback === 'connected') syncEffortsFromRecord()
           throw fail(fallback, 'sign-in-cancelled')
         }
         if (error instanceof ChatGPTSignInError) {
           applyState(error.state)
-          if (error.state === 'connected') syncEffortsFromRecord()
           throw error
         }
         const fallback = connectionState()
         applyState(fallback)
-        if (fallback === 'connected') syncEffortsFromRecord()
         throw fail(fallback, 'sign-in-failed')
       } finally {
         removeAbort()
