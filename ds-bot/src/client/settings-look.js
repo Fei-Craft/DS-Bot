@@ -17,7 +17,7 @@ export const SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -35,12 +35,16 @@ export const SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}

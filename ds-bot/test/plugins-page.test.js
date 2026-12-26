@@ -21,7 +21,7 @@ async function loadBundle(contents) {
 
 const bundleCode = await loadBundle("export { PluginsPage } from './src/client/plugins-page.js'")
 
-function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null } = {}) {
+function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, only = null, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null } = {}) {
   const states = new Map()
   const effects = new Map()
   const memos = new Map()
@@ -132,7 +132,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, windowPlugins, openEnginePlugins, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, only, initialFilter, viewCache, windowPlugins, openEnginePlugins, ...(ownWindow === undefined ? {} : { ownWindow }) }))
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
@@ -845,7 +845,7 @@ test('PluginsPage labels external browser plugins as External window and shows B
   assert.match(textOf(tree), /External window/)
 
   // Navigate back and open Bot Browser details -> Browser window: Sidebar browser
-  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  findAll(tree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
   tree = draw()
   const botBrowserMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Bot Browser'))[0]
   botBrowserMain.props.onClick()
@@ -1425,7 +1425,7 @@ test('PluginsPage splits official Recommended plugins from Community plugins and
   tree = draw()
   assert.match(textOf(tree), /Official sidebar timer/)
   assert.match(textOf(tree), /Fei-Craft/)
-  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  findAll(tree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
   tree = draw()
 
   // Filtering to the third-party source hides the empty Recommended section cleanly.
@@ -1436,6 +1436,185 @@ test('PluginsPage splits official Recommended plugins from Community plugins and
   tree = draw()
   assert.equal(findAll(tree, n => n.type === 'section' && n.props?.['data-section'] === 'recommended').length, 0)
   assert.equal(findAll(tree, n => n.type === 'section' && n.props?.['data-section'] === 'community').length, 1)
+})
+
+test('PluginsPage isolates unrelated banners in only/detail views and offers one-click Use Bot Browser recovery for missing browser plugins', async () => {
+  const brokenBrowserView = {
+    managerAvailable: true,
+    officialRegistryUrl: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+    catalog: { fetchedAt: Date.now(), offline: false, errors: [{ sourceId: 'team', message: 'HTTP 502' }] },
+    sources: [],
+    slots: {
+      browser: {
+        active: 'builtin:readonly',
+        desired: 'dsh:dsh-ego-browser',
+        status: 'unavailable',
+        error: 'Plugin "dsh-ego-browser" is not installed in this profile.',
+        restartReason: null,
+      },
+    },
+    plugins: [
+      {
+        id: 'builtin:readonly', name: 'Read-only Browser', description: 'Read open page',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: true, active: true, desired: false,
+        status: 'ready', builtin: true,
+      },
+      {
+        id: 'builtin:bot-browser', name: 'Bot Browser', description: 'Built-in browser',
+        category: 'browser', slot: 'browser', kind: 'builtin', installed: true, enabled: false, active: false, desired: false,
+        status: 'inactive', builtin: true,
+      },
+      {
+        id: 'dsh:ds-headbot', name: 'DS Headbot', description: 'Multi-team manager with Feishu support',
+        category: 'productivity', slot: null, kind: 'dsh', installed: false, enabled: false, active: false,
+        status: 'unavailable', builtin: false, packageName: 'ds-headbot', installSpec: 'ds-headbot',
+      },
+    ],
+  }
+
+  // 1. Settings Intent single-plugin preview (`only="dsh:ds-headbot"`) must never leak
+  // unrelated browser slot errors, catalog sync warnings, readOnly, or unrelated restart banners.
+  const onlyGeneral = mountPluginsPage({
+    view: brokenBrowserView,
+    roster: { ...DEFAULT_ROSTER, readOnly: 'Open in another dsh window.', plugins: { pendingRestart: true } },
+    only: 'dsh:ds-headbot',
+  })
+  onlyGeneral.draw()
+  await flush()
+  let onlyTree = onlyGeneral.draw()
+  const onlyText = textOf(onlyTree)
+  assert.match(onlyText, /DS Headbot/)
+  assert.match(onlyText, /Plugin/, 'only mode shows concise category hint matching IM rows')
+  assert.equal(findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-grid').length, 1, 'only mode wraps tile in .bt-plg-grid so left/right rails align with sibling Settings Intent rows')
+  assert.doesNotMatch(onlyText, /dsh-ego-browser/, 'unrelated browser slot error must not leak above DS Headbot in only mode')
+  assert.doesNotMatch(onlyText, /HTTP 502/, 'catalog sync warning must not leak in only mode')
+  assert.doesNotMatch(onlyText, /Restart DS Bot/, 'unrelated restart banner must not leak in only mode')
+  assert.doesNotMatch(onlyText, /Open in another dsh window/, 'page-level readOnly banner must not repeat in only mode')
+  assert.equal(findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner').length, 0)
+
+  // Opening the non-browser plugin's detail view from `only` mode keeps unrelated banners hidden
+  // and uses a compact Back button without repeating the plugin name in a duplicate heading above the hero.
+  findAll(onlyTree, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  onlyTree = onlyGeneral.draw()
+  assert.doesNotMatch(textOf(onlyTree), /dsh-ego-browser/)
+  assert.equal(findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-banner').length, 0)
+  const subHead = findAll(onlyTree, n => n.type === 'div' && n.props?.className === 'bt-plg-sub-head')[0]
+  assert.ok(subHead)
+  assert.equal(findAll(subHead, n => n.type === 'button' && n.props?.className === 'bt-plg-back').length, 1)
+  assert.equal(findAll(subHead, n => n.type === 'h3').length, 0, 'detail subview must not duplicate the hero title in a separate heading')
+
+  // Action errors triggered directly on the `only` plugin still render cleanly.
+  const onlyFail = mountPluginsPage({
+    view: brokenBrowserView,
+    only: 'dsh:ds-headbot',
+    actions: { pluginsInstall: () => Promise.reject(new Error('Registry unreachable')) },
+  })
+  onlyFail.draw()
+  await flush()
+  let failTree = onlyFail.draw()
+  findAll(failTree, n => n.type === 'button' && textOf(n) === 'Install')[0].props.onClick()
+  await flush()
+  await flush()
+  failTree = onlyFail.draw()
+  assert.match(textOf(failTree), /Registry unreachable/)
+
+  // 2. When `only` targets Bot Browser while the desired browser plugin is missing from the list,
+  // it surfaces the browser slot error with one-click `Use Bot Browser` recovery.
+  const onlyBrowser = mountPluginsPage({ view: brokenBrowserView, only: 'builtin:bot-browser' })
+  onlyBrowser.draw()
+  await flush()
+  const onlyBrowserTree = onlyBrowser.draw()
+  assert.match(textOf(onlyBrowserTree), /dsh-ego-browser/)
+  const onlyRecoverBtn = findAll(onlyBrowserTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser')[0]
+  assert.ok(onlyRecoverBtn)
+  onlyRecoverBtn.props.onClick()
+  await flush()
+  assert.deepEqual(onlyBrowser.calls[0], ['slot', 'browser', 'builtin:bot-browser'])
+
+  // 3. Full PluginsPage renders `Use Bot Browser` alongside `Try again` inside BrowserStage,
+  // and keeps unrelated browser slot errors out of non-browser detail & Add custom subviews.
+  const full = mountPluginsPage({ view: brokenBrowserView })
+  full.draw()
+  await flush()
+  let fullTree = full.draw()
+  const stage = findAll(fullTree, n => n.type === 'div' && n.props?.className === 'bt-plg-stage')[0]
+  assert.ok(stage)
+  assert.equal(stage.props['data-tone'], 'off', 'healthy Bot Browser fallback header stays Off (not Unavailable) while the alert reports the unlisted missing target')
+  const useBotBrowserBtn = findAll(stage, n => n.type === 'button' && textOf(n) === 'Use Bot Browser')[0]
+  assert.ok(useBotBrowserBtn, 'BrowserStage offers one-click Use Bot Browser recovery for missing third-party browser plugin')
+  useBotBrowserBtn.props.onClick()
+  await flush()
+  assert.deepEqual(full.calls[0], ['slot', 'browser', 'builtin:bot-browser'])
+
+  const headbotTile = findAll(fullTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('DS Headbot'))[0]
+  findAll(headbotTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  fullTree = full.draw()
+  assert.doesNotMatch(textOf(fullTree), /dsh-ego-browser/, 'non-browser detail subview must not show browser slot error')
+  findAll(fullTree, n => n.type === 'button' && (n.props?.className === 'bt-plg-back' || n.props?.['aria-label'] === 'Back'))[0].props.onClick()
+  fullTree = full.draw()
+  findAll(fullTree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
+  fullTree = full.draw()
+  assert.doesNotMatch(textOf(fullTree), /dsh-ego-browser/, 'Add custom subview must not show browser slot error')
+
+  // 4. Switching away from an orphaned browser plugin while its detail subview is open
+  // clears stale `subview` once that plugin leaves the list, so re-adding it never jumps back unexpectedly.
+  const ghostPlugin = {
+    id: 'dsh:acme-removed-browser', name: 'Acme Removed Browser', description: 'Removed browser plugin',
+    category: 'browser', slot: 'browser', kind: 'dsh', installed: false, enabled: false, active: false, desired: true,
+    status: 'unavailable', error: 'Plugin "acme-removed-browser" is not installed in this profile.', builtin: false,
+    packageName: 'acme-removed-browser', installSpec: 'acme-removed-browser', removable: true,
+  }
+  const withGhost = {
+    ...brokenBrowserView,
+    slots: { browser: { ...brokenBrowserView.slots.browser, desired: 'dsh:acme-removed-browser', error: ghostPlugin.error } },
+    plugins: [...brokenBrowserView.plugins, ghostPlugin],
+  }
+  const withoutGhost = {
+    ...brokenBrowserView,
+    slots: { browser: { active: 'builtin:bot-browser', desired: 'builtin:bot-browser', status: 'ready', error: null, restartReason: null } },
+    plugins: brokenBrowserView.plugins.map(p => (p.id === 'builtin:bot-browser' ? { ...p, active: true, enabled: true, desired: true, status: 'ready' } : p)),
+  }
+  let listView = withGhost
+  const recoverDetail = mountPluginsPage({
+    view: withGhost,
+    actions: {
+      pluginsList: () => Promise.resolve(listView),
+      pluginsSlotSet: () => { listView = withoutGhost; return Promise.resolve({ view: withoutGhost }) },
+    },
+  })
+  recoverDetail.draw()
+  await flush()
+  let dTree = recoverDetail.draw()
+  const ghostTile = findAll(dTree, n => n.type === 'div' && n.props?.className === 'bt-plg-tile' && textOf(n).includes('Acme Removed Browser'))[0]
+  assert.ok(ghostTile)
+  findAll(ghostTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  dTree = recoverDetail.draw()
+  assert.ok(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length === 1)
+  assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-detail-err').length, 0, 'slot-err banner replaces duplicate hero error in detail view')
+  findAll(dTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser')[0].props.onClick()
+  await flush()
+  await flush()
+  dTree = recoverDetail.draw()
+  assert.equal(findAll(dTree, n => n.props?.className === 'bt-plg-subview').length, 0, 'stale detail subview resets after plugin disappears')
+
+  // 5. On a host where Bot Browser has no usable backend (`available: false`),
+  // `Use Bot Browser` recovery must not be offered so clicking it cannot clobber the user's saved slot.
+  const noBackendView = {
+    ...withGhost,
+    plugins: withGhost.plugins.map(p => (p.id === 'builtin:bot-browser' ? { ...p, available: false } : p)),
+  }
+  const headlessFull = mountPluginsPage({ view: noBackendView })
+  headlessFull.draw()
+  await flush()
+  let headlessTree = headlessFull.draw()
+  assert.equal(findAll(headlessTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser').length, 0, 'BrowserStage hides Use Bot Browser when Bot Browser backend is unavailable')
+  assert.equal(findAll(headlessTree, n => n.type === 'button' && textOf(n) === 'Try again').length, 1, 'Try again remains available')
+
+  const headlessOnlyBrowser = mountPluginsPage({ view: noBackendView, only: 'builtin:bot-browser' })
+  headlessOnlyBrowser.draw()
+  await flush()
+  headlessTree = headlessOnlyBrowser.draw()
+  assert.equal(findAll(headlessTree, n => n.type === 'button' && textOf(n) === 'Use Bot Browser').length, 0, 'slot-err banner hides Use Bot Browser when Bot Browser backend is unavailable')
 })
 
 test('PluginsPage custom direct install shows one error banner on failure and avoids stuck errors during pendingBuilds approval', async () => {

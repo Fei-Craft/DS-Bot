@@ -1715,6 +1715,7 @@ export const JA = {
   "Search or enter address": "検索またはアドレスを入力",
   "This page didn’t load": "このページを読み込めませんでした",
   "Try again": "再試行",
+  "Use Bot Browser": "Bot Browser を使用",
   "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
   "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
   "The page crashed.": "ページがクラッシュしました。",
@@ -4098,6 +4099,10 @@ export const HOST_ERRORS_JA = [
   [/^A theme needs a name$/, "テーマには名前が必要です"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
   [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'プラグイン「$1」はこのプロファイルにインストールされていません。'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'プラグイン「$1」はエンジンプラグインで無効になっています。'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'プラグイン「$1」はまだ読み込まれていません。'],
 ]
 
 export const DSH_JA = {

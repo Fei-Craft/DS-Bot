@@ -1737,6 +1737,7 @@ export const KO = {
   'Search or enter address': '검색 또는 주소 입력',
   'This page didn’t load': '페이지를 불러오지 못했습니다',
   'Try again': '재시도',
+  'Use Bot Browser': 'Bot Browser 사용',
   'Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.': '여기서 웹페이지를 열면 {name}이(가) 함께 읽을 수 있습니다. 로그인 상태와 쿠키는 {name}에게만 유지되며 다른 Bot은 볼 수 없습니다.',
   'Only http and https addresses open here.': '여기서는 http 및 https 주소만 열 수 있습니다.',
   'The page crashed.': '페이지에 오류가 발생했습니다.',
@@ -4132,6 +4133,10 @@ export const HOST_ERRORS_KO = [
   [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
   [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.'],
 ]
 
 export const DSH_KO = {
