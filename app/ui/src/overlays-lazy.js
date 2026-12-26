@@ -4,7 +4,7 @@
 import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
-import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
+import { SPRING_SLIDE, reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { settingsOwnsKeyboard } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -12,7 +12,7 @@ import { SettingsDialog, preloadSettingsDialog } from './settings-entry-lazy.js'
 import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from './retryable-lazy.js'
 
 // Matches browser-pane.js PANEL_LINGER_MS (kept inline so browser-pane.js stays lazy).
-const PANEL_LINGER_MS = 300
+const PANEL_LINGER_MS = SPRING_SLIDE.duration
 const DIALOG_EXIT_MS = 160
 const MENU_EXIT_MS = 120
 const NO_TABS = []
