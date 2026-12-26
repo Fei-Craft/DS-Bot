@@ -79,6 +79,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
         const target = args.target !== undefined ? args.target : defaultTarget
+        // Another Bot is no target for anyone but the user: saveWatch refuses it.
         const elsewhere = target?.kind !== 'bot'
         if (elsewhere && rt.startedItself?.(sessionId) === true) {
           throw invalid('In your own time a watch can only wake you, in your own chat. Leave target out, and pass on what it finds when it wakes you.')

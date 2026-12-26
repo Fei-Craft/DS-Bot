@@ -456,6 +456,38 @@ test('what one watch sets aside still reaches the others, and a group is told of
   assert.equal(router.getWatch(picky.id).aside, undefined)
 })
 
+test('the words count for what is sent in as well, and only for whoever may have it', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { router, acceptEvent } = h.rt.events
+  const saved = (target, rest) => router.saveWatch({ kind: 'push', mode: 'wake', target, match: { sourceId: 'shop' }, only: ['refund'], ...rest }, { isUser: true })
+  const bot = saved({ kind: 'bot', botId: 'b2' })
+  const group = saved({ kind: 'room', roomId: 'r1' })
+  const denied = saved({ kind: 'bot', botId: 'priv1' })
+  const got = id => h.followups.filter(({ sessionId }) => sessionId === id).map(({ msg }) => msg.content[0].text)
+  const titles = watch => router.getWatch(watch.id).aside?.items.map(({ title }) => title)
+  const principal = { canAccessBot: id => id !== 'priv1', canAccessRoom: () => true }
+  const send = (summary, rest) => h.rt.eventsIngest({ sourceId: 'shop', eventType: 'order', summary, ...rest }, { keyId: 'k', principal })
+  await send('Order 1 paid')
+  await send('Order 2 paid')
+  assert.equal(h.followups.length, 0)
+  assert.deepEqual([titles(bot), titles(group)], [['Order 1 paid', 'Order 2 paid'], ['Order 1 paid', 'Order 2 paid']], 'each of them, though the sender names no thread')
+  assert.equal(titles(denied), undefined, 'not even the title')
+  // Sent to the Bot itself it comes, and is then nothing that came in quietly.
+  await send('Order 3 paid', { botId: 'b2' })
+  assert.match(got('b2')[0], /Order 3 paid/)
+  assert.deepEqual([titles(bot).length, titles(group).length], [2, 3])
+  await send('Refund for order 1')
+  assert.match(got('b2')[1], /Refund for order 1[^]*woke nobody[^]*- Order 1 paid\n- Order 2 paid$/)
+  assert.match(got('r1')[0], /- Order 3 paid$/)
+  assert.deepEqual([titles(bot), titles(group)], [undefined, undefined])
+  // The same when it comes from a watch that lets it through.
+  const poll = router.saveWatch({ kind: 'github', mode: 'wake', target: { kind: 'bot', botId: 'b1' }, config: { repo: 'acme/widgets' } }, { isUser: true })
+  const all = saved({ kind: 'bot', botId: 'b2' }, { match: { eventTypes: ['github.issue.opened'] } })
+  await acceptEvent({ source: { kind: 'github', id: poll.id, name: 'Issues' }, eventType: 'github.issue.opened', entityKey: '#1', title: 'It hangs' }, { watch: router.getWatch(poll.id) })
+  assert.deepEqual([got('b1').length, got('b2').length, titles(all)], [1, 2, ['It hangs']])
+})
+
 test('GitHub probe handles commit-status fallback, 429 rate-limit backoff, and 401 auth auto-pause', async (t) => {
   let mode = 'status_pending'
   const { baseUrl } = await startHttpServer(t, (req, res) => {

@@ -1751,18 +1751,15 @@ export function createEventRouter(rt, eventLedger, {
     saveWatches(token)
   }
 
-  // Whether an event of a watch goes on to its target. What does not is set aside (only.js).
-  function letThrough(watchObj, event, { token } = {}) {
-    const watch = watches.find(w => w.id === watchObj.id) ?? watchObj
-    const through = getsThrough(watch.only, event)
-    if (!through) keepAside(watch.id, aside => putAside(aside, event, maxAsidePerWatch()), { token })
-    else if (watch.aside !== undefined) keepAside(watch.id, aside => withoutEvent(aside, event), { token })
-    return through
-  }
-
-  // `shown`: what was set aside when the message that told of it was written.
+  // `shown`: what was set aside when the message that told of it was written. That message is out
+  // by now, so a failure here is no failure of it: at worst the titles are told once more.
   function asideTold(id, shown, { token } = {}) {
-    if (shown !== undefined) keepAside(id, aside => withoutItems(aside, shown), { token })
+    if (shown === undefined) return
+    try {
+      keepAside(id, aside => withoutItems(aside, shown), { token })
+    } catch (error) {
+      rt.warn?.('ds-bot: what the watch %s set aside was told, but that was not saved: %s', id, error?.message ?? error)
+    }
   }
 
   function clearPendingForWatch(id, { keepDeliveryKey, keepDeliveryKeys, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
@@ -4170,6 +4167,7 @@ export function createEventRouter(rt, eventLedger, {
 
   // Synchronously resolve the complete authorized target delivery plan for an event
   // BEFORE appending to the ledger or dispatching Target A (fixes P1-1 & P1-2).
+  // A watch that could get the event but has none of its `only` words in it sets it aside here.
   function planEventDeliveries(eventPreview, {
     watch,
     directTarget,
@@ -4177,8 +4175,10 @@ export function createEventRouter(rt, eventLedger, {
     privateBotId,
     expectedVersion,
     mode,
+    token,
   } = {}) {
     const plan = []
+    const setAside = []
     const seenKeys = new Set()
     const primaryHandledTargets = new Set()
     const pushHandledTargets = new Set()
@@ -4195,29 +4195,29 @@ export function createEventRouter(rt, eventLedger, {
       const targetPrivate = isTargetPrivate(watch.target)
       const decPriv = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
       const versionToUse = expectedVersion ?? watch.version ?? null
-      pushEntry({
-        deliveryKey: dKey,
-        watchId: watch.id,
-        watchVersion: versionToUse,
-        target: watch.target ?? null,
-        targetKey: tKey,
-        mode: watch.mode === 'context' || watch.mode === 'notify' ? watch.mode : 'wake',
-        isVirtual: false,
-        privateBotId: decPriv ?? null,
-        isPrimaryWatch: true,
-      })
       const live = watches.find(w => w.id === watch.id)
       const versionOk = versionToUse === null || live?.version === versionToUse
-      if (
-        watch.target
-        && live
+      const receives = Boolean(live
         && live.enabled
         && live.status === 'active'
         && versionOk
         && !claimedOneShot.has(live.id)
-        && canWatchReceiveEvent(rt, live, eventPreview).allowed
-      ) {
-        primaryHandledTargets.add(tKey)
+        && canWatchReceiveEvent(rt, live, eventPreview).allowed)
+      if (receives && !getsThrough(live.only, eventPreview)) {
+        setAside.push(live)
+      } else {
+        pushEntry({
+          deliveryKey: dKey,
+          watchId: watch.id,
+          watchVersion: versionToUse,
+          target: watch.target ?? null,
+          targetKey: tKey,
+          mode: watch.mode === 'context' || watch.mode === 'notify' ? watch.mode : 'wake',
+          isVirtual: false,
+          privateBotId: decPriv ?? null,
+          isPrimaryWatch: true,
+        })
+        if (watch.target && receives) primaryHandledTargets.add(tKey)
       }
     }
 
@@ -4230,6 +4230,10 @@ export function createEventRouter(rt, eventLedger, {
       if (typeof canAccessTarget === 'function' && w.target && !canAccessTarget(w.target)) continue
       if (!matchesPushFilter(w.config?.match, eventPreview)) continue
       if (!canWatchReceiveEvent(rt, w, eventPreview).allowed) continue
+      if (!getsThrough(w.only, eventPreview)) {
+        setAside.push(w)
+        continue
+      }
 
       const dKey = deliveryKeyOf(eventPreview.id, w.id, tKey)
       const targetPrivate = isTargetPrivate(w.target)
@@ -4271,6 +4275,12 @@ export function createEventRouter(rt, eventLedger, {
       }
     }
 
+    // What reaches a target in another way is not listed there as something that came in quietly.
+    const reached = new Set(plan.filter(entry => entry.mode !== 'notify').map(entry => entry.targetKey))
+    for (const w of watches) {
+      if (reached.has(targetKey(w.target))) keepAside(w.id, aside => withoutEvent(aside, eventPreview), { token })
+      else if (setAside.includes(w)) keepAside(w.id, aside => putAside(aside, eventPreview, maxAsidePerWatch()), { token })
+    }
     return plan
   }
 
@@ -4660,6 +4670,7 @@ export function createEventRouter(rt, eventLedger, {
     const plan = planEventDeliveries(event, {
       privateBotId,
       canAccessTarget,
+      token: activeToken,
     })
     const results = await executeDeliveryPlan(event, plan, {
       nowMs,
@@ -4838,6 +4849,7 @@ export function createEventRouter(rt, eventLedger, {
           canAccessTarget: legacyAccessCheck,
           privateBotId: evPrivateBotId,
           expectedVersion: legacyEligibleWatch?.version,
+          token: activeToken,
         })
         if (legacyPlan.length > 0) {
           const results = await executeDeliveryPlan(ev, legacyPlan, {
@@ -5248,7 +5260,6 @@ export function createEventRouter(rt, eventLedger, {
     completeWatch,
     recordWatchCheck,
     recordWatchHit,
-    letThrough,
     asideTold,
     deleteWatch,
     handleTargetRemoved,

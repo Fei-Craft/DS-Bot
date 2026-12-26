@@ -42,7 +42,9 @@ export function cleanAside(raw) {
   return items.length === 0 && more === 0 ? undefined : { items, ...(more > 0 ? { more } : {}) }
 }
 
-const keyOf = event => String(event.entityKey || event.threadKey || event.dedupeKey || event.id || event.title)
+// What an event is about. One that only names where it comes from, as a folder does and a sender
+// that gives no thread, is about something else each time.
+const keyOf = ({ entityKey, source, id, title }) => String(entityKey && ![source?.id, `${source?.kind}:${source?.id}`].includes(entityKey) ? entityKey : id || title)
 
 // The latest word on each thing, oldest first.
 export function putAside(aside, event, kept = ASIDE_KEPT) {
@@ -51,7 +53,10 @@ export function putAside(aside, event, kept = ASIDE_KEPT) {
   return cleanAside({ items: items.slice(over), more: (aside?.more ?? 0) + over })
 }
 
-export const withoutEvent = (aside, event) => aside && cleanAside({ ...aside, items: aside.items.filter(({ key }) => key !== keyOf(event)) })
+export function withoutEvent(aside, event) {
+  const about = keyOf(event)
+  return aside?.items.some(({ key }) => key === about) ? cleanAside({ ...aside, items: aside.items.filter(({ key }) => key !== about) }) : aside
+}
 
 // What is left once `shown` was told. Something newer about the same thing stays. What was pushed
 // out meanwhile counts as older, and was told all the same.

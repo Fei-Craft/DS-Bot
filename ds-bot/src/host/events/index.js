@@ -281,6 +281,7 @@ export function install(rt) {
           privateBotId,
           expectedVersion,
           mode,
+          token,
         })
     return await router.executeDeliveryPlan(record, plan, {
       nowMs,
@@ -355,13 +356,13 @@ export function install(rt) {
       const deliveryPlan = input.dryRun === true
         ? undefined
         : router.planEventDeliveries(eventPreview, {
-            // Set aside, it wakes nobody through this watch. Others can still be meant.
-            watch: watch !== undefined && !router.letThrough(watch, eventPreview, { token }) ? undefined : watch,
+            watch,
             directTarget,
             canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget),
             privateBotId,
             expectedVersion,
             mode: input.mode,
+            token,
           })
 
       const record = await eventLedger.recordEvent({

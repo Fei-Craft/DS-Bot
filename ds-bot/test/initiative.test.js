@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -658,8 +658,16 @@ test('a look brings what a watch did not wake the Bot for, once', async (t) => {
   await host.until(() => host.bot().pace.turn === undefined && host.bot().pace.look.at > Date.now(), 'the look that failed')
   assert.equal(router.getWatch(id).aside.items.length, 1)
   host.rt.deliver = deliver
+  // That it was told cannot be saved, say on a full disk: the look goes on all the same.
+  const path = join(host.home, 'events', 'watches.json')
+  const kept = readFileSync(path)
+  rmSync(path); mkdirSync(join(path, 'in the way'), { recursive: true })
   soon()
   assert.match((await host.look()).content[0].text, /- Chief finished a turn: Done\./)
+  await host.until(() => host.view().bots.b.pace.turn?.kind === 'own-time', 'the look on disk')
+  rmSync(path, { recursive: true }); writeFileSync(path, kept)
+  host.say('b', '[PASS]'); host.end('b')
+  assert.equal(host.bot().pace.turn, undefined)
 })
 
 test('what a watch wakes the Bot for stays its own once the user approved a secret for it', async (t) => {
@@ -1036,6 +1044,7 @@ test('a watch set in a Bot\'s own time wakes only itself', async (t) => {
   const watch = (rest = { target: { kind: 'room', roomId: 'g' } }) => host.call('watch', { kind: 'session', name: 'The site', config: { botId: 'a' }, ...rest })
   await host.look()
   await assert.rejects(watch(), /can only wake you, in your own chat/)
+  await assert.rejects(watch({ target: { kind: 'bot', botId: 'a' } }), /Bots can only create watches targeting themselves/)
   host.end('b')
   // With the user there it can be for the group, and is then not part of the duty.
   host.open('b', host.userWrites('b', 'Tell the group when something happens'))
