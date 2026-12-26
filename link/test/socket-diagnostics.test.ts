@@ -2120,6 +2120,32 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['{"msg": "Error: unclosed \\" in payload; password: token=\\" SECRET\\""}', ['SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
     ['{"msg": "Error: unclosed \\" in payload; password: token=\\":SECRET\\""}', ['SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
     ['{"msg": "Error: unclosed \\" in payload; Authorization: Bearer id=\\"k1\\", sig=\\" SECRET\\""}', ['k1', 'SECRET'], '{"msg": "Error: unclosed \\" in payload; Authorization: Bearer [hidden]"}'],
+    // Enclosing-quote breakout, encoded Bearer meta boundaries, attached : values, encoded + params, RFC 6265 cookies, and multiline/folded headers.
+    ['Failed "Basic Ym9iOnNlY3JldDE=" on "X-Api-Key: MY_SECRET_KEY"', ['Ym9iOnNlY3JldDE=', 'MY_SECRET_KEY'], 'Failed "Basic [hidden]" on "X-Api-Key: [hidden]"'],
+    ['Failed "Basic Ym9iOnNlY3JldDE=" rejected with ("password: hunter2_secret")', ['Ym9iOnNlY3JldDE=', 'hunter2_secret'], 'Failed "Basic [hidden]" rejected with ("password: [hidden]")'],
+    ['Failed "password: token=" for "Authorization: Token SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" for "Authorization: Token [hidden]"'],
+    ['{"msg": "Failed \\"Basic Ym9iOnNlY3JldDE=\\" on \\"X-Api-Key: MY_SECRET_KEY\\""}', ['Ym9iOnNlY3JldDE=', 'MY_SECRET_KEY'], '{"msg": "Failed \\"Basic [hidden]\\" on \\"X-Api-Key: [hidden]\\""}'],
+    ['Rejected "Basic Ym9iOnNlY3JldDE=" for "https://example.com"', ['Ym9iOnNlY3JldDE='], 'Rejected "Basic [hidden]" for "https://example.com"'],
+    ['Bearer id="k1", detail="msg%20Bearer%20tok=\'MY_SECRET\'"', ['k1', 'MY_SECRET'], 'Bearer [hidden], detail="msg%20Bearer%20[hidden]"'],
+    ['Bearer id="k1", detail="x%3DBearer%20tok=\'MY_SECRET\'"', ['k1', 'MY_SECRET'], 'Bearer [hidden], detail="x%3DBearer%20[hidden]"'],
+    ['password: token="MY_SECRET_TOKEN": 401', ['MY_SECRET_TOKEN'], 'password: [hidden] 401'],
+    ['Bearer token="MY_SECRET_TOKEN": 401', ['MY_SECRET_TOKEN'], 'Bearer [hidden] 401'],
+    ['Authorization: Bearer token="MY_SECRET": "failed"', ['MY_SECRET'], 'Authorization: Bearer [hidden] "failed"'],
+    ['https://example.test/?x=Bearer+id=%22k1%22,+sig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.test/?x=Bearer+[hidden]&ok=1'],
+    ['https://example.test/?x=Bearer+id=%22MY%20SECRET%22&ok=1', ['MY%20SECRET'], 'https://example.test/?x=Bearer+[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer+id%3D%22my%20SECRET%22&ok=1', ['SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['Bearer+id%3D%22k1%22,+sig%3D%22MY_SECRET%22', ['k1', 'MY_SECRET'], 'Bearer+[hidden]'],
+    ['Bearer+id=%22k1%22,+detail=%22Bad%20Gateway%22', ['k1'], 'Bearer+[hidden],+detail=%22Bad%20Gateway%22'],
+    ['Cookie: __Host-sid=" SECRET"; __Secure-tok=" SECRET2"', ['SECRET', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Cookie: session=abc; _tok=" MY_SECRET"; path=/', ['MY_SECRET'], 'Cookie: [hidden]'],
+    ['{"msg": "Cookie: __Host-sid="}, {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Cookie: [hidden]"}, {"api_key": "[hidden]"}'],
+    ['Unexpected " in input\npassword: token="MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Unexpected " in input password: [hidden]'],
+    ['Unexpected " in input\npassword: token="!MY_SECRET" status=500', ['MY_SECRET'], 'Unexpected " in input password: [hidden] status=500'],
+    ['Unexpected " in input\nAuthorization: Bearer token="MY_SECRET', ['MY_SECRET'], 'Unexpected " in input Authorization: Bearer [hidden]'],
+    ['Unexpected " in input\npassword: token=",SECRET"', ['SECRET'], 'Unexpected " in input password: [hidden]'],
+    ['Authorization: Bearer\nSECRET', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization:\nBearer SECRET', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer \nHost: example.com', [], 'Authorization: [hidden] Host: example.com'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
 
@@ -2132,8 +2158,10 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected)
   }
 
-  // Linear-time O(N) performance verification for quote tracker and Bearer metadata scanning.
+  // Linear-time O(N) performance and ReDoS verification for quote tracker, JSON literal gap, and Bearer metadata scanning.
   const started = performance.now()
+  assert.equal(sanitizeSocketDiagnosticText(`password: token=",${'1'.repeat(60)}!"`, 1024), 'password: [hidden]')
+  assert.equal(sanitizeSocketDiagnosticText(`Bearer a=",${'1'.repeat(60)}!"`, 1024), 'Bearer [hidden]')
   sanitizeSocketDiagnosticText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, 1024)
   sanitizeSocketDiagnosticText(`"Basic Ym9iOnNlY3JldDE=", `.repeat(5_000), 1024)
   sanitizeSocketDiagnosticText(`password: a="b" `.repeat(5_000), 1024)
