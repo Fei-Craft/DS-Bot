@@ -61,11 +61,26 @@ export function install(rt) {
   ])
   // Session id → the shield mounted under that Session's agent.
   const shields = new Map()
-  // Re-entrant depth guard: our own lifts/registrations notify `commands/change` too;
-  // skip scheduling an echo resync while applying.
+  // Re-entrant depth guard: our own lifts/registrations notify `commands/change` too.
+  // `applying` brackets every pass; `ownChangeEvents` accounts for the synchronous
+  // notification each shield-owned register/lift is about to emit. Any further
+  // commands/change (and any tools/change — the shield never emits it) observed while
+  // applying is external and recorded in `resyncPending`, then flushed once at zero.
   let applying = 0
   let disposed = false
   let resyncScheduled = false
+  let resyncPending = false
+  let ownChangeEvents = 0
+
+  // Run one shield-owned commands mutation. ScopedLayers emits commands/change once
+  // synchronously per successful register/lift; consume exactly that echo. If a
+  // listener fired another external change inside the same call, its extra event
+  // still ends up in `resyncPending`.
+  const ownChange = (run) => {
+    const owed = ownChangeEvents
+    ownChangeEvents += 1
+    try { return run() } finally { ownChangeEvents = Math.min(ownChangeEvents, owed) }
+  }
 
   const isFiberInactive = (fiber) => (
     fiber !== undefined && (fiber.uid === null || (typeof fiber.state === 'number' && fiber.state >= 3))
@@ -83,7 +98,7 @@ export function install(rt) {
     const entries = Array.from(shield.shadows.values())
     shield.shadows.clear()
     for (const entry of entries) {
-      try { entry.lift() } catch { /* already lifted */ }
+      try { ownChange(() => entry.lift()) } catch { /* already lifted */ }
     }
   }
 
@@ -91,6 +106,7 @@ export function install(rt) {
     if (shield.disposed) return
     shield.disposed = true
     if (shields.get(shield.sessionId) === shield) shields.delete(shield.sessionId)
+    if (shields.size === 0) resyncPending = false
     shield.resolveReady?.()
     shield.warned.clear()
     const guard = shield.scopeGuard
@@ -102,7 +118,7 @@ export function install(rt) {
     try {
       liftAllShadows(shield)
     } finally {
-      applying -= 1
+      endApplying()
     }
   }
 
@@ -180,14 +196,14 @@ export function install(rt) {
     for (const [name, entry] of Array.from(shield.shadows.entries())) {
       if (!desired.has(name)) {
         shield.shadows.delete(name)
-        try { entry.lift() } catch { /* already lifted */ }
+        try { ownChange(() => entry.lift()) } catch { /* already lifted */ }
         continue
       }
       const definition = desired.get(name)
       if (definition === null) {
         if (entry.group !== group) {
           shield.shadows.delete(name)
-          try { entry.lift() } catch { /* already lifted */ }
+          try { ownChange(() => entry.lift()) } catch { /* already lifted */ }
           const refreshed = commands.list(shield.agent).find(d => d?.name === name)
           if (refreshed !== undefined) desired.set(name, refreshed)
           else desired.delete(name)
@@ -196,7 +212,7 @@ export function install(rt) {
       }
       if (entry.signature !== shadowSignature(definition, group)) {
         shield.shadows.delete(name)
-        try { entry.lift() } catch { /* already lifted */ }
+        try { ownChange(() => entry.lift()) } catch { /* already lifted */ }
       }
     }
 
@@ -211,13 +227,13 @@ export function install(rt) {
         // Keep the host descriptor's identity and input hint: the client uses them to
         // claim a typed line with arguments and to keep the row's first-party face.
         // Dropping them would leave `/name args` as a plain prompt.
-        const lift = commands.register({
+        const lift = ownChange(() => commands.register({
           name,
           description: copy,
           ...(definition.definitionId === undefined ? {} : { definitionId: definition.definitionId }),
           ...(definition.input === undefined ? {} : { input: definition.input }),
           handler: () => ({ kind: 'error', text: refusal(shield.sessionId, name) }),
-        })
+        }))
         shield.shadows.set(name, {
           lift: typeof lift === 'function' ? lift : () => {},
           signature: shadowSignature(definition, group),
@@ -248,26 +264,55 @@ export function install(rt) {
       }
     }
   }
+  const queueResync = () => {
+    if (disposed || resyncScheduled) return
+    resyncScheduled = true
+    queueMicrotask(() => {
+      resyncScheduled = false
+      if (disposed) return
+      if (applying > 0) {
+        resyncPending = true
+        return
+      }
+      resyncPending = false
+      resync()
+    })
+  }
+  const endApplying = () => {
+    applying -= 1
+    if (applying === 0 && resyncPending) queueResync()
+  }
   const resync = () => {
     if (disposed || applying > 0) return
     applying += 1
     try {
       for (const shield of Array.from(shields.values())) sync(shield)
     } finally {
-      applying -= 1
+      endApplying()
     }
   }
   const scheduleResync = () => {
-    if (disposed || applying > 0 || resyncScheduled) return
-    resyncScheduled = true
-    queueMicrotask(() => {
-      resyncScheduled = false
-      if (disposed) return
-      resync()
-    })
+    if (disposed) return
+    if (applying > 0) {
+      resyncPending = true
+      return
+    }
+    queueResync()
+  }
+  const onCommandsChange = () => {
+    if (disposed) return
+    if (ownChangeEvents > 0) {
+      ownChangeEvents -= 1
+      return
+    }
+    scheduleResync()
   }
   const resyncSaved = () => {
-    if (disposed || applying > 0) return
+    if (disposed) return
+    if (applying > 0) {
+      resyncPending = true
+      return
+    }
     applying += 1
     try {
       for (const shield of Array.from(shields.values())) {
@@ -280,7 +325,7 @@ export function install(rt) {
         if (isCovered !== shield.wasCovered || group !== shield.wasGroup) sync(shield)
       }
     } finally {
-      applying -= 1
+      endApplying()
     }
   }
 
@@ -327,7 +372,7 @@ export function install(rt) {
           child.effect?.(() => () => teardownShield(shield), 'ds-bot: command shield cleanup')
           applying += 1
           try { if (shield.commands !== undefined) sync(shield) } finally {
-            applying -= 1
+            endApplying()
             shield.resolveReady?.()
           }
         },
@@ -375,7 +420,7 @@ export function install(rt) {
   ctx.on('agent/created', ({ agent }) => mountReady(agent))
   ctx.on('agent/disposed', ({ agent }) => { unmount(agent?.session?.id) })
   rt.onSessionReleased?.((sessionId) => unmount(sessionId))
-  ctx.on('commands/change', scheduleResync)
+  ctx.on('commands/change', onCommandsChange)
   // A preset rebind (agent-preset-registry select() -> recompose() -> rebind()) emits
   // only tools/change, never commands/change, and when both old and new presets stay
   // in use no generation is disposed/re-registered. Resync on tools/change too; the
@@ -385,12 +430,14 @@ export function install(rt) {
   ctx.effect(() => () => {
     disposed = true
     resyncScheduled = false
+    resyncPending = false
+    ownChangeEvents = 0
     offSaved?.()
     applying += 1
     try {
       for (const sessionId of Array.from(shields.keys())) unmount(sessionId)
     } finally {
-      applying -= 1
+      endApplying()
     }
   }, 'ds-bot: command shield cleanup')
   // A reload can inherit live agents; agent/created will not fire for them again.
