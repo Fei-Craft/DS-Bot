@@ -357,6 +357,29 @@ test('a Bot takes a thinking level its model serves, applied with the model', as
   assert.equal(selected.at(-1).reasoningEffort, 'high')
 })
 
+test('an effort edit retires the durable refusal of the route the Bot will run on', async (t) => {
+  const reasoning = {
+    'deepseek/deepseek-v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+    'deepseek/deepseek-v4-pro': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+  }
+  const { call, stop, rt: host } = start(undefined, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'], reasoning })
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  await call('update-bot', { id: chief, model: 'deepseek/deepseek-v4-flash', effort: 'high' })
+  await settle()
+  host.state.effortRefusals = {
+    'deepseek/deepseek-v4-flash': { at: Date.now(), adaptive: false, fingerprint: null },
+    'deepseek/deepseek-v4-pro': { at: Date.now(), adaptive: false, fingerprint: null },
+  }
+  assert.equal((await call('update-bot', { id: chief, effort: 'low' })).ok, true)
+  assert.equal(host.state.effortRefusals?.['deepseek/deepseek-v4-flash'], undefined, 'the route the Bot keeps retires its refusal record')
+  assert.notEqual(host.state.effortRefusals?.['deepseek/deepseek-v4-pro'], undefined, 'another route keeps its record')
+
+  assert.equal((await call('update-bot', { id: chief, model: 'deepseek/deepseek-v4-pro', effort: 'low' })).ok, true)
+  await settle()
+  assert.equal(host.state.effortRefusals?.['deepseek/deepseek-v4-pro'], undefined, 'the route being switched to retires its refusal record')
+})
+
 test('a new Bot inherits the profile default thinking level', async (t) => {
   const reasoning = { 'deepseek/deepseek-v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } } }
   const selection = { provider: 'deepseek', model: 'deepseek-v4-flash', reasoningEffort: 'high' }
@@ -2996,6 +3019,486 @@ test('missing-Session recovery commits replacement ownership before rebinding si
   const migratedNotes = restartA.rt.coordDb.listInbox('fg:chief', { unreadOnly: true }).filter(m => m.kind === 'note')
   assert.equal(migratedNotes.length, 1)
   assert.match(migratedNotes[0].bodyPreview, /Survive any crash boundary\./)
+})
+
+async function permissionEditHost(t) {
+  const host = start({
+    version: 1,
+    mainBotIds: ['a'],
+    bots: {
+      a: { id: 'a', name: 'Chief', sessionId: 'a' },
+      b: { id: 'b', name: 'Writer', sessionId: 'b', permission: 'workspace-write' },
+    },
+    rooms: {},
+  })
+  t.after(host.stop)
+  const modes = new Map([['b', 'workspace-write']])
+  const getService = host.ctx.get
+  host.ctx.get = name => name === 'permissionPresets' ? {
+    resolve() {},
+    catalog: () => ({ defaultPreset: 'workspace-write' }),
+    set: (session, mode) => { modes.set(session.id, mode) },
+  } : getService(name)
+  await host.rt.load()
+  await host.rt.save()
+  const statePath = join(host.home, 'state.json')
+  const savedBot = () => JSON.parse(readFileSync(statePath, 'utf8')).bots.b
+  const reload = async () => {
+    const disk = JSON.parse(readFileSync(statePath, 'utf8'))
+    disk.bots.b.instructions = `External edit ${disk.revision}`
+    // Release the isolated lock and change its saved state, then go through
+    // the actual same-host reclaim and adoption path.
+    rmSync(join(host.home, 'state.lock'))
+    writeFileSync(statePath, JSON.stringify(disk))
+    const old = host.rt.botOf('b')
+    await host.rt.refresh()
+    assert.notEqual(host.rt.botOf('b'), old, 'the store actually adopts a new Bot object')
+    return disk.bots.b.instructions
+  }
+  return { ...host, modes, savedBot, reload }
+}
+
+for (const failure of ['external edit', 'lock loss', 'rename error']) {
+  test(`issue #3496 R2 failed save (${failure}) leaves the profile, policies and live Sessions intact`, async t => {
+    const { rt, ctx, modes, home, savedBot } = await permissionEditHost(t)
+    const file = join(home, 'state.json')
+    rt.state.approvalPolicies = { b: 'ask' }
+    rt.state.rooms.r = { id: 'r', members: ['a', 'b'], name: 'You, Chief, Writer', sessions: {} }
+    await rt.save({ required: true })
+    const before = savedBot()
+    const sections = structuredClone(rt.state.sections)
+    const roomName = rt.state.rooms.r.name
+    let title = before.name
+    let cancelled = 0
+    let restarted = 0
+    rt.cancelApprovalReviews = () => { cancelled++ }
+    rt.closeLocalAgentSession = () => { restarted++ }
+    ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') title = name }
+    const rename = fs.renameSync
+    const write = fsp.writeFile
+    if (failure === 'external edit') {
+      const disk = JSON.parse(readFileSync(file, 'utf8'))
+      disk.bots.b.instructions = 'From outside the host'
+      writeFileSync(file, JSON.stringify(disk))
+    } else if (failure === 'lock loss') {
+      fsp.writeFile = async (path, ...args) => {
+        if (String(path).startsWith(file + '.')) rmSync(join(home, 'state.lock'))
+        return write(path, ...args)
+      }
+      syncBuiltinESMExports()
+    } else {
+      fs.renameSync = (from, to) => {
+        if (to === file) throw Object.assign(new Error('rename error'), { code: 'EIO' })
+        return rename(from, to)
+      }
+      syncBuiltinESMExports()
+    }
+    try {
+      await assert.rejects(rt.updateBot('b', {
+        name: 'Editor', role: 'Review', section: 'Ops', permission: 'danger-full-access',
+      }), { code: failure === 'rename error' ? 'EIO' : 'ELOCKLOST' })
+    } finally {
+      fsp.writeFile = write
+      fs.renameSync = rename
+      syncBuiltinESMExports()
+    }
+    if (failure !== 'rename error') await rt.refresh()
+    if (failure === 'external edit') {
+      assert.equal(rt.botOf('b').instructions, 'From outside the host')
+    }
+    assert.equal(modes.get('b'), before.permission)
+    assert.equal(title, before.name)
+    assert.equal(cancelled, 0)
+    assert.equal(restarted, 0)
+    assert.equal(rt.state.approvalPolicies.b, 'ask')
+    assert.deepEqual(rt.state.sections, sections)
+    assert.equal(rt.state.rooms.r.name, roomName)
+    for (const key of ['permission', 'role', 'name', 'sectionId', 'mentionNames']) {
+      assert.deepEqual(rt.botOf('b')[key], before[key])
+      assert.deepEqual(savedBot()[key], before[key])
+    }
+    await rt.updateBot('b', { permission: 'read-only' })
+    assert.equal(modes.get('b'), 'read-only')
+    assert.equal(savedBot().permission, 'read-only')
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).approvalPolicies?.b, undefined)
+  })
+}
+
+test('issue #3496 R2 a forgotten request cannot overwrite a new edit after failed deletion', async t => {
+  const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async id => {
+    ctx.sessionController.resolveAgent = resolve
+    entered.resolve()
+    await resume.promise
+    return resolve(id)
+  }
+  const first = rt.updateBot('b', { permission: 'danger-full-access' })
+  try {
+    await Promise.race([entered.promise, first])
+    rt.archiveBotMemory = () => { throw new Error('archive failed') }
+    await assert.rejects(rt.deleteBot('b'), /archive failed/)
+    await rt.updateBot('b', { permission: 'read-only' })
+  } finally {
+    resume.resolve()
+  }
+  await assert.rejects(first, /The permission changed while editing the Bot/)
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+  assert.equal(rt.botOf('b').permission, 'read-only')
+})
+
+test('issue #3496 R2 a rename follows the new part after adoption and restores the archived title', async t => {
+  const { rt, ctx, home, savedBot, modes } = await permissionEditHost(t)
+  const titles = new Map([['b', 'Writer'], ['b-next', 'Writer']])
+  ctx.sessionTitle.rename = async (session, name) => {
+    titles.set(session.id, name)
+    if (session.id !== 'b' || name !== 'Editor') return
+    const file = join(home, 'state.json')
+    const disk = JSON.parse(readFileSync(file, 'utf8'))
+    disk.bots.b.sessionId = 'b-next'
+    disk.bots.b.segments = [{ sessionId: 'b' }]
+    rmSync(join(home, 'state.lock'))
+    writeFileSync(file, JSON.stringify(disk))
+    await rt.refresh()
+  }
+  await rt.updateBot('b', { name: 'Editor', permission: 'read-only' })
+  assert.equal(savedBot().sessionId, 'b-next')
+  assert.equal(savedBot().name, 'Editor')
+  assert.equal(modes.get('b-next'), 'read-only')
+  assert.deepEqual([...titles], [['b', 'Writer'], ['b-next', 'Editor']])
+})
+
+test('issue #3496 R2 a demoted Main Bot cannot finish a pending section move', async t => {
+  const { rt, savedBot } = await permissionEditHost(t)
+  rt.state.mainBotIds.push('b')
+  const sections = structuredClone(rt.state.sections)
+  const refresh = rt.refresh
+  rt.refresh = async () => {
+    rt.state.mainBotIds = ['a']
+    await refresh()
+  }
+  await assert.rejects(rt.updateBot('b', { section: 'Ops' }, 'b'), /Only the user or a Main Bot/)
+  assert.deepEqual(rt.state.sections, sections)
+  assert.equal(savedBot().sectionId, undefined)
+})
+
+test('issue #3496 R2 a removed room or Bot cannot supply a preset to a fresh Session', async t => {
+  const { rt, modes } = await permissionEditHost(t)
+  const bot = rt.botOf('b')
+  const room = { id: 'r', members: ['b'], permission: 'danger-full-access' }
+  rt.state.rooms.r = room
+  delete rt.state.rooms.r
+  await rt.applyPermission(bot, 'orphan-group', room)
+  delete rt.state.bots.b
+  await rt.applyPermission(bot, 'orphan-chat')
+  assert.deepEqual([...modes], [['b', 'workspace-write']])
+})
+
+test('issue #3496 R2 a part opened during the save observes only committed permissions and joins the edit', async t => {
+  const { rt, home, modes, savedBot } = await permissionEditHost(t)
+  const write = fsp.writeFile
+  let during
+  fsp.writeFile = async (file, ...args) => {
+    if (!during && String(file).startsWith(join(home, 'state.json.'))) {
+      await rt.applyPermission(rt.botOf('b'), 'joining')
+      during = [rt.botOf('b').name, modes.get('b'), modes.get('joining')]
+    }
+    return write(file, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await rt.updateBot('b', { name: 'Editor', permission: 'read-only' })
+  } finally {
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(during, ['Writer', 'workspace-write', 'workspace-write'])
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(modes.get('joining'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+  assert.equal(savedBot().name, 'Editor')
+})
+
+test('issue #3496 R2 a throwing Session setter cannot publish a partial update', async t => {
+  const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
+  const get = ctx.get
+  const presets = get('permissionPresets')
+  ctx.get = name => name === 'permissionPresets' ? {
+    ...presets,
+    set(session, mode) {
+      presets.set(session, mode)
+      if (mode === 'danger-full-access') throw new Error('preset rejected')
+    },
+  } : get(name)
+  await assert.rejects(rt.updateBot('b', { permission: 'danger-full-access', role: 'Review' }), /preset rejected/)
+  assert.equal(rt.botOf('b').role, undefined)
+  assert.equal(savedBot().role, undefined)
+  assert.equal(savedBot().permission, 'workspace-write')
+  assert.equal(modes.get('b'), 'workspace-write')
+})
+
+test('issue #3496 R2 a failed save restores a workspace model and its folder together', async t => {
+  const { rt, modes, savedBot } = await permissionEditHost(t)
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-edit-project-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const before = savedBot()
+  const save = rt.save
+  rt.resolveModel = async ref => ref
+  rt.resolveEffort = async (_ref, level) => level
+  let atSave
+  rt.save = async options => {
+    if (!options?.required) return save(options)
+    const { model, workDir, effort } = rt.botOf('b')
+    atSave = { model, workDir, effort }
+    throw new Error('workspace save failed')
+  }
+  const route = { model: 'deepseek/v4-pro', workDir: await rt.cleanWorkDir(folder), effort: 'high' }
+  try {
+    await assert.rejects(rt.updateBot('b', { ...route, permission: 'read-only' }), /workspace save failed/)
+  } finally {
+    rt.save = save
+  }
+  assert.deepEqual(atSave, route)
+  for (const key of Object.keys(route)) {
+    assert.equal(rt.botOf('b')[key], before[key])
+    assert.equal(savedBot()[key], before[key])
+  }
+  assert.equal(modes.get('b'), 'workspace-write')
+})
+
+test('issue #3496 R2c a save wrapper without callbacks still applies folder and profile edits', async t => {
+  const { rt, ctx, home, savedBot } = await permissionEditHost(t)
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-edit-project-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const save = rt.save
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') titles.push(name) }
+  rt.save = () => save()
+  try {
+    await rt.updateBot('b', { workDir: folder })
+    assert.equal(rt.botOf('b').workDir, await rt.cleanWorkDir(folder))
+    assert.equal(savedBot().workDir, rt.botOf('b').workDir)
+    await rt.updateBot('b', { name: 'Editor', role: 'Review', section: 'Ops' })
+    const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(disk.bots.b.name, 'Editor')
+    assert.equal(disk.bots.b.role, 'Review')
+    assert.equal(disk.bots.b.sectionId, rt.botOf('b').sectionId)
+    assert.deepEqual(disk.sections, [{ id: disk.bots.b.sectionId, name: 'Ops' }])
+    assert.equal(rt.botOf('b').name, 'Editor')
+    assert.equal(rt.botOf('b').role, 'Review')
+    assert.deepEqual(titles, ['Editor'])
+  } finally {
+    rt.save = save
+  }
+})
+
+test('issue #3496 R2c a permission edit without a transaction commit fails and restores the title', async t => {
+  const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
+  const save = rt.save
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') titles.push(name) }
+  rt.save = () => save()
+  try {
+    rt.resolveModel = async ref => ref
+    await assert.rejects(rt.updateBot('b', { name: 'Editor', model: 'deepseek/v4-pro', permission: 'danger-full-access' }),
+      { code: 'roster/no-transaction-commit' })
+  } finally {
+    rt.save = save
+  }
+  assert.deepEqual(titles, ['Editor', 'Writer'])
+  assert.equal(rt.botOf('b').name, 'Writer')
+  assert.equal(rt.botOf('b').permission, 'workspace-write')
+  assert.equal(savedBot().permission, 'workspace-write')
+  assert.equal(rt.botOf('b').model, undefined)
+  assert.equal(savedBot().model, undefined)
+  assert.equal(modes.get('b'), 'workspace-write')
+})
+
+test('issue #3496 R2c a wrapper that leaves the draft staged still retitles the original room once', async t => {
+  const { rt, ctx, home } = await permissionEditHost(t)
+  const room = { id: 'r', members: ['b'], name: 'You, Writer', sessions: {} }
+  rt.state.rooms.r = room
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'r') titles.push(name) }
+  const save = rt.save
+  let stages = 0
+  rt.save = options => {
+    if (options?.stage) {
+      assert.equal(++stages, 1, 'the draft must not trigger another transaction')
+      options.stage()
+    }
+    return save()
+  }
+  try {
+    await rt.updateBot('b', { name: 'Editor', section: 'Ops' })
+  } finally {
+    rt.save = save
+  }
+  assert.equal(rt.state.rooms.r, room)
+  assert.equal(room.name, 'You, Editor')
+  assert.deepEqual(titles, ['You, Editor'])
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(disk.rooms.r.name, room.name)
+  assert.deepEqual(disk.sections, [{ id: rt.botOf('b').sectionId, name: 'Ops' }])
+})
+
+test('issue #3496 R2c a failed follow-up save rolls back the profile, section, room and Session title', async t => {
+  const { rt, ctx, savedBot } = await permissionEditHost(t)
+  const room = { id: 'r', members: ['b'], name: 'You, Writer', sessions: {} }
+  rt.state.rooms.r = room
+  const titles = []
+  ctx.sessionTitle.rename = async (session, name) => { titles.push([session.id, name]) }
+  const before = { ...rt.botOf('b') }
+  const save = rt.save
+  let calls = 0
+  rt.save = async () => {
+    if (++calls === 2) throw new Error('follow-up write failed')
+    return save()
+  }
+  try {
+    await assert.rejects(rt.updateBot('b', { name: 'Editor', role: 'Review', section: 'Ops' }), /follow-up write failed/)
+  } finally {
+    rt.save = save
+  }
+  assert.deepEqual(rt.botOf('b'), before)
+  assert.deepEqual(rt.state.sections, [])
+  assert.equal(rt.state.rooms.r, room)
+  assert.equal(room.name, 'You, Writer')
+  assert.equal(savedBot().name, 'Writer')
+  assert.deepEqual(titles, [['b', 'Editor'], ['b', 'Writer']])
+})
+
+test('issue #3496 an ordinary permission edit does not reload the Bot', async t => {
+  const { rt: host, call, modes, savedBot } = await permissionEditHost(t)
+  const before = host.botOf('b')
+  const response = await call('update-bot', { id: 'b', permission: 'read-only' })
+  assert.equal(response.ok, true, JSON.stringify(response.error))
+  assert.equal(host.botOf('b'), before)
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+})
+
+for (const freshPart of [false, true]) {
+  test(`issue #3496 permission edit survives a store adoption${freshPart ? ' with a new staged part' : ''}`, async t => {
+    const { rt: host, ctx, call, modes, savedBot, reload } = await permissionEditHost(t)
+    const resolve = ctx.sessionController.resolveAgent
+    let adoptedInstructions
+    let reloadOnResolve = true
+    let preparingSession = 'b'
+    let renamed = false
+    ctx.sessionTitle.rename = async () => { renamed = true }
+    ctx.sessionController.resolveAgent = async id => {
+      if (renamed && id === preparingSession && reloadOnResolve) {
+        reloadOnResolve = false
+        adoptedInstructions = await reload()
+        if (freshPart) await host.applyPermission(host.botOf('b'), 'unpublished-part')
+      }
+      return resolve(id)
+    }
+
+    const response = await call('update-bot', { id: 'b', permission: 'read-only', name: 'Editor', role: 'Reviews changes' })
+    assert.equal(reloadOnResolve, false)
+    assert.equal(response.ok, true, JSON.stringify(response.error))
+    assert.equal(modes.get('b'), 'read-only')
+    assert.equal(savedBot().permission, 'read-only')
+    assert.equal(savedBot().name, 'Editor')
+    assert.equal(savedBot().role, 'Reviews changes')
+    assert.equal(savedBot().instructions, adoptedInstructions)
+    if (freshPart) {
+      assert.equal(modes.get('unpublished-part'), 'read-only', 'a part initialized with the adopted Bot joins the staged update')
+      host.botOf('b').sessionId = 'unpublished-part'
+      await host.save()
+      preparingSession = 'unpublished-part'
+    }
+
+    reloadOnResolve = true
+    const second = await call('update-bot', { id: 'b', permission: 'workspace-write' })
+    assert.equal(reloadOnResolve, false)
+    assert.equal(second.ok, true, JSON.stringify(second.error))
+    assert.equal(savedBot().permission, 'workspace-write')
+    assert.equal(savedBot().instructions, adoptedInstructions)
+    assert.equal(savedBot().name, 'Editor')
+    assert.equal(modes.get(preparingSession), 'workspace-write')
+    await reload()
+    assert.equal(host.botOf('b').permission, 'workspace-write')
+  })
+}
+
+test('issue #3496 a Bot being deleted cannot receive an outstanding permission edit', async t => {
+  const { rt: host, ctx, modes } = await permissionEditHost(t)
+  const prepared = Promise.withResolvers()
+  const releasePrepare = Promise.withResolvers()
+  const deleting = Promise.withResolvers()
+  const releaseDelete = Promise.withResolvers()
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async id => {
+    prepared.resolve()
+    await releasePrepare.promise
+    return resolve(id)
+  }
+  host.onBotDelete(async id => {
+    if (id !== 'b') return
+    deleting.resolve()
+    await releaseDelete.promise
+  })
+  const editing = assert.rejects(host.updateBot('b', { permission: 'read-only' }), /Unknown Bot/)
+  let deletion
+  try {
+    await Promise.race([prepared.promise, editing])
+    deletion = host.deleteBot('b')
+    await Promise.race([deleting.promise, deletion])
+    releasePrepare.resolve()
+    await editing
+    assert.equal(modes.get('b'), 'workspace-write')
+  } finally {
+    releasePrepare.resolve()
+    releaseDelete.resolve()
+    await deletion
+  }
+  assert.equal(host.botOf('b'), undefined)
+})
+
+test('issue #3496 a concurrent failed deletion still restores the renamed Session title', async t => {
+  const { rt: host, ctx } = await permissionEditHost(t)
+  const renames = []
+  const renamed = Promise.withResolvers()
+  const releaseRename = Promise.withResolvers()
+  ctx.sessionTitle.rename = async (session, name) => {
+    renames.push({ sessionId: session.id, name })
+    if (name === 'Renamed') {
+      renamed.resolve()
+      await releaseRename.promise
+    }
+  }
+  const deleting = Promise.withResolvers()
+  const releaseDelete = Promise.withResolvers()
+  host.onBotDelete(async id => {
+    if (id !== 'b') return
+    deleting.resolve()
+    await releaseDelete.promise
+    throw new Error('delete hook failed')
+  })
+  const editing = assert.rejects(host.updateBot('b', { name: 'Renamed', permission: 'read-only' }), /Unknown Bot/)
+  let deletion
+  try {
+    await Promise.race([renamed.promise, editing])
+    deletion = host.deleteBot('b')
+    await Promise.race([deleting.promise, deletion])
+    releaseRename.resolve()
+    await editing
+  } finally {
+    releaseRename.resolve()
+    releaseDelete.resolve()
+    if (deletion !== undefined) await deletion.catch(() => {})
+  }
+  assert.equal(host.botOf('b')?.name, 'Writer', 'the failed deletion keeps the Bot with its original name')
+  assert.deepEqual(renames, [
+    { sessionId: 'b', name: 'Renamed' },
+    { sessionId: 'b', name: 'Writer' },
+  ], 'the update catch restores the original Session title')
 })
 
 // Regression for #1095 (orphan half): buildBot/createRoom archive their Session when

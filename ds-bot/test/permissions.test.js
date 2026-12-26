@@ -61,9 +61,11 @@ test('a Bot\'s preset is set on its chat and its group Sessions', async () => {
 })
 
 test('a fresh Session gets the Bot\'s preset, and a Bot without one keeps the default', async () => {
-  const { rt, writes } = runtime()
-  await rt.applyPermission({ id: 'b1' }, 'fresh')
-  await rt.applyPermission({ id: 'b1', permission: 'workspace-write' }, 'fresh')
+  const { rt, writes, bots } = runtime()
+  bots.b1 = { id: 'b1' }
+  await rt.applyPermission(bots.b1, 'fresh')
+  bots.b1.permission = 'workspace-write'
+  await rt.applyPermission(bots.b1, 'fresh')
   assert.deepEqual(writes, ['fresh=workspace-write'])
 })
 
