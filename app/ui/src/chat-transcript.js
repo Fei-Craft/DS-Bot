@@ -2093,6 +2093,11 @@ export const Transcript = memo(function Transcript({
     const located = locateAnchorInLoaded(target.anchor)
     if (located.found) {
       clearEarlierObserver()
+      // If a child layout flush (e.g. `useTurnFacts` hydrating `BtwTurnTail` / `LearningTurnTail`)
+      // mounted the anchor after `SessionTranscript`'s `useLayoutEffect` ran, position it now.
+      if ((located.el || (target.positionAttempts ?? 0) === 0) && !restoreSettleRafRef.current) {
+        restorePositionRef.current?.(node)
+      }
       return
     }
     if (located.collapsed) {

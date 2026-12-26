@@ -1615,11 +1615,11 @@ const baseTurnTailKey = key => (
     : key
 )
 
-const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions, rowKey }) {
+const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions, rowKey, turnFacts }) {
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
   return h(Fragment, null,
-    h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey: rowKey ? `${rowKey}:btw` : undefined }),
-    h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey: rowKey ? `${rowKey}:learning` : undefined }))
+    h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey: rowKey ? `${rowKey}:btw` : undefined, facts: turnFacts }),
+    h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions, rowKey: rowKey ? `${rowKey}:learning` : undefined, facts: turnFacts }))
 })
 
 const EMPTY_SPEAKERS = new Set()
@@ -1639,7 +1639,7 @@ function renderTranscriptRows(props) {
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,
-    openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId = null,
+    openSessionFile, revealSessionFolder, turnFileMentions, turnFacts, feedback, confirmedFeedbackId = null,
     onSelectFeedback, onRetractFeedback, earlierPartsProps,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   } = props
@@ -1774,7 +1774,7 @@ function renderTranscriptRows(props) {
           lang,
         })
         case 'turn-error': return h(TurnErrorRow, { row, bot, sessionId, useRoster, useTurnClock, actions, lang, rowKey })
-        case 'turn-tail': return h(TurnTailRow, { row, sessionId, useRoster: resolvedUseRoster, actions, lang, rowKey })
+        case 'turn-tail': return h(TurnTailRow, { row, sessionId, useRoster: resolvedUseRoster, actions, lang, rowKey, turnFacts })
         default: return null
       }
     }
@@ -2285,6 +2285,7 @@ export function SessionTranscript({
   const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
   const turnFactsRef = useRef(turnFacts)
   turnFactsRef.current = turnFacts
+  const stableTurnFacts = useMemo(() => turnFactsRef.current, [turnSig, sessionId])
   // Sync turn facts (`{ turns, openTurn }`) during layout before paint so `BtwTurnTail` /
   // `LearningTurnTail` read fresh turn boundaries without racing `measureMountedSlice()`,
   // keyed on `turnSig` so non-turn streaming chunks never fan out re-renders.
@@ -2744,18 +2745,19 @@ export function SessionTranscript({
     const measured = measuredHeightsRef.current.map
     const rowHeightCtx = { classic, showThinking, roster, sessionId, rooms: roster?.rooms, visibleTurnTails }
     const offsets = new Float64Array(n + 1)
+    const staleTurnTailKeys = []
     let acc = 0
     for (let i = 0; i < n; i += 1) {
       offsets[i] = acc
       if (skipLeadingPartStartKey !== null && rows[i].key === skipLeadingPartStartKey) continue
       const real = measured.get(rows[i].key)
-      // Structurally hidden rows and dismissed off-screen `turn-tail` rows collapse to 0
-      // (pruning stale `real > 0`); newly visible `turn-tail` rows prune stale `real === 0`
-      // so cached empty measurements never override the non-zero estimate.
+      // Structurally hidden rows and dismissed off-screen `turn-tail` rows collapse to 0;
+      // newly visible `turn-tail` rows ignore stale `real === 0` via `resolveVirtualRowHeight`,
+      // and stale cache entries are pruned in `useLayoutEffect` so this `useMemo` stays pure.
       const resolvedH = resolveVirtualRowHeight(rows[i], real, rowHeightCtx)
       if (rows[i].kind === 'turn-tail' && real !== undefined) {
         if ((resolvedH === 0 && real > 0) || (resolvedH > 0 && real === 0)) {
-          measured.delete(rows[i].key)
+          staleTurnTailKeys.push(rows[i].key)
         }
       }
       acc += resolvedH
@@ -2819,7 +2821,10 @@ export function SessionTranscript({
       const needsLiveMetrics = wasFollowingRef.current || heightsDirtyRef.current || !activeMetrics.scrollTopSynced || reenteringVirtual
       const scroller = scrollerRef?.current
       const liveFlow = needsLiveMetrics && scroller ? scroller.querySelector?.('[data-bt-flow]') : null
-      const effectiveTop = needsLiveMetrics
+      const holdPendingRestoreTop = restorePendingRef.current
+        && (scroller?.scrollTop ?? 0) === 0
+        && activeMetrics.scrollTop > 0
+      const effectiveTop = needsLiveMetrics && !holdPendingRestoreTop
         ? (scroller?.scrollTop ?? Math.max(0, acc - vh))
         : activeMetrics.scrollTop
       const effectiveFlowTop = liveFlow ? computeVirtualOriginTop(scroller, liveFlow) : activeMetrics.flowTop
@@ -2907,6 +2912,7 @@ export function SessionTranscript({
       totalPx: acc,
       firstKey,
       markers,
+      staleTurnTailKeys,
       livePrependDelta,
       offsets,
     }
@@ -3144,6 +3150,16 @@ export function SessionTranscript({
         topPx: virtualLayout.topPx,
         firstKey: virtualLayout.firstKey,
         markers: virtualLayout.markers,
+      }
+      if (virtualLayout.staleTurnTailKeys.length > 0) {
+        const bucket = measuredHeightsRef.current
+        let pruned = false
+        for (const key of virtualLayout.staleTurnTailKeys) {
+          if (bucket.map.delete(key)) pruned = true
+        }
+        if (pruned && bucket.width > 0) {
+          writeCachedRowHeights(sessionId, bucket.width, bucket.map, rowModeKey)
+        }
       }
       measureMountedSlice()
       if (
@@ -3538,7 +3554,7 @@ export function SessionTranscript({
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,
-    openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId,
+    openSessionFile, revealSessionFolder, turnFileMentions, turnFacts: stableTurnFacts, feedback, confirmedFeedbackId,
     onSelectFeedback: handleSelectFeedback, onRetractFeedback: handleRetractFeedback, earlierPartsProps,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   }), [
@@ -3546,7 +3562,7 @@ export function SessionTranscript({
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,
-    openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId,
+    openSessionFile, revealSessionFolder, turnFileMentions, stableTurnFacts, feedback, confirmedFeedbackId,
     handleSelectFeedback, handleRetractFeedback, earlierPartsProps,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   ])

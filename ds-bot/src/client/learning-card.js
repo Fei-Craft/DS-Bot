@@ -148,9 +148,10 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
   }, change)
 }
 
-function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }) {
+function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const roster = useRoster(value => value)
-  const facts = useTurnFacts(sessionId, actions)
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === undefined)
+  const facts = propFacts ?? storeFacts
   useFailedAnswersVersion()
   const bot = roster.byId?.[sessionId]
   // A proposal answered in another window or turn takes its failure with it, so the shared

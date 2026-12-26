@@ -1147,6 +1147,19 @@ test('P1-26 & P1-29 end-to-end Transcript: evicted >250-event DM restores delive
     }
     return origGetBCR.call(this)
   }
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollTop')
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollHeight')
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'clientHeight')
+  const origClientWidthDesc = Object.getOwnPropertyDescriptor(elProto, 'clientWidth')
+  const origSetAttr = elProto.setAttribute
+  elProto.setAttribute = function (name, value) {
+    origSetAttr.call(this, name, value)
+    if (name === 'data-bt-scroll') patchScroller(this)
+    if (name === 'data-bt-flow' && !this.__flowPatched) {
+      this.__flowPatched = true
+      Object.defineProperty(this, 'clientWidth', { get: () => 600, configurable: true })
+    }
+  }
   const patchScroller = (node) => {
     if (!node || node.__patched) return
     node.__patched = true
@@ -1159,7 +1172,10 @@ test('P1-26 & P1-29 end-to-end Transcript: evicted >250-event DM restores delive
     Object.defineProperty(node, 'clientHeight', { get: () => clientHeight, configurable: true })
     Object.defineProperty(node, 'clientWidth', { get: () => 600, configurable: true })
     const flow = node.querySelector?.('[data-bt-flow]')
-    if (flow) Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    if (flow && !flow.__flowPatched) {
+      flow.__flowPatched = true
+      Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    }
   }
 
   // Build a >250-event session (70 turns = 281 events, exceeding MAX_CACHED_SESSION_EVENTS=250)
@@ -1339,6 +1355,11 @@ test('P1-26 & P1-29 end-to-end Transcript: evicted >250-event DM restores delive
     clearScrollPositionCache()
     flushSync(() => { root.unmount() })
     host.remove()
+    elProto.setAttribute = origSetAttr
+    if (origScrollTopDesc) Object.defineProperty(elProto, 'scrollTop', origScrollTopDesc)
+    if (origScrollHeightDesc) Object.defineProperty(elProto, 'scrollHeight', origScrollHeightDesc)
+    if (origClientHeightDesc) Object.defineProperty(elProto, 'clientHeight', origClientHeightDesc)
+    if (origClientWidthDesc) Object.defineProperty(elProto, 'clientWidth', origClientWidthDesc)
     elProto.getBoundingClientRect = origGetBCR
     if (!hadFirstElementChild) delete elProto.firstElementChild
     if (!hadNextElementSibling) delete elProto.nextElementSibling
@@ -1935,6 +1956,19 @@ test('PR #4710 R4 review: cancelling pending virtualized restore at scrollTop=0 
     }
     return origGetBCR.call(this)
   }
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollTop')
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollHeight')
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'clientHeight')
+  const origClientWidthDesc = Object.getOwnPropertyDescriptor(elProto, 'clientWidth')
+  const origSetAttr = elProto.setAttribute
+  elProto.setAttribute = function (name, value) {
+    origSetAttr.call(this, name, value)
+    if (name === 'data-bt-scroll') patchScroller(this)
+    if (name === 'data-bt-flow' && !this.__flowPatched) {
+      this.__flowPatched = true
+      Object.defineProperty(this, 'clientWidth', { get: () => 600, configurable: true })
+    }
+  }
   const patchScroller = (node) => {
     if (!node || node.__patched) return
     node.__patched = true
@@ -1947,7 +1981,10 @@ test('PR #4710 R4 review: cancelling pending virtualized restore at scrollTop=0 
     Object.defineProperty(node, 'clientHeight', { get: () => clientHeight, configurable: true })
     Object.defineProperty(node, 'clientWidth', { get: () => 600, configurable: true })
     const flow = node.querySelector?.('[data-bt-flow]')
-    if (flow) Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    if (flow && !flow.__flowPatched) {
+      flow.__flowPatched = true
+      Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    }
   }
 
   // Full 80-turn session; tail window starts at turn 41 (40 turns = 80+ committed rows > 48 -> virtualized!)
@@ -2085,6 +2122,11 @@ test('PR #4710 R4 review: cancelling pending virtualized restore at scrollTop=0 
     clearScrollPositionCache()
     flushSync(() => { root.unmount() })
     host.remove()
+    elProto.setAttribute = origSetAttr
+    if (origScrollTopDesc) Object.defineProperty(elProto, 'scrollTop', origScrollTopDesc)
+    if (origScrollHeightDesc) Object.defineProperty(elProto, 'scrollHeight', origScrollHeightDesc)
+    if (origClientHeightDesc) Object.defineProperty(elProto, 'clientHeight', origClientHeightDesc)
+    if (origClientWidthDesc) Object.defineProperty(elProto, 'clientWidth', origClientWidthDesc)
     elProto.getBoundingClientRect = origGetBCR
     if (!hadFirstElementChild) delete elProto.firstElementChild
     if (!hadNextElementSibling) delete elProto.nextElementSibling
@@ -2312,6 +2354,19 @@ test('PR #4710 R5 review: downward jump across bottomSpacer refreshes negative-o
     }
     return origGetBCR.call(this)
   }
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollTop')
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollHeight')
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'clientHeight')
+  const origClientWidthDesc = Object.getOwnPropertyDescriptor(elProto, 'clientWidth')
+  const origSetAttr = elProto.setAttribute
+  elProto.setAttribute = function (name, value) {
+    origSetAttr.call(this, name, value)
+    if (name === 'data-bt-scroll') patchScroller(this)
+    if (name === 'data-bt-flow' && !this.__flowPatched) {
+      this.__flowPatched = true
+      Object.defineProperty(this, 'clientWidth', { get: () => 600, configurable: true })
+    }
+  }
   const patchScroller = (node) => {
     if (!node || node.__patched) return
     node.__patched = true
@@ -2324,7 +2379,10 @@ test('PR #4710 R5 review: downward jump across bottomSpacer refreshes negative-o
     Object.defineProperty(node, 'clientHeight', { get: () => clientHeight, configurable: true })
     Object.defineProperty(node, 'clientWidth', { get: () => 600, configurable: true })
     const flow = node.querySelector?.('[data-bt-flow]')
-    if (flow) Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    if (flow && !flow.__flowPatched) {
+      flow.__flowPatched = true
+      Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    }
   }
 
   const fullRecords = []
@@ -2454,6 +2512,11 @@ test('PR #4710 R5 review: downward jump across bottomSpacer refreshes negative-o
     clearScrollPositionCache()
     flushSync(() => { root.unmount() })
     host.remove()
+    elProto.setAttribute = origSetAttr
+    if (origScrollTopDesc) Object.defineProperty(elProto, 'scrollTop', origScrollTopDesc)
+    if (origScrollHeightDesc) Object.defineProperty(elProto, 'scrollHeight', origScrollHeightDesc)
+    if (origClientHeightDesc) Object.defineProperty(elProto, 'clientHeight', origClientHeightDesc)
+    if (origClientWidthDesc) Object.defineProperty(elProto, 'clientWidth', origClientWidthDesc)
     elProto.getBoundingClientRect = origGetBCR
     if (!hadFirstElementChild) delete elProto.firstElementChild
     if (!hadNextElementSibling) delete elProto.nextElementSibling
@@ -3038,5 +3101,372 @@ test('PR #4710 R8 review: virtualized loadEarlier preserves scroll position when
     )
   } finally {
     domP2.cleanup()
+  }
+})
+
+test('PR #4710 R9 review: useTurnFacts layout subscription hydrates non-virtualized turn-tail:N:btw anchor before maybeAdvanceAnchorRestore without spurious session-page RPC, and virtualLayout holds pending restore top across heightsDirty', async () => {
+  // Part A [P1 — Neon XHigh]: Non-virtualized (<=48 rows) evicted DM reloading with `hasMore: true`
+  // and a cached `turn-tail:6:btw` anchor must hydrate `BtwTurnTail` synchronously via `useLayoutEffect`
+  // before `maybeAdvanceAnchorRestore` runs, restoring exact scrollTop with 0 `session-page` RPCs.
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCancelRaf = globalThis.cancelAnimationFrame
+  const prevRo = globalThis.ResizeObserver
+  const prevFetch = globalThis.fetch
+  const prevCall = globalThis.__vsFixCall
+
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false
+  let rafSeq = 1
+  const rafQueue = new Map()
+  globalThis.requestAnimationFrame = (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id }
+  globalThis.cancelAnimationFrame = (id) => { rafQueue.delete(id) }
+  const runRafs = () => {
+    const pending = [...rafQueue.values()]
+    rafQueue.clear()
+    for (const cb of pending) cb(16)
+  }
+  globalThis.ResizeObserver = class MockRO {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const elProto = Object.getPrototypeOf(host)
+  const origGetBCR = elProto.getBoundingClientRect
+  const hadFirstElementChild = 'firstElementChild' in elProto
+  const hadNextElementSibling = 'nextElementSibling' in elProto
+  const hadIsConnected = 'isConnected' in elProto
+  const hadParentElement = 'parentElement' in elProto
+  const hadClosest = 'closest' in elProto
+  if (!hadFirstElementChild) {
+    Object.defineProperty(elProto, 'firstElementChild', {
+      get() { return this.childNodes?.find(n => n.nodeType === 1) ?? null },
+      configurable: true,
+    })
+  }
+  if (!hadNextElementSibling) {
+    Object.defineProperty(elProto, 'nextElementSibling', {
+      get() {
+        const siblings = this.parentNode?.childNodes
+        if (!siblings) return null
+        const idx = siblings.indexOf(this)
+        if (idx < 0) return null
+        for (let i = idx + 1; i < siblings.length; i += 1) {
+          if (siblings[i].nodeType === 1) return siblings[i]
+        }
+        return null
+      },
+      configurable: true,
+    })
+  }
+  if (!hadParentElement) {
+    Object.defineProperty(elProto, 'parentElement', {
+      get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null },
+      configurable: true,
+    })
+  }
+  if (!hadClosest) {
+    elProto.closest = function (selector) {
+      let cur = this
+      while (cur && cur.nodeType === 1) {
+        if (typeof cur.matches === 'function' && cur.matches(selector)) return cur
+        const attrMatch = /^\[([a-zA-Z0-9_-]+)\]$/.exec(selector)
+        if (attrMatch && cur.hasAttribute?.(attrMatch[1])) return cur
+        cur = cur.parentNode
+      }
+      return null
+    }
+  }
+  if (!hadIsConnected) {
+    Object.defineProperty(elProto, 'isConnected', {
+      get() {
+        let n = this
+        while (n.parentNode) n = n.parentNode
+        return n === document || n === document.documentElement || n === document.body
+      },
+      configurable: true,
+    })
+  }
+
+  const clientHeight = 600
+  const scrollMap = new WeakMap()
+  const scrollerOf = (el) => {
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      if (cur.hasAttribute?.('data-bt-scroll')) return cur
+      cur = cur.parentNode
+    }
+    return null
+  }
+  const heightOfChild = (child) => {
+    if (child.getAttribute?.('data-bt-vspacer')) {
+      return Number.parseFloat(child.style?.height || child.style?.getPropertyValue?.('height') || '0') || 0
+    }
+    if (child.hasAttribute?.('data-bt-running')) return 0
+    if (child.querySelector?.('[data-bt-empty]')) return 0
+    return 120
+  }
+  const flowHeightOf = (scroller) => {
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
+    if (!flow) return clientHeight
+    let docY = 0
+    for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
+      const hPx = heightOfChild(child)
+      if (hPx > 0) docY += hPx + (child.getAttribute?.('data-bt-vspacer') ? 0 : 6)
+    }
+    return Math.max(clientHeight, docY)
+  }
+  const getScrollTop = (scroller) => {
+    const raw = scrollMap.get(scroller) ?? 0
+    return Math.max(0, Math.min(raw, Math.max(0, flowHeightOf(scroller) - clientHeight)))
+  }
+  elProto.getBoundingClientRect = function () {
+    const scroller = scrollerOf(this)
+    if (!scroller) return origGetBCR.call(this)
+    if (this === scroller) return { top: 0, bottom: clientHeight, left: 0, right: 600, width: 600, height: clientHeight }
+    const flow = scroller.querySelector?.('[data-bt-flow]')
+    const curTop = getScrollTop(scroller)
+    if (this === flow) return { top: -curTop, bottom: flowHeightOf(scroller) - curTop, left: 0, right: 600, width: 600, height: flowHeightOf(scroller) }
+    let docY = 0
+    for (let child = flow?.firstElementChild; child; child = child.nextElementSibling) {
+      const hPx = heightOfChild(child)
+      if (child === this || (typeof child.contains === 'function' && child.contains(this))) {
+        return { top: docY - curTop, bottom: docY + hPx - curTop, left: 0, right: 600, width: 600, height: hPx }
+      }
+      if (hPx > 0) docY += hPx + (child.getAttribute?.('data-bt-vspacer') ? 0 : 6)
+    }
+    return origGetBCR.call(this)
+  }
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollTop')
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'scrollHeight')
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(elProto, 'clientHeight')
+  const origClientWidthDesc = Object.getOwnPropertyDescriptor(elProto, 'clientWidth')
+  const origSetAttr = elProto.setAttribute
+  elProto.setAttribute = function (name, value) {
+    origSetAttr.call(this, name, value)
+    if (name === 'data-bt-scroll') patchScroller(this)
+    if (name === 'data-bt-flow' && !this.__flowPatched) {
+      this.__flowPatched = true
+      Object.defineProperty(this, 'clientWidth', { get: () => 600, configurable: true })
+    }
+  }
+  const patchScroller = (node) => {
+    if (!node || node.__patched) return
+    node.__patched = true
+    Object.defineProperty(node, 'scrollTop', {
+      get: () => getScrollTop(node),
+      set: (v) => { scrollMap.set(node, Math.max(0, Math.min(v, Math.max(0, flowHeightOf(node) - clientHeight)))) },
+      configurable: true,
+    })
+    Object.defineProperty(node, 'scrollHeight', { get: () => flowHeightOf(node), configurable: true })
+    Object.defineProperty(node, 'clientHeight', { get: () => clientHeight, configurable: true })
+    Object.defineProperty(node, 'clientWidth', { get: () => 600, configurable: true })
+    const flow = node.querySelector?.('[data-bt-flow]')
+    if (flow && !flow.__flowPatched) {
+      flow.__flowPatched = true
+      Object.defineProperty(flow, 'clientWidth', { get: () => 600, configurable: true })
+    }
+  }
+
+  // 8 turns -> 24 committed rows (<= TAIL_MOUNT_THRESHOLD & <= 48, non-virtualized!), with a BTW card on turn 5 (user seq = 18).
+  const tail8 = makeTurnLog(8, { sessionId: 's-r9-btw' }).events.map(event => ({ type: 'event', event }))
+  const shortB = makeTurnLog(3, { sessionId: 's-r9-b' }).events.map(event => ({ type: 'event', event }))
+  const snapshots = {
+    's-r9-btw': { records: tail8, hasMore: true },
+    's-r9-b': { records: shortB, hasMore: false },
+  }
+  let sessionPageCalls = 0
+  let pageDiag = ''
+  globalThis.__vsFixCall = async (endpoint) => {
+    if (endpoint === 'session-page') {
+      sessionPageCalls += 1
+      const sc = scrollerRef.current
+      const keys = sc ? [...sc.querySelectorAll('[data-bt-row-key]')].map(e => e.getAttribute('data-bt-row-key')) : []
+      pageDiag = `calls=${sessionPageCalls}, factsHas=${factsBySid.has('s-r9-btw')}, turnsSize=${factsBySid.get('s-r9-btw')?.turns?.size ?? -1}, listeners=${factListeners.get('s-r9-btw')?.size ?? 0}, scH=${sc?.clientHeight}, scrollTop=${sc?.scrollTop}, rowKeys=${keys.join(',')}`
+      return { records: [], hasMore: false }
+    }
+    return {}
+  }
+  globalThis.fetch = async (url) => {
+    const id = new URL(url, 'http://localhost/').searchParams.get('id')
+    const spec = snapshots[id] ?? { records: [], hasMore: false }
+    const cursor = spec.records.at(-1)?.event?.seq ?? 0
+    const frame = { type: 'snapshot', header: { id, cwd: '/repo' }, records: spec.records, cursor, hasMore: spec.hasMore }
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`event: frame\ndata: ${JSON.stringify(frame)}\n\n`))
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } })
+  }
+
+  const factsBySid = new Map()
+  const factListeners = new Map()
+  const emptyFacts = { turns: new Map(), openTurn: undefined, closingReplies: new Map(), userMessages: [] }
+  const actions = {
+    openSession() {},
+    openFile() {},
+    revealFolder() {},
+    noteTurnTime() {},
+    noteLive() {},
+    noteTurnFacts(sid, facts) {
+      if (facts) factsBySid.set(sid, facts)
+      else factsBySid.delete(sid)
+      for (const fn of factListeners.get(sid) ?? []) fn()
+    },
+    turnFacts: sid => factsBySid.get(sid) ?? emptyFacts,
+    watchTurns(sid, fn) {
+      let set = factListeners.get(sid)
+      if (!set) { set = new Set(); factListeners.set(sid, set) }
+      set.add(fn)
+      return () => { set.delete(fn) }
+    },
+  }
+
+  clearScrollPositionCache()
+  const root = createRoot(host)
+  const scrollerRef = { current: null }
+  const feed = { on: () => () => {} }
+  const botA = { id: 's-r9-btw', name: 'BotA', sessionId: 's-r9-btw', parts: [] }
+  const botB = { id: 's-r9-b', name: 'BotB', sessionId: 's-r9-b', parts: [] }
+  const roster = {
+    ready: true,
+    bots: [botA, botB],
+    byId: { 's-r9-btw': botA, 's-r9-b': botB },
+    rooms: [],
+    roomsById: {},
+    prefs: {},
+    exchangeTurns: {},
+    questions: {},
+    btwCards: {
+      's-r9-btw': [{ id: 'btw-t5', partId: 's-r9-btw', anchorSeq: 18, status: 'done', question: 'Turn 5?', answer: 'Hydrated!' }],
+    },
+  }
+  const hooks = {
+    useRoster: pick => pick(roster),
+    useUi: pick => pick({ messageJump: null, reactions: {}, visits: {} }),
+    useSessionStatus: pick => pick(new Map()),
+  }
+  const renderSession = (id, key = id) => {
+    flushSync(() => {
+      root.render(h(Transcript, {
+        key,
+        sessionId: id,
+        activeSessionId: id,
+        viewedSessionId: id,
+        isRoom: false,
+        isAgent: false,
+        isClassic: false,
+        bot: roster.byId[id],
+        roster,
+        actions,
+        scrollerRef,
+        hooks,
+        feed,
+        pending: [],
+        transcriptPending: [],
+        name: roster.byId[id].name,
+      }))
+    })
+    patchScroller(scrollerRef.current)
+  }
+
+  try {
+    // 1. Open non-virtualized session A, scroll directly to turn-tail:5:btw, and switch to B.
+    renderSession('s-r9-btw', 'r9-1')
+    await flushPassive()
+    runRafs()
+    await flushPassive()
+    const btwEl = scrollerRef.current.querySelector('[data-bt-row-key="turn-tail:5:btw"]')
+    assert.ok(btwEl, 'turn-tail:5:btw must mount in non-virtualized DM')
+    const targetTop = Math.round(scrollerRef.current.scrollTop + btwEl.getBoundingClientRect().top)
+    assert.ok(targetTop > 400, `expected turn-tail:5:btw well below top (got ${targetTop})`)
+    scrollerRef.current.scrollTop = targetTop
+    scrollerRef.current.dispatchEvent({ type: 'scroll', bubbles: false })
+    await flushPassive()
+
+    renderSession('s-r9-b', 'r9-b1')
+    await flushPassive()
+    const cached = getCachedScrollPosition('s-r9-btw')
+    assert.equal(cached?.anchor?.key, 'turn-tail:5:btw', `expected cached turn-tail:5:btw anchor: ${JSON.stringify(cached)}`)
+    assert.equal(factsBySid.has('s-r9-btw'), false, 'turnFacts cleared on switch away')
+
+    // 2. Return to evicted non-virtualized session A (hasMore: true, empty turnFacts):
+    // useTurnFacts layout subscription must hydrate BtwTurnTail BEFORE maybeAdvanceAnchorRestore,
+    // positioning cleanly with 0 spurious session-page RPCs!
+    sessionPageCalls = 0
+    renderSession('s-r9-btw', 'r9-2')
+    await flushPassive()
+    runRafs()
+    await flushPassive()
+    assert.equal(sessionPageCalls, 0, `P1: returning to non-virtualized turn-tail:5:btw must issue 0 spurious session-page RPCs (${pageDiag})`)
+    assert.ok(
+      Math.abs(scrollerRef.current.scrollTop - targetTop) <= 2,
+      `P1: returning to non-virtualized turn-tail:5:btw must restore exact scrollTop (expected=${targetTop}, got=${scrollerRef.current.scrollTop})`,
+    )
+  } finally {
+    clearScrollPositionCache()
+    flushSync(() => { root.unmount() })
+    host.remove()
+    elProto.setAttribute = origSetAttr
+    if (origScrollTopDesc) Object.defineProperty(elProto, 'scrollTop', origScrollTopDesc)
+    if (origScrollHeightDesc) Object.defineProperty(elProto, 'scrollHeight', origScrollHeightDesc)
+    if (origClientHeightDesc) Object.defineProperty(elProto, 'clientHeight', origClientHeightDesc)
+    if (origClientWidthDesc) Object.defineProperty(elProto, 'clientWidth', origClientWidthDesc)
+    elProto.getBoundingClientRect = origGetBCR
+    if (!hadFirstElementChild) delete elProto.firstElementChild
+    if (!hadNextElementSibling) delete elProto.nextElementSibling
+    if (!hadIsConnected) delete elProto.isConnected
+    if (!hadParentElement) delete elProto.parentElement
+    if (!hadClosest) delete elProto.closest
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCancelRaf
+    globalThis.ResizeObserver = prevRo
+    globalThis.fetch = prevFetch
+    globalThis.__vsFixCall = prevCall
+  }
+
+  // Part B [P2 — Neon XHigh]: While restore is pending (`restorePendingRef=true`, `scroller.scrollTop=0`,
+  // `activeMetrics.scrollTop=4000`), a `heightsDirtyRef=true` re-render must NOT drop `effectiveTop`
+  // to `0` (`start = 0`) and collapse `topSpacer`.
+  const rowHeights = new Map()
+  const domH = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120, rowHeights })
+  const rootH = createRoot(domH.flow)
+  const logH = makeTurnLog(45, { sessionId: 's-r9-hold' })
+  const botH = { id: 's-r9-hold', name: 'Bot', sessionId: 's-r9-hold', parts: [] }
+  const rosterH = { ready: true, bots: [botH], byId: { 's-r9-hold': botH }, rooms: [], roomsById: {}, prefs: {} }
+  const renderH = (curLog) => flushSync(() => {
+    rootH.render(h(SessionTranscript, {
+      log: curLog,
+      sessionId: 's-r9-hold',
+      bot: botH,
+      roster: rosterH,
+      actions: { openSession() {}, noteTurnTime() {} },
+      scrollerRef: { current: domH.scroller },
+      following: false,
+      followRef: { current: false },
+      initialScrollTop: 4000,
+      onDeferState: () => {},
+      onTailHydrated: () => 'pending',
+    }))
+  })
+  try {
+    renderH(logH)
+    await flushPassive()
+    // Initial commit measured rows at 120px vs ~78px estimate -> heightsDirtyRef.current === true!
+    // Trigger another render BEFORE rAF sync() while restore is still pending at scroller.scrollTop=0.
+    const topBefore = domH.flow.querySelector('[data-bt-vspacer="top"]')
+    assert.ok(topBefore && Number.parseFloat(topBefore.style.height) > 1000, 'initial pending restore mounts tall topSpacer')
+    renderH({ ...logH, revision: logH.revision + 1 })
+    const topAfter = domH.flow.querySelector('[data-bt-vspacer="top"]')
+    assert.ok(
+      topAfter && Number.parseFloat(topAfter.style.height) > 1000,
+      `P2: virtualLayout must hold activeMetrics.scrollTop while restorePendingRef=true even when heightsDirtyRef=true (got ${topAfter?.style?.height})`,
+    )
+  } finally {
+    flushSync(() => { rootH.unmount() })
+    domH.cleanup()
   }
 })

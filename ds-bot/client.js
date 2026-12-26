@@ -83772,9 +83772,9 @@ function BtwCardView({ card, compact: compact2 = false, sessionId, actions, onDe
 }
 function useTurnFacts(sessionId, actions, active = true) {
   const [facts2, setFacts] = (0, import_react70.useState)(() => active ? actions.turnFacts(sessionId) : EMPTY_TURN_FACTS2);
-  (0, import_react70.useEffect)(() => {
+  (0, import_react70.useLayoutEffect)(() => {
     if (!active) {
-      setFacts(EMPTY_TURN_FACTS2);
+      setFacts((current2) => current2 === EMPTY_TURN_FACTS2 ? current2 : EMPTY_TURN_FACTS2);
       return void 0;
     }
     let live2 = true;
@@ -83814,9 +83814,10 @@ function BtwTail({ ctx }) {
     (0, import_react70.createElement)(BtwCardView, { card, compact: true, sessionId, actions })
   ));
 }
-function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey }) {
+function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const partCards = useSessionBtwCards(useRoster, sessionId);
-  const facts2 = useTurnFacts(sessionId, actions, partCards.length > 0);
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === void 0 && partCards.length > 0);
+  const facts2 = propFacts ?? storeFacts;
   const cards = partCards.length > 0 ? tailCards(partCards, turn, facts2?.turns) : EMPTY_CARDS;
   if (cards.length === 0) return null;
   return (0, import_react70.createElement)("div", {
@@ -117736,9 +117737,10 @@ function ProposalCard({ proposal, initialError = "", onFailure, onResolved, acti
     })
   }, change);
 }
-function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey }) {
+function LearningProposals({ turn, dock, sessionId, useRoster, actions, rowKey, facts: propFacts }) {
   const roster = useRoster((value) => value);
-  const facts2 = useTurnFacts(sessionId, actions);
+  const storeFacts = useTurnFacts(sessionId, actions, propFacts === void 0);
+  const facts2 = propFacts ?? storeFacts;
   useFailedAnswersVersion();
   const bot = roster.byId?.[sessionId];
   const settledIds = (bot === void 0 ? [] : roster.learningSettled?.[bot.id] ?? []).map((entry) => entry.id);
