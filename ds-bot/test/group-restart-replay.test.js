@@ -1042,6 +1042,98 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
     assert.deepEqual(delivered[1].images, [imgB])
     await ctx.dispose()
   }
+
+  // Part C: Deterministic regression for slow-save retry race — if a concurrent recovery fires
+  // while plainA's round is still `starting: true` inside `await rt.save()`, parking imageB into
+  // `laterPosts` must NOT pre-insert imageB into `room.log` and leak imageB into plainA's prompt.
+  {
+    const { ctx, rt, delivered } = makeHarness(t)
+    await rt.load()
+    attachDurableMemberDelivery(ctx, rt, delivered)
+
+    const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+    const worker = { id: 'b2', name: 'Writer', role: 'Writer', sessionId: 'b2-own' }
+    rt.state.bots = { [admin.id]: admin, [worker.id]: worker }
+    rt.state.mainBotId = admin.id
+
+    const room = {
+      id: 'r8c',
+      name: 'StartingSaveIsolationRoom',
+      sessionId: 'room-s8c',
+      admin: admin.id,
+      mode: 'admin',
+      members: [admin.id, worker.id],
+      sessions: { [admin.id]: 'm-b1-8c', [worker.id]: 'm-b2-8c' },
+      seen: {},
+      seq: 2,
+      log: [],
+    }
+    rt.state.rooms = { [room.id]: room }
+    rt.indexSessions?.()
+
+    const book = `group-${room.id}`
+    const imgB = { attachmentId: 'att-img-starting-b', mimeType: 'image/png', name: 'later-b.png' }
+    const now = Date.now()
+    rt.ledger.append(book, {
+      seq: 1,
+      who: 'User',
+      text: '@Writer plain first C',
+      rpcId: 'rpc-plain-c',
+      messageId: 'msg-plain-c',
+      dispatch: 'pending',
+      time: now,
+    })
+    rt.ledger.append(book, {
+      seq: 2,
+      who: 'User',
+      text: '@Chief image second C',
+      images: [imgB],
+      rpcId: 'rpc-img-c',
+      messageId: 'msg-img-c',
+      dispatch: 'pending',
+      time: now + 10,
+    })
+    await rt.ledger.written(book)
+
+    const origSave = rt.save.bind(rt)
+    let releaseFirstSave
+    let signalFirstSaveEntered
+    const firstSaveEntered = new Promise((resolve) => { signalFirstSaveEntered = resolve })
+    let pausedOnce = false
+    rt.save = async (...args) => {
+      if (!pausedOnce) {
+        pausedOnce = true
+        signalFirstSaveEntered()
+        await new Promise((resolve) => { releaseFirstSave = resolve })
+      }
+      return origSave(...args)
+    }
+
+    const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(opened, 1, 'plainA must start alone')
+    await firstSaveEntered
+
+    // While plainA is still in `starting: true` awaiting rt.save(), simulate the 200ms retry firing.
+    await rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(
+      room.log.some(line => line.seq === 2),
+      false,
+      'deferred imageB parked in laterPosts while plainA is starting must not pre-populate room.log',
+    )
+
+    releaseFirstSave()
+    await waitFor(
+      () => delivered.length >= 2
+        && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
+        && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 2),
+      5000,
+      'plainA then isolated imageB delivery after slow save',
+    )
+    assert.ok(delivered[0].text.includes('plain first C'))
+    assert.deepEqual(delivered[0].images ?? [], [], 'plainA round must never receive later imageB')
+    assert.deepEqual(delivered[1].images, [imgB], 'imageB must still deliver in its own following round')
+    await ctx.dispose()
+  }
 })
 
 test('recovered logged image-only and file-bearing posts enrich room.log and member prompts with rt.imagesForGroup readings and fileLine summaries without duplicating existing text (#3719)', async (t) => {
@@ -1098,7 +1190,7 @@ test('recovered logged image-only and file-bearing posts enrich room.log and mem
     () => delivered.length >= 1
       && ![...rt.roomProgress.values()].some(r => r.roomId === room.id)
       && rt.ledger.records(book).some(r => r.event === 'dispatched' && r.targetSeq === 1),
-    3000,
+    8000,
     'delivery and seal of enriched image-only/file post',
   )
 

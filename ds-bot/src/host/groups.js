@@ -13746,34 +13746,38 @@ export function install(rt) {
         }
       }
     }
-    const batchSeqSet = new Set(batch.map(item => item.record.seq))
-    const currentRoomInbox = rt.roomInbox.get(room.id)
-    if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
-      const keptInbox = currentRoomInbox.filter((post) => {
-        if (post?.botId !== undefined) return true
-        const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
-        return !(matched !== undefined && batchSeqSet.has(matched.seq))
-      })
-      if (keptInbox.length !== currentRoomInbox.length) {
-        if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
-        else rt.roomInbox.delete(room.id)
-      }
-    }
-    for (const { record } of batch) {
-      const alreadyInLog = room.log.some(line => (
-        line.seq === record.seq
-        || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
-        || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
-        || (Number.isInteger(record.eventSeq) && line.eventSeq === record.eventSeq && line.eventSession === record.eventSession)
-      ))
-      if (!alreadyInLog) {
-        const line = cutLine(record)
-        const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
-        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
-      }
-      if (Number.isInteger(record.seq) && record.seq > room.seq) room.seq = record.seq
-    }
     const seqs = batch.map(item => item.record.seq)
+    const batchSeqSet = new Set(seqs)
+    const pruneBatchFromRoomInbox = () => {
+      const currentRoomInbox = rt.roomInbox.get(room.id)
+      if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
+        const keptInbox = currentRoomInbox.filter((post) => {
+          if (post?.botId !== undefined) return true
+          const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
+          return !(matched !== undefined && batchSeqSet.has(matched.seq))
+        })
+        if (keptInbox.length !== currentRoomInbox.length) {
+          if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
+          else rt.roomInbox.delete(room.id)
+        }
+      }
+    }
+    const ensureBatchInRoomLog = () => {
+      for (const { record } of batch) {
+        const alreadyInLog = room.log.some(line => (
+          line.seq === record.seq
+          || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
+          || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
+          || (Number.isInteger(record.eventSeq) && line.eventSeq === record.eventSeq && line.eventSession === record.eventSession)
+        ))
+        if (!alreadyInLog) {
+          const line = cutLine(record)
+          const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
+          room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
+        }
+        if (Number.isInteger(record.seq) && record.seq > room.seq) room.seq = record.seq
+      }
+    }
     trackRecoveredDispatches(room.id, seqs)
     let handedOff = false
     try {
@@ -13790,6 +13794,8 @@ export function install(rt) {
         ...(skipSpeakerIds !== undefined ? { skipSpeakerIds } : {}),
       }))
       if (canJoinRunning) {
+        pruneBatchFromRoomInbox()
+        ensureBatchInRoomLog()
         for (const item of batch) {
           running.userIdentities ??= new Set()
           for (const key of roomIdentityKeysOf({ inboxId: item.record.messageId, rpcId: item.record.rpcId })) running.userIdentities.add(key)
@@ -13831,10 +13837,16 @@ export function install(rt) {
           schedulePendingRoomLedgerRetry(room.id)
           return 0
         }
+        // Defer inserting into `room.log` until `runRoundFrom` actually starts this
+        // parked round; inserting now would expose a later isolated post (e.g. images)
+        // to the currently starting/running round's `roomPrompt` via `unseenWindow`.
+        pruneBatchFromRoomInbox()
         laterPosts.set(room.id, [...existingLater, ...recoveredPosts])
         handedOff = true
         return batch.length
       }
+      pruneBatchFromRoomInbox()
+      ensureBatchInRoomLog()
       startRound(room, recoveredPosts, agent)
       handedOff = true
       return batch.length
