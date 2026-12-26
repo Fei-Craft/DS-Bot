@@ -1,4 +1,4 @@
-import { createElement as h, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { lruSet } from '../../../ds-bot/src/shared/lru.js'

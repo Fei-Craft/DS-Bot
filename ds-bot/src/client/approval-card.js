@@ -9,11 +9,10 @@ import { approvalNoteKeys, approvalViewOf } from './approval-match.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
 import { hasEscapeLayer } from './overlay-hooks.js'
+import { formatToolApprovalTitle, rawToolId } from './tool-labels.js'
+import { TechnicalDetails } from './tech-details.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewCode, useCardAction } from './ui/deep-view-blocks.js'
-
-const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'shell'])
-const FILE_EDIT_TOOLS = new Set(['write', 'edit', 'apply_patch'])
 
 function isEditableElement(node) {
   if (!node || typeof node !== 'object') return false
@@ -80,26 +79,7 @@ const textOf = value => (typeof value === 'string' && value.trim() !== '' ? valu
  * Natural question title for a tool approval, matching AppAccessCard's exact phrasing.
  */
 export function approvalQuestionTitle(approval, botName = '') {
-  const tool = textOf(approval?.tool) || textOf(approval?.toolName)
-  const name = textOf(botName)
-  if (SHELL_TOOLS.has(tool)) {
-    return name
-      ? t('Allow {name} to run this command?', { name })
-      : t('Allow running this command?')
-  }
-  if (FILE_EDIT_TOOLS.has(tool)) {
-    return name
-      ? t('Allow {name} to edit this file?', { name })
-      : t('Allow editing this file?')
-  }
-  if (tool) {
-    return name
-      ? t('Allow {name} to use {tool}?', { name, tool })
-      : t('Allow using {tool}?', { tool })
-  }
-  return name
-    ? t('Allow {name} to continue?', { name })
-    : t('Waiting for approval')
+  return formatToolApprovalTitle(rawToolId(approval), botName)
 }
 
 /**
@@ -126,6 +106,7 @@ export function ToolApprovalCard({
   const cardRef = useRef(null)
   const composingRef = useRef(false)
   const compositionEndedRef = useRef(false)
+  const rawTool = rawToolId(approval)
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly
   const answerable = approval.answerable !== false
   const allowShortcuts = Boolean(shortcuts) && !readOnly && answerable
@@ -192,6 +173,10 @@ export function ToolApprovalCard({
   },
   code ? h(DeepViewCode, { label: null, text: code, copyable: false }) : null,
   reason ? h('p', { className: 'bt-approval-reason' }, reason) : null,
+  rawTool ? h(TechnicalDetails, null,
+    h('div', { className: 'bt-tech-row' },
+      h('span', { className: 'bt-tech-label' }, t('Tool')),
+      h('code', { className: 'bt-tech-code' }, rawTool))) : null,
   reviewNote ? h('p', { className: 'bt-approval-review', role: 'status' }, reviewNote) : null,
   scopeText ? h('p', { className: 'bt-approval-scope' }, scopeText) : null)
 }

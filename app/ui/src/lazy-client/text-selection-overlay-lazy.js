@@ -1,74 +1,116 @@
-// Desktop-only lazy wrapper for text-selection-overlay.js so text selection/quote
-// machinery stays out of first-paint eager JS and loads on idle or first selection.
-import { createElement as h, useEffect, useRef, useState } from 'react'
-import { createChunkLoader, scheduleIdlePreload } from '../retryable-lazy.js'
+// Desktop-only lazy wrapper for TextSelectionOverlay: keeps selection-range geometry
+// (`text-selection.js`) and the floating Copy/Quote/Annotate overlay out of cold-start
+// eager JS while arming automatically on idle or on the first text selection.
+import { createElement as h, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from '../retryable-lazy.js'
 
-const rawLoadOverlay = createChunkLoader(
-  () => import('../text-selection-overlay.js'),
-  'text-selection-overlay',
+const LazyOverlay = createRetryableLazy(
+  createChunkLoader(
+    () => import('../text-selection-overlay.js'),
+    /\/text-selection-overlay(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  ),
+  mod => mod.TextSelectionOverlay,
 )
-let cachedOverlay = null
-let inflightOverlay = null
-let overlayAttempt = 0
 
-function loadOverlay() {
-  if (cachedOverlay !== null) return Promise.resolve(cachedOverlay)
-  if (inflightOverlay !== null) return inflightOverlay
-  const attempt = overlayAttempt
-  const promise = Promise.resolve()
-    .then(() => rawLoadOverlay(attempt))
-    .then((mod) => {
-      cachedOverlay = mod
-      return mod
-    })
-    .catch((err) => {
-      overlayAttempt += 1
-      throw err
-    })
-    .finally(() => {
-      if (inflightOverlay === promise) inflightOverlay = null
-    })
-  inflightOverlay = promise
-  return promise
+function isMacPlatform() {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
 }
 
-const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+function isContextClick(event) {
+  return Boolean(event && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())))
+}
+
+function isContextMenuKey(event) {
+  return Boolean(event && (event.key === 'ContextMenu' || event.key === 'F10' || event.key === 'Control'))
+}
+
+function readRawSelection() {
+  return typeof window === 'undefined' ? '' : (window.getSelection?.()?.toString?.() ?? '')
+}
 
 export function TextSelectionOverlay(props) {
-  const [mod, setMod] = useState(() => cachedOverlay)
-  const captureOnMountRef = useRef(false)
-  const containerRef = props.containerRef
+  const [armed, setArmed] = useState(false)
+  const skipMountCaptureRef = useRef(false)
+  const contextSelectionRef = useRef(null)
+  const cleanupContextRef = useRef(null)
+
+  const onOverlayMount = useCallback(() => {
+    cleanupContextRef.current?.()
+    cleanupContextRef.current = null
+  }, [])
+
+  // Track contextmenu/right-click until the real overlay mounts so a right-click
+  // before or during lazy chunk loading never lets mount capture draw over the native menu.
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
+    const onContextMenu = () => {
+      skipMountCaptureRef.current = true
+      contextSelectionRef.current = readRawSelection()
+    }
+    const onMouseDown = (event) => {
+      if (isContextClick(event)) {
+        skipMountCaptureRef.current = true
+        contextSelectionRef.current = readRawSelection()
+      } else {
+        skipMountCaptureRef.current = false
+        contextSelectionRef.current = null
+      }
+    }
+    document.addEventListener('contextmenu', onContextMenu)
+    document.addEventListener('mousedown', onMouseDown)
+    const cleanup = () => {
+      document.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('mousedown', onMouseDown)
+    }
+    cleanupContextRef.current = cleanup
+    return () => {
+      cleanup()
+      if (cleanupContextRef.current === cleanup) cleanupContextRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
-    if (mod !== null || typeof document === 'undefined' || typeof window === 'undefined') return undefined
-    let live = true
-    const activate = (fromUser) => {
-      if (fromUser) captureOnMountRef.current = true
-      void loadOverlay().then((m) => { if (live) setMod(m) }, () => {})
+    if (armed || typeof document === 'undefined' || typeof window === 'undefined') return undefined
+    let active = true
+    const arm = () => {
+      if (!active) return
+      active = false
+      setArmed(true)
     }
-    const onSelect = (event) => {
-      if (event?.type === 'mouseup' && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMac()))) return
+    const onSelectEvent = (event) => {
+      if (event?.type === 'mouseup' && isContextClick(event)) {
+        skipMountCaptureRef.current = true
+        contextSelectionRef.current = readRawSelection()
+        return
+      }
+      if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && skipMountCaptureRef.current))) {
+        skipMountCaptureRef.current = true
+        contextSelectionRef.current = readRawSelection()
+        return
+      }
+      const raw = readRawSelection()
+      if (skipMountCaptureRef.current && raw === contextSelectionRef.current) return
       const sel = window.getSelection?.()
-      if (!sel || sel.isCollapsed || sel.toString().trim() === '') return
-      const container = containerRef?.current
-      if (!container) return
-      if (!(sel.anchorNode && container.contains(sel.anchorNode)) && !(sel.focusNode && container.contains(sel.focusNode))) return
-      activate(true)
+      if (sel && !sel.isCollapsed && raw.trim() !== '') {
+        skipMountCaptureRef.current = false
+        contextSelectionRef.current = null
+        arm()
+      }
     }
-    const onContextMenu = () => { captureOnMountRef.current = false }
-    document.addEventListener('mouseup', onSelect)
-    document.addEventListener('keyup', onSelect)
-    document.addEventListener('contextmenu', onContextMenu)
-    const cancelPreload = scheduleIdlePreload(() => activate(false), 1500)
+    const cancelIdle = scheduleIdlePreload(() => {
+      void LazyOverlay.preload()
+      arm()
+    })
+    document.addEventListener('mouseup', onSelectEvent)
+    document.addEventListener('keyup', onSelectEvent)
     return () => {
-      live = false
-      cancelPreload()
-      document.removeEventListener('mouseup', onSelect)
-      document.removeEventListener('keyup', onSelect)
-      document.removeEventListener('contextmenu', onContextMenu)
+      active = false
+      cancelIdle?.()
+      document.removeEventListener('mouseup', onSelectEvent)
+      document.removeEventListener('keyup', onSelectEvent)
     }
-  }, [mod, containerRef])
+  }, [armed])
 
-  if (mod === null) return null
-  return h(mod.TextSelectionOverlay, { ...props, captureOnMount: captureOnMountRef.current })
+  if (!armed) return null
+  return h(Suspense, { fallback: null }, h(LazyOverlay, { ...props, skipMountCaptureRef, onMount: onOverlayMount }))
 }

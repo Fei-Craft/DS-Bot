@@ -14,6 +14,7 @@ import { CellEmpty } from './cell-empty.js'
 import { MiddleEllipsis, useStableBusyWidth } from './ui/controls.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, MaskedInput, useCardAction } from './ui/deep-view-blocks.js'
+import { TechnicalDetails } from './tech-details.js'
 
 export { MaskedInput }
 
@@ -62,6 +63,9 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const [source, setSource] = useState('value')
   const [scope, setScope] = useState('all')
   const [replacing, setReplacing] = useState(false)
+  const [techOpen, setTechOpen] = useState(false)
+  const [techAutoOpened, setTechAutoOpened] = useState(false)
+  const [techDismissed, setTechDismissed] = useState(false)
   const hold = useDockHold(sessionId, 'secret', request.id, actions, inline)
   const noteId = useId()
   const delivery = request.delivery ?? 'vault'
@@ -87,7 +91,13 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const refReady = validOpRef(reference)
   const ready = usingExternal ? refReady : long
   const save = () => {
-    if (!ready || busy) return
+    if (!ready || busy) {
+      if (usingExternal && reference !== '' && !refReady && !busy) {
+        setTechOpen(true)
+        setTechAutoOpened(true)
+      }
+      return
+    }
     if (usingExternal) {
       void run(() => actions.secretSet({ requestId: request.id, reference: reference.trim(), scope }))
     } else if (isVault) {
@@ -114,15 +124,34 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
         ]
       : usingExternal
         ? [
-            t('{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.', { bot: bot.name }),
-            reference !== '' && !refReady ? t(' Use op://vault/item/field.') : '',
+            t('{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.', { bot: bot.name }),
+            reference !== '' && !refReady ? h('span', { key: 'hint', className: 'bt-secret-note-hint' }, t('Enter a valid 1Password secret reference.')) : '',
           ]
         : [
-            t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
-            h('code', null, envVar),
-            '.',
+            t('{bot} never sees this value. It is delivered securely when needed.', { bot: bot.name }),
             filling && value !== '' && !long ? t(' At least {count} characters.', { count: MIN_VALUE }) : '',
           ]
+  const techDetailsNode = isVault
+    ? h(TechnicalDetails, {
+        open: techOpen,
+        onToggle: next => {
+          hold()
+          setTechOpen(next)
+          setTechAutoOpened(false)
+          if (!next) setTechDismissed(true)
+        },
+      },
+      h('div', { className: 'bt-tech-row' },
+        h('span', { className: 'bt-tech-label' }, t('Credential ID')),
+        h('code', { className: 'bt-tech-code' }, request.name)),
+      usingExternal
+        ? h('div', { className: 'bt-tech-row' },
+            h('span', { className: 'bt-tech-label' }, t('Reference format')),
+            h('code', { className: 'bt-tech-code' }, 'op://vault/item/field'))
+        : h('div', { className: 'bt-tech-row' },
+            h('span', { className: 'bt-tech-label' }, t('Environment variable')),
+            h('code', { className: 'bt-tech-code' }, envVar)))
+    : null
   const submitLabel = busy
     ? t('Saving…')
     : isRef ? t('Provide once') : isFile ? t('Save to file') : t('Save')
@@ -130,8 +159,13 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     hold()
     if (secret?.kind === 'external') {
       setSource('onepassword')
-      if (typeof secret.reference === 'string' && secret.reference !== '') {
-        setReference(prev => (prev === '' ? secret.reference : prev))
+      const nextRef = reference === '' && typeof secret.reference === 'string' && secret.reference !== ''
+        ? secret.reference
+        : reference
+      if (nextRef !== reference) setReference(nextRef)
+      if (nextRef !== '' && !validOpRef(nextRef)) {
+        setTechOpen(true)
+        setTechAutoOpened(true)
       }
     }
     setReplacing(true)
@@ -174,7 +208,18 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h('span', { className: 'bt-secret-note-ico', 'aria-hidden': true }, h(LockIcon)),
     h('span', { className: 'bt-secret-note-text' }, ...note))
   const fieldHeaderRight = isVault
-    ? h(SourceSwitch, { value: source, onChange: next => { hold(); setSource(next) }, className: 'bt-secret-seg-compact' })
+    ? h(SourceSwitch, {
+        value: source,
+        onChange: next => {
+          hold()
+          setSource(next)
+          if (next === 'onepassword' && reference !== '' && !validOpRef(reference) && !techDismissed) {
+            setTechOpen(true)
+            setTechAutoOpened(true)
+          }
+        },
+        className: 'bt-secret-seg-compact',
+      })
     : null
   const fields = filling
     ? [
@@ -184,13 +229,26 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
               kind: 'text',
               label: t('1Password reference'),
               ariaLabel: t('1Password reference'),
-              placeholder: 'op://vault/item/field',
+              placeholder: t('Paste 1Password secret reference'),
               controlClassName: 'bt-secret-ref-input',
               value: reference,
               autoFocus: replacing,
               headerRight: fieldHeaderRight,
               note: noteNode,
-              onChange: next => { hold(); setReference(next) },
+              onChange: next => {
+                hold()
+                setReference(next)
+                if (techAutoOpened && (next === '' || validOpRef(next))) {
+                  setTechOpen(false)
+                  setTechAutoOpened(false)
+                }
+              },
+              onBlur: () => {
+                if (reference !== '' && !refReady && !techDismissed) {
+                  setTechOpen(true)
+                  setTechAutoOpened(true)
+                }
+              },
             }
           : {
               id: 'value',
@@ -229,6 +287,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   request.kind === 'allow' ? h('div', { className: 'bt-secret-saved' }, h(KeyIcon), t('Saved for {scope}', { scope: scopeLabel(secret?.scope, roster) })) : null,
   fileWarn,
   filling ? h(DeepViewFields, { className: 'bt-secret-body', fields, busy, onSubmit: save }) : noteNode,
+  techDetailsNode,
   warn)
 }
 
@@ -649,6 +708,7 @@ export const SECRET_CSS = `
 .bt-secret-note-ico{flex:none;display:inline-flex;margin-top:2px;opacity:.75}
 .bt-secret-note-ico svg{width:12px;height:12px}
 .bt-secret-note-text{min-width:0;overflow-wrap:anywhere}
+.bt-secret-note-hint{margin-left:4px}
 .bt-secret-note code{font-family:var(--bt-mono);font-size:11px;padding:0 4px;border-radius:4px;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-secret-warn{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;font-size:12px;line-height:16px;color:var(--bt-warn);background:color-mix(in srgb,var(--bt-warn) 14%,transparent)}
 .bt-secret-warn svg{flex:none}
