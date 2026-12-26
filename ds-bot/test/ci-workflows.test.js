@@ -398,9 +398,22 @@ describe('CI workflow separation and path classification', () => {
     const scanCheckout = testWf.jobs.scan.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
     assert.equal(scanCheckout?.with?.['fetch-depth'], 1, 'test.yml scan must use fetch-depth: 1 instead of full-history fetch-depth: 0')
     const scanHygieneStep = testWf.jobs.scan.steps.find((s) => s.name === 'Check PR hygiene')
-    assert.equal(scanHygieneStep?.env?.PR_MERGE_REF, '${{ github.ref }}')
-    assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\$PR_MERGE_REF"/u)
+    assert.equal(scanHygieneStep?.env?.PR_MERGE_REF, undefined, 'test.yml scan hygiene must not depend on mutable PR_MERGE_REF')
+    assert.match(String(scanHygieneStep?.run || ''), /HEAD_SHA="\$\(git rev-parse HEAD\)"/u)
+    assert.match(String(scanHygieneStep?.run || ''), /git fetch --no-tags --filter=blob:none --unshallow origin "\$HEAD_SHA"/u)
+    assert.doesNotMatch(String(scanHygieneStep?.run || ''), /PR_MERGE_REF/u)
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
+      const wfText = readFileSync(join(WORKFLOWS_DIR, name), 'utf8')
+      assert.doesNotMatch(
+        wfText,
+        /(?<!GIT_NO_LAZY_FETCH=1 )\bgit\s+cat-file\s+-e\b/u,
+        `${name} must set GIT_NO_LAZY_FETCH=1 before git cat-file -e so blob:none partial clones never trigger unbounded promisor fetches`,
+      )
+      assert.match(
+        wfText,
+        /\bGIT_NO_LAZY_FETCH=1\s+git\s+cat-file\s+-e\b/u,
+        `${name} must guard local commit checks with GIT_NO_LAZY_FETCH=1 git cat-file -e (compatible with Git 2.38+, including Ubuntu 24.04 Git 2.43)`,
+      )
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
       assert.match(
         String(changesCheckout?.with?.ref || ''),
@@ -1094,6 +1107,8 @@ describe('CI workflow separation and path classification', () => {
     try {
       const remote = join(dir, 'remote.git')
       gitIn(dir, ['init', '--bare', '-b', 'dev', remote])
+      // Match GitHub's upload-pack behavior (fetching commits by SHA even after PR merge refs disappear).
+      gitIn(remote, ['config', 'uploadpack.allowAnySHA1InWant', 'true'])
       const remoteUrl = pathToFileURL(remote).href
 
       const seed = join(dir, 'seed')
@@ -1103,6 +1118,9 @@ describe('CI workflow separation and path classification', () => {
       mkdirSync(join(seed, '.github', 'workflows'), { recursive: true })
       mkdirSync(join(seed, 'ds-bot', 'src', 'host'), { recursive: true })
       mkdirSync(join(seed, 'scripts'), { recursive: true })
+      writeFileSync(join(seed, 'README.md'), 'ancestor\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'chore: older ancestor'])
       writeFileSync(join(seed, '.github', 'workflows', 'test.yml'), 'name: Test\n')
       writeFileSync(join(seed, 'ds-bot', 'package.json'), JSON.stringify({ name: 'ds-bot', version: '0.4.1', dependencies: { ws: '8.18.3' } }, null, 2))
       writeFileSync(join(seed, 'ds-bot', 'src', 'host', 'turns.js'), 'export const v = 1\n')
@@ -1225,7 +1243,9 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(pkgOut.mobile_android, 'false')
       assert.equal(pkgOut.app_package_linux, 'true')
 
-      // 2. Multi-commit push on a shallow depth=2 clone fetches missing BEFORE via --depth=1 --filter=blob:none.
+      // 2. Multi-commit push on a shallow depth=2 + filter=blob:none clone fetches missing BEFORE
+      //    via --depth=1 --filter=blob:none (guarded by --no-lazy-fetch so BEFORE stays shallow at depth 1
+      //    and does not pull older ancestors via promisor lazy fetch).
       const pushWork = join(dir, 'push-work')
       gitIn(dir, ['init', pushWork])
       gitIn(pushWork, ['remote', 'add', 'origin', remoteUrl])
@@ -1233,6 +1253,11 @@ describe('CI workflow separation and path classification', () => {
       gitIn(pushWork, ['sparse-checkout', 'set', '.github'])
       gitIn(pushWork, ['fetch', '--no-tags', '--depth=2', '--filter=blob:none', 'origin', '+refs/heads/dev:refs/remotes/origin/dev'])
       gitIn(pushWork, ['checkout', '--force', 'refs/remotes/origin/dev'])
+      const beforePreCheck = spawnSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], {
+        cwd: pushWork,
+        env: { ...gitEnv, GIT_NO_LAZY_FETCH: '1' },
+      })
+      assert.notEqual(beforePreCheck.status, 0, 'GIT_NO_LAZY_FETCH=1 must report missing BEFORE absent without triggering promisor fetch')
       const pushOutFile = join(dir, 'push-changes.out')
       writeFileSync(pushOutFile, '')
       const pushRes = spawnSync(BASH_EXE, ['-c', testFilterRun], {
@@ -1261,6 +1286,49 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(pushOut.full, 'false', 'multi-commit push must fetch BEFORE instead of falling back to full')
       assert.equal(pushOut.ds_bot, 'true')
       assert.equal(pushOut.app_unit, 'true')
+      assert.equal(
+        gitIn(pushWork, ['rev-list', '--count', baseSha]),
+        '1',
+        'BEFORE fetched via --depth=1 must stay shallow (must not lazy-fetch older ancestors)',
+      )
+
+      // Same --no-lazy-fetch + --depth=1 BEFORE guard in package.yml push classification.
+      const pkgPushWork = join(dir, 'pkg-push-work')
+      gitIn(dir, ['init', pkgPushWork])
+      gitIn(pkgPushWork, ['remote', 'add', 'origin', remoteUrl])
+      gitIn(pkgPushWork, ['sparse-checkout', 'init', '--cone'])
+      gitIn(pkgPushWork, ['sparse-checkout', 'set', '.github'])
+      gitIn(pkgPushWork, ['fetch', '--no-tags', '--depth=2', '--filter=blob:none', 'origin', '+refs/heads/dev:refs/remotes/origin/dev'])
+      gitIn(pkgPushWork, ['checkout', '--force', 'refs/remotes/origin/dev'])
+      const pkgPushOutFile = join(dir, 'pkg-push-changes.out')
+      writeFileSync(pkgPushOutFile, '')
+      const pkgPushRes = spawnSync(BASH_EXE, ['-c', pkgFilterRun], {
+        cwd: pkgPushWork,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: pkgPushOutFile,
+          EVENT: 'push',
+          REF: 'refs/heads/dev',
+          BASE_REF: '',
+          HEAD_REF: '',
+          IS_SAME_REPO: 'false',
+          BEFORE: baseSha,
+          SHA: devTip,
+          PR_NUMBER: '',
+          PR_FULL_PACKAGE: 'false',
+          PR_HOTFIX: 'false',
+          GH_TOKEN: '',
+          GH_REPO: '',
+        },
+      })
+      assert.equal(pkgPushRes.status, 0, pkgPushRes.stderr)
+      assert.equal(parseOutput(pkgPushOutFile).full, 'false')
+      assert.equal(
+        gitIn(pkgPushWork, ['rev-list', '--count', baseSha]),
+        '1',
+        'package.yml BEFORE fetched via --depth=1 must stay shallow (must not lazy-fetch older ancestors)',
+      )
 
       // Fail-safe: non-merge pull_request checkout without origin/$BASE_REF falls back cleanly to full=true.
       const failSafeOutFile = join(dir, 'failsafe.out')
@@ -1289,14 +1357,18 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(failSafeRes.status, 0, failSafeRes.stderr)
       assert.equal(parseOutput(failSafeOutFile).full, 'true', 'missing diff base must preserve full=true fail-safe')
 
-      // 3. scan job depth=1 clone unshallows with --filter=blob:none and inspects ALL PR commits.
-      const runScanHygiene = (name, prRef, headRef) => {
+      // 3. scan job depth=1 clone unshallows via checked-out HEAD_SHA with --filter=blob:none and
+      //    inspects ALL PR commits — including reruns after GitHub deletes refs/pull/<n>/merge!
+      const runScanHygiene = (name, prRef, headRef, { deleteMergeRefAfterCheckout = false } = {}) => {
         const work = join(dir, name)
         gitIn(dir, ['init', work])
         gitIn(work, ['remote', 'add', 'origin', remoteUrl])
         gitIn(work, ['fetch', '--no-tags', '--depth=1', 'origin', `+${prRef}:refs/remotes/pr`])
         gitIn(work, ['checkout', '--force', 'refs/remotes/pr'])
         assert.equal(gitIn(work, ['rev-parse', '--is-shallow-repository']), 'true')
+        if (deleteMergeRefAfterCheckout) {
+          gitIn(remote, ['update-ref', '-d', prRef])
+        }
         return spawnSync(BASH_EXE, ['-c', scanHygieneRun], {
           cwd: work,
           encoding: 'utf8',
@@ -1305,18 +1377,17 @@ describe('CI workflow separation and path classification', () => {
             PR_HEAD_REF: headRef,
             PR_BASE_REF: 'dev',
             PR_BASE_SHA: devTip,
-            PR_MERGE_REF: prRef,
             RELEASE_PR: 'false',
           },
         })
       }
 
-      const cleanScan = runScanHygiene('scan-clean', 'refs/pull/1/merge', 'hotfix/0.4.2-clean')
+      const cleanScan = runScanHygiene('scan-clean', 'refs/pull/1/merge', 'hotfix/0.4.2-clean', { deleteMergeRefAfterCheckout: true })
       assert.equal(cleanScan.status, 0, `${cleanScan.stdout}\n${cleanScan.stderr}`)
       assert.match(cleanScan.stdout, /3 commit\(s\)/u)
 
-      const aiScan = runScanHygiene('scan-ai', 'refs/pull/2/merge', 'fix/hidden-ai')
-      assert.notEqual(aiScan.status, 0, 'scan hygiene must catch AI Co-authored-by buried deeper than depth=1')
+      const aiScan = runScanHygiene('scan-ai', 'refs/pull/2/merge', 'fix/hidden-ai', { deleteMergeRefAfterCheckout: true })
+      assert.notEqual(aiScan.status, 0, 'scan hygiene must catch AI Co-authored-by buried deeper than depth=1 even after PR merge ref deletion')
       assert.match(aiScan.stderr, /AI tool found in Co-authored-by/u)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

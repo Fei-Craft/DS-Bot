@@ -126,10 +126,10 @@ jobs:
               fi
             elif [ "$EVENT" = "push" ]; then
               if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-                if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
                   git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE" 2>/dev/null || true
                 fi
-                if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                if GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
                   if ! changed="$(git -c core.quotepath=false diff --name-only "$BEFORE" "$SHA")"; then
                     full=true
                   fi

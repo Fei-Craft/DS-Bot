@@ -147,10 +147,10 @@ jobs:
           changed=""
           before_valid=false
           if [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE" 2>/dev/null || true
             fi
-            if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            if GIT_NO_LAZY_FETCH=1 git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
               before_valid=true
             fi
           fi
@@ -599,7 +599,6 @@ jobs:
           PR_HEAD_REF: ${{ github.head_ref }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_MERGE_REF: ${{ github.ref }}
           RELEASE_PR: ${{ needs.changes.outputs.release_pr }}
         run: |
           args=(--branch "$PR_HEAD_REF" --base-branch "$PR_BASE_REF")
@@ -608,13 +607,16 @@ jobs:
           fi
           # Unshallow commit + tree history without downloading historical file blobs so PR
           # hygiene inspects every PR commit while git archive HEAD stayed on a fast depth-1 clone.
+          # Fetch by checked-out HEAD SHA rather than PR merge ref so reruns succeed even if
+          # GitHub has removed refs/pull/<n>/merge after checkout.
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-            git fetch --no-tags --filter=blob:none --unshallow origin "$PR_MERGE_REF"
+            HEAD_SHA="$(git rev-parse HEAD)"
+            git fetch --no-tags --filter=blob:none --unshallow origin "$HEAD_SHA"
           fi
           if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
             node scripts/check-pr-hygiene.mjs --base HEAD^1 --head HEAD^2 "${args[@]}"
           else
-            if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
               git fetch --no-tags --filter=blob:none origin "$PR_BASE_SHA"
             fi
             node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head HEAD "${args[@]}"
