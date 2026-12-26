@@ -17,6 +17,8 @@ import {
   extractClosingIssueNumbers,
   extractEffectiveClosingIssueNumbers,
   findMilestoneForVersion,
+  findValidLabelActorFromTimeline,
+  isMaintainerPermission,
   markdownCodeLineMask,
   parseSemver,
   resolveActiveDevMilestone,
@@ -282,7 +284,7 @@ describe('release milestone gate', () => {
 
     const bothBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['needs-product-ok'],
+      labels: ['needs-product-ok', 'review/approved'],
       prMilestoneTitle: 'v0.4.3',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -292,7 +294,7 @@ describe('release milestone gate', () => {
 
     const mainPrOk = evaluatePrMergeGuard({
       baseRef: 'main',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.3',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -369,7 +371,7 @@ describe('release milestone gate', () => {
     // Shrinking forbiddenLegacy passes without extra labels.
     const shrunkOk = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -385,7 +387,7 @@ describe('release milestone gate', () => {
     // Explicit maintainer ui-slot-approved label unblocks an intentional slot addition.
     const approvedExpand = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['ui-slot-approved'],
+      labels: ['ui-slot-approved', 'review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -420,7 +422,7 @@ describe('release milestone gate', () => {
 
     const loweredDebtOk = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -439,7 +441,7 @@ describe('release milestone gate', () => {
     const lowerStyleDebt = { importants: { 'styles.js': { '!important': 60 } } }
     const blockedStyleDebt = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -455,7 +457,7 @@ describe('release milestone gate', () => {
 
     const loweredStyleDebtOk = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -470,7 +472,7 @@ describe('release milestone gate', () => {
 
     const approvedStyleDebtOk = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['ui-slot-approved'],
+      labels: ['ui-slot-approved', 'review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -499,7 +501,7 @@ describe('release milestone gate', () => {
     ]) {
       const blockedEnforcement = evaluatePrMergeGuard({
         baseRef: 'dev',
-        labels: [],
+        labels: ['review/approved'],
         prMilestoneTitle: 'v0.4.2',
         currentVersion: '0.4.1',
         milestones: openMilestones,
@@ -512,7 +514,7 @@ describe('release milestone gate', () => {
     // Truncated GitHub PR file list (>3000 files) fails closed even with ui-slot-approved.
     const truncatedBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['ui-slot-approved'],
+      labels: ['ui-slot-approved', 'review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -578,6 +580,484 @@ describe('release milestone gate', () => {
     })
     assert.equal(invalidDebtBlocked.ok, false)
     assert.match(invalidDebtBlocked.summary, /invalid counts/)
+  })
+
+  it('enforces review/approved or maintainer-verified review/override on dev and main PRs and fails closed on blocking, missing, or conflicting review labels', async (t) => {
+    const openMilestones = [
+      { number: 4, title: 'v0.4.2', state: 'open', open_issues: 2 },
+    ]
+
+    for (const baseRef of ['dev', 'main']) {
+      // review/approved alone passes.
+      const approved = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/approved', 'reviewed-by/gemini-4-neon'],
+        prMilestoneTitle: 'v0.4.2',
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+      })
+      assert.equal(approved.ok, true)
+      assert.equal(approved.blockedByReview, false)
+      assert.equal(approved.reviewOverrideApplied, false)
+
+      // review/changes-requested fails closed.
+      const changesRequested = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/changes-requested'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+      })
+      assert.equal(changesRequested.ok, false)
+      assert.equal(changesRequested.blockedByReview, true)
+      assert.equal(changesRequested.reasons[0].code, 'review-changes-requested')
+
+      // review/re-review fails closed.
+      const reReview = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/re-review'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+      })
+      assert.equal(reReview.ok, false)
+      assert.equal(reReview.blockedByReview, true)
+      assert.equal(reReview.reasons[0].code, 'review-re-review')
+
+      // review/needs-decision fails closed.
+      const needsDecision = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/needs-decision'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+      })
+      assert.equal(needsDecision.ok, false)
+      assert.equal(needsDecision.blockedByReview, true)
+      assert.equal(needsDecision.reasons[0].code, 'review-needs-decision')
+
+      // Missing review/* label fails closed.
+      const missingReview = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['agent/codex'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+      })
+      assert.equal(missingReview.ok, false)
+      assert.equal(missingReview.blockedByReview, true)
+      assert.equal(missingReview.reasons[0].code, 'review-missing')
+
+      // Mutually conflicting review/* labels fail closed.
+      for (const conflictingLabels of [
+        ['review/approved', 'review/changes-requested'],
+        ['review/approved', 'review/re-review'],
+        ['review/approved', 'review/needs-decision'],
+        ['review/changes-requested', 'review/re-review'],
+      ]) {
+        const conflict = evaluatePrMergeGuard({
+          baseRef,
+          labels: conflictingLabels,
+          currentVersion: '0.4.1',
+          milestones: openMilestones,
+        })
+        assert.equal(conflict.ok, false)
+        assert.equal(conflict.blockedByReview, true)
+        assert.equal(conflict.reasons[0].code, 'review-labels-conflict')
+      }
+
+      // Maintainer-verified review/override passes with an explicit override summary.
+      const verifiedOverride = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/override'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        reviewOverrideVerified: true,
+      })
+      assert.equal(verifiedOverride.ok, true)
+      assert.equal(verifiedOverride.blockedByReview, false)
+      assert.equal(verifiedOverride.reviewOverrideApplied, true)
+      assert.match(verifiedOverride.summary, /review\/override/u)
+
+      // Verified review/override also bypasses blocking review/* labels (e.g. urgent hotfix).
+      const verifiedOverrideOverBlocking = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/re-review', 'review/override'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        reviewOverrideVerified: true,
+      })
+      assert.equal(verifiedOverrideOverBlocking.ok, true)
+      assert.equal(verifiedOverrideOverBlocking.reviewOverrideApplied, true)
+
+      // Verified review/override does NOT bypass needs-product-ok.
+      const overrideStillBlockedByProductOk = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/override', 'needs-product-ok'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        reviewOverrideVerified: true,
+      })
+      assert.equal(overrideStillBlockedByProductOk.ok, false)
+      assert.equal(overrideStillBlockedByProductOk.blockedByProductOk, true)
+      assert.equal(overrideStillBlockedByProductOk.blockedByReview, false)
+
+      // Unverified review/override (explicit false or omitted) fails closed.
+      for (const overrideFlag of [false, undefined]) {
+        const unverifiedOverride = evaluatePrMergeGuard({
+          baseRef,
+          labels: ['review/override'],
+          currentVersion: '0.4.1',
+          milestones: openMilestones,
+          ...(overrideFlag === undefined ? {} : { reviewOverrideVerified: overrideFlag }),
+        })
+        assert.equal(unverifiedOverride.ok, false)
+        assert.equal(unverifiedOverride.blockedByReview, true)
+        assert.equal(unverifiedOverride.reviewOverrideApplied, false)
+        assert.equal(unverifiedOverride.reasons[0].code, 'review-override-unverified')
+      }
+
+      // Unverified review/override alongside a blocking review label fails closed with both reasons.
+      const unverifiedOverrideWithBlocking = evaluatePrMergeGuard({
+        baseRef,
+        labels: ['review/changes-requested', 'review/override'],
+        currentVersion: '0.4.1',
+        milestones: openMilestones,
+        reviewOverrideVerified: false,
+      })
+      assert.equal(unverifiedOverrideWithBlocking.ok, false)
+      assert.deepEqual(
+        unverifiedOverrideWithBlocking.reasons.map(r => r.code),
+        ['review-changes-requested', 'review-override-unverified'],
+      )
+    }
+
+    // Non-dev / non-main base branches are not review-gated.
+    const featureBranchPr = evaluatePrMergeGuard({
+      baseRef: 'feat/some-parent-branch',
+      labels: [],
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+    })
+    assert.equal(featureBranchPr.ok, true)
+    assert.equal(featureBranchPr.blockedByReview, false)
+
+    // HTTP integration via runPrMergeGuard: verifies maintainer review/override and fails closed on non-maintainer or API error.
+    const server = createServer((req, res) => {
+      res.setHeader('connection', 'close')
+      res.setHeader('content-type', 'application/json')
+      const url = new URL(req.url, 'http://127.0.0.1')
+      if (url.pathname === '/repos/acme/ds-bot/milestones') {
+        res.end(JSON.stringify([{ number: 4, title: 'v0.4.2', state: 'open', open_issues: 1 }]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/201') {
+        res.end(JSON.stringify({
+          number: 201,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'dev' },
+          head: { sha: 'a'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/202') {
+        res.end(JSON.stringify({
+          number: 202,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'dev' },
+          head: { sha: 'b'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/203') {
+        res.end(JSON.stringify({
+          number: 203,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'main' },
+          head: { sha: 'c'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/204') {
+        res.end(JSON.stringify({
+          number: 204,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'dev' },
+          head: { sha: 'd'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/205') {
+        res.end(JSON.stringify({
+          number: 205,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'main' },
+          head: { sha: 'e'.repeat(40) },
+          labels: [{ name: 'review/override' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/206') {
+        res.end(JSON.stringify({
+          number: 206,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'dev' },
+          head: { sha: 'f'.repeat(40) },
+          labels: [{ name: 'review/approved' }],
+        }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/pulls/207') {
+        res.end(JSON.stringify({
+          number: 207,
+          state: 'open',
+          changed_files: 1,
+          base: { ref: 'dev' },
+          head: { sha: '9'.repeat(40) },
+          labels: [{ name: 'review/approved' }],
+        }))
+        return
+      }
+      if (url.pathname.endsWith('/files')) {
+        res.end(JSON.stringify([{ filename: 'README.md', status: 'modified' }]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/201/timeline') {
+        res.end(JSON.stringify([
+          { event: 'committed', sha: 'a'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' }, created_at: '2026-12-20T10:00:00Z' },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/202/timeline') {
+        res.end(JSON.stringify([
+          { event: 'committed', sha: 'b'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'write-collab' }, created_at: '2026-12-20T10:00:00Z' },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/203/timeline') {
+        res.writeHead(500)
+        res.end(JSON.stringify({ message: 'Internal Server Error' }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/204/timeline') {
+        // Maintainer applied review/override on an older commit, then author pushed commit d...
+        res.end(JSON.stringify([
+          { event: 'committed', sha: '1'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'committed', sha: 'd'.repeat(40) },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/205/timeline') {
+        // Maintainer applied review/override, then PR was retargeted to main.
+        res.end(JSON.stringify([
+          { event: 'committed', sha: 'e'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'maintainer-user' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'base_ref_changed', created_at: '2026-12-20T10:05:00Z' },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/206/timeline') {
+        // Stale review/approved applied on an older commit before new commit f... was pushed.
+        res.end(JSON.stringify([
+          { event: 'committed', sha: '1'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/approved' }, actor: { login: 'github-actions[bot]' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'committed', sha: 'f'.repeat(40) },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/issues/207/timeline') {
+        // Fresh review/approved applied strictly after current head commit 9...
+        res.end(JSON.stringify([
+          { event: 'committed', sha: '9'.repeat(40) },
+          { event: 'labeled', label: { name: 'review/approved' }, actor: { login: 'github-actions[bot]' }, created_at: '2026-12-20T10:00:00Z' },
+        ]))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/collaborators/maintainer-user/permission') {
+        res.end(JSON.stringify({ permission: 'admin', role_name: 'maintain' }))
+        return
+      }
+      if (url.pathname === '/repos/acme/ds-bot/collaborators/write-collab/permission') {
+        res.end(JSON.stringify({ permission: 'write', role_name: 'write' }))
+        return
+      }
+      res.writeHead(404)
+      res.end('{}')
+    })
+
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => {
+      server.closeAllConnections?.()
+      server.close()
+    })
+    const apiBase = `http://127.0.0.1:${String(server.address().port)}`
+
+    // Pure helper checks for timeline head-SHA binding & maintainer permission matching.
+    assert.equal(isMaintainerPermission({ actor: 'Fei2411', repoOwner: 'Fei-Craft', permissionData: { permission: 'admin', role_name: 'admin' } }), true)
+    assert.equal(isMaintainerPermission({ actor: 'maint', repoOwner: 'Fei-Craft', permissionData: { permission: 'write', role_name: 'maintain' } }), true)
+    assert.equal(isMaintainerPermission({ actor: 'writer', repoOwner: 'Fei-Craft', permissionData: { permission: 'write', role_name: 'write' } }), false)
+    assert.equal(isMaintainerPermission({ actor: 'personal-owner', repoOwner: 'personal-owner', permissionData: null }), true)
+
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'head_ref_force_pushed', created_at: '2026-12-20T10:01:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'invalidated-by-pr-mutation',
+    )
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' } },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'missing-label-timestamp',
+    )
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'unlabeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:01:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'missing-label-event',
+    )
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'old' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'new',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'head-commit-not-before-label',
+    )
+    // Same-second mutation strictly BEFORE labeled in timeline order is valid.
+    assert.deepEqual(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'base_ref_changed', created_at: '2026-12-20T10:00:00Z' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }),
+      { ok: true, actor: 'm', reason: 'ok' },
+    )
+    // Same-second mutation strictly AFTER labeled in timeline order still invalidates.
+    assert.equal(
+      findValidLabelActorFromTimeline({
+        events: [
+          { event: 'committed', sha: 'aaa' },
+          { event: 'labeled', label: { name: 'review/override' }, actor: { login: 'm' }, created_at: '2026-12-20T10:00:00Z' },
+          { event: 'head_ref_force_pushed', created_at: '2026-12-20T10:00:00Z' },
+        ],
+        targetLabel: 'review/override',
+        headSha: 'aaa',
+        requireAfterHeadCommit: true,
+      }).reason,
+      'invalidated-by-pr-mutation',
+    )
+
+    // Pure evaluatePrMergeGuard fails closed when reviewApprovedVerified is false.
+    const staleApprovedVerdict = evaluatePrMergeGuard({
+      baseRef: 'dev',
+      labels: ['review/approved'],
+      currentVersion: '0.4.1',
+      milestones: openMilestones,
+      reviewApprovedVerified: false,
+    })
+    assert.equal(staleApprovedVerdict.ok, false)
+    assert.equal(staleApprovedVerdict.reasons[0].code, 'review-approved-stale')
+
+    const maintainerOverrideRes = await runPrMergeGuard({
+      prNumber: 201,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(maintainerOverrideRes.ok, true)
+    assert.equal(maintainerOverrideRes.reviewOverrideApplied, true)
+
+    const nonMaintainerOverrideRes = await runPrMergeGuard({
+      prNumber: 202,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(nonMaintainerOverrideRes.ok, false)
+    assert.equal(nonMaintainerOverrideRes.reasons[0].code, 'review-override-unverified')
+
+    const eventErrorOverrideRes = await runPrMergeGuard({
+      prNumber: 203,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(eventErrorOverrideRes.ok, false)
+    assert.equal(eventErrorOverrideRes.reasons[0].code, 'review-override-unverified')
+
+    const pushedAfterOverrideRes = await runPrMergeGuard({
+      prNumber: 204,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(pushedAfterOverrideRes.ok, false)
+    assert.equal(pushedAfterOverrideRes.reasons[0].code, 'review-override-unverified')
+
+    const retargetedAfterOverrideRes = await runPrMergeGuard({
+      prNumber: 205,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(retargetedAfterOverrideRes.ok, false)
+    assert.equal(retargetedAfterOverrideRes.reasons[0].code, 'review-override-unverified')
+
+    const staleApprovedRes = await runPrMergeGuard({
+      prNumber: 206,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(staleApprovedRes.ok, false)
+    assert.equal(staleApprovedRes.reasons[0].code, 'review-approved-stale')
+
+    const freshApprovedRes = await runPrMergeGuard({
+      prNumber: 207,
+      currentVersion: '0.4.1',
+      repo: 'acme/ds-bot',
+      apiBase,
+    })
+    assert.equal(freshApprovedRes.ok, true)
   })
 
   it('verifies HTTP pagination, same-origin guard, dev-fixed issue detection, fork restricted-token fallback, and CLI exit codes', async (t) => {
@@ -2058,7 +2538,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
 
       const blockedDirect = evaluatePrMergeGuard({
         baseRef: 'dev',
-        labels: [],
+        labels: ['review/approved'],
         prMilestoneTitle: 'v0.4.2',
         currentVersion: '0.4.1',
         milestones: openMilestones,
@@ -2069,7 +2549,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
 
       const blockedRename = evaluatePrMergeGuard({
         baseRef: 'dev',
-        labels: [],
+        labels: ['review/approved'],
         prMilestoneTitle: 'v0.4.2',
         currentVersion: '0.4.1',
         milestones: openMilestones,
@@ -2082,7 +2562,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
 
       const approved = evaluatePrMergeGuard({
         baseRef: 'dev',
-        labels: ['ui-slot-approved'],
+        labels: ['review/approved', 'ui-slot-approved'],
         prMilestoneTitle: 'v0.4.2',
         currentVersion: '0.4.1',
         milestones: openMilestones,
@@ -2107,7 +2587,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Shrinking overwrites (removing a key or provider) and removing externalHooks passes freely.
     const shrunkOk = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2130,7 +2610,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Adding a new externalHooks key fails without ui-slot-approved.
     const addedHookBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2150,7 +2630,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Adding a new overwrites key fails without ui-slot-approved.
     const addedOverwriteKeyBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2170,7 +2650,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Adding a new provider file to an existing overwrites key fails without ui-slot-approved.
     const addedProviderBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2193,7 +2673,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Prototype property names (e.g. toString) are treated as new keys, never inherited.
     const protoKeyBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: [],
+      labels: ['review/approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2213,7 +2693,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Verified maintainer ui-slot-approved unblocks intentional expansion; unverified label does not.
     const approvedExpansion = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['ui-slot-approved'],
+      labels: ['review/approved', 'ui-slot-approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2232,7 +2712,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
 
     const unverifiedExpansion = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['ui-slot-approved'],
+      labels: ['review/approved', 'ui-slot-approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2253,7 +2733,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     // Base read error and invalid/deleted head JSON fail closed even with verified ui-slot-approved.
     const baseReadErrBlocked = evaluatePrMergeGuard({
       baseRef: 'dev',
-      labels: ['ui-slot-approved'],
+      labels: ['review/approved', 'ui-slot-approved'],
       prMilestoneTitle: 'v0.4.2',
       currentVersion: '0.4.1',
       milestones: openMilestones,
@@ -2280,7 +2760,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
     ]) {
       const invalidHeadBlocked = evaluatePrMergeGuard({
         baseRef: 'dev',
-        labels: ['ui-slot-approved'],
+        labels: ['review/approved', 'ui-slot-approved'],
         prMilestoneTitle: 'v0.4.2',
         currentVersion: '0.4.1',
         milestones: openMilestones,
@@ -2299,7 +2779,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
 
   it('runPrMergeGuard fetches and evaluates style-debt.json and rt-contract-baseline.json', async () => {
     const encodeJson = (obj) => ({ content: Buffer.from(JSON.stringify(obj), 'utf8').toString('base64') })
-    const makeFetch = ({ files, baseContents, headContents, labels = [] }) => async (url) => {
+    const makeFetch = ({ files, baseContents, headContents, labels = ['review/approved'] }) => async (url) => {
       const u = new URL(String(url))
       if (u.pathname === '/repos/acme/ds-bot/pulls/42') {
         return new Response(JSON.stringify({
@@ -2311,6 +2791,12 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
           base: { ref: 'dev', sha: 'base-sha' },
           head: { sha: 'head-sha', repo: { full_name: 'acme/ds-bot' } },
         }), { status: 200 })
+      }
+      if (u.pathname === '/repos/acme/ds-bot/issues/42/timeline') {
+        return new Response(JSON.stringify([
+          { event: 'committed', sha: 'head-sha' },
+          { event: 'labeled', label: { name: 'review/approved' }, actor: { login: 'github-actions[bot]' }, created_at: '2026-12-20T10:00:00Z' },
+        ]), { status: 200 })
       }
       if (u.pathname === '/repos/acme/ds-bot/milestones') {
         return new Response(JSON.stringify(openMilestones), { status: 200 })
@@ -2363,7 +2849,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
       repo: 'acme/ds-bot',
       fetchImpl: makeFetch({
         files: [STYLE_DEBT_FILE, 'ds-bot/scripts/style-debt.mjs'],
-        labels: ['ui-slot-approved'],
+        labels: ['review/approved', 'ui-slot-approved'],
         baseContents: { [STYLE_DEBT_FILE]: { importants: { 'styles.js': { '!important': 10 } } } },
         headContents: { [STYLE_DEBT_FILE]: { importants: { 'styles.js': { '!important': 9 } } } },
       }),

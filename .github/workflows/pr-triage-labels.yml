@@ -2,7 +2,7 @@ name: PR Triage Labels
 
 on:
   pull_request_target:
-    types: [opened, edited, synchronize]
+    types: [opened, reopened, edited, synchronize]
   issue_comment:
     types: [created]
   pull_request_review:
@@ -34,7 +34,7 @@ jobs:
       (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open')
     steps:
       - name: Checkout pure-sync verifier from trusted base
-        if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
+        if: github.event_name == 'pull_request_target' && (github.event.action == 'synchronize' || github.event.action == 'reopened')
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -63,14 +63,12 @@ jobs:
               'review/needs-decision',
               'review/re-review',
             ];
-            const REVIEWED_BY_LABELS = [
-              'reviewed-by/antigravity',
-              'reviewed-by/claude-code',
-              'reviewed-by/codex',
-              'reviewed-by/devin',
-              'reviewed-by/dsbot',
-              'reviewed-by/other',
-            ];
+            const REVIEW_OVERRIDE_LABEL = 'review/override';
+            const REVIEWED_BY_PREFIX = 'reviewed-by/';
+
+            function getReviewedByLabels(current) {
+              return [...current].filter((label) => String(label || '').toLowerCase().startsWith(REVIEWED_BY_PREFIX));
+            }
             const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
             function stripNonProse(text) {
@@ -271,16 +269,21 @@ jobs:
 
               if (action === 'opened' || action === 'edited') {
                 if (action === 'edited' && context.payload.changes?.base) {
-                  const staleOnRetarget =
+                  // review/needs-decision (and its reviewed-by/* attribution) stays intentionally sticky
+                  // across retargets until a maintainer decides or explicitly posts Review: re-review.
+                  const hasStaleReviewState =
                     current.has('review/approved') || current.has('review/changes-requested');
-                  if (staleOnRetarget) {
+                  const hasReviewOverride = current.has(REVIEW_OVERRIDE_LABEL);
+                  if (hasStaleReviewState || hasReviewOverride) {
                     const toRemove = [
                       'review/approved',
                       'review/changes-requested',
-                      ...REVIEWED_BY_LABELS,
+                      REVIEW_OVERRIDE_LABEL,
+                      ...getReviewedByLabels(current),
                     ];
-                    await applyLabelDiff(owner, repo, issueNumber, current, toRemove, ['review/re-review']);
-                    core.info(`PR #${issueNumber}: marked review/re-review after base branch retarget.`);
+                    const toAdd = current.has('review/needs-decision') ? [] : ['review/re-review'];
+                    await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+                    core.info(`PR #${issueNumber}: invalidated review/override labels after base branch retarget.`);
                   }
                 }
                 if (action === 'edited' && !context.payload.changes?.body) {
@@ -305,11 +308,23 @@ jobs:
                 return;
               }
 
-              if (action === 'synchronize') {
-                const staleReview =
+              if (action === 'synchronize' || action === 'reopened') {
+                // review/needs-decision (and its reviewed-by/* attribution) stays intentionally sticky
+                // across pushes until a maintainer decides or explicitly posts Review: re-review.
+                const hasStaleReviewState =
                   current.has('review/approved') || current.has('review/changes-requested');
-                if (!staleReview) {
-                  core.info(`PR #${issueNumber}: no active approved/changes-requested label to invalidate.`);
+                const hasReviewOverride = current.has(REVIEW_OVERRIDE_LABEL);
+                if (!hasStaleReviewState && !hasReviewOverride) {
+                  core.info(`PR #${issueNumber}: no active approved/changes-requested/override label to invalidate.`);
+                  return;
+                }
+                // Emergency review/override is bound to the exact head SHA and never survives a new push,
+                // even when pure base-branch sync preserves review/approved.
+                if (hasReviewOverride && !hasStaleReviewState) {
+                  const toRemove = [REVIEW_OVERRIDE_LABEL, ...getReviewedByLabels(current)];
+                  const toAdd = current.has('review/needs-decision') ? [] : ['review/re-review'];
+                  await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+                  core.info(`PR #${issueNumber}: invalidated review/override after new commits.`);
                   return;
                 }
 
@@ -504,6 +519,9 @@ jobs:
                             });
                             if (!overridden) {
                               if (approvedSha === liveHeadSha) {
+                                if (hasReviewOverride) {
+                                  await applyLabelDiff(owner, repo, issueNumber, current, [REVIEW_OVERRIDE_LABEL], []);
+                                }
                                 core.info(
                                   `PR #${issueNumber}: live head ${liveHeadSha.slice(0, 8)} already matches latest trusted approval; preserving review/approved.`,
                                 );
@@ -517,6 +535,9 @@ jobs:
                                 gitConfigArgs,
                               });
                               if (verdict.pure) {
+                                if (hasReviewOverride) {
+                                  await applyLabelDiff(owner, repo, issueNumber, current, [REVIEW_OVERRIDE_LABEL], []);
+                                }
                                 core.info(
                                   `PR #${issueNumber}: preserved review/approved after pure base sync from approved ${approvedSha.slice(0, 8)} to ${liveHeadSha.slice(0, 8)} (${verdict.reason}, base ${String(verdict.baseTip || '').slice(0, 8)}).`,
                                 );
@@ -560,10 +581,16 @@ jobs:
                 const toRemove = [
                   'review/approved',
                   'review/changes-requested',
-                  ...REVIEWED_BY_LABELS,
+                  REVIEW_OVERRIDE_LABEL,
+                  ...getReviewedByLabels(current),
                 ];
-                await applyLabelDiff(owner, repo, issueNumber, current, toRemove, ['review/re-review']);
-                core.info(`PR #${issueNumber}: marked review/re-review after new commits.`);
+                const toAdd = current.has('review/needs-decision') ? [] : ['review/re-review'];
+                await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+                core.info(
+                  toAdd.length > 0
+                    ? `PR #${issueNumber}: marked review/re-review after ${action}.`
+                    : `PR #${issueNumber}: stripped stale review/override labels after ${action} while preserving review/needs-decision.`,
+                );
                 return;
               }
               return;
@@ -652,7 +679,7 @@ jobs:
               const toRemove = REVIEW_STATUS_LABELS.filter((l) => l !== parsed.status);
               const toAdd = [parsed.status];
               if (parsed.status === 'review/re-review') {
-                toRemove.push(...REVIEWED_BY_LABELS);
+                toRemove.push(REVIEW_OVERRIDE_LABEL, ...getReviewedByLabels(current));
               } else if (parsed.reviewedBy) {
                 toAdd.push(parsed.reviewedBy);
               }

@@ -18,6 +18,18 @@ export const DEFAULT_REPO = 'Fei-Craft/DS-Bot'
 export const DEFAULT_API_BASE = 'https://api.github.com'
 export const PRODUCT_OK_LABEL = 'needs-product-ok'
 export const UI_SLOT_APPROVED_LABEL = 'ui-slot-approved'
+export const REVIEW_APPROVED_LABEL = 'review/approved'
+export const REVIEW_CHANGES_REQUESTED_LABEL = 'review/changes-requested'
+export const REVIEW_RE_REVIEW_LABEL = 'review/re-review'
+export const REVIEW_NEEDS_DECISION_LABEL = 'review/needs-decision'
+export const REVIEW_OVERRIDE_LABEL = 'review/override'
+export const REVIEW_STATE_LABELS = Object.freeze([
+  REVIEW_APPROVED_LABEL,
+  REVIEW_CHANGES_REQUESTED_LABEL,
+  REVIEW_RE_REVIEW_LABEL,
+  REVIEW_NEEDS_DECISION_LABEL,
+])
+export const REVIEW_GATED_BASE_REFS = Object.freeze(['dev', 'main'])
 export const COMPOSER_SLOT_ALLOWLIST_FILE = 'ds-bot/test/composer-slot-allowlist.json'
 export const UI_ARCH_DEBT_FILE = 'ds-bot/test/ui-architecture-debt.json'
 export const STYLE_DEBT_FILE = 'ds-bot/test/style-debt.json'
@@ -1245,8 +1257,10 @@ export function evaluateUiGuardChanges({
 /**
  * Pure PR merge-guard evaluation:
  *   1. Blocks any PR carrying the `needs-product-ok` label.
- *   2. Blocks any PR targeting `dev` whose Milestone is ahead of the active `dev` release Milestone.
- *   3. Blocks any PR expanding the composer-slot allowlist, raising UI architecture debt,
+ *   2. Blocks any PR targeting `dev` or `main` unless `review/approved` is the sole
+ *      `review/*` state label or a maintainer-verified `review/override` label is present.
+ *   3. Blocks any PR targeting `dev` whose Milestone is ahead of the active `dev` release Milestone.
+ *   4. Blocks any PR expanding the composer-slot allowlist, raising UI architecture debt,
  *      or editing composer-slot-guard alongside composer mount files without `ui-slot-approved`.
  */
 export function evaluatePrMergeGuard({
@@ -1256,16 +1270,82 @@ export function evaluatePrMergeGuard({
   currentVersion,
   milestones = [],
   uiGuard = null,
+  reviewApprovedVerified = true,
+  reviewOverrideVerified = false,
 }) {
-  const normalizedLabels = labels.map(l => (typeof l === 'string' ? l : String(l?.name ?? ''))).filter(Boolean)
+  const normalizedLabels = labels.map(l => (typeof l === 'string' ? l : String(l?.name ?? '')).trim()).filter(Boolean)
+  const lowerLabels = new Set(normalizedLabels.map(name => name.toLowerCase()))
   const reasons = []
 
-  const hasNeedsProductOk = normalizedLabels.some(name => name.toLowerCase() === PRODUCT_OK_LABEL)
+  const hasNeedsProductOk = lowerLabels.has(PRODUCT_OK_LABEL)
   if (hasNeedsProductOk) {
     reasons.push({
       code: 'needs-product-ok',
       message: `PR has the "${PRODUCT_OK_LABEL}" label and requires maintainer product sign-off before merging.`,
     })
+  }
+
+  const isReviewGatedBase = REVIEW_GATED_BASE_REFS.includes(baseRef)
+  const hasReviewOverrideLabel = lowerLabels.has(REVIEW_OVERRIDE_LABEL)
+  const hasVerifiedReviewOverride = isReviewGatedBase && hasReviewOverrideLabel && reviewOverrideVerified === true
+  const reviewReasons = []
+  if (isReviewGatedBase && !hasVerifiedReviewOverride) {
+    const presentReviewStates = REVIEW_STATE_LABELS.filter(label => lowerLabels.has(label))
+    const hasReviewApproved = lowerLabels.has(REVIEW_APPROVED_LABEL)
+    const hasReviewChangesRequested = lowerLabels.has(REVIEW_CHANGES_REQUESTED_LABEL)
+    const hasReviewReReview = lowerLabels.has(REVIEW_RE_REVIEW_LABEL)
+    const hasReviewNeedsDecision = lowerLabels.has(REVIEW_NEEDS_DECISION_LABEL)
+
+    if (presentReviewStates.length > 1) {
+      reviewReasons.push({
+        code: 'review-labels-conflict',
+        message: `PR has mutually conflicting review labels (${presentReviewStates.join(', ')}); keep only one review/* status label.`,
+      })
+    } else if (hasReviewChangesRequested) {
+      reviewReasons.push({
+        code: 'review-changes-requested',
+        message: `PR has "${REVIEW_CHANGES_REQUESTED_LABEL}"; address review feedback and obtain "${REVIEW_APPROVED_LABEL}" before merging.`,
+      })
+    } else if (hasReviewReReview) {
+      reviewReasons.push({
+        code: 'review-re-review',
+        message: `PR has "${REVIEW_RE_REVIEW_LABEL}" and requires a fresh "${REVIEW_APPROVED_LABEL}" review for the current head commit.`,
+      })
+    } else if (hasReviewNeedsDecision) {
+      reviewReasons.push({
+        code: 'review-needs-decision',
+        message: `PR has "${REVIEW_NEEDS_DECISION_LABEL}" and requires a maintainer decision and "${REVIEW_APPROVED_LABEL}" before merging.`,
+      })
+    } else if (hasReviewApproved && reviewApprovedVerified !== true) {
+      reviewReasons.push({
+        code: 'review-approved-stale',
+        message: `PR has "${REVIEW_APPROVED_LABEL}", but it is stale for the current head commit or base branch; obtain a fresh "${REVIEW_APPROVED_LABEL}" (or maintainer-verified "${REVIEW_OVERRIDE_LABEL}") before merging.`,
+      })
+    } else if (!hasReviewApproved) {
+      if (hasReviewOverrideLabel) {
+        reviewReasons.push({
+          code: 'review-override-unverified',
+          message: `PR has "${REVIEW_OVERRIDE_LABEL}", but the label was not verified as applied by a repository admin/maintainer.`,
+        })
+      } else {
+        reviewReasons.push({
+          code: 'review-missing',
+          message: `PR targeting "${baseRef}" requires "${REVIEW_APPROVED_LABEL}" (or maintainer-verified "${REVIEW_OVERRIDE_LABEL}") before merging.`,
+        })
+      }
+    }
+
+    if (
+      reviewReasons.length > 0
+      && hasReviewOverrideLabel
+      && !reviewReasons.some(r => r.code === 'review-override-unverified')
+    ) {
+      reviewReasons.push({
+        code: 'review-override-unverified',
+        message: `PR has "${REVIEW_OVERRIDE_LABEL}", but the label was not verified as applied by a repository admin/maintainer.`,
+      })
+    }
+    reasons.push(...reviewReasons)
   }
 
   const uiGuardVerdict = uiGuard ? evaluateUiGuardChanges({ ...uiGuard, labels: normalizedLabels }) : null
@@ -1304,6 +1384,8 @@ export function evaluatePrMergeGuard({
     return {
       ok: false,
       blockedByProductOk: hasNeedsProductOk,
+      blockedByReview: reviewReasons.length > 0,
+      reviewOverrideApplied: hasVerifiedReviewOverride,
       blockedByFutureMilestone: reasons.some(r => r.code === 'future-milestone'),
       blockedByUiGuard: Boolean(uiGuardVerdict && !uiGuardVerdict.ok),
       uiGuard: uiGuardVerdict,
@@ -1314,18 +1396,27 @@ export function evaluatePrMergeGuard({
     }
   }
 
+  let passSummary = 'PR merge guard passed.'
+  if (hasVerifiedReviewOverride) {
+    passSummary = activeMilestone
+      ? `PR merge guard passed via maintainer-verified ${REVIEW_OVERRIDE_LABEL} (active dev milestone: ${activeMilestone}).`
+      : `PR merge guard passed via maintainer-verified ${REVIEW_OVERRIDE_LABEL}.`
+  } else if (activeMilestone) {
+    passSummary = `PR merge guard passed (active dev milestone: ${activeMilestone}).`
+  }
+
   return {
     ok: true,
     blockedByProductOk: false,
+    blockedByReview: false,
+    reviewOverrideApplied: hasVerifiedReviewOverride,
     blockedByFutureMilestone: false,
     blockedByUiGuard: false,
     uiGuard: uiGuardVerdict,
     activeMilestone,
     prMilestone: prMilestoneParsed?.tag ?? prMilestoneTitle ?? null,
     reasons: [],
-    summary: activeMilestone
-      ? `PR merge guard passed (active dev milestone: ${activeMilestone}).`
-      : 'PR merge guard passed.',
+    summary: passSummary,
   }
 }
 
@@ -1590,6 +1681,179 @@ async function fetchRepoJsonContent({ base, repoSlug, filePath, ref, token, allo
   }
 }
 
+/**
+ * Pure check for whether a GitHub collaborator permission response grants repository maintainer
+ * authority (`admin` or `maintain` role). Also honors personal-repo owner matching (for org repos
+ * such as `Fei-Craft/DS-Bot`, actors resolve via the collaborator permission check).
+ */
+export function isMaintainerPermission({ actor = '', repoOwner = '', permissionData = null } = {}) {
+  const actorLower = String(actor || '').trim().toLowerCase()
+  if (!actorLower) return false
+  const ownerLower = String(repoOwner || '').trim().toLowerCase()
+  if (ownerLower && actorLower === ownerLower) return true
+  const role = String(permissionData?.role_name || '').trim().toLowerCase()
+  return permissionData?.permission === 'admin' || role === 'admin' || role === 'maintain'
+}
+
+/**
+ * Inspect GitHub issue timeline/events to find the latest actor who applied `targetLabel`.
+ * When `requireAfterHeadCommit` is true (used for `review/override`), fails closed unless:
+ * - the latest `labeled` event has a valid `created_at` timestamp and was not later unlabeled,
+ * - no `committed`, `head_ref_force_pushed`, or `base_ref_changed` event occurred after it
+ *   (by timeline order or server timestamp), and
+ * - when `headSha` is provided, a `committed` event matching `headSha` appears strictly before
+ *   the `labeled` event.
+ */
+export function findValidLabelActorFromTimeline({
+  events = [],
+  targetLabel = '',
+  headSha = '',
+  requireAfterHeadCommit = false,
+} = {}) {
+  const targetLower = String(targetLabel || '').trim().toLowerCase()
+  if (!targetLower || !Array.isArray(events)) {
+    return { ok: false, actor: null, reason: 'missing-label-event' }
+  }
+
+  let lastLabeledIdx = -1
+  let lastActor = null
+  let lastLabeledTs = NaN
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]
+    const evName = String(ev?.event || '')
+    const labelName = String(ev?.label?.name ?? '').trim().toLowerCase()
+    if (evName === 'labeled' && labelName === targetLower) {
+      lastLabeledIdx = i
+      lastActor = ev.actor?.login || null
+      lastLabeledTs = Date.parse(ev.created_at || '')
+    } else if (evName === 'unlabeled' && labelName === targetLower) {
+      lastLabeledIdx = -1
+      lastActor = null
+      lastLabeledTs = NaN
+    }
+  }
+
+  if (!lastActor || lastLabeledIdx < 0) {
+    return { ok: false, actor: null, reason: 'missing-label-event' }
+  }
+
+  if (requireAfterHeadCommit) {
+    if (!Number.isFinite(lastLabeledTs)) {
+      return { ok: false, actor: lastActor, reason: 'missing-label-timestamp' }
+    }
+    const normalizedHead = String(headSha || '').trim().toLowerCase()
+    let headCommitIdx = -1
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]
+      const evName = String(ev?.event || '')
+      if (evName === 'base_ref_changed' || evName === 'head_ref_force_pushed') {
+        const evTs = Date.parse(ev.created_at || '')
+        // GitHub timestamps have 1-second resolution: a same-second mutation strictly before
+        // `labeled` (`i < lastLabeledIdx`) is valid; any mutation after `labeled` by timeline
+        // order (`i > lastLabeledIdx`) or strictly later timestamp invalidates the label.
+        if (i > lastLabeledIdx || (Number.isFinite(evTs) && evTs > lastLabeledTs)) {
+          return { ok: false, actor: lastActor, reason: 'invalidated-by-pr-mutation' }
+        }
+      } else if (evName === 'committed') {
+        if (i > lastLabeledIdx) {
+          return { ok: false, actor: lastActor, reason: 'commit-after-label' }
+        }
+        const sha = String(ev.sha || ev.commit_id || '').trim().toLowerCase()
+        if (normalizedHead && sha === normalizedHead) {
+          headCommitIdx = i
+        }
+      }
+    }
+
+    if (normalizedHead && (headCommitIdx < 0 || headCommitIdx >= lastLabeledIdx)) {
+      return { ok: false, actor: lastActor, reason: 'head-commit-not-before-label' }
+    }
+  }
+
+  return { ok: true, actor: lastActor, reason: 'ok' }
+}
+
+/**
+ * Shared orchestration helper for verifying a PR label against its GitHub issue timeline
+ * (and optionally confirming the actor holds repository maintainer authority).
+ * Used by both `runPrMergeGuard` and `.github/workflows/pr-merge-guard.yml` so label
+ * verification and fail-closed error handling stay identical.
+ */
+export async function verifyPrLabel({
+  prLabels = [],
+  targetLabel = '',
+  headSha = '',
+  repoOwner = '',
+  requireAfterHeadCommit = false,
+  requireMaintainer = false,
+  failClosedOnError = true,
+  listTimelineEvents,
+  getCollaboratorPermission,
+  onError = null,
+} = {}) {
+  const targetLower = String(targetLabel || '').trim().toLowerCase()
+  const hasLabel = (Array.isArray(prLabels) ? prLabels : []).some(
+    l => (typeof l === 'string' ? l : String(l?.name ?? '')).trim().toLowerCase() === targetLower,
+  )
+  if (!hasLabel) return false
+  try {
+    const events = await listTimelineEvents()
+    const timelineCheck = findValidLabelActorFromTimeline({
+      events,
+      targetLabel: targetLower,
+      headSha,
+      requireAfterHeadCommit,
+    })
+    if (!timelineCheck.ok || !timelineCheck.actor) return false
+    if (!requireMaintainer) return true
+    if (isMaintainerPermission({ actor: timelineCheck.actor, repoOwner })) return true
+    const permissionData = await getCollaboratorPermission(timelineCheck.actor)
+    return isMaintainerPermission({ actor: timelineCheck.actor, repoOwner, permissionData })
+  } catch (err) {
+    if (typeof onError === 'function') onError(err)
+    if (failClosedOnError) return false
+    throw err
+  }
+}
+
+async function verifyPrLabelViaApi({
+  base,
+  repo,
+  prNumber,
+  prLabels,
+  headSha = '',
+  targetLabel,
+  requireAfterHeadCommit = false,
+  requireMaintainer = true,
+  listTimelineEvents,
+  token,
+  allowedOrigin,
+  fetchImpl,
+}) {
+  const repoOwner = String(repo.split('/')[0] || '')
+  return verifyPrLabel({
+    prLabels,
+    targetLabel,
+    headSha,
+    repoOwner,
+    requireAfterHeadCommit,
+    requireMaintainer,
+    failClosedOnError: true,
+    listTimelineEvents: listTimelineEvents || (() => paginateGitHub(
+      `${base}/repos/${repo}/issues/${String(prNumber)}/timeline?per_page=100`,
+      { token, fetchImpl },
+    )),
+    getCollaboratorPermission: async (actor) => {
+      const { data } = await fetchJson(
+        `${base}/repos/${repo}/collaborators/${encodeURIComponent(actor)}/permission`,
+        { token, allowedOrigin, fetchImpl },
+      )
+      return data
+    },
+  })
+}
+
 export async function runPrMergeGuard({
   prNumber,
   currentVersion,
@@ -1614,6 +1878,47 @@ export async function runPrMergeGuard({
     const styleDebtTouched = changedFiles.includes(STYLE_DEBT_FILE)
     const rtContractBaselineTouched = changedFiles.includes(RT_CONTRACT_BASELINE_FILE)
     const enforcementTouched = UI_GUARD_ENFORCEMENT_FILES.some(f => changedFiles.includes(f))
+    const prLabels = Array.isArray(pr?.labels) ? pr.labels : []
+    let timelinePromise = null
+    const listTimelineEvents = () => {
+      if (!timelinePromise) {
+        timelinePromise = paginateGitHub(
+          `${base}/repos/${repo}/issues/${String(prNumber)}/timeline?per_page=100`,
+          { token, fetchImpl },
+        )
+      }
+      return timelinePromise
+    }
+    const [reviewApprovedVerified, reviewOverrideVerified] = await Promise.all([
+      verifyPrLabelViaApi({
+        base,
+        repo,
+        prNumber,
+        prLabels,
+        headSha: String(pr?.head?.sha || ''),
+        targetLabel: REVIEW_APPROVED_LABEL,
+        requireAfterHeadCommit: true,
+        requireMaintainer: false,
+        listTimelineEvents,
+        token,
+        allowedOrigin,
+        fetchImpl,
+      }),
+      verifyPrLabelViaApi({
+        base,
+        repo,
+        prNumber,
+        prLabels,
+        headSha: String(pr?.head?.sha || ''),
+        targetLabel: REVIEW_OVERRIDE_LABEL,
+        requireAfterHeadCommit: true,
+        requireMaintainer: true,
+        listTimelineEvents,
+        token,
+        allowedOrigin,
+        fetchImpl,
+      }),
+    ])
 
     let uiGuard = null
     if (truncatedFileList || allowlistTouched || debtTouched || styleDebtTouched || rtContractBaselineTouched || enforcementTouched) {
@@ -1669,11 +1974,13 @@ export async function runPrMergeGuard({
     return {
       ...evaluatePrMergeGuard({
         baseRef: String(pr?.base?.ref || ''),
-        labels: Array.isArray(pr?.labels) ? pr.labels : [],
+        labels: prLabels,
         prMilestoneTitle: pr?.milestone?.title ?? null,
         currentVersion,
         milestones,
         uiGuard,
+        reviewApprovedVerified,
+        reviewOverrideVerified,
       }),
       headSha: String(pr?.head?.sha || ''),
       baseRef: String(pr?.base?.ref || ''),
