@@ -1454,3 +1454,52 @@ test('P1-05 R5 (P1-1): proactive trigger joining active/recovered Web or non-IM 
     label: 'clean proactive schedule on truly idle room still delivers to g1',
   })
 })
+
+test('P1-05 R7: back-to-back proactive triggers queued in roomAgent.inbox.nextTurn both deliver cleanly (ignoreIncomingTurn)', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: true, events: true })
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  const roomAgent = (await s.ctx.sessionController.resolveAgent(roomSid)).agent
+
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  roomAgent.inbox.nextTurn.length = 0
+  s.fake.sent.length = 0
+
+  // Second proactive trigger is ALREADY queued in `roomAgent.inbox.nextTurn` when the first
+  // proactive trigger begins on an idle room. `rt.roomHasLiveWork` must NOT misclassify that
+  // queued incoming trigger as prior live work!
+  roomAgent.inbox.nextTurn.push({
+    id: 'r7-proactive-2',
+    role: 'user',
+    source: { kind: 'schedule', id: 'sch-r7-2' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nSecond back-to-back standup' }],
+  })
+  assert.equal(s.rt.roomHasLiveWork('r1'), false, 'queued nextTurn message on idle room must not count as prior live work')
+
+  s.emitEvent(roomSid, 'turn/start', { turn: 1 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r7-1' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nFirst back-to-back standup' }],
+  })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'First back-to-back standup delivered.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('First back-to-back standup delivered.')), {
+    label: 'first back-to-back proactive trigger delivers cleanly to g1',
+  })
+
+  // Now the second queued trigger pops from `nextTurn` and runs its turn!
+  roomAgent.inbox.nextTurn.length = 0
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: 2 })
+  s.emitEvent(roomSid, 'user/message', {
+    source: { kind: 'schedule', id: 'sch-r7-2' },
+    content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nSecond back-to-back standup' }],
+  })
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Second back-to-back standup delivered.' })
+  s.emitEvent(roomSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Second back-to-back standup delivered.')), {
+    label: 'second back-to-back proactive trigger delivers cleanly to g1',
+  })
+})

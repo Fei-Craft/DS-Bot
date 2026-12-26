@@ -134,11 +134,27 @@ export function createRoomReports(rt, deps) {
     map.delete(exchangeId)
     if (map.size === 0) queuedRelays.delete(roomId)
   }
-  const enterLate = (roomId) => inFlightLate.set(roomId, (inFlightLate.get(roomId) ?? 0) + 1)
-  const leaveLate = (roomId) => {
-    const next = (inFlightLate.get(roomId) ?? 1) - 1
-    if (next <= 0) inFlightLate.delete(roomId)
-    else inFlightLate.set(roomId, next)
+  const enterLate = (roomId, sessionId = '') => {
+    let bySession = inFlightLate.get(roomId)
+    if (bySession === undefined) inFlightLate.set(roomId, bySession = new Map())
+    bySession.set(sessionId, (bySession.get(sessionId) ?? 0) + 1)
+  }
+  const leaveLate = (roomId, sessionId = '') => {
+    const bySession = inFlightLate.get(roomId)
+    if (bySession === undefined) return
+    const next = (bySession.get(sessionId) ?? 1) - 1
+    if (next <= 0) bySession.delete(sessionId)
+    else bySession.set(sessionId, next)
+    if (bySession.size === 0) inFlightLate.delete(roomId)
+  }
+  const hasInFlightLate = (roomId, excludeSessionId) => {
+    const bySession = inFlightLate.get(roomId)
+    if (bySession === undefined || bySession.size === 0) return false
+    if (excludeSessionId === undefined) return true
+    for (const [sid, count] of bySession) {
+      if (sid !== excludeSessionId && count > 0) return true
+    }
+    return false
   }
 
   // Projects a SQLite `room_work` tracker row into a normalized report record.
@@ -376,15 +392,29 @@ export function createRoomReports(rt, deps) {
   // report is pending taints the report's IM origin so unrelated replies and local approvals
   // never leak back to the IM chat.
   const taintRoomReportOrigins = (roomId, incomingOrigin, { excludeReportId } = {}) => {
-    const handle = writableDb()
-    if (handle === null) return
-    for (const report of listActiveReports(roomId)) {
-      if (report.id === excludeReportId) continue
-      if (report.imOrigin === undefined) continue
-      if (!sameImOrigin(report.imOrigin, incomingOrigin)) {
-        patchReport(report.id, { imOrigin: null, imOriginMixed: true })
+    let tainted = false
+    const existing = existingDb()
+    if (existing !== null && !existing.isClosed?.()) {
+      const toTaint = []
+      for (const report of listActiveReports(roomId)) {
+        if (report.id === excludeReportId) continue
+        if (report.imOrigin === undefined) continue
+        if (!sameImOrigin(report.imOrigin, incomingOrigin)) toTaint.push(report.id)
+      }
+      if (toTaint.length > 0 && writableDb() !== null) {
+        for (const id of toTaint) patchReport(id, { imOrigin: null, imOriginMixed: true })
+        tainted = true
       }
     }
+    const prior = roomOrigins.get(roomId)
+    if (prior !== undefined && prior.mixed !== true && prior.origin !== undefined && !sameImOrigin(prior.origin, incomingOrigin)) {
+      tainted = true
+    }
+    if (tainted) {
+      roomOrigins.set(roomId, { origin: undefined, mixed: true })
+      bumpOriginVersion(roomId)
+    }
+    return tainted
   }
 
   const memberBusyForReport = (room, botId, ignoreTaskId) => {
@@ -411,10 +441,10 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
-  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false } = {}) =>
+  const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false, excludeSessionId } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
-    || (inFlightLate.get(room.id) ?? 0) > 0
+    || hasInFlightLate(room.id, excludeSessionId)
     || laterPostsOf(room.id).some(isBotPendingPost)
     || (!ignoreRoomInbox && (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
@@ -1185,6 +1215,7 @@ export function createRoomReports(rt, deps) {
     settleQueuedReportInRound,
     expandScopedReports,
     recordRoundOnReports,
+    hasRoomPendingWork,
     isRoomWorking,
     clearRoomOriginState,
     clearRoomOriginIfIdle,

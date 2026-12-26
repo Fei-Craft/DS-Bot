@@ -8758,7 +8758,11 @@ export function install(rt) {
       if ((rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
       if (hasPendingNonImRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return false
     } else {
-      if ((!ignoreRoomInbox && (rt.roomInbox.get(room.id)?.length ?? 0) > 0) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
+      const inbox = rt.roomInbox.get(room.id) ?? []
+      const hasBlockingInbox = ignoreRoomInbox
+        ? (inbox.some(isBotPendingPost) || inbox.length > 1)
+        : inbox.length > 0
+      if (hasBlockingInbox || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
       if (hasPendingRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return false
     }
     for (const byRoom of inflightDequeuedPosts.values()) {
@@ -8784,8 +8788,10 @@ export function install(rt) {
         if (rt.hasSubagents?.(roomSid) === true) return false
         if (rt.state?.questions?.[roomSid] !== undefined || rt.state?.views?.[roomSid] !== undefined) return false
       }
-      const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
-      if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
+      if (!ignoreIncomingTurn) {
+        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+        if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
+      }
     }
     for (const botId of room.members) {
       if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return false
@@ -8805,6 +8811,33 @@ export function install(rt) {
     if (room === undefined) return false
     return !isRoomTrulyIdle(room, { ignoreRoomTurn: true, ignoreRoomInbox: true, ignoreIncomingTurn: true })
   }
+  rt.roomHasPendingWork = (roomId, { excludeSessionId, includeRoomCalls = false } = {}) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined) return false
+    if (rt.roomActive?.(room.id) === true || runningRound(room.id) !== undefined || finalizing.has(room.id)) return true
+    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return true
+    if ((laterPosts.get(room.id)?.length ?? 0) > 0) return true
+    if ((rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost)) return true
+    if (hasPendingNonImRoomLedgerWork(room) || inFlightRecoveredDispatches.has(room.id)) return true
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      if ((byRoom.get(room.id)?.length ?? 0) > 0) return true
+    }
+    for (const waiter of rt.roomWaiters.values()) {
+      if (waiter.roomId === room.id) return true
+    }
+    if (roomReports.hasRoomPendingWork?.(room, { includeAllInbox: false, excludeSessionId }) === true) return true
+    if (includeRoomCalls && hasActiveRoomCalls(room.id)) return true
+    for (const botId of room.members) {
+      if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return true
+      const sid = room.sessions?.[botId]
+      if (sid !== undefined && sid !== excludeSessionId && retryingRoomSessions.has(sid)) return true
+    }
+    for (const [sid, owner] of rt.groupOwners) {
+      if (owner.roomId === room.id && sid !== excludeSessionId && retryingRoomSessions.has(sid)) return true
+    }
+    return false
+  }
+  rt.taintRoomReportOrigins = (roomId, incomingOrigin, opts) => roomReports.taintRoomReportOrigins(roomId, incomingOrigin, opts)
   const clearRoomImOriginIfIdle = (room, { ignoreRoomInbox = false } = {}) => {
     if (room === undefined) return
     if (isRoomTrulyIdle(room, { ignoreRoomInbox })) {
@@ -10742,7 +10775,7 @@ export function install(rt) {
       let loggedSeq
       let callOutcome
       try {
-        if (openingBotPost) rt.taintRoomImOrigin?.(room.id, postOrigin)
+        if (openingBotPost) rt.taintRoomImOrigin?.(room.id, postOrigin, { excludeReportId: postExtra.reportId })
         const { tainted } = openingBotPost
           ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, wasWorking: true })
           : { tainted: false }
@@ -10877,32 +10910,38 @@ export function install(rt) {
       ? rt.ledger.hasAnchor(bookOf(room.id))
       : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
     if (hasAnchor && isVisibleRoute(postExtra.route) && postExtra.reportBack !== true && postExtra.late !== true && !noticeOnly && postExtra.done !== true && postExtra.stopped !== true && postExtra.failed === undefined) {
-      const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-      // Nobody waits on this path, so the line is drawn only once the book has it; a refusal
-      // tells the room and stays out of the rows (see rowsView).
-      const record = appendLine(room, {
-        who: sender.name,
-        botId: sender.id,
-        text: line,
-        route: roomVisible(),
-        ...(files.length > 0 ? { files } : {}),
-        ...(presented.length > 0 ? { presented } : {}),
-        ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
-        ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
-      }, undefined, { externalPost: postExtra.externalPost === true, called })
+      const releasePendingPost = enterPendingRoomPost(room.id)
+      let record
       try {
-        // `written` is part of the ledger contract; only a partial test facade can lack it.
-        await rt.ledger.written?.(bookOf(room.id))
-      } catch (error) {
-        rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
-        sayUnsaved(room, error)
-        return undefined
+        const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
+        // Nobody waits on this path, so the line is drawn only once the book has it; a refusal
+        // tells the room and stays out of the rows (see rowsView).
+        record = appendLine(room, {
+          who: sender.name,
+          botId: sender.id,
+          text: line,
+          route: roomVisible(),
+          ...(files.length > 0 ? { files } : {}),
+          ...(presented.length > 0 ? { presented } : {}),
+          ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
+          ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
+        }, undefined, { externalPost: postExtra.externalPost === true, called })
+        try {
+          // `written` is part of the ledger contract; only a partial test facade can lack it.
+          await rt.ledger.written?.(bookOf(room.id))
+        } catch (error) {
+          rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
+          sayUnsaved(room, error)
+          return undefined
+        }
+        if (openingBotPost) {
+          rt.taintRoomImOrigin?.(room.id, postOrigin, { excludeReportId: postExtra.reportId })
+          applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId })
+        }
+        drawLine(room, record)
+      } finally {
+        releasePendingPost()
       }
-      if (openingBotPost) {
-        rt.taintRoomImOrigin?.(room.id, postOrigin)
-        applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId })
-      }
-      drawLine(room, record)
       if (openingBotPost) {
         clearRoomOriginIfIdle(rt.roomOf(room.id))
       }
@@ -11037,7 +11076,7 @@ export function install(rt) {
       return
     }
     finalizeLateTurnDelivery(info?.exchangeId)
-    enterLate(room.id)
+    enterLate(room.id, sessionId)
     let keepExplicit = false
     const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
     try {
@@ -11285,7 +11324,7 @@ export function install(rt) {
       // the invites it snapshotted retire exactly now, never before.
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (!keepExplicit && info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      leaveLate(room.id)
+      leaveLate(room.id, sessionId)
       void settleRoomReports(room.id)
         .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
         .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
@@ -12731,7 +12770,7 @@ export function install(rt) {
       return
     }
     clearPresented(room.id, member.id)
-    enterLate(room.id)
+    enterLate(room.id, sessionId)
     try {
       finishExternalInviteExchange(info?.exchangeId, 'failed')
       const workId = activeWorkIdForSession(sessionId, info)
@@ -12759,7 +12798,7 @@ export function install(rt) {
     } finally {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      leaveLate(room.id)
+      leaveLate(room.id, sessionId)
       void settleRoomReports(room.id)
         .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
         .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))

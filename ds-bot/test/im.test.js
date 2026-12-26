@@ -5959,6 +5959,7 @@ test('group IM dispatch return blocks live late Web work, keeps multi-user IM gr
 
   // 2) Once 'b' finishes Web work, a subsequent IM dispatch return cleanly restores g1.
   s.emitEvent('grp-r1-b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
   s.emitEvent('grp-r1-a', 'turn/start', { turn: 2 })
   s.emitEvent('grp-r1-a', 'user/message', { source: { kind: 'bot', form: 'relay', role: 'report', replyTo: 'rep-grp-after-web', roomId: 'r2' }, content: [{ type: 'text', text: '干净的 IM 回报' }] })
   s.emitEvent('grp-r1-a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
@@ -6356,6 +6357,8 @@ test('external post_to_group never leaks into an IM-bound group (idle reset, cro
 
   // 5) Answering a historical IM group card on member 'a' while sibling member 'b' is still running late Web work
   //    must NOT re-arm g1 and leak 'b's late Web reply (restoreCardRoomOrigin guard).
+  for (const w of s.rt.coordDb.listWorks({ roomId: 'r1', activeOnly: true })) s.rt.coordDb.stopWork(w.workId)
+  if (dmOpenMsg?.source?.exchangeId) s.rt.roomRelayTaken('r1', dmOpenMsg.source.exchangeId)
   s.rt.clearImOrigin(roomSid)
   s.rt.state.questions['grp-r1-a'] = {
     id: 'q-hist-g1',
@@ -7113,6 +7116,18 @@ test('P1-05 review regressions: post-round idle paths (reconcileStoppedRoomTask,
     updatedAt: Date.now(),
     imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
   }]
+  s.rt.coordDb.createWork({
+    workId: 'task:rt-p2-sibling-im',
+    botId: 'b',
+    roomId: 'r1',
+    kind: 'task',
+    logicalAddress: 'task:rt-p2-sibling-im',
+    status: 'running',
+    title: 'Sibling g1 task',
+    originKind: 'group',
+    sessionId: 'bg-p2-sib',
+    meta: { kind: 'task', roomId: 'r1', imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' } },
+  })
   s.emitEvent('gb', 'turn/start', { turn: 3 })
   s.emitEvent('ga', 'turn/start', { turn: 3 })
   s.emitEvent('ga', 'user/message', {
@@ -7124,6 +7139,7 @@ test('P1-05 review regressions: post-round idle paths (reconcileStoppedRoomTask,
   s.emitEvent('ga', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
   s.emitEvent('gb', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
   s.rt.botOf('b').tasks[0].status = 'completed'
+  s.rt.coordDb.stopWork('task:rt-p2-sibling-im')
   await s.flush()
   assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['g1', '**Chief**: g1 report after idle zero-wake']])
   await waitFor(() => !s.rt.roomHasImOrigin('r1'))
@@ -7248,6 +7264,18 @@ test('P1-05 R2: clearRoomOriginIfIdle preserves roomWebRounds and roomOrigins wh
     updatedAt: Date.now(),
     imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
   }]
+  s.rt.coordDb.createWork({
+    workId: 'task:rt-r2-sib-im',
+    botId: 'b',
+    roomId: 'r1',
+    kind: 'task',
+    logicalAddress: 'task:rt-r2-sib-im',
+    status: 'running',
+    title: 'Sibling g1 task',
+    originKind: 'group',
+    sessionId: 'bg-r2-sib-im',
+    meta: { kind: 'task', roomId: 'r1', imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' } },
+  })
   s.emitEvent('gb', 'turn/start', { turn: 2 })
   s.emitEvent('ga', 'turn/start', { turn: 2 })
   s.emitEvent('ga', 'user/message', {
@@ -7258,6 +7286,7 @@ test('P1-05 R2: clearRoomOriginIfIdle preserves roomWebRounds and roomOrigins wh
   s.emitEvent('ga', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   s.emitEvent('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   s.rt.botOf('b').tasks[0].status = 'completed'
+  s.rt.coordDb.stopWork('task:rt-r2-sib-im')
   await s.rt.settleRoomReports('r1')
   await waitFor(() => !s.rt.roomHasImOrigin('r1'))
 
@@ -7948,7 +7977,7 @@ test('P1-05 R5 (P1-2/3/4): coordDb same-bot scan & fail-closed, queued Web posts
     s.emitEvent(roomSid, 'turn/start', { turn: 20 })
     s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `Desktop round (${label})` }] })
     s.rt.roomInbox.delete('r1')
-    setupQueue()
+    await setupQueue()
     s.emitEvent(roomSid, 'turn/end', { turn: 20, reason: { kind: 'completed' } })
     await s.flush()
     assert.equal(s.rt.roomHasLiveWork('r1'), true, `${label} must count as live room work`)
@@ -7960,7 +7989,7 @@ test('P1-05 R5 (P1-2/3/4): coordDb same-bot scan & fail-closed, queued Web posts
     s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'completed' } })
     await s.flush()
     assert.deepEqual(s.fake.sent, [], `queued Web work (${label}) must never leak to g1`)
-    cleanupQueue()
+    await cleanupQueue()
     s.rt.roomInbox.delete('r1')
     roomAgent.session.promptEvents.length = 0
   }
@@ -7976,9 +8005,14 @@ test('P1-05 R5 (P1-2/3/4): coordDb same-bot scan & fail-closed, queued Web posts
     () => s.rt.dropRoomReport('rep-r5-queued'),
   )
   await assertWebQueueBlocksImHijack(
-    'roomAgent.inbox.nextTurn',
-    () => roomAgent.inbox.nextTurn.push({ id: 'r5-queued-next', role: 'user', source: { kind: 'bot', role: 'post' }, content: [{ type: 'text', text: 'Queued progress' }] }),
-    () => { roomAgent.inbox.nextTurn.length = 0 },
+    'queued Bot late relay',
+    async () => {
+      await s.rt.postToRoom(room, s.rt.botOf('b'), 'Queued late relay', { late: true, route: { kind: 'visible' } })
+    },
+    async () => {
+      await s.rt.stopRoomWork(room)
+      roomAgent.inbox.nextTurn.length = 0
+    },
   )
 
   // P1-3b: `pendingIdleOriginClear` does NOT latch `ignoreRoomInbox: true` from an aborted Turn 1 across Turn 2!
@@ -8099,4 +8133,444 @@ test('P1-05 R5 (P1-2/3/4): coordDb same-bot scan & fail-closed, queued Web posts
   s.emitEvent('ga', 'turn/end', { turn: 30, reason: { kind: 'completed' } })
   s.emitEvent('gb', 'turn/end', { turn: 30, reason: { kind: 'completed' } })
   s.rt.botOf('b').tasks = []
+})
+
+test('P1-05 R7: nextTurn ignoreIncomingTurn, roomHasPendingWork, member/room taint of DM reports, apiMeta taint, verified ask_back/answer, and P2 guards', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops IM 1', target: { roomId: 'r1' }, at: 1 }
+  one.chats.g2 = { kind: 'group', title: 'Ops IM 2', target: { roomId: 'r1' }, at: 2 }
+  await s.rt.save()
+
+  const tool = (name, args, sessionId) => s.rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const room = s.rt.roomOf('r1')
+  const roomSid = s.rt.sessionOfRoom(room)
+  room.sessions = { ...room.sessions, a: 'ga', b: 'gb' }
+  s.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  s.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+  const roomAgent = s.agentOf(roomSid)
+  s.rt.ledger.append(`group-${room.id}`, { event: 'anchor', id: 'anchor-r7', from: 1, time: Date.now() })
+  await s.rt.ledger.written?.(`group-${room.id}`)
+
+  // 1) P1-1B & 1C: IM chat B (`g2`) sends 2 consecutive messages right after IM chat A (`g1`) finishes;
+  //    the 2nd queued in `roomAgent.inbox.nextTurn` must NOT make `roomHasLiveWork` return true or
+  //    prevent `g2` from resetting and claiming origin — while `clearRoomImOriginIfIdle` (non-ignoreIncomingTurn)
+  //    STILL preserves active origin when `roomAgent.inbox.nextTurn` is non-empty!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  roomAgent.inbox.nextTurn.length = 0
+  await gm(s, 'u1', 'g1 initial message')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1')
+  // Keep a queued `g2` follow-up in `roomAgent.inbox.nextTurn` when `g1`'s turn ends:
+  // `turn/end` -> `clearRoomImOriginIfIdle` sees `nextTurn` (ignoreIncomingTurn=false) so origin isn't prematurely cleared,
+  // THEN `g2`'s `turn/start` checks `roomHasLiveWork` (ignoreIncomingTurn=true) -> false -> arms `pendingReset` -> claims `g2`!
+  await s.fake.handlers.onMessage({
+    chat: { key: 'g2', kind: 'group', title: 'Ops IM 2' },
+    sender: { id: 'u1', name: 'User u1' },
+    text: 'g2 first message',
+    mentioned: true,
+  })
+  const g2Req1 = s.prompts.at(-1).requestId
+  roomAgent.inbox.nextTurn.push({
+    id: 'r7-g2-queued-2',
+    role: 'user',
+    source: { kind: 'user', rpcId: 'im:queued-g2-2' },
+    content: [{ type: 'text', text: 'g2 second consecutive message' }],
+  })
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length - 1, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'clearRoomImOriginIfIdle (ignoreIncomingTurn=false) still honors roomAgent.inbox.nextTurn')
+  assert.equal(s.rt.roomHasLiveWork('r1'), false, 'roomHasLiveWork (ignoreIncomingTurn=true) must ignore queued incoming nextTurn messages')
+
+  s.fake.sent.length = 0
+  s.emitEvent(roomSid, 'turn/start', { turn: s.prompts.length })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user', rpcId: g2Req1 }, content: [{ type: 'text', text: 'g2 first message' }] })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g2', 'g2 consecutive messages must reset g1 and claim g2 cleanly')
+  s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Reply for g2 consecutive message.' })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['g2', '**Chief**: Reply for g2 consecutive message.']])
+  roomAgent.inbox.nextTurn.length = 0
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'completed' } })
+  s.rt.roomInbox.delete('r1')
+  roomAgent.session.promptEvents.length = 0
+  await s.flush()
+
+  // 2) P1-2: Pending non-IM Bot post queued in `queuedRelays` / `laterPosts` keeps `roomHasPendingWork('r1') === true`
+  //    so `hasActiveWebWork` does NOT delete `roomWebRounds` and stale `g2` task-report & card answer cannot reclaim `roomSid`!
+  s.rt.botOf('a').tasks = [{
+    id: 'r7-g2-stale-task',
+    title: 'Stale g2 task',
+    roomId: 'r1',
+    from: 'ga',
+    sessionId: 'bg-r7-g2',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
+  }]
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.emitEvent(roomSid, 'turn/start', { turn: 40 })
+  s.emitEvent(roomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Desktop round queueing pending Bot post' }] })
+  s.rt.roomInbox.delete('r1')
+  await s.rt.postToRoom(room, s.rt.botOf('b'), 'Pending Desktop Bot post awaiting round', { late: true, route: { kind: 'visible' } })
+  s.emitEvent(roomSid, 'turn/end', { turn: 40, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(s.rt.roomHasPendingWork('r1'), true, 'queued Bot post must report roomHasPendingWork === true')
+  // Stale `g2` task-report MUST NOT delete `roomWebRounds` or reclaim `roomSid`!
+  s.emitEvent('ga', 'turn/start', { turn: 40 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'r7-g2-stale-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] Stale g2 during pending Web post' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'pending Web post must block stale g2 task-report from reclaiming roomSid')
+  s.emitEvent('ga', 'turn/end', { turn: 40, reason: { kind: 'completed' } })
+  // Even after clearing `roomWebRounds` (simulating post-restart), `roomHasPendingWork` in the `!roomWebRounds` branch STILL blocks `g2`!
+  s.rt.clearRoomWebRound('r1')
+  s.emitEvent('ga', 'turn/start', { turn: 41 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'r7-g2-stale-task', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] Stale g2 after clearRoomWebRound while post still pending' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'roomHasPendingWork must also block stale g2 in the !roomWebRounds branch')
+  s.emitEvent('ga', 'turn/end', { turn: 41, reason: { kind: 'completed' } })
+  const lateEx = roomAgent.lastFollowup?.source?.exchangeId
+  if (lateEx) s.rt.roomRelayTaken('r1', lateEx)
+  roomAgent.inbox.nextTurn.length = 0
+  await s.flush()
+
+  // 3) P1-3A, 3B, 3C: Non-IM input on member session `ga` OR room session `roomSid` when room has NO live `origins`
+  //    and NO `proactiveTurns` STILL taints active DM-dispatched `room_report` (`apiMeta.imOriginMixed === true`)
+  //    and stops approvals from leaking to `dm-u1` — while a clean DM `post_to_group(report_back: true)` opening post
+  //    does NOT self-taint its own `room-report:<repId>`!
+  const sDm = await start()
+  t.after(sDm.stop)
+  const { one: oneDm } = await pairedConn(sDm)
+  oneDm.chats.g1 = { kind: 'group', title: 'Ops DM', target: { roomId: 'r1' }, at: 1 }
+  await sDm.rt.save()
+  const dmTool = (name, args, sessionId) => sDm.rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const dmRoom = sDm.rt.roomOf('r1')
+  const dmRoomSid = sDm.rt.sessionOfRoom(dmRoom)
+  dmRoom.sessions = { ...dmRoom.sessions, a: 'ga', b: 'gb' }
+  sDm.rt.groupOwners.set('ga', { botId: 'a', roomId: 'r1' })
+  sDm.rt.groupOwners.set('gb', { botId: 'b', roomId: 'r1' })
+  const dmRoomAgent = sDm.agentOf(dmRoomSid)
+
+  const openCleanDmReport = async (label) => {
+    sDm.rt.clearImOrigin(dmRoomSid)
+    sDm.rt.roomInbox.delete('r1')
+    dmRoomAgent.inbox.nextTurn.length = 0
+    await dm(sDm, 'u1', `dm kickoff ${label}`)
+    const dmReq = sDm.prompts.at(-1).requestId
+    sDm.emitEvent('a', 'turn/start', { turn: 1 })
+    sDm.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: dmReq }, content: [{ type: 'text', text: `dm kickoff ${label}` }] })
+    await dmTool('post_to_group', { group: 'Ops', message: `@Writer run ${label}`, report_back: true }, 'a')
+    const followup = dmRoomAgent.lastFollowup
+    const repId = followup?.source?.reportId
+    assert.ok(repId, `expected reportId for ${label}`)
+    sDm.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    return { repId, followup }
+  }
+  const cleanupDmReport = async (repId, followup) => {
+    sDm.rt.dropRoomReport(repId)
+    if (followup?.source?.exchangeId) sDm.rt.roomRelayTaken('r1', followup.source.exchangeId)
+    dmRoomAgent.inbox.nextTurn.length = 0
+    sDm.rt.roomInbox.delete('r1')
+    await sDm.rt.settleRoomReports('r1')
+    await sDm.flush()
+  }
+
+  // 3C positive control: clean DM `post_to_group(report_back: true)` opening post delivered to `dmRoomSid` must NOT self-taint!
+  const { repId: cleanRepId, followup: cleanFollowup } = await openCleanDmReport('clean-dm-report')
+  sDm.emitEvent(dmRoomSid, 'turn/start', { turn: 50 })
+  sDm.emitEvent(dmRoomSid, 'user/message', { source: cleanFollowup.source, content: cleanFollowup.content })
+  const cleanRepWork = sDm.rt.coordDb.getWork(`room-report:${cleanRepId}`)
+  assert.equal(cleanRepWork?.meta?.imOrigin?.chatKey, 'dm-u1', 'clean DM opening report post must carry dm-u1 meta.imOrigin')
+  assert.equal(cleanRepWork?.meta?.imOriginMixed, undefined, 'clean DM opening report post must not be pre-tainted in meta')
+  assert.equal(cleanRepWork?.apiMeta?.imOriginMixed, undefined, 'clean DM opening report post must NOT self-taint its own room_report')
+  assert.equal(sDm.rt.roomReportImOrigin('r1', 'b')?.chatKey, 'dm-u1', 'roomReportImOrigin must still resolve dm-u1 for target member b')
+  sDm.fake.sent.length = 0
+  const cleanApprovalP = sDm.fireApprovals(
+    { agent: sDm.agentOf('gb'), toolName: 'bash', callId: 'r7-clean-dm-app', reason: 'R7_CLEAN_DM_APPROVAL', signal: new AbortController().signal },
+    () => new Promise(() => {}),
+  )
+  await waitFor(() => sDm.fake.sent.some(m => m.chat.key === 'dm-u1' && m.text.includes('R7_CLEAN_DM_APPROVAL')))
+  for (const entry of sDm.rt.approvalsView()) sDm.rt.answerApproval(entry.id, 'reject')
+  await cleanApprovalP
+  sDm.emitEvent(dmRoomSid, 'turn/end', { turn: 50, reason: { kind: 'completed' } })
+  await cleanupDmReport(cleanRepId, cleanFollowup)
+
+  // 3A: Direct non-IM input on member session `ga` (with NO live room origins / proactiveTurns) taints active DM `room_report`!
+  const { repId: memberRepId, followup: memberFollowup } = await openCleanDmReport('member-taint')
+  assert.equal(sDm.rt.captureImOrigin(dmRoomSid), undefined, 'roomSid has no live group IM origin')
+  sDm.emitEvent('ga', 'turn/start', { turn: 51 })
+  sDm.emitEvent('ga', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Private local steer on ga' }] })
+  const taintedMemberRep = sDm.rt.coordDb.getWork(`room-report:${memberRepId}`)
+  assert.equal(taintedMemberRep?.apiMeta?.imOriginMixed, true, 'non-IM member input must persist imOriginMixed on active DM room_report')
+  assert.equal(taintedMemberRep?.apiMeta?.imOrigin, null, 'non-IM member input must null out imOrigin on active DM room_report')
+  sDm.fake.sent.length = 0
+  const blockedMemberApp = sDm.fireApprovals(
+    { agent: sDm.agentOf('ga'), toolName: 'bash', callId: 'r7-tainted-mem-app', reason: 'R7_BLOCKED_MEM_APPROVAL', signal: new AbortController().signal },
+    () => new Promise(() => {}),
+  )
+  await sDm.flush()
+  assert.equal(sDm.fake.sent.some(m => m.text.includes('R7_BLOCKED_MEM_APPROVAL')), false, 'approval after member non-IM taint must NOT route to dm-u1')
+  for (const entry of sDm.rt.approvalsView()) sDm.rt.answerApproval(entry.id, 'reject')
+  await blockedMemberApp
+  sDm.emitEvent('ga', 'turn/end', { turn: 51, reason: { kind: 'completed' } })
+  await cleanupDmReport(memberRepId, memberFollowup)
+
+  // 3B: Non-IM input on `dmRoomSid` (both `user/message` and `classifyRoomUserSource`, NO live room origins) taints active DM `room_report`!
+  const { repId: roomMsgRepId, followup: roomMsgFollowup } = await openCleanDmReport('room-msg-taint')
+  sDm.emitEvent(dmRoomSid, 'turn/start', { turn: 52 })
+  sDm.emitEvent(dmRoomSid, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Desktop user joins roomSid directly' }] })
+  const taintedRoomMsgRep = sDm.rt.coordDb.getWork(`room-report:${roomMsgRepId}`)
+  assert.equal(taintedRoomMsgRep?.apiMeta?.imOriginMixed, true, 'non-IM roomSid user/message must taint active DM room_report')
+  sDm.fake.sent.length = 0
+  const blockedRoomApp = sDm.fireApprovals(
+    { agent: sDm.agentOf('gb'), toolName: 'bash', callId: 'r7-tainted-room-app', reason: 'R7_BLOCKED_ROOM_APPROVAL', signal: new AbortController().signal },
+    () => new Promise(() => {}),
+  )
+  await sDm.flush()
+  assert.equal(sDm.fake.sent.some(m => m.text.includes('R7_BLOCKED_ROOM_APPROVAL')), false, 'approval after roomSid non-IM taint must NOT route to dm-u1')
+  for (const entry of sDm.rt.approvalsView()) sDm.rt.answerApproval(entry.id, 'reject')
+  await blockedRoomApp
+  sDm.emitEvent(dmRoomSid, 'turn/end', { turn: 52, reason: { kind: 'completed' } })
+  await cleanupDmReport(roomMsgRepId, roomMsgFollowup)
+
+  const { repId: classifyRepId, followup: classifyFollowup } = await openCleanDmReport('room-classify-taint')
+  const classifiedNonIm = sDm.rt.classifyRoomUserSource(dmRoomSid, { kind: 'user' })
+  assert.equal(classifiedNonIm.origin, undefined)
+  assert.equal(sDm.rt.coordDb.getWork(`room-report:${classifyRepId}`)?.apiMeta?.imOriginMixed, true, 'classifyRoomUserSource non-IM input must taint active DM room_report')
+  await cleanupDmReport(classifyRepId, classifyFollowup)
+
+  // 4) P1-4A & 4B: `extractWorkImOrigin` honors persisted `work.apiMeta` taint after restart (`taintedCoordWorks` empty)
+  //    AND `taintRoomImOrigin` / `taintCoordForRoom` / `taintRoomReportOrigins` agree on `sameImOrigin` (senderId)!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.rt.botOf('a').tasks = [{
+    id: 'r7-g1-restore',
+    title: 'g1 task',
+    roomId: 'r1',
+    from: 'ga',
+    sessionId: 'bg-r7-g1',
+    segments: [],
+    status: 'completed',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }]
+  // Create a `room_work` in SQLite with `meta.imOrigin = g1`, then patch ONLY `apiMeta` (simulating post-restart
+  // state where `taintedCoordWorks` in-memory Set is empty and only SQLite `work.apiMeta` holds the taint!).
+  s.rt.coordDb.createWork({
+    workId: 'room-report:r7-persisted-api-meta',
+    botId: 'b',
+    roomId: 'r1',
+    kind: 'room_work',
+    logicalAddress: 'room-report:r1:r7-persisted-api-meta',
+    status: 'running',
+    title: 'Post-restart tainted report',
+    originKind: 'group_report',
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+    meta: { kind: 'room_report', reportId: 'r7-persisted-api-meta', roomId: 'r1', imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' } },
+  })
+  s.rt.coordDb.updateApiMeta('room-report:r7-persisted-api-meta', () => ({ imOrigin: null, imOriginMixed: true }))
+  // `ga`'s g1 task-report MUST see `extractWorkImOrigin` === `{ mixed: true }` and fail closed!
+  s.emitEvent('ga', 'turn/start', { turn: 53 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'r7-g1-restore', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report with persisted apiMeta taint' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'persisted work.apiMeta.imOriginMixed must block restoreSavedOrigin even when taintedCoordWorks is empty')
+  s.emitEvent('ga', 'turn/end', { turn: 53, reason: { kind: 'completed' } })
+  // Approvals on `gb` must NOT route to `g1` either!
+  s.fake.sent.length = 0
+  const persistedApp = s.fireApprovals(
+    { agent: s.agentOf('gb'), toolName: 'bash', callId: 'r7-api-meta-app', reason: 'R7_APIMETA_APPROVAL', signal: new AbortController().signal },
+    () => new Promise(() => {}),
+  )
+  await s.flush()
+  assert.equal(s.fake.sent.some(m => m.text.includes('R7_APIMETA_APPROVAL')), false, 'persisted work.apiMeta taint must block approval routing')
+  for (const entry of s.rt.approvalsView()) s.rt.answerApproval(entry.id, 'reject')
+  await persistedApp
+  s.rt.coordDb.stopWork('room-report:r7-persisted-api-meta')
+
+  // 4B: Different sender `u2` in the SAME chat `g1` via `taintRoomImOrigin` taints BOTH live `g1(u1)` origin AND `u1`'s active report!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  await gm(s, 'u1', 'g1 u1 active round')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid)?.senderId, 'u1')
+  s.rt.openRoomReportCall(room, {
+    id: 'rep-r7-u1',
+    botId: 'a',
+    name: 'Chief',
+    status: 'tracking',
+    fromSeq: room.seq + 1,
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  })
+  s.rt.taintRoomImOrigin('r1', { connId: one.id, chatKey: 'g1', senderId: 'u2', binding: 'room:r1' })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'same-chat different-sender taintRoomImOrigin must drop u1 live origin')
+  assert.equal(s.rt.coordDb.getWork('room-report:rep-r7-u1')?.apiMeta?.imOriginMixed, true, 'same-chat different-sender taintRoomImOrigin must taint u1 room_report consistently')
+  s.rt.dropRoomReport('rep-r7-u1')
+
+  // 5) P1-5 (klarkxy): Verified in-group `ask_back` and `answer` preserve active `g1` IM group origin,
+  //    while unverified / cross-room / DM-delegation `ask_back` or `answer` drops `g1` origin fail-closed!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  await gm(s, 'u1', 'g1 round with in-group clarification')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1')
+  s.rt.coordDb.createWork({
+    workId: 'rw-r7-caller',
+    botId: 'a',
+    roomId: 'r1',
+    kind: 'room_work',
+    logicalAddress: 'room:r1:a',
+    status: 'waiting',
+    title: 'Caller work',
+    originKind: 'group',
+    sessionId: 'ga',
+    meta: { kind: 'room_caller', roomId: 'r1' },
+  })
+  s.rt.coordDb.createWork({
+    workId: 'rw-r7-callee',
+    botId: 'b',
+    roomId: 'r1',
+    kind: 'room_work',
+    logicalAddress: 'room:r1:b',
+    status: 'running',
+    title: 'Callee work',
+    originKind: 'group',
+    sessionId: 'gb',
+    meta: { kind: 'room_call', roomId: 'r1' },
+  })
+  s.fake.sent.length = 0
+  s.emitEvent('ga', 'turn/start', { turn: 60 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'ask_back', roomId: 'r1', coordWorkId: 'rw-r7-caller', work: 'rw-r7-caller', askWork: 'rw-r7-callee' },
+    content: [{ type: 'text', text: '[Clarification request] Which environment?' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'verified in-group ask_back must preserve g1 room origin')
+  s.emitEvent('ga', 'turn/end', { turn: 60, reason: { kind: 'completed' } })
+  s.emitEvent('gb', 'turn/start', { turn: 60 })
+  s.emitEvent('gb', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'answer', roomId: 'r1', coordWorkId: 'rw-r7-callee', work: 'rw-r7-callee' },
+    content: [{ type: 'text', text: '[Clarification answer] Staging.' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'verified in-group answer must preserve g1 room origin')
+  s.rt.logRoom(room, { who: 'Writer', botId: 'b', text: 'Deployed to staging after clarification.' })
+  s.emitEvent('gb', 'turn/end', { turn: 60, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['g1', '**Writer**: Deployed to staging after clarification.']])
+
+  // 5B: Unverified / DM-delegation / wrong-room `ask_back` & `answer` drop `g1` fail-closed!
+  s.rt.coordDb.createWork({
+    workId: 'dm-r7-work',
+    botId: 'a',
+    kind: 'task',
+    logicalAddress: 'dm-r7-work',
+    status: 'running',
+    title: 'Unrelated DM work',
+    originKind: 'direct',
+    sessionId: 'a',
+    meta: { kind: 'task' },
+  })
+  for (const [label, badSource] of [
+    ['missing workId ask_back', { kind: 'bot', form: 'relay', role: 'ask_back', roomId: 'r1' }],
+    ['DM originKind ask_back', { kind: 'bot', form: 'relay', role: 'ask_back', roomId: 'r1', coordWorkId: 'dm-r7-work' }],
+    ['wrong roomId answer', { kind: 'bot', form: 'relay', role: 'answer', roomId: 'r_other', coordWorkId: 'rw-r7-callee' }],
+  ]) {
+    s.rt.clearImOrigin(roomSid)
+    s.rt.roomInbox.delete('r1')
+    await gm(s, 'u1', `g1 before ${label}`)
+    s.imTurn('r1')
+    assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1')
+    s.fake.sent.length = 0
+    s.emitEvent('ga', 'turn/start', { turn: 61 })
+    s.emitEvent('ga', 'user/message', { source: badSource, content: [{ type: 'text', text: label }] })
+    assert.equal(s.rt.captureImOrigin(roomSid), undefined, `${label} must drop g1 room origin fail-closed`)
+    s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: `Reply after ${label} must not leak.` })
+    s.emitEvent('ga', 'turn/end', { turn: 61, reason: { kind: 'completed' } })
+    s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'completed' } })
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], `${label} must never leak replies to g1`)
+  }
+  s.rt.coordDb.stopWork('rw-r7-caller')
+  s.rt.coordDb.stopWork('rw-r7-callee')
+  s.rt.coordDb.stopWork('dm-r7-work')
+
+  // 6) P2-6 (Helium): `memberHasMatchingImWork` rejects unproven live turn on `gb` even when Bot `b` has an
+  //    unrelated matching `g1` task in `bot.tasks` (with NO `coordDb` work / `memberRoundOrigins` / `origins` proof)!
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  s.rt.botOf('b').tasks = [{
+    id: 'r7-b-only-legacy-task',
+    title: 'Unrelated legacy g1 task on Bot B',
+    roomId: 'r1',
+    from: 'gb',
+    sessionId: 'bg-r7-b-legacy',
+    segments: [],
+    status: 'running',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    imOrigin: { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' },
+  }]
+  s.emitEvent('gb', 'turn/start', { turn: 70 })
+  s.emitEvent('ga', 'turn/start', { turn: 70 })
+  s.emitEvent('ga', 'user/message', {
+    source: { kind: 'bot', form: 'relay', role: 'task-report', taskId: 'r7-g1-restore', roomId: 'r1' },
+    content: [{ type: 'text', text: '[Background task report] g1 report while gb runs unproven turn' }],
+  })
+  assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'unrelated bot.tasks entry must not whitelist unproven live turn on gb')
+  s.emitEvent('ga', 'turn/end', { turn: 70, reason: { kind: 'completed' } })
+  s.emitEvent('gb', 'turn/end', { turn: 70, reason: { kind: 'completed' } })
+  s.rt.botOf('b').tasks = []
+
+  // 7) P2-7: `clearImOrigin(undefined)` no-op, narrowed `ignoreRoomInbox` on aborted `turn/end`,
+  //    and zero-wake `openingBotPost` holding `pendingRoomPosts` across `await rt.ledger.written`!
+  assert.doesNotThrow(() => s.rt.clearImOrigin(undefined))
+  s.rt.clearImOrigin(roomSid)
+  s.rt.roomInbox.delete('r1')
+  await gm(s, 'u1', 'aborted turn with Bot late post in roomInbox')
+  s.imTurn('r1')
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1')
+  s.rt.roomInbox.set('r1', [{ botId: 'b', name: 'Writer', text: 'Queued Bot late post', late: true }])
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'aborted' } })
+  await s.flush()
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'aborted turn/end with queued Bot post in roomInbox must NOT wipe origin via ignoreRoomInbox')
+  s.rt.roomInbox.set('r1', [{ who: 'User', text: 'msg 1' }, { who: 'User', text: 'msg 2' }])
+  s.emitEvent(roomSid, 'turn/end', { turn: s.prompts.length, reason: { kind: 'aborted' } })
+  await s.flush()
+  assert.equal(s.rt.captureImOrigin(roomSid)?.chatKey, 'g1', 'aborted turn/end with >1 items in roomInbox must NOT ignore all queued inbox items')
+  s.rt.roomInbox.delete('r1')
+  s.rt.clearImOrigin(roomSid)
+
+  // Zero-wake `openingBotPost` holds `roomHasPendingWork('r1') === true` across `await rt.ledger.written`, then releases cleanly!
+  const origWritten = s.rt.ledger.written
+  let releaseWrite
+  let writeStarted
+  const writeGate = new Promise(resolve => { releaseWrite = resolve })
+  const writeStartedP = new Promise(resolve => { writeStarted = resolve })
+  s.rt.ledger.written = async (book) => {
+    if (book === `group-${room.id}`) {
+      writeStarted()
+      await writeGate
+    }
+    return origWritten?.call(s.rt.ledger, book)
+  }
+  try {
+    const postPromise = tool('post_to_group', { group: 'Ops', message: 'Zero-wake pending post guard', intent: 'notice', report_back: false }, 'a')
+    await writeStartedP
+    assert.equal(s.rt.roomHasPendingWork('r1'), true, 'zero-wake openingBotPost must hold pendingRoomPosts while awaiting ledger.written')
+    releaseWrite()
+    const res = await postPromise
+    assert.match(res, /Posted in "Ops" as a notice/)
+    assert.equal(s.rt.roomHasPendingWork('r1'), false, 'zero-wake openingBotPost must release pendingRoomPosts after completion')
+  } finally {
+    s.rt.ledger.written = origWritten
+  }
 })
