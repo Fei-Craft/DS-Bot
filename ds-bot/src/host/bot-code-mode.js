@@ -369,6 +369,20 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return `${hidden.join(',')}|${offPrefixes.join(',')}`
   }
 
+  const connectedToolsOf = (sessionId, tools) => {
+    const prefixes = rt.connectorOffFor?.(rt.selfOf?.(sessionId)) ?? []
+    return prefixes.length === 0 ? tools : tools.filter(tool => !prefixes.some(prefix => prefix && tool.name.startsWith(prefix)))
+  }
+
+  // The tools a Bot may be told of. With Code Mode on, the tools cannot be listed where the masks of
+  // tools.js would hide the others, so each text that names tools goes through this.
+  const visibleToolsOf = (sessionId, tools) => {
+    const hidden = rt.hiddenToolsFor?.(sessionId)
+    const botId = rt.selfOf?.(sessionId)
+    const blocked = botId ? rt.pluginToolBlockerFor?.(botId) : undefined
+    return connectedToolsOf(sessionId, tools).filter(tool => !hidden?.has(tool.name) && !blocked?.(tool.name))
+  }
+
   const scopeCodeMode = agent => {
     const id = agent?.session?.id
     if (id === undefined) return
@@ -419,14 +433,6 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     releasedAgents.delete(agent)
     clearFallback(key, true, id)
     const scope = createScope(scopeCtx, key)
-    const filterTools = tools => {
-      const hidden = rt.hiddenToolsFor?.(id)
-      return hidden === undefined || hidden.size === 0 ? tools : tools.filter(tool => !hidden.has(tool.name))
-    }
-    const filterConnectorTools = tools => {
-      const prefixes = rt.connectorOffFor?.(rt.selfOf?.(id)) ?? []
-      return prefixes.length === 0 ? tools : tools.filter(tool => !prefixes.some(prefix => prefix && tool.name.startsWith(prefix)))
-    }
     const hadManager = managers.has(id)
     const manager = getSessionManager(id)
     const effectiveConfig = { ...config, mode }
@@ -445,8 +451,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     try {
       const policyFingerprint = policyFingerprintFor(id)
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
-        filterTools: tools => filterConnectorTools(filterTools(tools)),
-        filterConnectorTools,
+        filterTools: tools => visibleToolsOf(id, tools),
+        filterConnectorTools: tools => connectedToolsOf(id, tools),
         policyFingerprint: () => policyFingerprintFor(id),
         workerPool: getWorkerPool(),
         manager,
@@ -474,7 +480,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   rt.codeModeDeltaFor = (sessionId, newToolSchemas) => {
     const mode = effectiveModeFor(sessionId)
     if (mode === 'off' || !Array.isArray(newToolSchemas) || newToolSchemas.length === 0) return ''
-    return renderDeltaBindings(newToolSchemas, mode)
+    return renderDeltaBindings(visibleToolsOf(sessionId, newToolSchemas), mode)
   }
   rt.projectCodeModeHistory = projectCodeModeHistory
 

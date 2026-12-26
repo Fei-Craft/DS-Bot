@@ -21,6 +21,8 @@ import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
+import { turnFailure } from '../turns.js'
+import { extractTurnUsage, formatCompactTokens, formatElapsed, formatHelperErrorNotice, formatTruncationNotice, formatTurnErrorNotice, matchImSlashCommand, sanitizeImReason } from './turn-notice.js'
 
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
@@ -115,8 +117,55 @@ export function install(rt) {
         connected: `Connected — you can talk to ${values.target} now.`,
         stopped: 'Stopped.',
         idle: 'Nothing is running.',
-        backgroundRetired: '/background is retired. Send a message directly to queue it, or use /steer <message>.',
+        backgroundRetired: '/background is retired. Messages now steer a running turn by default; use /queue <message> to queue for the next turn.',
         steerUsage: 'Write a message after /steer.',
+        queueUsage: 'Write a message after /queue.',
+        help: [
+          'Available IM commands:',
+          '• /status — show running state, model, and context usage',
+          '• /new — start a fresh conversation part (keeps memory)',
+          '• /stop — stop the current running turn',
+          '• /queue <message> — queue a message for the next turn (ordinary messages steer by default)',
+          '• /steer <message> — interrupt and steer the running turn',
+          '• /card <code> <answer> — answer an interactive form card',
+          '• /help — show this list',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `Running (${values.elapsed})` : 'Running',
+        statusIdle: 'Idle',
+        statusSwitching: 'Starting a new conversation part',
+        statusWaitingCard: 'Waiting for your reply on a card',
+        statusPaused: 'Paused',
+        statusModel: `Model: ${values.model}`,
+        statusContext: `Context: ${values.context}`,
+        statusQueued: `Queued messages: ${values.count}`,
+        statusFailedSends: `Failed outbound messages: ${values.count}`,
+        statusLastError: `Last error: ${values.detail}`,
+        statusBusyModeSteer: 'Busy turn mode: steer (use /queue <message> to queue)',
+        statusMembers: `Members (${values.count}): ${values.names}`,
+        statusGroupMode: `Group mode: ${values.mode}`,
+        newPartStarted: `Started a fresh conversation part with ${values.target}. Memory is kept.`,
+        newPartAlreadyFresh: 'This conversation is already fresh.',
+        newPartBusy: 'A turn is still running. Send /stop first, then /new.',
+        newPartWaitingWork: 'Delegated work is still running. Wait for it to finish before sending /new.',
+        newPartSwitching: 'A new conversation part is already being started.',
+        newPartReadOnly: 'DS Bot is read-only on this host, so a new conversation part cannot be started right now.',
+        newPartUnavailable: 'Starting a new conversation part is not available on this host.',
+        newPartFailed: `Could not start a new conversation part: ${values.reason}`,
+        newPartGroupStarted: `Started a fresh conversation part for ${values.count} group member(s). Memory is kept.`,
+        newPartGroupPartial: `Started a fresh conversation part for ${values.switched} member(s); skipped: ${values.skipped}.`,
+        newPartGroupBusy: `Members are still running (${values.skipped}). Send /stop first, then /new.`,
+        cutOffPartial: `⚠️ Reply cut off at the output token limit${values.detail ?? ''}. Send "continue" to resume.`,
+        cutOffEmpty: `⚠️ Reached the output token limit before writing a reply${values.detail ?? ''}. Send "continue" or /new.`,
+        cutOffReasoning: `incl. ${values.count} reasoning`,
+        turnErrorAuth: '⚠️ Model authentication failed. Check the API key or sign-in status in DS Bot.',
+        turnErrorRateLimit: '⚠️ Model is rate-limited or busy right now. Please try again in a moment.',
+        turnErrorOverflow: '⚠️ Context window limit reached. Send /new to start a fresh conversation part.',
+        turnErrorContentPolicy: '⚠️ Request was refused by the model\'s content policy. Send /new if the conversation stays blocked.',
+        turnErrorNetwork: '⚠️ Model request timed out or lost connection. Please try again.',
+        turnErrorGeneric: `⚠️ Reply failed (${values.detail}). Try again or send /new.`,
+        turnErrorGenericBare: '⚠️ Reply failed due to a model error. Try again or send /new.',
+        helperErrorRefusal: '⚠️ Background helper declined the task.',
+        helperErrorGeneric: `⚠️ Background helper failed (${values.detail}).`,
         stale: 'This card was already answered.',
         noFile: 'This file cannot be sent here; send it on the computer.',
         greeting: `Hello, I am ${values.name}.`,
@@ -143,8 +192,55 @@ export function install(rt) {
         connected: `已连接，现在可以和 ${values.target} 说话了。`,
         stopped: '已停下。',
         idle: '现在没有在做的活。',
-        backgroundRetired: '/background 已下线。直接发消息会排队处理，或用 /steer <内容> 插话。',
+        backgroundRetired: '/background 已下线。忙时直接发消息默认插话，如需排队到下一轮请用 /queue <内容>。',
         steerUsage: '请在 /steer 后写要插话的内容。',
+        queueUsage: '请在 /queue 后写要排队的内容。',
+        help: [
+          '可用 IM 指令：',
+          '• /status — 查看运行状态、模型与上下文用量',
+          '• /new — 开启新对话段（保留记忆）',
+          '• /stop — 停止当前正在运行的回合',
+          '• /queue <内容> — 排队到下一轮处理（普通消息忙时默认插话）',
+          '• /steer <内容> — 插话打断并引导当前回合',
+          '• /card <编号> <内容> — 回复表单卡片',
+          '• /help — 查看此帮助列表',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `运行中（${values.elapsed}）` : '运行中',
+        statusIdle: '空闲',
+        statusSwitching: '正在切换新对话段',
+        statusWaitingCard: '等待你回复卡片',
+        statusPaused: '已暂停',
+        statusModel: `模型：${values.model}`,
+        statusContext: `上下文：${values.context}`,
+        statusQueued: `排队消息：${values.count} 条`,
+        statusFailedSends: `待重试外发失败：${values.count} 条`,
+        statusLastError: `最近报错：${values.detail}`,
+        statusBusyModeSteer: '忙时策略：默认插话（排队请用 /queue <内容>）',
+        statusMembers: `成员（${values.count}）：${values.names}`,
+        statusGroupMode: `群模式：${values.mode}`,
+        newPartStarted: `已为 ${values.target} 开启新对话段，原有记忆已保留。`,
+        newPartAlreadyFresh: '当前对话已经是全新段落。',
+        newPartBusy: '当前回合仍在运行，请先发 /stop 再发 /new。',
+        newPartWaitingWork: '尚有委派任务在运行，请等其完成后再发 /new。',
+        newPartSwitching: '正在切换新对话段，请稍候。',
+        newPartReadOnly: '当前主机处于只读模式，暂时无法开启新对话段。',
+        newPartUnavailable: '当前主机暂不支持开启新对话段。',
+        newPartFailed: `开启新对话段失败：${values.reason}`,
+        newPartGroupStarted: `已为群内 ${values.count} 位成员开启新对话段，原有记忆已保留。`,
+        newPartGroupPartial: `已为 ${values.switched} 位成员开启新对话段；已跳过：${values.skipped}。`,
+        newPartGroupBusy: `群成员仍在运行（${values.skipped}），请先发 /stop 再发 /new。`,
+        cutOffPartial: `⚠️ 回复已达到输出 token 上限${values.detail ?? ''}，内容可能不完整。发送「继续」可接着生成。`,
+        cutOffEmpty: `⚠️ 尚未输出正文即达到输出 token 上限${values.detail ?? ''}。可发送「继续」或 /new。`,
+        cutOffReasoning: `含思考 ${values.count}`,
+        turnErrorAuth: '⚠️ 模型鉴权失败，请在 DS Bot 中检查 API 密钥或登录状态。',
+        turnErrorRateLimit: '⚠️ 模型当前限流或繁忙，请稍后重试。',
+        turnErrorOverflow: '⚠️ 上下文长度已达上限，发送 /new 开启新对话段即可继续。',
+        turnErrorContentPolicy: '⚠️ 请求被模型内容安全策略拒绝；若后续持续受阻可发送 /new 开启新段。',
+        turnErrorNetwork: '⚠️ 模型请求超时或网络中断，请稍后重试。',
+        turnErrorGeneric: `⚠️ 回复失败（${values.detail}），请重试或发送 /new。`,
+        turnErrorGenericBare: '⚠️ 模型调用失败，请重试或发送 /new。',
+        helperErrorRefusal: '⚠️ 后台助手拒绝了该任务。',
+        helperErrorGeneric: `⚠️ 后台助手执行失败（${values.detail}）。`,
         stale: '这张卡已经答过了。',
         noFile: '这个文件发不过去，请在电脑上发。',
         greeting: `你好，我是 ${values.name}。`,
@@ -171,8 +267,55 @@ export function install(rt) {
         connected: `已連線，現在可以和 ${values.target} 說話了。`,
         stopped: '已停下。',
         idle: '現在沒有在做的活。',
-        backgroundRetired: '/background 已下線。直接發訊息會排隊處理，或用 /steer <內容> 插話。',
+        backgroundRetired: '/background 已下線。忙時直接發訊息預設插話，如需排隊到下一輪請用 /queue <內容>。',
         steerUsage: '請在 /steer 後寫要插話的內容。',
+        queueUsage: '請在 /queue 後寫要排隊的內容。',
+        help: [
+          '可用 IM 指令：',
+          '• /status — 查看執行狀態、模型與上下文用量',
+          '• /new — 開啟新對話段（保留記憶）',
+          '• /stop — 停止目前正在執行的回合',
+          '• /queue <內容> — 排隊到下一輪處理（一般訊息忙時預設插話）',
+          '• /steer <內容> — 插話打斷並引導目前回合',
+          '• /card <編號> <內容> — 回覆表單卡片',
+          '• /help — 查看此說明列表',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `執行中（${values.elapsed}）` : '執行中',
+        statusIdle: '閒置',
+        statusSwitching: '正在切換新對話段',
+        statusWaitingCard: '等待你回覆卡片',
+        statusPaused: '已暫停',
+        statusModel: `模型：${values.model}`,
+        statusContext: `上下文：${values.context}`,
+        statusQueued: `排隊訊息：${values.count} 則`,
+        statusFailedSends: `待重試外發失敗：${values.count} 則`,
+        statusLastError: `最近錯誤：${values.detail}`,
+        statusBusyModeSteer: '忙時策略：預設插話（排隊請用 /queue <內容>）',
+        statusMembers: `成員（${values.count}）：${values.names}`,
+        statusGroupMode: `群模式：${values.mode}`,
+        newPartStarted: `已為 ${values.target} 開啟新對話段，原有記憶已保留。`,
+        newPartAlreadyFresh: '目前對話已經是全新段落。',
+        newPartBusy: '目前回合仍在執行，請先傳 /stop 再傳 /new。',
+        newPartWaitingWork: '尚有委派任務在執行，請等其完成後再傳 /new。',
+        newPartSwitching: '正在切換新對話段，請稍候。',
+        newPartReadOnly: '目前主機處於唯讀模式，暫時無法開啟新對話段。',
+        newPartUnavailable: '目前主機暫不支援開啟新對話段。',
+        newPartFailed: `開啟新對話段失敗：${values.reason}`,
+        newPartGroupStarted: `已為群內 ${values.count} 位成員開啟新對話段，原有記憶已保留。`,
+        newPartGroupPartial: `已為 ${values.switched} 位成員開啟新對話段；已略過：${values.skipped}。`,
+        newPartGroupBusy: `群成員仍在執行（${values.skipped}），請先傳 /stop 再傳 /new。`,
+        cutOffPartial: `⚠️ 回覆已達到輸出 token 上限${values.detail ?? ''}，內容可能不完整。傳送「繼續」可接著生成。`,
+        cutOffEmpty: `⚠️ 尚未輸出正文即達到輸出 token 上限${values.detail ?? ''}。可傳送「繼續」或 /new。`,
+        cutOffReasoning: `含思考 ${values.count}`,
+        turnErrorAuth: '⚠️ 模型驗證失敗，請在 DS Bot 中檢查 API 金鑰或登入狀態。',
+        turnErrorRateLimit: '⚠️ 模型目前限流或繁忙，請稍後重試。',
+        turnErrorOverflow: '⚠️ 上下文長度已達上限，傳送 /new 開啟新對話段即可繼續。',
+        turnErrorContentPolicy: '⚠️ 請求被模型內容安全策略拒絕；若後續持續受阻可傳送 /new 開啟新段。',
+        turnErrorNetwork: '⚠️ 模型請求逾時或網路中斷，請稍後重試。',
+        turnErrorGeneric: `⚠️ 回覆失敗（${values.detail}），請重試或傳送 /new。`,
+        turnErrorGenericBare: '⚠️ 模型呼叫失敗，請重試或傳送 /new。',
+        helperErrorRefusal: '⚠️ 背景助手拒絕了該任務。',
+        helperErrorGeneric: `⚠️ 背景助手執行失敗（${values.detail}）。`,
         stale: '這張卡已經答過了。',
         noFile: '這個檔案傳不過去，請在電腦上傳。',
         greeting: `你好，我是 ${values.name}。`,
@@ -199,8 +342,55 @@ export function install(rt) {
         connected: `接続しました。${values.target} と話せます。`,
         stopped: '停止しました。',
         idle: '実行中のタスクはありません。',
-        backgroundRetired: '/background は廃止されました。そのままメッセージを送ると順番に処理されます。割り込む場合は /steer <メッセージ> を使ってください。',
+        backgroundRetired: '/background は廃止されました。実行中のメッセージは既定で割り込み（steer）になります。次のターンに並べるには /queue <メッセージ> を使ってください。',
         steerUsage: '/steer の後にメッセージを入力してください。',
+        queueUsage: '/queue の後にメッセージを入力してください。',
+        help: [
+          '利用可能な IM コマンド：',
+          '• /status — 実行状態・モデル・コンテキスト使用量を表示',
+          '• /new — 新しい会話パートを開始（記憶は保持）',
+          '• /stop — 実行中のターンを停止',
+          '• /queue <メッセージ> — 次のターンにキュー登録（通常送信は既定で割り込み）',
+          '• /steer <メッセージ> — 実行中のターンに割り込んで指示',
+          '• /card <コード> <回答> — フォームカードに回答',
+          '• /help — この一覧を表示',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `実行中（${values.elapsed}）` : '実行中',
+        statusIdle: '待機中',
+        statusSwitching: '新しい会話パートに切替中',
+        statusWaitingCard: 'カードの回答待ち',
+        statusPaused: '一時停止中',
+        statusModel: `モデル：${values.model}`,
+        statusContext: `コンテキスト：${values.context}`,
+        statusQueued: `キュー内のメッセージ：${values.count} 件`,
+        statusFailedSends: `送信失敗（再送待ち）：${values.count} 件`,
+        statusLastError: `直近のエラー：${values.detail}`,
+        statusBusyModeSteer: '実行中モード：既定で割り込み（並べる場合は /queue <メッセージ>）',
+        statusMembers: `メンバー（${values.count}）：${values.names}`,
+        statusGroupMode: `グループモード：${values.mode}`,
+        newPartStarted: `${values.target} との新しい会話パートを開始しました（記憶は保持されます）。`,
+        newPartAlreadyFresh: 'この会話はすでに新しい状態です。',
+        newPartBusy: 'ターンが実行中です。先に /stop を送ってから /new を送ってください。',
+        newPartWaitingWork: '委任タスクが実行中です。完了後に /new を送ってください。',
+        newPartSwitching: 'すでに新しい会話パートを開始中です。',
+        newPartReadOnly: 'このホストは読み取り専用のため、新しい会話パートを開始できません。',
+        newPartUnavailable: 'このホストでは新しい会話パートを開始できません。',
+        newPartFailed: `新しい会話パートを開始できませんでした：${values.reason}`,
+        newPartGroupStarted: `グループ内 ${values.count} 名の新しい会話パートを開始しました（記憶は保持されます）。`,
+        newPartGroupPartial: `${values.switched} 名を新しいパートに切り替えました。スキップ：${values.skipped}。`,
+        newPartGroupBusy: `メンバーが実行中です（${values.skipped}）。先に /stop を送ってから /new を送ってください。`,
+        cutOffPartial: `⚠️ 出力トークン上限に達したため途中で切れました${values.detail ?? ''}。「続けて」と送ると再開します。`,
+        cutOffEmpty: `⚠️ 本文出力前に出力トークン上限に達しました${values.detail ?? ''}。「続けて」または /new を送ってください。`,
+        cutOffReasoning: `思考 ${values.count} 含む`,
+        turnErrorAuth: '⚠️ モデル認証に失敗しました。DS Bot で API キーまたはログイン状態を確認してください。',
+        turnErrorRateLimit: '⚠️ モデルがレート制限または混雑中です。しばらくしてから再試行してください。',
+        turnErrorOverflow: '⚠️ コンテキスト上限に達しました。/new で新しい会話パートを開始してください。',
+        turnErrorContentPolicy: '⚠️ モデルのコンテンツポリシーにより拒否されました。続く場合は /new を送ってください。',
+        turnErrorNetwork: '⚠️ モデルリクエストがタイムアウトまたは切断されました。再試行してください。',
+        turnErrorGeneric: `⚠️ 応答に失敗しました（${values.detail}）。再試行するか /new を送ってください。`,
+        turnErrorGenericBare: '⚠️ モデルエラーにより応答に失敗しました。再試行するか /new を送ってください。',
+        helperErrorRefusal: '⚠️ バックグラウンドヘルパーがタスクを辞退しました。',
+        helperErrorGeneric: `⚠️ バックグラウンドヘルパーが失敗しました（${values.detail}）。`,
         stale: 'このカードは回答済みです。',
         noFile: 'このファイルはここでは送信できません。PC から送信してください。',
         greeting: `こんにちは、${values.name} です。`,
@@ -227,8 +417,55 @@ export function install(rt) {
         connected: `연결되었습니다. 이제 ${values.target}와(과) 대화할 수 있습니다.`,
         stopped: '중지되었습니다.',
         idle: '진행 중인 작업이 없습니다.',
-        backgroundRetired: '/background 명령은 종료되었습니다. 메시지를 그대로 보내면 대기열에 추가되며, 끼어들려면 /steer <메시지>를 사용하세요.',
+        backgroundRetired: '/background 명령은 종료되었습니다. 실행 중 메시지를 보내면 기본적으로 끼어들기(steer)로 전달되며, 다음 턴에 대기시키려면 /queue <메시지>를 사용하세요.',
         steerUsage: '/steer 뒤에 보낼 메시지를 입력해 주세요.',
+        queueUsage: '/queue 뒤에 대기시킬 메시지를 입력해 주세요.',
+        help: [
+          '사용 가능한 IM 명령어:',
+          '• /status — 실행 상태, 모델 및 컨텍스트 사용량 확인',
+          '• /new — 새 대화 파트 시작 (기억 유지)',
+          '• /stop — 현재 실행 중인 턴 중지',
+          '• /queue <메시지> — 다음 턴 대기열에 추가 (일반 메시지는 기본 끼어들기)',
+          '• /steer <메시지> — 실행 중인 턴에 끼어들어 방향 지정',
+          '• /card <코드> <답변> — 폼 카드에 응답',
+          '• /help — 이 목록 보기',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `실행 중 (${values.elapsed})` : '실행 중',
+        statusIdle: '대기 중',
+        statusSwitching: '새 대화 파트로 전환 중',
+        statusWaitingCard: '카드 응답 대기 중',
+        statusPaused: '일시 중지됨',
+        statusModel: `모델: ${values.model}`,
+        statusContext: `컨텍스트: ${values.context}`,
+        statusQueued: `대기 중인 메시지: ${values.count}개`,
+        statusFailedSends: `전송 실패(재시도 대기): ${values.count}개`,
+        statusLastError: `최근 오류: ${values.detail}`,
+        statusBusyModeSteer: '실행 중 모드: 기본 끼어들기 (대기열은 /queue <메시지>)',
+        statusMembers: `멤버 (${values.count}): ${values.names}`,
+        statusGroupMode: `그룹 모드: ${values.mode}`,
+        newPartStarted: `${values.target}와(과) 새 대화 파트를 시작했습니다. 기억은 유지됩니다.`,
+        newPartAlreadyFresh: '이 대화는 이미 새 상태입니다.',
+        newPartBusy: '현재 턴이 실행 중입니다. 먼저 /stop을 보낸 뒤 /new를 보내세요.',
+        newPartWaitingWork: '위임된 작업이 실행 중입니다. 완료된 후 /new를 보내세요.',
+        newPartSwitching: '이미 새 대화 파트를 시작하는 중입니다.',
+        newPartReadOnly: '이 호스트는 읽기 전용이어서 새 대화 파트를 시작할 수 없습니다.',
+        newPartUnavailable: '이 호스트에서는 새 대화 파트를 시작할 수 없습니다.',
+        newPartFailed: `새 대화 파트를 시작하지 못했습니다: ${values.reason}`,
+        newPartGroupStarted: `그룹 멤버 ${values.count}명의 새 대화 파트를 시작했습니다. 기억은 유지됩니다.`,
+        newPartGroupPartial: `${values.switched}명의 새 대화 파트를 시작했습니다. 건너뜀: ${values.skipped}.`,
+        newPartGroupBusy: `멤버가 아직 실행 중입니다 (${values.skipped}). 먼저 /stop 후 /new를 보내세요.`,
+        cutOffPartial: `⚠️ 출력 토큰 한도에 도달하여 답변이 잘렸습니다${values.detail ?? ''}. "계속"을 보내 이어서 받으세요.`,
+        cutOffEmpty: `⚠️ 본문을 작성하기 전에 출력 토큰 한도에 도달했습니다${values.detail ?? ''}. "계속" 또는 /new를 보내세요.`,
+        cutOffReasoning: `추론 ${values.count} 포함`,
+        turnErrorAuth: '⚠️ 모델 인증에 실패했습니다. DS Bot에서 API 키 또는 로그인 상태를 확인하세요.',
+        turnErrorRateLimit: '⚠️ 모델 요청 한도 초과 또는 혼잡 상태입니다. 잠시 후 다시 시도해 주세요.',
+        turnErrorOverflow: '⚠️ 컨텍스트 한도에 도달했습니다. /new로 새 대화 파트를 시작하세요.',
+        turnErrorContentPolicy: '⚠️ 모델 콘텐츠 정책에 의해 거부되었습니다. 계속 막히면 /new를 보내세요.',
+        turnErrorNetwork: '⚠️ 모델 요청 시간이 초과되었거나 연결이 끊겼습니다. 다시 시도해 주세요.',
+        turnErrorGeneric: `⚠️ 응답에 실패했습니다 (${values.detail}). 다시 시도하거나 /new를 보내세요.`,
+        turnErrorGenericBare: '⚠️ 모델 오류로 응답에 실패했습니다. 다시 시도하거나 /new를 보내세요.',
+        helperErrorRefusal: '⚠️ 백그라운드 도우미가 작업을 거절했습니다.',
+        helperErrorGeneric: `⚠️ 백그라운드 도우미 실행 실패 (${values.detail}).`,
         stale: '이미 응답한 카드입니다.',
         noFile: '이 파일은 여기서 보낼 수 없습니다. 컴퓨터에서 보내 주세요.',
         greeting: `안녕하세요, ${values.name}입니다.`,
@@ -255,8 +492,55 @@ export function install(rt) {
         connected: `Conectado — ya puedes hablar con ${values.target}.`,
         stopped: 'Detenido.',
         idle: 'No hay nada en curso.',
-        backgroundRetired: '/background se ha retirado. Envía un mensaje directamente para ponerlo en cola, o usa /steer <mensaje>.',
+        backgroundRetired: '/background se ha retirado. Los mensajes ahora redirigen el turno activo por defecto; usa /queue <mensaje> para ponerlo en cola.',
         steerUsage: 'Escribe un mensaje después de /steer.',
+        queueUsage: 'Escribe un mensaje después de /queue.',
+        help: [
+          'Comandos de IM disponibles:',
+          '• /status — ver estado, modelo y uso de contexto',
+          '• /new — iniciar una nueva parte de conversación (conserva la memoria)',
+          '• /stop — detener el turno en curso',
+          '• /queue <mensaje> — encolar para el siguiente turno (los mensajes normales redirigen por defecto)',
+          '• /steer <mensaje> — interrumpir y redirigir el turno en curso',
+          '• /card <código> <respuesta> — responder a una tarjeta',
+          '• /help — mostrar esta lista',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `En curso (${values.elapsed})` : 'En curso',
+        statusIdle: 'Inactivo',
+        statusSwitching: 'Iniciando una nueva parte',
+        statusWaitingCard: 'Esperando tu respuesta en una tarjeta',
+        statusPaused: 'En pausa',
+        statusModel: `Modelo: ${values.model}`,
+        statusContext: `Contexto: ${values.context}`,
+        statusQueued: `Mensajes en cola: ${values.count}`,
+        statusFailedSends: `Envíos fallidos pendientes: ${values.count}`,
+        statusLastError: `Último error: ${values.detail}`,
+        statusBusyModeSteer: 'Modo ocupado: redirigir (usa /queue <mensaje> para encolar)',
+        statusMembers: `Miembros (${values.count}): ${values.names}`,
+        statusGroupMode: `Modo de grupo: ${values.mode}`,
+        newPartStarted: `Se inició una nueva parte de conversación con ${values.target}. La memoria se conserva.`,
+        newPartAlreadyFresh: 'Esta conversación ya está limpia.',
+        newPartBusy: 'Hay un turno en curso. Envía /stop primero y luego /new.',
+        newPartWaitingWork: 'Hay trabajo delegado en curso. Espera a que termine antes de enviar /new.',
+        newPartSwitching: 'Ya se está iniciando una nueva parte de conversación.',
+        newPartReadOnly: 'DS Bot está en modo solo lectura en este equipo; no se puede iniciar una nueva parte.',
+        newPartUnavailable: 'Iniciar una nueva parte no está disponible en este equipo.',
+        newPartFailed: `No se pudo iniciar una nueva parte: ${values.reason}`,
+        newPartGroupStarted: `Se inició una nueva parte para ${values.count} miembro(s) del grupo. La memoria se conserva.`,
+        newPartGroupPartial: `Nueva parte iniciada para ${values.switched} miembro(s); omitidos: ${values.skipped}.`,
+        newPartGroupBusy: `Hay miembros en curso (${values.skipped}). Envía /stop primero y luego /new.`,
+        cutOffPartial: `⚠️ Respuesta cortada al límite de tokens de salida${values.detail ?? ''}. Envía "continuar" para seguir.`,
+        cutOffEmpty: `⚠️ Se alcanzó el límite de tokens de salida antes de responder${values.detail ?? ''}. Envía "continuar" o /new.`,
+        cutOffReasoning: `incl. ${values.count} de razonamiento`,
+        turnErrorAuth: '⚠️ Falló la autenticación del modelo. Revisa la clave API o el inicio de sesión en DS Bot.',
+        turnErrorRateLimit: '⚠️ El modelo está limitado u ocupado ahora. Inténtalo de nuevo en un momento.',
+        turnErrorOverflow: '⚠️ Se alcanzó el límite de contexto. Envía /new para iniciar una nueva parte.',
+        turnErrorContentPolicy: '⚠️ La solicitud fue rechazada por la política de contenido del modelo. Envía /new si sigue bloqueada.',
+        turnErrorNetwork: '⚠️ La solicitud al modelo agotó el tiempo o perdió conexión. Inténtalo de nuevo.',
+        turnErrorGeneric: `⚠️ Error al responder (${values.detail}). Inténtalo de nuevo o envía /new.`,
+        turnErrorGenericBare: '⚠️ Error del modelo al responder. Inténtalo de nuevo o envía /new.',
+        helperErrorRefusal: '⚠️ El asistente en segundo plano rechazó la tarea.',
+        helperErrorGeneric: `⚠️ Falló el asistente en segundo plano (${values.detail}).`,
         stale: 'Esta tarjeta ya fue respondida.',
         noFile: 'Este archivo no se puede enviar por aquí; envíalo desde el ordenador.',
         greeting: `Hola, soy ${values.name}.`,
@@ -283,8 +567,55 @@ export function install(rt) {
         connected: `Connecté — vous pouvez maintenant parler à ${values.target}.`,
         stopped: 'Arrêté.',
         idle: 'Rien n’est en cours.',
-        backgroundRetired: '/background a été retiré. Envoyez un message directement pour le mettre en file d’attente, ou utilisez /steer <message>.',
+        backgroundRetired: '/background a été retiré. Les messages réorientent désormais le tour en cours par défaut ; utilisez /queue <message> pour le mettre en file d’attente.',
         steerUsage: 'Écrivez un message après /steer.',
+        queueUsage: 'Écrivez un message après /queue.',
+        help: [
+          'Commandes IM disponibles :',
+          '• /status — voir l’état, le modèle et le contexte',
+          '• /new — démarrer une nouvelle partie (mémoire conservée)',
+          '• /stop — arrêter le tour en cours',
+          '• /queue <message> — mettre en file pour le tour suivant (par défaut, les messages réorientent)',
+          '• /steer <message> — interrompre et réorienter le tour en cours',
+          '• /card <code> <réponse> — répondre à une carte',
+          '• /help — afficher cette liste',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `En cours (${values.elapsed})` : 'En cours',
+        statusIdle: 'Inactif',
+        statusSwitching: 'Démarrage d’une nouvelle partie',
+        statusWaitingCard: 'En attente de votre réponse à une carte',
+        statusPaused: 'En pause',
+        statusModel: `Modèle : ${values.model}`,
+        statusContext: `Contexte : ${values.context}`,
+        statusQueued: `Messages en file : ${values.count}`,
+        statusFailedSends: `Envois échoués : ${values.count}`,
+        statusLastError: `Dernière erreur : ${values.detail}`,
+        statusBusyModeSteer: 'Mode occupé : réorientation (utilisez /queue <message> pour mettre en file)',
+        statusMembers: `Membres (${values.count}) : ${values.names}`,
+        statusGroupMode: `Mode de groupe : ${values.mode}`,
+        newPartStarted: `Nouvelle partie démarrée avec ${values.target}. La mémoire est conservée.`,
+        newPartAlreadyFresh: 'Cette conversation est déjà vierge.',
+        newPartBusy: 'Un tour est encore en cours. Envoyez /stop puis /new.',
+        newPartWaitingWork: 'Un travail délégué est en cours. Attendez la fin avant d’envoyer /new.',
+        newPartSwitching: 'Une nouvelle partie est déjà en cours de création.',
+        newPartReadOnly: 'DS Bot est en lecture seule sur cet hôte ; impossible de démarrer une nouvelle partie.',
+        newPartUnavailable: 'Le démarrage d’une nouvelle partie n’est pas disponible sur cet hôte.',
+        newPartFailed: `Impossible de démarrer une nouvelle partie : ${values.reason}`,
+        newPartGroupStarted: `Nouvelle partie démarrée pour ${values.count} membre(s) du groupe. La mémoire est conservée.`,
+        newPartGroupPartial: `Nouvelle partie démarrée pour ${values.switched} membre(s) ; ignorés : ${values.skipped}.`,
+        newPartGroupBusy: `Des membres sont encore actifs (${values.skipped}). Envoyez /stop puis /new.`,
+        cutOffPartial: `⚠️ Réponse coupée à la limite de tokens de sortie${values.detail ?? ''}. Envoyez « continuer » pour poursuivre.`,
+        cutOffEmpty: `⚠️ Limite de tokens de sortie atteinte avant toute réponse${values.detail ?? ''}. Envoyez « continuer » ou /new.`,
+        cutOffReasoning: `dont ${values.count} de raisonnement`,
+        turnErrorAuth: '⚠️ Échec d’authentification du modèle. Vérifiez la clé API ou la connexion dans DS Bot.',
+        turnErrorRateLimit: '⚠️ Le modèle est limité ou surchargé. Réessayez dans un instant.',
+        turnErrorOverflow: '⚠️ Limite de contexte atteinte. Envoyez /new pour démarrer une nouvelle partie.',
+        turnErrorContentPolicy: '⚠️ Requête refusée par la politique de contenu du modèle. Envoyez /new si la conversation reste bloquée.',
+        turnErrorNetwork: '⚠️ Délai dépassé ou connexion perdue avec le modèle. Réessayez.',
+        turnErrorGeneric: `⚠️ Échec de la réponse (${values.detail}). Réessayez ou envoyez /new.`,
+        turnErrorGenericBare: '⚠️ Échec de la réponse suite à une erreur du modèle. Réessayez ou envoyez /new.',
+        helperErrorRefusal: '⚠️ L’assistant en arrière-plan a refusé la tâche.',
+        helperErrorGeneric: `⚠️ Échec de l’assistant en arrière-plan (${values.detail}).`,
         stale: 'Cette carte a déjà reçu une réponse.',
         noFile: 'Ce fichier ne peut pas être envoyé ici ; envoyez-le depuis l’ordinateur.',
         greeting: `Bonjour, je suis ${values.name}.`,
@@ -311,8 +642,55 @@ export function install(rt) {
         connected: `Verbunden — du kannst jetzt mit ${values.target} sprechen.`,
         stopped: 'Gestoppt.',
         idle: 'Aktuell läuft nichts.',
-        backgroundRetired: '/background wurde eingestellt. Sende eine Nachricht direkt für die Warteschlange oder nutze /steer <Nachricht>.',
+        backgroundRetired: '/background wurde eingestellt. Nachrichten steuern laufende Runden jetzt standardmäßig um; nutze /queue <Nachricht> für die Warteschlange.',
         steerUsage: 'Schreibe eine Nachricht nach /steer.',
+        queueUsage: 'Schreibe eine Nachricht nach /queue.',
+        help: [
+          'Verfügbare IM-Befehle:',
+          '• /status — Status, Modell und Kontextverbrauch anzeigen',
+          '• /new — neuen Gesprächsabschnitt starten (Erinnerung bleibt erhalten)',
+          '• /stop — laufende Runde stoppen',
+          '• /queue <Nachricht> — für die nächste Runde einreihen (normale Nachrichten steuern standardmäßig um)',
+          '• /steer <Nachricht> — laufende Runde unterbrechen und umsteuern',
+          '• /card <Code> <Antwort> — Formular-Karte beantworten',
+          '• /help — diese Übersicht anzeigen',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `Läuft (${values.elapsed})` : 'Läuft',
+        statusIdle: 'Bereit',
+        statusSwitching: 'Neuer Gesprächsabschnitt wird gestartet',
+        statusWaitingCard: 'Wartet auf Antwort zu einer Karte',
+        statusPaused: 'Pausiert',
+        statusModel: `Modell: ${values.model}`,
+        statusContext: `Kontext: ${values.context}`,
+        statusQueued: `In Warteschlange: ${values.count}`,
+        statusFailedSends: `Fehlgeschlagene Sendungen: ${values.count}`,
+        statusLastError: `Letzter Fehler: ${values.detail}`,
+        statusBusyModeSteer: 'Modus bei Aktivität: Umsteuern (/queue <Nachricht> zum Einreihen)',
+        statusMembers: `Mitglieder (${values.count}): ${values.names}`,
+        statusGroupMode: `Gruppenmodus: ${values.mode}`,
+        newPartStarted: `Neuer Gesprächsabschnitt mit ${values.target} gestartet. Erinnerung bleibt erhalten.`,
+        newPartAlreadyFresh: 'Dieses Gespräch ist bereits frisch.',
+        newPartBusy: 'Es läuft noch eine Runde. Sende zuerst /stop und dann /new.',
+        newPartWaitingWork: 'Delegierte Arbeit läuft noch. Warte auf den Abschluss vor /new.',
+        newPartSwitching: 'Ein neuer Gesprächsabschnitt wird bereits gestartet.',
+        newPartReadOnly: 'DS Bot ist auf diesem Host schreibgeschützt; kein neuer Abschnitt möglich.',
+        newPartUnavailable: 'Neuen Gesprächsabschnitt starten ist auf diesem Host nicht verfügbar.',
+        newPartFailed: `Neuer Gesprächsabschnitt fehlgeschlagen: ${values.reason}`,
+        newPartGroupStarted: `Neuer Gesprächsabschnitt für ${values.count} Gruppenmitglied(er) gestartet. Erinnerung bleibt erhalten.`,
+        newPartGroupPartial: `Neuer Abschnitt für ${values.switched} Mitglied(er) gestartet; übersprungen: ${values.skipped}.`,
+        newPartGroupBusy: `Mitglieder laufen noch (${values.skipped}). Sende zuerst /stop und dann /new.`,
+        cutOffPartial: `⚠️ Antwort am Ausgabetoken-Limit abgeschnitten${values.detail ?? ''}. Sende „weiter“ zum Fortsetzen.`,
+        cutOffEmpty: `⚠️ Ausgabetoken-Limit vor der Antwort erreicht${values.detail ?? ''}. Sende „weiter“ oder /new.`,
+        cutOffReasoning: `inkl. ${values.count} Reasoning`,
+        turnErrorAuth: '⚠️ Modell-Authentifizierung fehlgeschlagen. Prüfe API-Schlüssel oder Anmeldung in DS Bot.',
+        turnErrorRateLimit: '⚠️ Modell ist ausgelastet oder im Rate-Limit. Bitte gleich erneut versuchen.',
+        turnErrorOverflow: '⚠️ Kontextlimit erreicht. Sende /new für einen neuen Gesprächsabschnitt.',
+        turnErrorContentPolicy: '⚠️ Anfrage von der Inhaltsrichtlinie des Modells abgelehnt. Sende /new, falls es blockiert bleibt.',
+        turnErrorNetwork: '⚠️ Modellanfrage abgebrochen oder Zeitüberschreitung. Bitte erneut versuchen.',
+        turnErrorGeneric: `⚠️ Antwort fehlgeschlagen (${values.detail}). Erneut versuchen oder /new senden.`,
+        turnErrorGenericBare: '⚠️ Antwort wegen eines Modellfehlers fehlgeschlagen. Erneut versuchen oder /new senden.',
+        helperErrorRefusal: '⚠️ Hintergrund-Helfer hat die Aufgabe abgelehnt.',
+        helperErrorGeneric: `⚠️ Hintergrund-Helfer fehlgeschlagen (${values.detail}).`,
         stale: 'Diese Karte wurde bereits beantwortet.',
         noFile: 'Diese Datei kann hier nicht gesendet werden; sende sie am Computer.',
         greeting: `Hallo, ich bin ${values.name}.`,
@@ -340,11 +718,14 @@ export function install(rt) {
   const runtimes = new Map() // id → { data: {runtime, cards, sent}, timer, epoch }
   const runtimeWriteChains = new Map() // id → Promise (serializes all writes per connection across epochs/migrations)
   let runtimeEpoch = 0
+  let staleLeaseResetNeeded = false
+  const isLeaseEnforced = () => rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function'
   const hasWriteLease = () => rt.readOnly?.() === undefined
     && !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess({ allowDisposing: stopped }) === undefined)
+    && !(isLeaseEnforced() && rt.teamWriteLease({ allowDisposing: stopped }) === undefined)
   const captureWriteLease = () => {
     if (rt.readOnly?.() !== undefined) return undefined
-    if (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function') {
+    if (isLeaseEnforced()) {
       return rt.teamWriteLease({ allowDisposing: stopped })
     }
     return hasWriteLease() ? { fallback: true } : undefined
@@ -372,6 +753,12 @@ export function install(rt) {
     }
     return true
   }
+  const isHeldLeaseStale = (id, held) => {
+    if (held === undefined) return false
+    if (held.lease !== undefined) return !verifyWriteLease(held.lease, id, false)
+    if (held.leaseEnforced === true || isLeaseEnforced()) return true
+    return false
+  }
   const resendCards = new WeakSet()
   const inFlightCards = new Set()
   const inFlightCardKey = (connId, cardKey, chatKey) => `${connId}\0${cardKey}\0${chatKey}`
@@ -395,8 +782,22 @@ export function install(rt) {
   // card dispatch each read the file and build their own held object, and the
   // loser's writes (offset, cursor, context tokens) never reach disk again.
   const runtimeLoads = new Map() // id → Promise<held>
-  const runtimeOf = (id) => {
+  const evictIfStaleRuntime = (id) => {
     const held = runtimes.get(id)
+    if (held === undefined) return undefined
+    if (held.epoch !== runtimeEpoch || (hasWriteLease() && isHeldLeaseStale(id, held))) {
+      if (held.timer !== undefined) {
+        clearTimeout(held.timer)
+        held.timer = undefined
+      }
+      runtimes.delete(id)
+      staleLeaseResetNeeded = true
+      return undefined
+    }
+    return held
+  }
+  const runtimeOf = (id) => {
+    const held = evictIfStaleRuntime(id)
     if (held !== undefined) return Promise.resolve(held)
     const loading = runtimeLoads.get(id)
     if (loading !== undefined) return loading
@@ -409,13 +810,14 @@ export function install(rt) {
   }
   const loadRuntime = async (id, clear = () => {}) => {
     for (;;) {
-      let held = runtimes.get(id)
+      let held = evictIfStaleRuntime(id)
       if (held !== undefined) {
         clear()
         return held
       }
       const epoch = runtimeEpoch
-      const loadLease = (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function')
+      const leaseEnforced = isLeaseEnforced()
+      const loadLease = leaseEnforced
         ? rt.teamWriteLease({ allowDisposing: stopped })
         : undefined
       let data
@@ -459,7 +861,9 @@ export function install(rt) {
             viewCodeSeq = Math.max(viewCodeSeq, number)
           }
           const incomplete = entry.delivered === false || entry.delivered !== true && entry.messageId === undefined
-          if (code !== null && entry.answer === undefined && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
+          if (entry.answer === undefined && (code !== null ? (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete) : entry.delivered === false)) {
+            resendCards.add(entry)
+          }
         }
       }
       const hasLegacyCutoff = Number.isSafeInteger(data?.legacyViewCodeCutoff) && data.legacyViewCodeCutoff >= 0
@@ -475,8 +879,9 @@ export function install(rt) {
         timer: undefined,
         epoch,
         lease: loadLease,
+        leaseEnforced,
       }
-      if (runtimeEpoch !== epoch) {
+      if (runtimeEpoch !== epoch || (hasWriteLease() && isHeldLeaseStale(id, held))) {
         if (stopped || !runtimeOwnsFile(id)) {
           clear()
           return held
@@ -504,13 +909,13 @@ export function install(rt) {
                 clear()
                 return held
               }
-              if (runtimeEpoch !== epoch) continue
+              if (runtimeEpoch !== epoch || (hasWriteLease() && isHeldLeaseStale(id, held))) continue
             }
             throw error
           }
         }
       }
-      if (runtimeEpoch !== epoch) {
+      if (runtimeEpoch !== epoch || (hasWriteLease() && isHeldLeaseStale(id, held))) {
         if (stopped || !runtimeOwnsFile(id)) {
           clear()
           return held
@@ -581,7 +986,14 @@ export function install(rt) {
         }
         return false
       }
-      if (held.lease !== undefined && !verifyWriteLease(held.lease, id, strict)) return false
+      if (held.lease !== undefined) {
+        if (!verifyWriteLease(held.lease, id, strict)) return false
+      } else if (held.leaseEnforced === true || isLeaseEnforced()) {
+        if (strict) {
+          throw Object.assign(new Error(`This host cannot write IM runtime (im/${id}.json): read-only or lock lost`), { code: 'ELOCKLOST' })
+        }
+        return false
+      }
       return verifyWriteLease(activeLease, id, strict)
     }
     if (!checkWritable()) return
@@ -648,10 +1060,16 @@ export function install(rt) {
   }
   const runtimeEnv = async (id) => {
     const held = await runtimeOf(id)
+    const epoch = held.epoch
     return {
-      get: () => held.data.runtime,
+      get: () => {
+        const current = runtimes.get(id)
+        return current !== undefined && current.epoch === epoch ? current.data.runtime : held.data.runtime
+      },
       set: (patch) => {
-        Object.assign(held.data.runtime, patch)
+        const current = runtimes.get(id)
+        if (current === undefined || current !== held || current.epoch !== runtimeEpoch || isHeldLeaseStale(id, current) || !hasWriteLease()) return
+        Object.assign(current.data.runtime, patch)
         scheduleWrite(id)
       },
     }
@@ -662,41 +1080,68 @@ export function install(rt) {
   const dataOf = async (id) => (await runtimeOf(id)).data
   // Sent cards: cardKey → [{ chatKey, messageId, answer? }]. Persisted so a restart
   // does not send a card twice; an `answer` marks it settled from this side.
-  const markCard = async (id, cardKey, chatKey, messageId, body) => {
+  const markCard = async (id, cardKey, chatKey, messageId, body, expectedEpoch, expectedHeld) => {
     const flightKey = inFlightCardKey(id, cardKey, chatKey)
+    if (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch) return
     try {
-      const data = await dataOf(id)
+      const held = runtimes.get(id)
+      if (held === undefined) return
+      if (expectedHeld !== undefined && held !== expectedHeld) return
+      if (expectedEpoch !== undefined && (held.epoch !== expectedEpoch || runtimeEpoch !== expectedEpoch)) return
+      if (isHeldLeaseStale(id, held) || !hasWriteLease()) return
+      const data = held.data
       const entries = data.cards[cardKey] ?? []
-      const held = entries.find(entry => entry.chatKey === chatKey)
+      const card = entries.find(entry => entry.chatKey === chatKey)
       const legacyPrivacy = cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))
       const safeBody = legacyPrivacy ? undefined : body
-      if (held !== undefined) {
-        held.messageId = messageId ?? held.messageId
-        held.text = legacyPrivacy ? undefined : (safeBody ?? held.text)
-        held.delivered = true
+      if (card !== undefined) {
+        card.messageId = messageId ?? card.messageId
+        card.text = legacyPrivacy ? undefined : (safeBody ?? card.text)
+        card.delivered = true
       } else {
         entries.push({ chatKey, messageId, text: safeBody, delivered: true })
       }
       data.cards[cardKey] = entries
-      scheduleWrite(id)
-      if (held?.code !== undefined) await writeRuntime(id)
+      // Persist acknowledged card delivery immediately (not after RUNTIME_SAVE_MS)
+      // so a lock loss or crash right after platform acknowledgement cannot leave
+      // the pre-send `delivered: false` reservation on disk and duplicate the card.
+      // If the immediate write fails transiently while this epoch/lease is still live,
+      // re-arm debounced persistence so `delivered: true` still flushes to disk.
+      try {
+        await writeRuntime(id)
+      } catch (error) {
+        if ((expectedEpoch === undefined || runtimeEpoch === expectedEpoch) && runtimes.get(id) === held && !isHeldLeaseStale(id, held) && hasWriteLease()) {
+          scheduleWrite(id)
+        }
+        throw error
+      }
       // If the card was already settled while its platform send was in-flight,
       // immediately run settledEdits now that `messageId` is recorded so IM does
       // not keep showing a stale "needs approval" card. Keep `inFlightCards` set
       // until after settledEdits so concurrent `settleGone()` cannot prune first.
-      const updated = held ?? entries.at(-1)
+      const updated = card ?? entries.at(-1)
       if (updated?.answer !== undefined && updated.edited !== true && updated.messageId !== undefined) {
         const conn = connections()[id]
         if (conn !== undefined) await settledEdits(conn)
       }
     } finally {
-      inFlightCards.delete(flightKey)
+      if ((expectedEpoch === undefined || runtimeEpoch === expectedEpoch)
+        && (expectedHeld === undefined || (runtimes.get(id) === expectedHeld && !isHeldLeaseStale(id, expectedHeld)))) {
+        inFlightCards.delete(flightKey)
+      }
     }
   }
-  const unmarkCard = async (id, cardKey, chatKey) => {
-    inFlightCards.delete(inFlightCardKey(id, cardKey, chatKey))
-    if (!hasWriteLease() && !runtimes.has(id)) return
-    const data = await dataOf(id)
+  const unmarkCard = async (id, cardKey, chatKey, expectedEpoch, expectedHeld) => {
+    if (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch) return
+    if (expectedHeld === undefined || (runtimes.get(id) === expectedHeld && !isHeldLeaseStale(id, expectedHeld))) {
+      inFlightCards.delete(inFlightCardKey(id, cardKey, chatKey))
+    }
+    const held = runtimes.get(id)
+    if (held === undefined) return
+    if (expectedHeld !== undefined && held !== expectedHeld) return
+    if (expectedEpoch !== undefined && (held.epoch !== expectedEpoch || runtimeEpoch !== expectedEpoch)) return
+    if (isHeldLeaseStale(id, held) || !hasWriteLease()) return
+    const data = held.data
     const entries = data.cards[cardKey]
     if (entries === undefined) return
     const kept = entries.filter(entry => entry.chatKey !== chatKey)
@@ -705,8 +1150,11 @@ export function install(rt) {
     else data.cards[cardKey] = kept
     scheduleWrite(id)
   }
-  const settleCard = async (id, cardKey, answer) => {
+  const settleCard = async (id, cardKey, answer, expectedEpoch, expectedConn, expectedRunner) => {
     const data = await dataOf(id)
+    if (expectedEpoch !== undefined || expectedConn !== undefined || expectedRunner !== undefined) {
+      assertInboundWriteLease(id, expectedEpoch, expectedConn, expectedRunner)
+    }
     const entries = data.cards[cardKey]
     if (entries === undefined) return
     for (const entry of entries) entry.answer ??= answer
@@ -718,7 +1166,7 @@ export function install(rt) {
   // platform that reports them gets one entry per part — quoting a later chunk
   // then shows that chunk, not the start of the reply. The reply can come long
   // after the send, so this lives in the runtime file.
-  const rememberSent = async (id, chatKey, text, sent) => {
+  const rememberSent = async (id, chatKey, text, sent, expectedHeld) => {
     const parts = Array.isArray(sent?.parts) && sent.parts.length > 0
       ? sent.parts
       : [{ ids: [sent?.messageId, ...(Array.isArray(sent?.ids) ? sent.ids : [])], text }]
@@ -736,7 +1184,14 @@ export function install(rt) {
       entries.push({ ids, text: body, at })
     }
     if (entries.length === 0) return
-    const data = await dataOf(id)
+    let held
+    if (expectedHeld !== undefined) {
+      held = runtimes.get(id)
+      if (held !== expectedHeld || held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held) || !hasWriteLease()) return
+    } else {
+      held = await runtimeOf(id)
+    }
+    const data = held.data
     const kept = data.sent[chatKey] ?? []
     data.sent[chatKey] = [...kept, ...entries].slice(-SENT_KEEP)
     capSentStore(data.sent)
@@ -1739,13 +2194,15 @@ export function install(rt) {
     if (queue === undefined) runner.queues.set(chatKey, queue = { jobs: [] })
     job.attempts = 0
     queue.jobs.push(job)
-    if (!queue.draining && queue.jobs.length === 1) void drain(conn, chatKey)
+    if (!queue.draining && queue.retry === undefined && queue.jobs.length > 0) void drain(conn, chatKey)
   }
   const failMessage = error => String(error?.message ?? error).slice(0, 300)
   const retainFailed = (id, chatKey, job, errorText, insertBefore) => {
     // Once parked in failedSends, a card send is no longer in flight: clearing
     // `inFlightCards` lets `settleGone` prune it if answered elsewhere.
-    if (job?.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
+    if (job?.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
+      inFlightCards.delete(job.inFlightCard)
+    }
     const list = failedFor(id, chatKey)
     job.onPark?.()
     const idx = insertBefore !== undefined ? list.indexOf(insertBefore) : -1
@@ -1761,20 +2218,65 @@ export function install(rt) {
     const waiterDone = settled?.waiter !== undefined && current === settled.waiter.runner && (current.queues.get(chatKey)?.jobs.length ?? 0) === 0
     if (activeDone || waiterDone) setSendStatus(id, chatKey, undefined)
   }
+  const isRunnerLeaseStale = (connId, runner) => (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
+    || (runner.held !== undefined && (runtimes.get(connId) !== runner.held || isHeldLeaseStale(connId, runner.held)))
+  const hasStaleRuntimeOrRunner = () => staleLeaseResetNeeded
+    || [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
+    || [...runners.entries()].some(([id, runner]) => isRunnerLeaseStale(id, runner))
+  const isRunnerEpochLive = (connId, runner) => {
+    if (stopped || runner === undefined || runner.stopped === true) return false
+    if (runners.get(connId) !== runner) return false
+    if (isRunnerLeaseStale(connId, runner)) return false
+    const current = connections()[connId]
+    if (current === undefined || current.enabled === false) return false
+    if (removingConnections.has(connId) || swappingConnections.has(connId)) return false
+    if (!hasWriteLease()) return false
+    const held = runtimes.get(connId)
+    if (held !== undefined && isHeldLeaseStale(connId, held)) return false
+    return true
+  }
+  const assertInboundWriteLease = (connId, expectedEpoch, expectedConn, expectedRunner) => {
+    const runner = runners.get(connId)
+    const held = runtimes.get(connId)
+    const current = connections()[connId]
+    if (stopped
+      || runner === undefined
+      || runner.stopped === true
+      || (expectedRunner !== undefined && (runner !== expectedRunner || expectedRunner.stopped === true))
+      || isRunnerLeaseStale(connId, runner)
+      || current === undefined
+      || (expectedConn !== undefined && current !== expectedConn)
+      || (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch)
+      || !hasWriteLease()
+      || (held !== undefined && isHeldLeaseStale(connId, held))) {
+      throw Object.assign(new Error('the connection lost its write lease'), { code: 'ELOCKLOST', staleRunner: true })
+    }
+  }
   const drainQueue = async (conn, chatKey) => {
     const runner = runners.get(conn.id)
     const queue = runner?.queues.get(chatKey)
     // A reserved slot has no handle until connect() lands; start() re-kicks
     // anything queued in the meantime.
     if (runner?.handle === undefined || queue === undefined || queue.draining) return
+    clearSendRetry(queue)
+    if (!isRunnerEpochLive(conn.id, runner)) return
     // Only a platform that hands back a quoted reply (the adapter's `quote`
     // flag, weixin today) needs what it sent kept; elsewhere the reply text
     // would sit in the runtime file and never be read.
     const remembersSent = adapters[conn.platform]?.quote === true
-    clearSendRetry(queue)
+    const runnerLockChanged = () => runner.dropOnLockChange === true
+      || (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)
+      || (runner.held !== undefined && (runtimes.get(conn.id) !== runner.held || isHeldLeaseStale(conn.id, runner.held)))
+    const clearJobInFlight = (job) => {
+      if (job?.inFlightCard !== undefined
+        && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)
+        && (runner.held === undefined || (runtimes.get(conn.id) === runner.held && !isHeldLeaseStale(conn.id, runner.held)))) {
+        inFlightCards.delete(job.inFlightCard)
+      }
+    }
     queue.draining = true
     try {
-      while (!runner.stopped && !queue.removed && queue.jobs.length > 0) {
+      while (isRunnerEpochLive(conn.id, runner) && !queue.removed && queue.jobs.length > 0) {
         const prior = pendingSends.get(conn.id)?.get(chatKey)
         if (prior !== undefined) {
           await prior.promise
@@ -1808,9 +2310,10 @@ export function install(rt) {
           // A partial send (e.g. WeChat accepted earlier chunks before one failed)
           // carries the delivered parts on the error. Remember them so quoting a
           // delivered message still works, without treating the send as successful.
-          if (remembersSent && Array.isArray(error?.parts) && error.parts.length > 0) {
-            await rememberSent(conn.id, chatKey, job.text, { parts: error.parts }).catch(e => rt.warn('ds-bot: im partial sent message not remembered: %s', e))
+          if (remembersSent && !runnerLockChanged() && hasWriteLease() && Array.isArray(error?.parts) && error.parts.length > 0) {
+            await rememberSent(conn.id, chatKey, job.text, { parts: error.parts }, runner.held).catch(e => rt.warn('ds-bot: im partial sent message not remembered: %s', e))
           }
+          const lockChanged = runnerLockChanged()
           const settled = queue.stoppedSend
           queue.stoppedSend = undefined
           const how = failClass(error)
@@ -1818,8 +2321,12 @@ export function install(rt) {
             queue.jobs.shift()
             const waiter = settled?.waiter
             const replay = waiter !== undefined && !waiter.runner.stopped && runners.get(conn.id) === waiter.runner ? waiter : undefined
-            if (queue.removed || connections()[conn.id] === undefined || stopped || how === 'drop') {
-              await Promise.resolve(job.onDrop?.()).catch(() => {})
+            if (queue.removed || connections()[conn.id] === undefined || stopped || lockChanged || !hasWriteLease() || how === 'drop') {
+              if (!lockChanged && hasWriteLease()) {
+                await Promise.resolve(job.onDrop?.()).catch(() => {})
+              } else {
+                clearJobInFlight(job)
+              }
               clearSettledSendStatus(conn.id, chatKey, runner, settled)
               clearPendingSend(conn.id, chatKey, settled)
             } else if (replay !== undefined) {
@@ -1836,6 +2343,13 @@ export function install(rt) {
             break
           }
           if (how === 'retry') {
+            if (lockChanged || !hasWriteLease()) {
+              queue.jobs.shift()
+              clearJobInFlight(job)
+              clearPendingSend(conn.id, chatKey, settled)
+              void sync().catch(() => {})
+              break
+            }
             job.attempts += 1
             if (job.attempts < SEND_ATTEMPTS) {
               const backoff = Math.min(RETRY_MS * 2 ** (job.attempts - 1), RETRY_MAX_MS)
@@ -1848,7 +2362,15 @@ export function install(rt) {
                 : backoff
               setSendStatus(conn.id, chatKey, { state: 'retrying', error: failMessage(error) })
               const retry = Promise.withResolvers()
-              const timer = setTimeout(() => { void drain(conn, chatKey) }, asked)
+              const timer = setTimeout(() => {
+                clearSendRetry(queue)
+                if (isRunnerEpochLive(conn.id, runner)) {
+                  void drain(conn, chatKey)
+                  return
+                }
+                if (stopped || runner.stopped || queue.removed || runners.get(conn.id) !== runner) return
+                void sync().catch(() => {})
+              }, asked)
               timer.unref?.()
               queue.retry = { timer, resolve: retry.resolve }
               trackOutbound(retry.promise)
@@ -1863,10 +2385,20 @@ export function install(rt) {
           }
           queue.jobs.shift()
           if (how === 'permanent') {
+            if (lockChanged || !hasWriteLease()) {
+              clearJobInFlight(job)
+              clearPendingSend(conn.id, chatKey, settled)
+              void sync().catch(() => {})
+              break
+            }
             retainFailed(conn.id, chatKey, job, failMessage(error))
             rt.warn('ds-bot: im send to %s failed: %s', chatKey, failMessage(error))
           } else {
-            await Promise.resolve(job.onDrop?.()).catch(() => {})
+            if (!lockChanged && hasWriteLease()) {
+              await Promise.resolve(job.onDrop?.()).catch(() => {})
+            } else {
+              clearJobInFlight(job)
+            }
             clearSettledSendStatus(conn.id, chatKey, runner, undefined)
           }
           continue
@@ -1875,19 +2407,20 @@ export function install(rt) {
         queue.jobs.shift()
         // Failing to remember the message must not look like a failed send: it
         // would be retried and the chat would get the message twice.
-        if (remembersSent) {
-          await rememberSent(conn.id, chatKey, job.text, sent).catch(error => rt.warn('ds-bot: im sent message not remembered: %s', error))
+        if (remembersSent && !runnerLockChanged() && hasWriteLease()) {
+          await rememberSent(conn.id, chatKey, job.text, sent, runner.held).catch(error => rt.warn('ds-bot: im sent message not remembered: %s', error))
         }
+        const lockChanged = runnerLockChanged()
         const settled = queue.stoppedSend
         queue.stoppedSend = undefined
-        if (connections()[conn.id] !== undefined && !queue.removed) {
+        if (connections()[conn.id] !== undefined && !queue.removed && !lockChanged && hasWriteLease()) {
           await Promise.resolve(job.after?.(sent)).catch(error => rt.warn('ds-bot: im card delivery not remembered: %s', error))
-        } else if (job.inFlightCard !== undefined) {
-          inFlightCards.delete(job.inFlightCard)
+        } else {
+          clearJobInFlight(job)
         }
         clearSettledSendStatus(conn.id, chatKey, runner, settled)
         clearPendingSend(conn.id, chatKey, settled)
-        if (runner.stopped || queue.removed || runners.get(conn.id) !== runner) break
+        if (!isRunnerEpochLive(conn.id, runner) || queue.removed) break
       }
     } finally {
       queue.sending = false
@@ -1916,8 +2449,17 @@ export function install(rt) {
     const runner = runners.get(conn.id)
     afterStage(conn, chatKey, () => {
       const liveConn = fresh(conn.id)
-      if (stopped || liveConn === undefined || runners.get(conn.id) !== runner || runner?.stopped) {
-        void Promise.resolve(job.onDrop?.()).catch(() => {})
+      const runnerLockChanged = runner?.dropOnLockChange === true
+        || (runner?.epoch !== undefined && runner.epoch !== runtimeEpoch)
+        || (runner?.held !== undefined && (runtimes.get(conn.id) !== runner.held || isHeldLeaseStale(conn.id, runner.held)))
+      if (stopped || liveConn === undefined || runners.get(conn.id) !== runner || runner?.stopped || runnerLockChanged || !hasWriteLease()) {
+        if (!runnerLockChanged && hasWriteLease()) {
+          void Promise.resolve(job.onDrop?.()).catch(() => {})
+        } else if (job.inFlightCard !== undefined
+          && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)
+          && (runner?.held === undefined || (runtimes.get(conn.id) === runner.held && !isHeldLeaseStale(conn.id, runner.held)))) {
+          inFlightCards.delete(job.inFlightCard)
+        }
         return
       }
       enqueue(liveConn, chatKey, job)
@@ -1960,7 +2502,8 @@ export function install(rt) {
           manualWorkerRetries.add(conn.id)
           continue
         }
-        if (workerSends.has(runId) || conn.enabled === false || !runners.get(conn.id)?.handle) continue
+        const runner = runners.get(conn.id)
+        if (workerSends.has(runId) || !runner?.handle || !isRunnerEpochLive(conn.id, runner)) continue
         const epoch = runtimeEpoch
         const lease = captureWriteLease()
         const current = () => !stopped && epoch === runtimeEpoch && verifyWriteLease(lease, conn.id, false)
@@ -2016,7 +2559,7 @@ export function install(rt) {
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)
-    if (stopped || liveConn === undefined || runners.get(connId) !== runner || runner?.stopped) return undefined
+    if (!isRunnerEpochLive(connId, runner) || liveConn === undefined) return undefined
     if (senderId !== undefined && !paired(liveConn, senderId)) return undefined
     if (liveConn.chats?.[chatKey] === undefined) return undefined
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
@@ -2075,6 +2618,189 @@ export function install(rt) {
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
+  }
+  // Delivers host-generated notices (turn errors, output-limit cutoffs) strictly
+  // after any in-flight staged reply without running local media extraction on
+  // upstream error strings.
+  const sendNotice = (origin, body, { prefix = '' } = {}) => {
+    if (typeof body !== 'string' || body.trim() === '') return
+    const { conn, chatKey, chat, senderId, binding } = origin
+    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const runner = runners.get(conn.id)
+    const textBody = `${prefix}${body}`
+    const stageKey = `${conn.id}:${chatKey}`
+    if (!outboundStages.has(stageKey)) {
+      const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (liveConn !== undefined) enqueue(liveConn, chatKey, { chat: where, text: textBody })
+      return
+    }
+    afterStage(conn, chatKey, () => {
+      const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (liveConn !== undefined) enqueue(liveConn, chatKey, { chat: where, text: textBody })
+    })
+  }
+
+  const resolveWindowBounded = async (session) => {
+    if (session === undefined || typeof rt.contextRuntime?.resolveWindow !== 'function') return undefined
+    let timer
+    try {
+      return await Promise.race([
+        Promise.resolve(rt.contextRuntime.resolveWindow(session, { cacheMs: 60_000 })).catch(() => undefined),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(undefined), 800)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  const buildImStatusReply = async (conn, chat, target) => {
+    const failedCount = failedSends.get(conn.id)?.get(chat.key)?.length ?? 0
+    if (target.botId !== undefined) {
+      const bot = rt.botOf(target.botId)
+      const sessionId = rt.chatOf(target.botId)
+      const agent = ctx.get?.('agents')?.get?.(sessionId)
+      const session = agent?.session
+      const work = rt.workView?.()?.[target.botId]
+      const liveEntry = rt.live?.get?.(sessionId)
+      const switching = rt.isSwitchingPart?.(sessionId) === true
+      const running = work !== undefined || agent?.status === 'running' || liveEntry?.turn !== undefined
+      const hasOpenCard = rt.own?.(state.questions, sessionId) !== undefined
+        || rt.own?.(state.views, sessionId) !== undefined
+        || (rt.approvalsView?.() ?? []).some(entry => entry.botId === target.botId && entry.roomId === undefined && entry.taskId === undefined)
+      const since = work?.since ?? liveEntry?.since
+      const elapsed = running && !hasOpenCard && Number.isFinite(since) ? formatElapsed(Date.now() - since) : ''
+      const stateLabel = switching
+        ? text('statusSwitching')
+        : hasOpenCard
+          ? text('statusWaitingCard')
+          : running
+            ? text('statusRunning', { elapsed })
+            : text('statusIdle')
+      const lines = [`**${bot?.name ?? target.botId}** — ${stateLabel}`]
+      const routeConfig = session?.requestHeader?.()?.config
+      const routeModel = routeConfig?.provider && routeConfig?.model
+        ? `${routeConfig.provider}/${routeConfig.model}`
+        : (typeof bot?.model === 'string' && bot.model.trim() !== '' ? bot.model.trim() : state.prefs?.defaultModel)
+      if (typeof routeModel === 'string' && routeModel.trim() !== '') {
+        lines.push(text('statusModel', { model: sanitizeImReason(routeModel, { redact: rt.redactSecrets, maxLen: 80 }) }))
+      }
+      const tokens = session !== undefined ? rt.sessionTokens?.(session) : undefined
+      if (Number.isFinite(tokens) && tokens >= 0) {
+        const resolved = await resolveWindowBounded(session)
+        const win = Number.isFinite(resolved?.window) && resolved.window > 0 ? resolved.window : undefined
+        const contextStr = win !== undefined
+          ? `${formatCompactTokens(tokens)} / ${formatCompactTokens(win)} tokens (${Math.min(100, Math.round((tokens / win) * 100))}%)`
+          : `${formatCompactTokens(tokens)} tokens`
+        lines.push(text('statusContext', { context: contextStr }))
+      }
+      const queuedCount = (agent?.inbox?.nextTurn?.length ?? 0) + (agent?.inbox?.nextStep?.length ?? 0)
+      if (queuedCount > 0) lines.push(text('statusQueued', { count: queuedCount }))
+      if (failedCount > 0) lines.push(text('statusFailedSends', { count: failedCount }))
+      const lastFailure = bot?.failures?.[sessionId]
+      if (lastFailure !== undefined) {
+        const detail = sanitizeImReason(
+          `${lastFailure.code ?? ''}${lastFailure.status ? ` ${lastFailure.status}` : ''}${lastFailure.message ? `: ${lastFailure.message}` : ''}`.trim(),
+          { redact: rt.redactSecrets, maxLen: 120 },
+        )
+        if (detail !== '') lines.push(text('statusLastError', { detail }))
+      }
+      lines.push(text('statusBusyModeSteer'))
+      return lines.join('\n')
+    }
+    const room = rt.roomOf(target.roomId)
+    const activeMembers = (rt.roomWorkView?.()?.[target.roomId] ?? [])
+      .map(item => rt.botOf(item.botId)?.name ?? item.botId)
+      .filter(Boolean)
+    const roomRunning = rt.roomActive?.(target.roomId) === true || activeMembers.length > 0
+    const stateLabel = roomRunning
+      ? (activeMembers.length > 0 ? `${text('statusRunning')} (${activeMembers.join(', ')})` : text('statusRunning'))
+      : room?.paused
+        ? text('statusPaused')
+        : text('statusIdle')
+    const lines = [`**${room?.name ?? target.roomId}** — ${stateLabel}`]
+    const memberNames = (room?.members ?? []).map(id => rt.botOf(id)?.name ?? id).filter(Boolean)
+    if (memberNames.length > 0) {
+      lines.push(text('statusMembers', { count: memberNames.length, names: memberNames.join(', ') }))
+    }
+    if (typeof room?.mode === 'string' && room.mode !== '') {
+      lines.push(text('statusGroupMode', { mode: room.mode }))
+    }
+    if (failedCount > 0) lines.push(text('statusFailedSends', { count: failedCount }))
+    return lines.join('\n')
+  }
+
+  const handleNewPartCommand = async (conn, chat, target, persistInboundSeen, inboundEpoch, inboundRunner) => {
+    assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+    if (target.botId !== undefined) {
+      if (typeof rt.recoverNewPart !== 'function') {
+        await sendText(conn, chat, text('newPartUnavailable'))
+        await persistInboundSeen()
+        return
+      }
+      try {
+        await rt.recoverNewPart(target.botId, rt.chatOf(target.botId), { manual: true, clean: true })
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        // Persist seen BEFORE replying so a crash or transient send failure never replays /new twice.
+        await persistInboundSeen()
+        await sendText(conn, chat, text('newPartStarted', { target: targetName(conn, target) ?? 'Bot' }))
+      } catch (error) {
+        if (error?.code === 'ELOCKLOST' || error?.staleRunner === true) throw error
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        const msg = String(error?.message ?? error)
+        const reply = /Wait for the current turn to finish/i.test(msg)
+          ? text('newPartBusy')
+          : /Wait for the delegated work to finish/i.test(msg)
+            ? text('newPartWaitingWork')
+            : /already moving to a new part/i.test(msg)
+              ? text('newPartSwitching')
+              : /read-only/i.test(msg)
+                ? text('newPartReadOnly')
+                : text('newPartFailed', { reason: sanitizeImReason(msg, { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+        await persistInboundSeen()
+        await sendText(conn, chat, reply)
+      }
+      return
+    }
+    if (typeof rt.recoverGroupNewPart !== 'function') {
+      await sendText(conn, chat, text('newPartUnavailable'))
+      await persistInboundSeen()
+      return
+    }
+    try {
+      const res = await rt.recoverGroupNewPart(target.roomId)
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      const switched = Array.isArray(res?.switched) ? res.switched : []
+      const skipped = Array.isArray(res?.skipped) ? res.skipped : []
+      await persistInboundSeen()
+      const namesOf = (list) => list.map(item => item?.name ?? item?.botId).filter(Boolean).join(', ')
+      const busySkipped = skipped.filter(item => item?.reason === 'busy')
+      const switchingSkipped = skipped.filter(item => item?.reason === 'switching')
+      const failedSkipped = skipped.filter(item => item?.reason !== 'busy' && item?.reason !== 'switching')
+      const reply = switched.length > 0 && skipped.length === 0
+        ? text('newPartGroupStarted', { count: switched.length })
+        : switched.length > 0 && skipped.length > 0
+          ? text('newPartGroupPartial', { switched: switched.length, skipped: namesOf(skipped) || String(skipped.length) })
+          : busySkipped.length > 0
+            ? text('newPartGroupBusy', { skipped: namesOf(busySkipped) || String(busySkipped.length) })
+            : switchingSkipped.length > 0 && failedSkipped.length === 0
+              ? text('newPartSwitching')
+              : failedSkipped.length > 0
+                ? text('newPartFailed', { reason: sanitizeImReason(namesOf(failedSkipped), { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+                : text('newPartAlreadyFresh')
+      await sendText(conn, chat, reply)
+    } catch (error) {
+      if (error?.code === 'ELOCKLOST' || error?.staleRunner === true) throw error
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      const msg = String(error?.message ?? error)
+      const reply = /read-only/i.test(msg)
+        ? text('newPartReadOnly')
+        : text('newPartFailed', { reason: sanitizeImReason(msg, { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+      await persistInboundSeen()
+      await sendText(conn, chat, reply)
+    }
   }
   const isPresentedImagePath = (rawPath) => {
     const cleaned = String(rawPath ?? '').trim().replace(/\\/g, '/')
@@ -2446,12 +3172,14 @@ export function install(rt) {
   // when it is genuinely unknown and the caller falls back to the stale reply.
   // An unconfirmed receipt throws retryably — the cursor must not advance past
   // an answer that is not yet durable.
-  const consumedCardAction = async (conn, chat, cardKey, actionId, accountPin, proofRef) => {
+  const consumedCardAction = async (conn, chat, cardKey, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
     const verdict = await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (verdict.status === 'unconfirmed') throw undurableActionError()
     if (verdict.status !== 'confirmed') return undefined
     if (cardKey !== undefined) {
-      await settleCard(conn.id, cardKey, text('answered'))
+      await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
     }
     assertDurableProof(verdict.proof)
@@ -2459,7 +3187,8 @@ export function install(rt) {
     return 'answered'
   }
 
-  const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef) => {
+  const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined) return false
     const found = viewById(cardKey.slice(2))
     if (found === undefined) {
@@ -2467,16 +3196,18 @@ export function install(rt) {
       // landed. Before declaring the card stale, its deterministic receipt
       // decides: only a durably confirmed answer may no-op, an unconfirmed
       // one must hold the cursor, and only a truly absent receipt is stale.
-      const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed === 'answered') return 'answered'
       await sendCardReply(conn, chat, text('stale'))
       return 'stale'
     }
     const choice = imViewChoices(found.view.view)[index]
     if (choice === undefined || found.view.issueDraft !== undefined) return false
-    return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef)
+    return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
   }
-  const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef) => {
+  const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined || found.view.issueDraft !== undefined) return false
     if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
@@ -2486,8 +3217,10 @@ export function install(rt) {
       // receipt already reached the session: a redelivery after a flush error
       // or a crash confirms the flush instead of appending the answer again.
       const prior = await confirmActionAdmission(found.sessionId, requestId)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
-        await settleCard(conn.id, cardKey, choice.label)
+        await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
         assertDurableProof(prior.proof)
         if (proofRef !== undefined) proofRef.proof = prior.proof
@@ -2495,6 +3228,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
@@ -2507,14 +3241,18 @@ export function install(rt) {
         if (verdict.status !== 'confirmed') throw undurableActionError()
         confirmedProof = verdict.proof
       }
-      await settleCard(conn.id, cardKey, choice.label)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
       assertDurableProof(confirmedProof)
       if (proofRef !== undefined && confirmedProof !== undefined) proofRef.proof = confirmedProof
     } catch (error) {
-      if (error?.durable !== false) requests.delete(requestId)
+      if (error?.durable !== false && error?.staleRunner !== true) requests.delete(requestId)
       if (error?.code === 'bot/stale') {
-        await settleCard(conn.id, cardKey, text('answered'))
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
         return 'stale'
@@ -2523,11 +3261,13 @@ export function install(rt) {
     }
     return 'answered'
   }
-  const answerViewCode = async (conn, chat, body, senderId, actionId, accountPin, proofRef) => {
+  const answerViewCode = async (conn, chat, body, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (!/^[!/]card\b/i.test(body)) {
       const legacy = /^(V([1-9]\d*))(?=\s|$)/i.exec(body)
       if (legacy === null || !isLegacyImViewFormAnswer(body.slice(legacy[0].length))) return false
       const data = await dataOf(conn.id)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (Number(legacy[2]) > data.legacyViewCodeCutoff) return false
       await sendCardReply(conn, chat, `Card replies now start with !card — use !card ${legacy[1].toUpperCase()} … on the refreshed card.`)
       return true
@@ -2551,20 +3291,23 @@ export function install(rt) {
     // retryably so the cursor never advances past it, and only a truly absent
     // receipt is genuinely stale.
     if (held === undefined) {
-      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
     const delivery = held[1].find(entry => entry.code === code && entry.chatKey === chat.key)
     if (binding === undefined || delivery.binding !== binding || (delivery.answer === undefined && !isCardDelivered(delivery))) {
-      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
     const found = viewById(held[0].slice(2))
     if (found === undefined || openCard(conn, chat.key, held[0], { requireDelivered: true }) === undefined
       || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat)) {
-      const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       return true
     }
@@ -2574,13 +3317,15 @@ export function install(rt) {
       return true
     }
     try {
-      const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef)
+      const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
+        const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
     } catch (error) {
       if (error?.code !== 'bot/invalid') throw error
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await sendCardReply(conn, chat, `Invalid view answer: ${String(error.message).slice(0, 180)}`)
     }
     return true
@@ -2588,7 +3333,8 @@ export function install(rt) {
   // 'answered': the answer continued the turn the chat claimed. 'stale': the card was
   // gone and only the stale text was sent, so this chat claims nothing. false: the pick
   // was not an answer to this card at all.
-  const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef) => {
+  const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     const found = questionById(held.cardKey.slice(2))
@@ -2600,7 +3346,8 @@ export function install(rt) {
       // durability was never proven throws retryably — the cursor must never
       // advance past it — and only a receipt that is truly absent reads
       // 'stale'.
-      const consumed = await consumedCardAction(conn, chat, held.cardKey, actionId, accountPin, proofRef)
+      const consumed = await consumedCardAction(conn, chat, held.cardKey, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed === 'answered') return 'answered'
       await sendCardReply(conn, chat, text('stale'))
       return 'stale'
@@ -2612,8 +3359,10 @@ export function install(rt) {
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
     if (deterministic) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (prior.status === 'confirmed') {
-        await settleCard(conn.id, held.cardKey, valid.join(', '))
+        await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await settledEdits(conn)
         assertDurableProof(prior.proof)
         if (proofRef !== undefined) proofRef.proof = prior.proof
@@ -2621,6 +3370,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
@@ -2630,14 +3380,18 @@ export function install(rt) {
         if (verdict.status !== 'confirmed') throw undurableActionError()
         confirmedProof = verdict.proof
       }
-      await settleCard(conn.id, held.cardKey, valid.join(', '))
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
       assertDurableProof(confirmedProof)
       if (proofRef !== undefined && confirmedProof !== undefined) proofRef.proof = confirmedProof
     } catch (error) {
-      if (error?.durable !== false) requests.delete(requestId)
+      if (error?.durable !== false && error?.staleRunner !== true) requests.delete(requestId)
       if (error?.code === 'bot/stale') {
-        await settleCard(conn.id, held.cardKey, text('answered'))
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        await settleCard(conn.id, held.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
         return 'stale'
@@ -2646,7 +3400,8 @@ export function install(rt) {
     }
     return 'answered'
   }
-  const answerApprovalCard = async (conn, chat, cardKey, choice) => {
+  const answerApprovalCard = async (conn, chat, cardKey, choice, expectedEpoch = runtimeEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     const id = cardKey.slice(2)
     if (isLocalOnlyApprovalId(id)) {
       await sendCardReply(conn, chat, refusedApprovalText(id))
@@ -2655,8 +3410,10 @@ export function install(rt) {
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     try {
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       rt.answerApproval(held.cardKey.slice(2), choice, { channel: 'im' })
-      await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'))
+      await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       await settledEdits(conn)
     } catch (error) {
       if (error?.code === 'bot/refused') {
@@ -2664,7 +3421,8 @@ export function install(rt) {
         return 'refused'
       }
       if (error?.code === 'bot/stale') {
-        await settleCard(conn.id, held.cardKey, text('answered'))
+        await settleCard(conn.id, held.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
         return 'stale'
@@ -2733,7 +3491,7 @@ export function install(rt) {
   // Every platform-redelivered message enters through this funnel: dedupe by the
   // key the adapter derives from the platform's own message id, share one
   // in-flight attempt, and only the surviving delivery is processed.
-  const onMessage = (conn, accountPin) => (msg) => {
+  const onMessage = (conn, accountPin, expectedRunner) => (msg) => {
     const platformMsgId = msg.messageId !== undefined && String(msg.messageId).trim() !== '' ? String(msg.messageId).trim() : ''
     // The dedupe key carries the account behind the connection: a swapped-in
     // account reuses the same chat keys and overlapping platform message ids,
@@ -2760,7 +3518,7 @@ export function install(rt) {
       if (seenInboundIds.has(inboundKey) || (legacyKey !== '' && seenInboundIds.has(legacyKey))) return Promise.resolve()
       markInboundSeen(inboundKey)
     }
-    const delivery = (async () => processInbound(conn, msg, inboundKey, legacyKey, accountPin))()
+    const delivery = (async () => processInbound(conn, msg, inboundKey, legacyKey, accountPin, expectedRunner))()
     if (inboundKey !== '') {
       inboundInFlight.set(inboundKey, delivery)
       const cleanup = () => { if (inboundInFlight.get(inboundKey) === delivery) inboundInFlight.delete(inboundKey) }
@@ -2773,19 +3531,23 @@ export function install(rt) {
   // chat-recording save before the inner try/catch even starts — must release
   // the in-memory dedupe key, or a redelivery is mistaken for a confirmed
   // duplicate and dropped without ever reaching DSH.
-  const processInbound = async (conn, msg, inboundKey, legacyKey = '', accountPin) => {
+  const processInbound = async (conn, msg, inboundKey, legacyKey = '', accountPin, expectedRunner) => {
     try {
-      return await processInboundInner(conn, msg, inboundKey, legacyKey, accountPin)
+      return await processInboundInner(conn, msg, inboundKey, legacyKey, accountPin, expectedRunner)
     } catch (error) {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
       throw error
     }
   }
-  const processInboundInner = async (conn, msg, inboundKey, legacyKey = '', accountPin) => {
+  const processInboundInner = async (conn, msg, inboundKey, legacyKey = '', accountPin, expectedRunner) => {
+    const inboundEpoch = runtimeEpoch
+    const inboundRunner = expectedRunner ?? runners.get(conn.id)
+    assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
       if (!requested(conn, msg)) return
       await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
       await sendText(conn, msg.chat, text('requested'))
       return
     }
@@ -2794,11 +3556,13 @@ export function install(rt) {
     if (conn.chats[msg.chat.key] === undefined) {
       conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
       await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
     } else if (typeof msg.chat.title === 'string' && msg.chat.title !== '' && conn.chats[msg.chat.key].title !== msg.chat.title) {
       // A group rename (or a first title after the chat was recorded by an older
       // build): keep the stored name fresh so the settings page shows the real one.
       conn.chats[msg.chat.key].title = msg.chat.title
       await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
     }
     const raw = String(msg.text ?? '')
     const body = raw.trim()
@@ -2815,6 +3579,10 @@ export function install(rt) {
     const typedActionId = inboundKey !== '' ? `inbound:${inboundKey}` : undefined
     const persistInboundSeen = async () => {
       if (inboundKey === '') return
+      const held = runtimes.get(conn.id)
+      if (stopped || runtimeEpoch !== inboundEpoch || connections()[conn.id] !== conn || !hasWriteLease()
+        || (inboundRunner !== undefined && (runners.get(conn.id) !== inboundRunner || inboundRunner.stopped === true || isRunnerLeaseStale(conn.id, inboundRunner)))
+        || (held !== undefined && isHeldLeaseStale(conn.id, held))) return
       const seen = Array.isArray(conn.seenInbound) ? conn.seenInbound : (conn.seenInbound = [])
       if (!seen.includes(inboundKey)) {
         seen.push(inboundKey)
@@ -2940,21 +3708,54 @@ export function install(rt) {
       // so let them reach `answerViewCode` directly without scanning unrelated cold histories.
       // Only guard ambiguous legacy `V<n>` view replies before `answerViewCode`.
       if (!isReservedCardCommand && /^V[1-9]\d*(?=\s|$)/i.test(trimmedStart)) {
-        if (await checkPriorImAdmission()) return
+        const prior = await checkPriorImAdmission()
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        if (prior) return
       }
       const viewCodeProof = {}
-      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id, typedActionId, accountPin, viewCodeProof)) {
+      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id, typedActionId, accountPin, viewCodeProof, inboundEpoch, inboundRunner)) {
         assertDurableProof(viewCodeProof.proof)
         await persistInboundSeen()
         return
       }
-      if (/^\/start(?:@\S+)?\s*$/.test(body)) {
+      const slash = matchImSlashCommand(body, { kind: msg.chat.kind, accountName: conn.account?.name })
+      if (slash?.name === 'start') {
         const name = target === undefined ? undefined : targetName(conn, target)
         await sendText(conn, msg.chat, name === undefined ? text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound') : text('greeting', { name }))
         await persistInboundSeen()
         return
       }
-      if (/^\/stop(?:@\S+)?\s*$/.test(body)) {
+      if (slash?.name === 'help') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        await sendText(conn, msg.chat, text('help'))
+        await persistInboundSeen()
+        return
+      }
+      if (slash?.name === 'status') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        if (target === undefined) {
+          await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
+          return
+        }
+        const statusReply = await buildImStatusReply(conn, msg.chat, target)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        await sendText(conn, msg.chat, statusReply)
+        await persistInboundSeen()
+        return
+      }
+      if (slash?.name === 'new') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        if (target === undefined) {
+          await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
+          return
+        }
+        await handleNewPartCommand(conn, msg.chat, target, persistInboundSeen, inboundEpoch, inboundRunner)
+        return
+      }
+      if (slash?.name === 'stop') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
@@ -2962,11 +3763,13 @@ export function install(rt) {
         }
         stopTypingFor(conn, msg.chat.key, chat)
         const stopped = target.botId !== undefined ? await rt.stopChat(target.botId) : await rt.stopRoomWork(target.roomId)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         await persistInboundSeen()
         await sendText(conn, msg.chat, text(stopped ? 'stopped' : 'idle'))
         return
       }
-      if (/^\/(?:background|bg)(?:@\S+)?\s*$/.test(body)) {
+      if (slash?.name === 'background') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
@@ -2976,23 +3779,42 @@ export function install(rt) {
         await sendText(conn, msg.chat, text('backgroundRetired'))
         return
       }
-      let promptMode = 'queue'
+      let explicitPromptMode
       let effectiveBody = body
-      const steerCommand = /^\/steer(?:@\S+)?(?:\s+([\s\S]*))?$/.exec(body)
-      if (steerCommand !== null) {
+      if (slash?.name === 'queue') {
         if (target === undefined) {
+          const prior = await checkPriorImAdmission()
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          if (prior) return
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
           return
         }
-        const steerText = (steerCommand[1] ?? '').trim()
-        if (steerText === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {
+        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          await sendText(conn, msg.chat, text('queueUsage'))
+          await persistInboundSeen()
+          return
+        }
+        effectiveBody = slash.arg
+        explicitPromptMode = 'queue'
+      } else if (slash?.name === 'steer') {
+        if (target === undefined) {
+          const prior = await checkPriorImAdmission()
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          if (prior) return
+          await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
+          return
+        }
+        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
           await sendText(conn, msg.chat, text('steerUsage'))
           await persistInboundSeen()
           return
         }
-        effectiveBody = steerText
-        if (target.botId !== undefined) promptMode = 'steer'
+        effectiveBody = slash.arg
+        explicitPromptMode = 'steer'
       }
       if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
         const picked = body.trim().split(/\s+/).map(Number)
@@ -3003,7 +3825,11 @@ export function install(rt) {
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
         // across restart) so a redelivered "1" never answers a newly opened card (#2077).
-        if ((held !== undefined || localOnlyKind !== null) && await checkPriorImAdmission()) return
+        if (held !== undefined || localOnlyKind !== null) {
+          const prior = await checkPriorImAdmission()
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          if (prior) return
+        }
         if (localOnlyKind !== null) {
           await sendCardReply(conn, msg.chat, text(localOnlyKind === 'privacy' ? 'privacyApprovalRefused' : 'localApprovalRefused'))
           await persistInboundSeen()
@@ -3020,7 +3846,7 @@ export function install(rt) {
               && picked.every(index => options[index - 1] !== undefined)
             if (inRange) {
               const qProof = {}
-              const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof)
+              const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof, inboundEpoch, inboundRunner)
               if (answered !== false) { assertDurableProof(qProof.proof); await persistInboundSeen(); return }
             }
           }
@@ -3028,14 +3854,14 @@ export function install(rt) {
           const found = viewById(held.cardKey.slice(2))
           if (found !== undefined && imViewChoices(found.view.view)[picked[0] - 1] !== undefined) {
             const vProof = {}
-            const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof)
+            const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof, inboundEpoch, inboundRunner)
             if (answered !== false) { assertDurableProof(vProof.proof); await persistInboundSeen(); return }
           }
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {
           const entry = rt.approvalsView().find(item => `a:${item.id}` === held.cardKey)
           if (entry !== undefined && !isLocalOnlyApprovalEntry(entry)) {
-            const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
+            const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject', inboundEpoch, inboundRunner)
             if (answered === 'answered' && shouldClaimApprovalChat(conn, msg.chat, entry)) claimChat(conn, msg.chat, msg.sender.id)
             if (answered !== false) { await persistInboundSeen(); return }
           }
@@ -3059,34 +3885,44 @@ export function install(rt) {
       // when the flush failed — without the scan that redelivery would be
       // enqueued as a DUPLICATE ordinary message, the exact leak the
       // deterministic typed receipt exists to close.
-      if (await checkPriorImAdmission()) return
-      if (target === undefined) {
+      const priorOrdinary = await checkPriorImAdmission()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      if (priorOrdinary) return
+      const liveConnNow = fresh(conn.id) ?? conn
+      const liveChatNow = liveConnNow.chats?.[msg.chat.key]
+      const liveTarget = resolveTarget(liveConnNow, liveChatNow)
+      if (liveTarget === undefined) {
         await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
         return
       }
-      const sessionId = target.botId ?? target.roomId
+      const sessionId = liveTarget.botId ?? liveTarget.roomId
       let requestId
       try {
-        // The receipt has to sit on the Session that takes the message. A group's own
-        // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
-        // first one, so uploading under the id leaves the receipt on a Session the
-        // message never reaches and DSH drops the file (#1121).
-        const uploadTo = target.botId !== undefined
-          ? rt.chatOf(target.botId)
-          : rt.sessionOfRoom(rt.roomOf(target.roomId))
         const content = []
         // A quoted reply goes in as the quoted message, then what the user said:
         // commands above are read from the reply alone.
-        const quoted = msg.quote === undefined ? undefined : await quotedText(conn, msg.chat.key, msg.quote)
+        const quoted = msg.quote === undefined ? undefined : await quotedText(liveConnNow, msg.chat.key, msg.quote)
+        if (msg.quote !== undefined) assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-        const env = await envFor(conn)
+        const env = await envFor(liveConnNow)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         for (const file of msg.files ?? []) {
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
           try {
+            // The receipt has to sit on the Session that takes the message. A group's own
+            // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
+            // first one, so uploading under the id leaves the receipt on a Session the
+            // message never reaches and DSH drops the file (#1121). Resolve freshly before
+            // each upload so part rotation during earlier awaits does not leave a stale id.
+            const uploadTo = liveTarget.botId !== undefined
+              ? rt.chatOf(liveTarget.botId)
+              : rt.sessionOfRoom(rt.roomOf(liveTarget.roomId))
             const receiptId = await env.uploadFile(uploadTo, file)
             content.push({ type: 'file', receiptId })
           } catch {
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
             await sendText(conn, msg.chat, text('noFile'))
           }
         }
@@ -3094,15 +3930,59 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
-        const attribution = imAttribution(conn, msg, chat)
+        const attribution = imAttribution(liveConnNow, msg, liveChatNow)
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
-        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
-        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
-        if (!waitingForUser(target)) pulseTyping(conn, msg.chat.key, chat)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        if (conn.platform === 'weixin') await rememberWeixinRequest(liveConnNow, requestId, msg.chat.key, msg.sender.id, attribution)
+        else rememberRequest(requestId, liveConnNow, msg.chat.key, msg.sender.id, { attribution })
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
+        // connection, chat, and sender still own a clean live IM turn on that Bot's
+        // current foreground session at dispatch time (after all async I/O). Idle turns,
+        // other IM users/chats, Desktop/Web turns, API turns, and group rooms default to
+        // `queue` so ordinary IM messages never trigger cross-user `mixed` reply drops or
+        // hijack/leak concurrent turns from other channels.
+        const canDefaultSteerFor = (botId, expectedSid) => {
+          if (botId === undefined) return false
+          if (!isRunnerEpochLive(conn.id, inboundRunner) || runtimeEpoch !== inboundEpoch) return false
+          const currentConn = fresh(conn.id)
+          if (currentConn === undefined || currentConn !== conn || currentConn.enabled === false || !paired(currentConn, msg.sender.id)) return false
+          const currentBinding = bindingOf(currentConn, msg.chat.key)
+          if (currentBinding !== `bot:${botId}`) return false
+          const targetSid = rt.chatOf(botId)
+          if (targetSid === undefined) return false
+          if (expectedSid !== undefined && targetSid !== expectedSid) return false
+          const liveOrigin = origins.get(targetSid)
+          return liveOrigin !== undefined
+            && liveOrigin.binding === currentBinding
+            && !mixed.has(targetSid)
+            && !nonImTurn.has(targetSid)
+            && !nonImInput.has(targetSid)
+            && !apiOrigins.has(targetSid)
+            && liveOrigin.connId === currentConn.id
+            && liveOrigin.chatKey === msg.chat.key
+            && liveOrigin.senderId === msg.sender.id
+        }
+        const promptMode = explicitPromptMode === 'queue'
+          ? 'queue'
+          : explicitPromptMode === 'steer'
+            ? (liveTarget.botId !== undefined ? 'steer' : 'queue')
+            : (canDefaultSteerFor(liveTarget.botId) ? 'steer' : 'queue')
+        const canSteer = explicitPromptMode === undefined && promptMode === 'steer'
+          ? (sid) => canDefaultSteerFor(liveTarget.botId, sid)
+          : undefined
+        const delivered = await rt.sendUser({
+          sessionId,
+          content,
+          requestId,
+          mode: promptMode,
+          ...(canSteer === undefined ? {} : { canSteer }),
+          beforePrompt: () => assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner),
+        })
+        if (!waitingForUser(liveTarget)) pulseTyping(liveConnNow, msg.chat.key, liveChatNow)
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -3196,9 +4076,9 @@ export function install(rt) {
     }
   }
 
-  const onAction = (conn, accountPin) => (action) => {
+  const onAction = (conn, accountPin, expectedRunner) => (action) => {
     const actionId = typeof action.id === 'string' && action.id.trim() !== '' ? action.id.trim() : ''
-    if (actionId === '') return processAction(conn, action, actionId, accountPin)
+    if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
     if (seenActionIds.has(actionKey)) return Promise.resolve()
@@ -3206,7 +4086,7 @@ export function install(rt) {
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
       try {
-        await processAction(conn, action, actionId, accountPin)
+        await processAction(conn, action, actionId, accountPin, expectedRunner)
         // Only a completed handling earns the durable dedupe mark; a failure
         // releases it so the redelivery is processed for real.
         markActionSeen(actionKey)
@@ -3218,7 +4098,10 @@ export function install(rt) {
     return delivery
   }
 
-  const processAction = async (conn, action, actionId, accountPin) => {
+  const processAction = async (conn, action, actionId, accountPin, expectedRunner) => {
+    const actionEpoch = runtimeEpoch
+    const actionRunner = expectedRunner ?? runners.get(conn.id)
+    assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
     if (!paired(conn, action.sender.id)) return
     const data = String(action.data ?? '')
     const chat = { key: action.chat.key, kind: action.chat.kind, title: action.chat.title }
@@ -3236,21 +4119,24 @@ export function install(rt) {
         // the question can be gone because this very action answered it, and
         // an answer that was never durably confirmed must keep the cursor
         // back instead of being acked as consumed.
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
         return
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin)
+      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
       return
     }
     if (data.startsWith('v:') && cut > 2) {
-      const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin)
+      const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
       return
@@ -3258,7 +4144,7 @@ export function install(rt) {
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
         const entry = rt.approvalsView?.().find(item => `a:${item.id}` === cardKey)
-        const answered = await answerApprovalCard(conn, chat, cardKey, choice)
+        const answered = await answerApprovalCard(conn, chat, cardKey, choice, actionEpoch, actionRunner)
         if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
       }
@@ -3288,52 +4174,86 @@ export function install(rt) {
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
-    const data = await dataOf(conn.id)
-    if (!runners.has(conn.id)) return
+    const cardHeld = await runtimeOf(conn.id)
+    const cardEpoch = cardHeld.epoch
+    const cardEpochStillLive = () => isRunnerEpochLive(conn.id, runners.get(conn.id))
+      && cardEpoch === runtimeEpoch
+      && runtimes.get(conn.id) === cardHeld
+      && !isHeldLeaseStale(conn.id, cardHeld)
+    if (!cardEpochStillLive()) return
+    const data = cardHeld.data
     const entries = data.cards[cardKey] = (data.cards[cardKey] ?? []).filter(entry => entry.binding !== undefined && (tokenView === undefined || entry.code !== undefined))
     const recorded = new Set(entries.filter(entry => !resendCards.has(entry)).map(entry => entry.chatKey))
     const pending = targets.filter(({ chatKey }) => !recorded.has(chatKey))
     if (pending.length === 0) return
     // Reserve pending chats synchronously before enqueueing so concurrent diffs cannot double-send.
+    const reserved = new Map()
     for (const { chatKey } of pending) {
       const interrupted = entries.find(entry => entry.chatKey === chatKey && resendCards.has(entry))
       if (interrupted !== undefined) {
         resendCards.delete(interrupted)
+        interrupted.delivered = false
         if (tokenView !== undefined) {
           const replaced = interrupted.replyVersion !== VIEW_REPLY_VERSION ? 'This card replaces the earlier reply instructions.\n' : ''
           interrupted.replyVersion = VIEW_REPLY_VERSION
-          interrupted.delivered = false
           interrupted.text = `${replaced}${body}\n${imViewFormText(tokenView, interrupted.code)}`
+        } else {
+          interrupted.binding = bindingOf(conn, chatKey)
+          interrupted.numbered = numbered
+          interrupted.text = body
         }
+        reserved.set(chatKey, interrupted)
         continue
       }
       const code = tokenView === undefined ? undefined : `V${++data.viewCodeSeq}`
       const message = code === undefined ? body : `${body}\n${imViewFormText(tokenView, code)}`
-      entries.push({ chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, ...(code === undefined ? {} : { code, delivered: false, replyVersion: VIEW_REPLY_VERSION }) })
+      const created = { chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, delivered: false, ...(code === undefined ? {} : { code, replyVersion: VIEW_REPLY_VERSION }) }
+      entries.push(created)
+      reserved.set(chatKey, created)
     }
-    const cardEpoch = runtimeEpoch
+    const releaseUnsentReservations = () => {
+      if (cardEpoch !== runtimeEpoch || runtimes.get(conn.id) !== cardHeld || isHeldLeaseStale(conn.id, cardHeld) || !hasWriteLease()) return
+      for (const entry of reserved.values()) {
+        if (entry.delivered !== true && entry.answer === undefined) resendCards.add(entry)
+      }
+      reserved.clear()
+    }
     scheduleWrite(conn.id)
     if (tokenView !== undefined) {
       try {
         await writeRuntime(conn.id, { required: true })
       } catch (error) {
-        await Promise.all(pending.map(({ chatKey }) => unmarkCard(conn.id, cardKey, chatKey)))
+        await Promise.all(pending.map(({ chatKey }) => unmarkCard(conn.id, cardKey, chatKey, cardEpoch, cardHeld)))
         throw error
+      }
+      if (!cardEpochStillLive()) {
+        releaseUnsentReservations()
+        return
       }
     }
     for (const { chatKey, chat, senderId } of pending) {
+      if (!cardEpochStillLive()) {
+        releaseUnsentReservations()
+        return
+      }
       if (tokenView !== undefined) {
         const found = viewById(cardKey.slice(2))
         const origin = found === undefined ? undefined : cardOrigin(found.sessionId, found.view)
         if (origin?.conn.id !== conn.id || origin.chatKey !== chatKey || openCard(conn, chatKey, cardKey) === undefined) {
-          await unmarkCard(conn.id, cardKey, chatKey)
+          reserved.delete(chatKey)
+          await unmarkCard(conn.id, cardKey, chatKey, cardEpoch, cardHeld)
           continue
         }
       }
+      if (!cardEpochStillLive()) {
+        releaseUnsentReservations()
+        return
+      }
+      reserved.delete(chatKey)
       const message = entries.find(entry => entry.chatKey === chatKey).text
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
-        if (!hasWriteLease() || runtimeEpoch !== cardEpoch) return false
+        if (!cardEpochStillLive()) return false
         const liveConn = fresh(conn.id)
         if (liveConn === undefined || liveConn.chats?.[chatKey] === undefined) return false
         if (senderId !== undefined && !paired(liveConn, senderId)) return false
@@ -3389,15 +4309,16 @@ export function install(rt) {
         text: message,
         buttons,
         inFlightCard: flightKey,
+        cardEpoch,
         beforeSend: cardAliveBeforeSend,
-        after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
-        onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
+        after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message, cardEpoch, cardHeld),
+        onDrop: () => unmarkCard(conn.id, cardKey, chatKey, cardEpoch, cardHeld),
       })
     }
   }
 
   const dispatchCards = async () => {
-    if (rt.readOnly() !== undefined) return
+    if (!hasWriteLease()) return
     for (const conn of Object.values(connections())) {
       const runner = runners.get(conn.id)
       if (runner === undefined) continue
@@ -3476,8 +4397,11 @@ export function install(rt) {
   // Buttons drop and the answer shows wherever the card was settled.
   const settledEdits = async (conn) => {
     const runner = runners.get(conn.id)
-    const data = runtimes.get(conn.id)?.data
-    if (runner?.handle?.edit === undefined || data === undefined) return
+    const editHeld = runtimes.get(conn.id)
+    const data = editHeld?.data
+    if (!isRunnerEpochLive(conn.id, runner) || runner?.handle?.edit === undefined || data === undefined) return
+    const editEpoch = runtimeEpoch
+    const editStillLive = () => runtimeEpoch === editEpoch && runtimes.get(conn.id) === editHeld && !isHeldLeaseStale(conn.id, editHeld) && hasWriteLease()
     const pending = []
     for (const [cardKey, entries] of Object.entries(data.cards)) {
       for (const entry of entries) {
@@ -3513,15 +4437,16 @@ export function install(rt) {
           editPromise = Promise.reject(error)
         }
         const tracked = trackOutbound(editPromise.then(() => {
+          if (!editStillLive()) return
           entry.edited = true
           scheduleWrite(conn.id)
         }, (error) => {
-          if (isPermanentEditError(error)) {
+          if (isPermanentEditError(error) && editStillLive()) {
             entry.edited = true
             scheduleWrite(conn.id)
           }
         }).finally(() => {
-          inFlightEdits.delete(editKey)
+          if (runtimeEpoch === editEpoch) inFlightEdits.delete(editKey)
         }))
         pending.push(tracked)
       }
@@ -3530,9 +4455,11 @@ export function install(rt) {
   }
   // A card answered on the computer leaves the state; its IM copy settles too.
   const settleGone = async () => {
+    if (!hasWriteLease()) return
     for (const conn of Object.values(connections())) {
-      const data = runtimes.get(conn.id)?.data
-      if (data === undefined) continue
+      const held = runtimes.get(conn.id)
+      if (held === undefined || isHeldLeaseStale(conn.id, held)) continue
+      const data = held.data
       let touched = false
       let needsEdit = false
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
@@ -3650,7 +4577,7 @@ export function install(rt) {
   const pulseTyping = (conn, chatKey, chat) => {
     if (stopped || conn === undefined) return
     const runner = runners.get(conn.id)
-    if (runner === undefined || runner.stopped || typeof runner.handle?.typing !== 'function') return
+    if (!isRunnerEpochLive(conn.id, runner) || typeof runner.handle?.typing !== 'function') return
     const key = `${conn.id}\0${chatKey}`
     if (typingInFlight.has(key)) return
     typingInFlight.add(key)
@@ -3719,17 +4646,27 @@ export function install(rt) {
   // can never durably record a reset that a power loss would silently undo.
   // Returns true only when the reset is durably on disk.
   const clearSwapCursor = async (id) => {
-    const held = await runtimeOf(id)
     for (;;) {
-      const pending = held.write
-      if (pending === undefined) break
-      await pending.catch(() => {})
-      if (held.write === pending) break
+      const held = await runtimeOf(id)
+      for (;;) {
+        const pending = held.write
+        if (pending === undefined) break
+        await pending.catch(() => {})
+        if (held.write === pending) break
+      }
+      try {
+        await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
+      } catch (error) {
+        if (error?.code === 'ELOCKLOST' && !stopped && runtimeOwnsFile(id) && hasWriteLease()
+          && (held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))) {
+          continue
+        }
+        throw error
+      }
+      delete held.data.runtime.offset
+      delete held.data.runtime.cursor
+      return true
     }
-    await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
-    delete held.data.runtime.offset
-    delete held.data.runtime.cursor
-    return true
   }
 
   // The recovery gate every runner start passes through. An account swap is a
@@ -3880,7 +4817,7 @@ export function install(rt) {
     if (current === undefined) return undefined
     if (stopped === true || removingConnections.has(id) || swappingConnections.has(id)) return undefined
     if (adapters[current.platform] === undefined || current.enabled === false) return undefined
-    if (rt.readOnly() !== undefined || !hasSecrets(current)) return undefined
+    if (!hasWriteLease() || !hasSecrets(current)) return undefined
     if (fencedSwaps.has(id) || pendingDurableStateSwaps.has(id) || current.pendingAccountSwap !== undefined || current.pendingCursorReset === true) return undefined
     return current
   }
@@ -3905,16 +4842,25 @@ export function install(rt) {
     setStatus(conn.id, { state: 'connecting', at: Date.now() })
     try {
       const env = await envFor(conn)
-      if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
+      const envHeld = runtimes.get(conn.id)
+      const envEpoch = envHeld?.epoch
+      if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || envEpoch === undefined || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         return
       }
+      runner.epoch = envEpoch
+      runner.held = envHeld
       // The adapter writes its polling position (offset/cursor) into the shared
       // connection runtime. A runner that was stopped or replaced must never
       // write through it anymore: its late write would move the cursor the
       // replacement runner reads, skipping or re-reading updates behind it.
-      const adapterAlive = () => runners.get(conn.id) === runner && runner.stopped !== true
+      const adapterAlive = () => runners.get(conn.id) === runner
+        && runner.stopped !== true
+        && runtimeEpoch === envEpoch
+        && hasWriteLease()
+        && runtimes.get(conn.id) === envHeld
+        && !isHeldLeaseStale(conn.id, envHeld)
       const runtimeWrite = env.runtime?.set
       env.runtime = {
         get: env.runtime?.get ?? (() => ({})),
@@ -3956,12 +4902,12 @@ export function install(rt) {
         onMessage: (msg) => {
           const current = liveConn()
           if (current === undefined) return Promise.reject(staleRunnerError())
-          return trackOutbound(onMessage(current, accountPin())(msg).catch(markUnretryable))
+          return trackOutbound(onMessage(current, accountPin(), runner)(msg).catch(markUnretryable))
         },
         onAction: (action) => {
           const current = liveConn()
           if (current === undefined) return Promise.reject(staleRunnerError())
-          return trackOutbound(onAction(current, accountPin())(action).catch(markUnretryable))
+          return trackOutbound(onAction(current, accountPin(), runner)(action).catch(markUnretryable))
         },
         onStatus: (next) => {
           if (!adapterAlive()) return
@@ -3973,7 +4919,7 @@ export function install(rt) {
       })
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
-      if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
+      if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         void Promise.resolve(handle?.stop?.()).catch(() => {})
@@ -4011,7 +4957,8 @@ export function install(rt) {
       runner.resolveReady()
     }
   }
-  const stop = async (id) => {
+  const stop = async (id, opts) => {
+    const forceDrop = opts?.forceDrop === true
     const runner = runners.get(id)
     runners.delete(id)
     for (const key of typingInFlight) if (key.startsWith(`${id}\0`)) typingInFlight.delete(key)
@@ -4023,7 +4970,18 @@ export function install(rt) {
     runner.stopped = true
     runner.resolveReady?.()
     if (runner.typing !== undefined) clearInterval(runner.typing)
-    const dropOnly = stopped || connections()[id] === undefined || !hasWriteLease()
+    const dropOnLockChange = forceDrop || !hasWriteLease()
+      || isRunnerLeaseStale(id, runner)
+    const dropOnly = dropOnLockChange || stopped || connections()[id] === undefined
+    runner.dropOnLockChange = dropOnLockChange
+    if (dropOnLockChange) {
+      if (!forceDrop) staleLeaseResetNeeded = true
+      failedSends.delete(id)
+      for (const entry of pendingSends.get(id)?.values() ?? []) entry.resolve()
+      pendingSends.delete(id)
+      for (const key of inFlightCards) if (key.startsWith(`${id}\0`)) inFlightCards.delete(key)
+      for (const key of inFlightEdits) if (key.startsWith(`${id}\0`)) inFlightEdits.delete(key)
+    }
     if (dropOnly) {
       sendStatuses.delete(id)
     } else {
@@ -4049,7 +5007,13 @@ export function install(rt) {
       }
       if (rest.length === 0) continue
       if (dropOnly) {
-        for (const job of rest) dropped.push(Promise.resolve(job.onDrop?.()).catch(() => {}))
+        for (const job of rest) {
+          if (!dropOnLockChange) {
+            dropped.push(Promise.resolve(job.onDrop?.()).catch(() => {}))
+          } else if (job.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
+            inFlightCards.delete(job.inFlightCard)
+          }
+        }
         continue
       }
       const prevError = sendStatuses.get(id)?.get(chatKey)?.error
@@ -4072,26 +5036,43 @@ export function install(rt) {
   // fire while a sync is still starting an adapter, and they must see its
   // reserved slots rather than start a second adapter.
   let syncing = Promise.resolve()
+  let lockResetPromise
+  let lockResetNeedsSync = false
   const sync = ({ retryRecovery = false, retryRecoveryId } = {}) => {
     if (stopped) return Promise.resolve()
     const run = syncing.then(async () => {
       if (stopped) return
-      for (const [id, held] of runtimes.entries()) {
-        if (held.lease !== undefined && !verifyWriteLease(held.lease, id, false)) {
-          await resetForLockChange()
-          break
+      if (!hasWriteLease()) {
+        if (runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0) {
+          await resetForLockChangeLocked()
+        } else if (Object.keys(connections()).length > 0) {
+          lockResetNeedsSync = true
         }
+      } else if (hasStaleRuntimeOrRunner()) {
+        await resetForLockChangeLocked()
       }
       if (stopped) return
+      if (hasWriteLease()) lockResetNeedsSync = false
       const conns = connections()
       for (const conn of Object.values(conns)) {
         const wants = stopped !== true && !removingConnections.has(conn.id) && !swappingConnections.has(conn.id) && adapters[conn.platform] !== undefined && conn.enabled !== false
-          && rt.readOnly() === undefined && hasSecrets(conn)
+          && hasWriteLease() && hasSecrets(conn)
         if (wants && !runners.has(conn.id)) {
           const allowRetry = retryRecovery === true || retryRecoveryId === conn.id
           if (!allowRetry && recoveryAwaitingRetry.has(conn.id)) continue
           await start(conn, { retryRecovery: allowRetry })
-        } else if (!wants && runners.has(conn.id)) await stop(conn.id)
+        } else if (!wants && runners.has(conn.id)) {
+          await stop(conn.id)
+        } else if (wants && runners.has(conn.id)) {
+          const liveRunner = runners.get(conn.id)
+          if (isRunnerEpochLive(conn.id, liveRunner) && liveRunner?.handle !== undefined) {
+            for (const [chatKey, queue] of liveRunner.queues.entries()) {
+              if (!queue.draining && queue.retry === undefined && !queue.removed && queue.jobs.length > 0) {
+                void drain(conn, chatKey)
+              }
+            }
+          }
+        }
       }
       for (const id of [...runners.keys()]) if (conns[id] === undefined) await stop(id)
       for (const id of [...statuses.keys()]) if (conns[id] === undefined) { statuses.delete(id); sendStatuses.delete(id) }
@@ -4100,6 +5081,7 @@ export function install(rt) {
           if (statuses.get(conn.id)?.state !== 'error') setStatus(conn.id, { state: 'off', at: Date.now() })
         }
       }
+      if (!hasWriteLease() && Object.keys(conns).length > 0) lockResetNeedsSync = true
       flushWorkerIm()
       await diffCards()
     })
@@ -5156,11 +6138,14 @@ export function install(rt) {
     async 'im-retry'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      if (statuses.get(conn.id)?.state !== 'ready') {
+      if (!hasWriteLease() || hasStaleRuntimeOrRunner()) {
+        await resetForLockChange()
+      }
+      if (statuses.get(conn.id)?.state !== 'ready' || !isRunnerEpochLive(conn.id, runners.get(conn.id))) {
         if (runners.has(conn.id)) await stop(conn.id)
         await sync({ retryRecoveryId: conn.id })
       }
-      if (!runners.has(conn.id)) return true
+      if (!isRunnerEpochLive(conn.id, runners.get(conn.id))) return true
       readableCoordDb()?.workers?.retryRoomIm(conn.id)
       flushWorkerIm()
       const chats = failedSends.get(conn.id)
@@ -5174,7 +6159,9 @@ export function install(rt) {
       for (const [chatKey, jobs] of chats ?? []) {
         setSendStatus(conn.id, chatKey, { state: 'retrying' })
         for (const job of jobs) {
-          if (job?.inFlightCard !== undefined) inFlightCards.add(job.inFlightCard)
+          if (job?.inFlightCard !== undefined && (job.cardEpoch === undefined || job.cardEpoch === runtimeEpoch)) {
+            inFlightCards.add(job.inFlightCard)
+          }
           enqueue(conn, chatKey, job)
         }
       }
@@ -5455,10 +6442,43 @@ export function install(rt) {
     return Object.fromEntries([...imVia.entries()].map(([sessionId, seqs]) => [sessionId, { ...seqs }]))
   }
 
+  // Per-session turn signal snapshots for IM truncation/error notices, because
+  // `turns.js` clears `entry.usage`/`entry.texts` before `im` sees `turn/end`.
+  const TURN_SIGNALS_MAX = 500
+  const MEMBER_CUTOFF_TTL_MS = 30_000
+  const RAW_CUT_OFF_EMPTY_RE = /^\[cut off at the model's output limit(?:: (\d+) of (\d+) output tokens)? before it wrote anything\]$/
+  const RAW_CUT_OFF_PARTIAL_RE = /(?:^|\n\n)\[cut off at the model's output limit(?:: (\d+) of (\d+) output tokens)?; the answer is not complete\]$/
+  const turnSignals = new Map()
+  const recentMemberCutoffs = new Map()
+  const recordTurnSignal = (sessionId, value) => {
+    if (turnSignals.has(sessionId)) turnSignals.delete(sessionId)
+    turnSignals.set(sessionId, value)
+    while (turnSignals.size > TURN_SIGNALS_MAX) {
+      turnSignals.delete(turnSignals.keys().next().value)
+    }
+  }
+  const recordMemberCutoff = (key, value) => {
+    if (recentMemberCutoffs.has(key)) recentMemberCutoffs.delete(key)
+    recentMemberCutoffs.set(key, value)
+    while (recentMemberCutoffs.size > TURN_SIGNALS_MAX) {
+      recentMemberCutoffs.delete(recentMemberCutoffs.keys().next().value)
+    }
+  }
+  const consumeMemberCutoff = (roomId, botId) => {
+    const key = `${roomId}\0${botId}`
+    const held = recentMemberCutoffs.get(key)
+    if (held === undefined) return undefined
+    recentMemberCutoffs.delete(key)
+    return Date.now() - held.at <= MEMBER_CUTOFF_TTL_MS ? held : undefined
+  }
+
   // ----------------------------------------------------------------- outbound
   const offSessionEvent = ctx.on('session/event', (session, event) => {
     if (stopped) return
     if (event.type === 'turn/start') {
+      if (rt.chatOwners.has(session.id) || rt.groupOwners.has(session.id)) {
+        recordTurnSignal(session.id, { turn: event.data?.turn, usage: undefined, wroteText: false })
+      }
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
@@ -5654,7 +6674,61 @@ export function install(rt) {
         }
       }
     }
+    if (event.type === 'assistant/message' && (rt.chatOwners.has(session.id) || rt.groupOwners.has(session.id))) {
+      let sig = turnSignals.get(session.id)
+      if (sig === undefined) {
+        sig = { turn: event.data?.turn, usage: undefined, wroteText: false }
+        recordTurnSignal(session.id, sig)
+      }
+      const usage = extractTurnUsage(event.data)
+      if (usage !== undefined) {
+        const hasPositive = (u) => (u?.outputTokens ?? 0) > 0 || (u?.reasoningTokens ?? 0) > 0
+        if (hasPositive(usage) || !hasPositive(sig.usage)) sig.usage = usage
+      }
+      const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+      if (blocks.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '' && !shouldHideSilentText(block.text, false))) {
+        sig.wroteText = true
+      }
+    }
     if (event.type === 'turn/end') {
+      const sig = turnSignals.get(session.id)
+      turnSignals.delete(session.id)
+      const reason = event.data?.reason
+      const wasMixed = mixed.has(session.id)
+      const wasNonIm = nonImTurn.has(session.id)
+      const wasNonImInput = nonImInput.has(session.id)
+      const wasApi = apiOrigins.has(session.id)
+      const turnOrigin = originOf(session.id)
+      const memberRound = memberRoundOrigins.get(session.id)
+      const botIdForTurn = rt.chatOwners.get(session.id)
+      const groupOwner = rt.groupOwners.get(session.id)
+      const autoRecovering = rt.live?.get(session.id)?.lastSwitched === true
+        || rt.isSwitchingPart?.(session.id) === true
+      const preferUsage = (primary, fallback) => {
+        const hasPositive = (u) => (u?.outputTokens ?? 0) > 0 || (u?.reasoningTokens ?? 0) > 0
+        return hasPositive(primary) ? primary : (hasPositive(fallback) ? fallback : (primary ?? fallback))
+      }
+      if (!wasMixed && !wasNonIm && !wasNonImInput && !wasApi && !autoRecovering && (reason?.kind === 'max-tokens' || reason?.kind === 'error')) {
+        if (botIdForTurn !== undefined && !rt.taskOwners?.has(session.id) && turnOrigin !== undefined) {
+          if (reason.kind === 'max-tokens') {
+            const usage = preferUsage(extractTurnUsage(event.data), sig?.usage)
+            const maxTokens = session.requestHeader?.()?.config?.maxTokens
+            sendNotice(turnOrigin, formatTruncationNotice({ usage, maxTokens, wroteText: sig?.wroteText === true, text }))
+          } else {
+            const failure = turnFailure(reason.error ?? reason.failure)
+            sendNotice(turnOrigin, formatTurnErrorNotice(failure, { redact: rt.redactSecrets, text }))
+          }
+        } else if (groupOwner !== undefined && reason.kind === 'max-tokens'
+          && memberRound !== undefined && memberRound.mixed !== true && !roomWebRounds.has(memberRound.roomId)) {
+          // Group member `max-tokens` replies are published by `turns.js` + `groups.js`
+          // through `onRoomLine` with the raw English bracket marker; stash token usage
+          // here so `onRoomLine` upgrades that single line cleanly instead of posting a
+          // duplicate truncation notice.
+          const usage = preferUsage(extractTurnUsage(event.data), sig?.usage)
+          const maxTokens = session.requestHeader?.()?.config?.maxTokens
+          recordMemberCutoff(`${groupOwner.roomId}\0${groupOwner.botId}`, { usage, maxTokens, at: Date.now() })
+        }
+      }
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin
@@ -5811,12 +6885,26 @@ export function install(rt) {
     // Worker outbox delivery uses only the origin pinned at dispatch.
     if (stopped || line.workerRun !== undefined) return
     if (line.questionId !== undefined || line.viewId !== undefined) return
+    const roomSessionId = room.sessionId ?? room.id
+    if (line.kind === 'notice' && (line.reason === 'failed' || line.reason === 'helper-failed')) {
+      if (roomWebRounds.has(room.id)) return
+      if (line.reason === 'helper-failed' && line.stopReason === 'aborted') return
+      const origin = originOf(roomSessionId)
+      if (origin === undefined) return
+      const whoName = (Array.isArray(line.names) && line.names.length > 0 ? line.names.join(', ') : undefined)
+        ?? rt.botOf(line.about)?.name
+        ?? 'DS Bot'
+      const notice = line.reason === 'failed'
+        ? formatTurnErrorNotice({ code: line.code, status: line.status, message: line.message ?? line.detail }, { redact: rt.redactSecrets, text })
+        : formatHelperErrorNotice({ stopReason: line.stopReason, detail: line.detail }, { redact: rt.redactSecrets, text })
+      sendNotice(origin, notice, { prefix: `**${whoName}**: ` })
+      return
+    }
     const hasText = typeof line.text === 'string' && line.text.trim() !== ''
     const presentedFiles = Array.isArray(line.presented)
       ? line.presented.filter(file => typeof file?.path === 'string' && file.path.trim() !== '')
       : []
     if (line.botId === undefined || line.kind !== undefined || (!hasText && presentedFiles.length === 0)) return
-    const roomSessionId = room.sessionId ?? room.id
     let rawImText
     if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
       rawImText = pendingRoomImText.text
@@ -5839,18 +6927,43 @@ export function install(rt) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
+    let sentReplyText = false
+    let cutoffNotice
     if (hasText) {
       const body = rawImText !== undefined
         ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
         : line.text
-      sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+      const emptyCutoff = RAW_CUT_OFF_EMPTY_RE.exec(body)
+      const partialCutoff = emptyCutoff === null ? RAW_CUT_OFF_PARTIAL_RE.exec(body) : null
+      if (emptyCutoff !== null) {
+        const meta = consumeMemberCutoff(room.id, line.botId)
+        const usage = meta?.usage ?? (emptyCutoff[1] !== undefined ? { outputTokens: Number(emptyCutoff[1]) } : undefined)
+        const maxTokens = meta?.maxTokens ?? (emptyCutoff[2] !== undefined ? Number(emptyCutoff[2]) : undefined)
+        cutoffNotice = formatTruncationNotice({ usage, maxTokens, wroteText: false, text })
+      } else if (partialCutoff !== null) {
+        const meta = consumeMemberCutoff(room.id, line.botId)
+        const usage = meta?.usage ?? (partialCutoff[1] !== undefined ? { outputTokens: Number(partialCutoff[1]) } : undefined)
+        const maxTokens = meta?.maxTokens ?? (partialCutoff[2] !== undefined ? Number(partialCutoff[2]) : undefined)
+        const trimmedBody = body.slice(0, partialCutoff.index)
+        if (trimmedBody !== '') {
+          sendReply(origin, trimmedBody, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+          sentReplyText = true
+        }
+        cutoffNotice = formatTruncationNotice({ usage, maxTokens, wroteText: trimmedBody !== '', text })
+      } else {
+        sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+        sentReplyText = true
+      }
     }
     if (presentedFiles.length > 0) {
       sendPresented(origin, presentedFiles, {
         sessionId: roomSessionId,
         botId: line.botId,
-        prefix: hasText ? '' : `**${line.who}**:`,
+        prefix: sentReplyText ? '' : `**${line.who}**:`,
       })
+    }
+    if (cutoffNotice !== undefined) {
+      sendNotice(origin, cutoffNotice, { prefix: `**${line.who}**: ` })
     }
   })
 
@@ -5923,35 +7036,112 @@ export function install(rt) {
     // still await them before unlinking the runtime file.
     return pendingWrites
   }
-  const resetForLockChange = async () => {
-    runtimeEpoch += 1
-    const pendingWrites = [...runtimeWriteChains.values()]
-    for (const held of runtimes.values()) {
-      if (held.timer !== undefined) {
-        clearTimeout(held.timer)
-        held.timer = undefined
+  const clearFailedAndPendingSendsForLockChange = () => {
+    failedSends.clear()
+    for (const chats of pendingSends.values()) {
+      for (const entry of chats.values()) entry.resolve()
+    }
+    pendingSends.clear()
+    sendStatuses.clear()
+    inFlightCards.clear()
+    inFlightEdits.clear()
+  }
+  const fenceRunnersForAdoptSync = () => {
+    for (const runner of runners.values()) {
+      runner.stopped = true
+      runner.dropOnLockChange = true
+      if (runner.typing !== undefined) {
+        clearInterval(runner.typing)
+        runner.typing = undefined
       }
-      if (held.write !== undefined) pendingWrites.push(held.write)
+      for (const queue of runner.queues.values()) clearSendRetry(queue)
     }
-    if (runners.size > 0) {
-      await Promise.all([...runners.keys()].map(stop))
+  }
+  const resetForLockChangeLocked = async () => {
+    lockResetNeedsSync = true
+    const hadStaleLease = staleLeaseResetNeeded
+    staleLeaseResetNeeded = false
+    const needsEpochBump = hadStaleLease
+      || !hasWriteLease()
+      || [...runners.values()].some(runner => runner.stopped !== true || runner.dropOnLockChange !== true || (runner.epoch !== undefined && runner.epoch === runtimeEpoch))
+      || [...runtimes.entries()].some(([id, held]) => held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held))
+      || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0 || inFlightCards.size > 0 || inFlightEdits.size > 0
+    fenceRunnersForAdoptSync()
+    const pendingWrites = needsEpochBump
+      ? clearRuntimeCacheSync()
+      : [...runtimeWriteChains.values()]
+    if (needsEpochBump) clearFailedAndPendingSendsForLockChange()
+    const idsToStop = [...runners.keys()]
+    if (idsToStop.length > 0) {
+      await Promise.all(idsToStop.map(id => stop(id, { forceDrop: true })))
     }
-    pendingWrites.push(...clearRuntimeCacheSync())
+    for (const [id, held] of runtimes.entries()) {
+      if (!hasWriteLease() || held.epoch !== runtimeEpoch || isHeldLeaseStale(id, held)) {
+        if (held.timer !== undefined) {
+          clearTimeout(held.timer)
+          held.timer = undefined
+        }
+        if (held.write !== undefined) pendingWrites.push(held.write)
+        runtimes.delete(id)
+      }
+    }
     if (pendingWrites.length > 0) await Promise.allSettled(pendingWrites)
+  }
+  const resetForLockChange = () => {
+    if (stopped) return Promise.resolve()
+    if (lockResetPromise !== undefined) return lockResetPromise
+    const run = syncing.then(async () => {
+      if (stopped) return
+      await resetForLockChangeLocked()
+    })
+    syncing = run.catch(() => {})
+    const tracked = trackOutbound(run)
+    lockResetPromise = tracked
+    const clear = () => {
+      if (lockResetPromise === tracked) lockResetPromise = undefined
+    }
+    tracked.then(clear, clear)
+    return tracked
   }
   const offAdopted = rt.onAdopted?.(() => {
     if (stopped) return
+    const hadActive = staleLeaseResetNeeded || runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    staleLeaseResetNeeded = false
+    fenceRunnersForAdoptSync()
     clearRuntimeCacheSync()
-    if (runners.size > 0) {
-      void trackOutbound(resetForLockChange().catch(() => {}))
+    clearFailedAndPendingSendsForLockChange()
+    if (hadActive) {
+      lockResetNeedsSync = true
+      void resetForLockChange().then(() => {
+        if (!stopped && hasWriteLease() && lockResetNeedsSync) {
+          void sync({ retryRecovery: true }).catch(() => {})
+        }
+      }).catch(() => {})
     }
   })
   const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver } = {}) => {
     if (stopped) return
-    const leaseChanged = [...runtimes.entries()].some(([id, held]) => held.lease !== undefined && !verifyWriteLease(held.lease, id, false))
-    if (tookOver === true || leaseChanged || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
+    const inFlightReset = lockResetPromise
+    const hadPendingReset = lockResetNeedsSync || inFlightReset !== undefined
+    const leaseChanged = hasStaleRuntimeOrRunner()
+    const hasActiveState = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    const needsReset = tookOver === true
+      || leaseChanged
+      || (wasWritable === true && writable === false)
+      || (writable === false && hasActiveState)
+    if (inFlightReset !== undefined) {
+      await inFlightReset.catch(() => {})
+      if (stopped) return
+    }
+    const stillStale = hasStaleRuntimeOrRunner()
+    const stillActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    const needsFollowUpReset = stillStale || (writable === false && stillActive)
+    if ((inFlightReset === undefined && needsReset) || needsFollowUpReset) {
       await resetForLockChange()
-      if ((tookOver === true || (writable === true && leaseChanged)) && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
+    }
+    if (stopped) return
+    if (writable === true && hasWriteLease() && (tookOver === true || leaseChanged || hadPendingReset || lockResetNeedsSync)) {
+      void sync({ retryRecovery: true }).catch(() => {})
     }
   })
 
@@ -5982,6 +7172,8 @@ export function install(rt) {
     offAdopted?.()
     offRefresh?.()
     clearInterval(interval)
+    turnSignals.clear()
+    recentMemberCutoffs.clear()
     resumedOrigins.clear()
     launchOrigins.clear()
     taintedCoordWorks.clear()
@@ -5991,7 +7183,7 @@ export function install(rt) {
     proactiveTainted.clear()
     proactiveSentKeys.clear()
     typingInFlight.clear()
-    disposePromise = Promise.all([...runners.keys()].map(stop)).then(async () => {
+    disposePromise = Promise.all([...runners.keys()].map(id => stop(id))).then(async () => {
       await drainOutboundBounded()
       inFlightCards.clear()
       inFlightEdits.clear()
@@ -6017,6 +7209,7 @@ export function install(rt) {
     })
     return disposePromise
   }
+  rt.onBeforeLockRelease?.(() => stopIm())
   ctx.effect(() => {
     interval = setInterval(() => {
       if (Object.keys(connections()).length === 0 && runners.size === 0 && hasWriteLease()) return
@@ -6033,7 +7226,8 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource, flushWorkerIm,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+    flushWorkerIm,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }
