@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { askConfirm, hostConfirm, type ConfirmRequest } from './confirm-store.ts'
+import { askConfirm, claimConfirm, hostConfirm, settleConfirm, type ConfirmRequest } from './confirm-store.ts'
 
 const request = (title: string): ConfirmRequest => ({ title, action: 'Delete', onConfirm: () => {} })
 
@@ -22,4 +22,15 @@ test('a panel that unmounts late does not silence the one that replaced it', () 
   assert.equal(askConfirm(request('Delete Chief?')), true)
   assert.deepEqual(shown, ['new'])
   releaseNew()
+})
+
+test('a double tap asks once, and the question can be asked again once settled', () => {
+  const first = request('Delete Chief?')
+  assert.equal(claimConfirm(first), true)
+  assert.equal(claimConfirm(request('Delete Chief?')), false)
+  assert.equal(claimConfirm(request('Delete Coder?')), true)
+  settleConfirm(first)
+  assert.equal(claimConfirm(request('Delete Chief?')), true)
+  hostConfirm(() => {})()
+  assert.equal(claimConfirm(request('Delete Coder?')), true)
 })

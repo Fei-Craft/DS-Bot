@@ -29,7 +29,7 @@ test('one tap answers one question, and the next question waits for it', () => {
       '../ui/i18n.ts': { t: (key: string) => key },
       '../ui/tokens.ts': { useTheme: () => ({ p: {} }), type: {} },
       '../ui/sheet-exit.ts': { afterSheets: (run: () => void) => { next = run } },
-      './confirm-store.ts': { hostConfirm: (show: typeof ask) => { ask = show } },
+      './confirm-store.ts': { hostConfirm: (show: typeof ask) => { ask = show }, settleConfirm: () => {} },
     } as Record<string, unknown>)[name],
   })
   let runs = 0

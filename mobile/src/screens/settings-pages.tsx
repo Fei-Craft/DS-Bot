@@ -144,7 +144,7 @@ export function Providers({ navigation }: any) {
               <Segmented value={mode} onPick={setMode} options={[{ id: 'known', label: t('Known provider') }, { id: 'custom', label: t('Custom API') }]} />
             </View>
             {mode === 'known' ? (
-              <>
+              <Fragment key="known">
                 <ChoiceRow label={t('Provider')} value={draft.provider === '' ? undefined : draft.provider} onPick={provider => setDraft(d => ({ ...d, provider }))}
                   options={(view?.addable ?? []).map(option => ({ id: option.id, label: option.name }))} />
                 <InputRow label={t('API key')} value={draft.key} onChangeText={v => setDraft(d => ({ ...d, key: v }))} autoCapitalize="none" autoCorrect={false} secureTextEntry />
@@ -152,9 +152,9 @@ export function Providers({ navigation }: any) {
                   <Button label={t('Cancel')} onPress={() => setAdding(false)} />
                   <Button variant="primary" label={t('Add')} disabled={draft.provider === ''} onPress={addKnown} />
                 </ButtonRow>
-              </>
+              </Fragment>
             ) : (
-              <>
+              <Fragment key="custom">
                 <InputRow label={t('Provider name')} value={draft.name} onChangeText={v => setDraft(d => ({ ...d, name: v }))} autoCapitalize="none" />
                 <InputRow label={t('API base URL')} value={draft.baseURL} onChangeText={v => setDraft(d => ({ ...d, baseURL: v }))} placeholder="https://" autoCapitalize="none" autoCorrect={false} keyboardType="url" />
                 {(view?.protocols ?? []).length > 1 ? (
@@ -177,7 +177,7 @@ export function Providers({ navigation }: any) {
                   <Button label={t('Cancel')} onPress={() => setAdding(false)} />
                   <Button variant="primary" label={t('Add')} disabled={!ready} onPress={addCustom} />
                 </ButtonRow>
-              </>
+              </Fragment>
             )}
           </Section>
         ) : (

@@ -5,7 +5,7 @@ import { Button } from '../ui/form.tsx'
 import { t } from '../ui/i18n.ts'
 import { afterSheets } from '../ui/sheet-exit.ts'
 import { type as typeScale, useTheme } from '../ui/tokens.ts'
-import { hostConfirm, type ConfirmRequest } from './confirm-store.ts'
+import { hostConfirm, settleConfirm, type ConfirmRequest } from './confirm-store.ts'
 
 // Mounted once under the theme; confirm-danger.android.ts asks through it.
 export function ConfirmHost() {
@@ -24,6 +24,7 @@ export function ConfirmHost() {
     const answered = open.current
     open.current = null
     setRequest(null)
+    if (answered !== null) settleConfirm(answered)
     const next = answered === null ? undefined : queue.current.shift()
     if (next !== undefined) afterSheets(() => show(next))
     return answered

@@ -76,11 +76,14 @@ test('the message menu copies a submitted answer whole', () => {
     views: [{ id: 'form', title: 'Release', view }],
     answers: [{ id: 'form', action: 'release', values: { fields: { note, owner: 'Release manager' } } }],
   }), `Note: ${note}\nowner: Release manager`)
-  const options = { type: 'options', id: 'lanes', options: [{ label: 'Ship now', value: 'now' }] }
+  const options = { type: 'stack', children: [
+    { type: 'options', id: 'lanes', options: [{ label: 'Approve' }], multi: true, allowCustom: true },
+    { type: 'choice', id: 'other', options: [{ label: 'Other', value: 'Approve' }] },
+  ] }
   assert.equal(settledAnswerText({
     views: [{ id: 'pick', title: 'Pick a lane', view: options }],
-    answers: [{ id: 'pick', action: 'lanes', values: { selected: ['now', note] } }],
-  }), `Ship now\n${note}`)
+    answers: [{ id: 'pick', action: 'lanes', values: { selected: ['Approve', note] } }],
+  }), `Approve\n${note}`)
   assert.equal(settledAnswerText({ answers: [{ id: 'q', selected: ['A', 'B'], custom: 'C' }, { id: 'r', selected: ['D'] }] }), 'A, B, C\nD')
 })
 

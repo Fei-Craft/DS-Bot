@@ -79,7 +79,7 @@ export function settledViewReplies(item: Pick<ChatItem, 'views' | 'answers'>) {
   })
 }
 
-interface ViewNode { children?: ViewNode[]; fields?: { id?: string; label?: unknown }[]; options?: { label?: string; value?: string }[] }
+interface ViewNode { children?: ViewNode[]; fields?: { id?: string; label?: unknown }[] }
 const nodesOf = (node: ViewNode): ViewNode[] => [node, ...(node.children ?? []).flatMap(nodesOf)]
 
 // What the user answered, whole, for the message menu to copy: a card shows a shortened line of it.
@@ -99,10 +99,8 @@ export function settledAnswerText(item: Pick<ChatItem, 'views' | 'answers'>): st
         return `${typeof label === 'string' && label !== '' ? label : id}: ${value}`
       }))
     }
-    if (selected !== undefined) {
-      const labels = new Map(nodes.flatMap(node => node.options ?? []).map(option => [option.value, option.label]))
-      return whole(selected.map(value => labels.get(value) ?? value))
-    }
+    // Already the words picked or typed; another control may use the same word as an option's value.
+    if (selected !== undefined) return whole(selected)
     return detail !== '' ? detail : picks(answer)
   }).filter(text => text !== '').join('\n\n')
 }

@@ -65,8 +65,11 @@ function DrawerContent() {
   // A team holds at most one DSH Agent; the entry exists only while there is none.
   const canAddAgent = hello?.capabilities?.includes('agents') === true && (team?.agents ?? []).length === 0
   const [adding, setAdding] = useState(false)
+  const addingNow = useRef(false)
   const [addError, setAddError] = useState<string | null>(null)
   const addAgent = async () => {
+    if (addingNow.current) return
+    addingNow.current = true
     setAdding(true)
     setAddError(null)
     try {
@@ -78,6 +81,7 @@ function DrawerContent() {
     } catch (failure) {
       setAddError(failure instanceof Error ? failure.message : String(failure))
     } finally {
+      addingNow.current = false
       setAdding(false)
     }
   }
