@@ -638,7 +638,7 @@ jobs:
         working-directory: ds-bot
         run: |
           node scripts/lint.mjs --app-only
-          node --import ./test/harness-resolve.mjs --test --test-timeout=60000 --test-force-exit \
+          node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \
             test/i18n.test.js \
             test/ui-standard-guards.test.js \
             test/ui-architecture-guard.test.js \

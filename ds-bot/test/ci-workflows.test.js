@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { extractImportSpecifiers } from '../scripts/test-changed.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(__dirname, '..')
@@ -13,13 +14,11 @@ const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github', 'workflows')
 function loadYaml() {
   const harnessDir = process.env.DSH_HARNESS || join(PLUGIN_ROOT, 'dev', 'harness')
-  const anchors = [
+  const anchors = [...new Set([
     join(harnessDir, 'package.json'),
     join(harnessDir, 'packages', 'bundle', 'base', 'package.json'),
     join(PLUGIN_ROOT, 'dev', 'harness', 'package.json'),
-    join(PLUGIN_ROOT, 'package.json'),
-    join(REPO_ROOT, 'app', 'package.json'),
-  ]
+  ])]
   for (const anchor of anchors) {
     if (!existsSync(anchor)) continue
     try {
@@ -34,7 +33,7 @@ function loadYaml() {
       }
     }
   }
-  throw new Error(`Could not resolve 'yaml' from DSH_HARNESS (${harnessDir}), ds-bot, or app`)
+  throw new Error(`Could not resolve 'yaml' from DSH_HARNESS (${harnessDir}) or dev/harness`)
 }
 
 const { parse: parseYaml } = loadYaml()
@@ -1209,6 +1208,10 @@ describe('CI workflow separation and path classification', () => {
       (step) => step.name === 'Run desktop hook lint and cross-package guards',
     )
     assert.ok(guardStep?.run, 'test.yml app job must define the cross-package guard step')
+    assert.ok(
+      guardStep.run.includes('--test-timeout=120000'),
+      'app cross-package guard step should align --test-timeout=120000 with the main ds-bot test job',
+    )
 
     const listedTests = new Set([...guardStep.run.matchAll(/\b(test\/[a-z0-9-]+\.test\.js)\b/gu)].map((m) => m[1]))
     assert.ok(listedTests.has('test/style-debt.test.js'), 'app cross-package guard must run test/style-debt.test.js')
@@ -1237,34 +1240,91 @@ describe('CI workflow separation and path classification', () => {
     const coveredElsewhere = new Set([
       'ci-workflows.test.js',
     ])
-    // Tests that only pass app/ path strings as synthetic fixtures or use app/package.json solely as a createRequire anchor.
+    // Tests (or their imported scripts) that only pass app/ path strings as synthetic fixtures or use
+    // app/package.json solely as a fallback createRequire anchor (into-transcript.test.js, host-cycles.mjs).
     const fixtureOnlyAppMentions = new Set([
+      'host-cycles.test.js',
       'into-transcript.test.js',
       'release-milestone.test.js',
       'start-script.test.js',
       'test-changed.test.js',
     ])
-    const testDir = join(PLUGIN_ROOT, 'test')
-    const expectedAppTests = new Set([
-      'test/style-debt.test.js',
-      'test/ui-architecture-guard.test.js',
-      'test/composer-slot-guard.test.js',
-    ])
-    for (const entry of readdirSync(testDir).sort()) {
-      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
-      const src = readFileSync(join(testDir, entry), 'utf8')
+    const resolveLocalModule = (fromFile, spec) => {
+      if (!spec.startsWith('.')) return null
+      const base = resolve(dirname(fromFile), spec)
+      for (const candidate of [
+        base,
+        `${base}.js`,
+        `${base}.mjs`,
+        `${base}.cjs`,
+        join(base, 'index.js'),
+        join(base, 'index.mjs'),
+      ]) {
+        try {
+          if (statSync(candidate).isFile()) return candidate
+        } catch {}
+      }
+      return null
+    }
+    const inspectionCache = new Map()
+    const inspectModuleForAppReads = (filePath) => {
+      const cached = inspectionCache.get(filePath)
+      if (cached) return cached
+      const src = readFileSync(filePath, 'utf8')
       const hasExistingAppLiteral = [
         ...src.matchAll(/['"]((?:\.\.\/)*app\/(?:(?:src|ui|engine|test|scripts)\/[^'"\s$]+|package\.json|electron-builder\.yml))['"]/gu),
       ].some((match) => existsSync(join(REPO_ROOT, match[1].replace(/^(?:\.\.\/)+/u, ''))))
-      const readsAppSource =
+      let readsApp =
         hasExistingAppLiteral ||
         /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
         /join\([^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test|scripts)['"]/u.test(src) ||
         /join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:package\.json|electron-builder\.yml)['"]/u.test(src) ||
-        /join\([^)]*?,\s*['"]app\/(?:(?:src|ui|engine|test|scripts)\/|package\.json|electron-builder\.yml)/u.test(src) ||
-        /\.\.\/scripts\/style-debt\.mjs/u.test(src)
-      if (readsAppSource) expectedAppTests.add(`test/${entry}`)
+        /join\([^)]*?,\s*['"]app\/(?:(?:src|ui|engine|test|scripts)\/|package\.json|electron-builder\.yml)/u.test(src)
+      const localHelperDeps = []
+      for (const spec of extractImportSpecifiers(src)) {
+        const resolved = resolveLocalModule(filePath, spec)
+        if (!resolved) continue
+        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        if (rel.startsWith('app/') && !rel.startsWith('app/node_modules/')) {
+          readsApp = true
+        } else if (rel.startsWith('ds-bot/test/') || rel.startsWith('ds-bot/scripts/')) {
+          localHelperDeps.push(resolved)
+        }
+      }
+      const info = { readsApp, localHelperDeps }
+      inspectionCache.set(filePath, info)
+      return info
     }
+    const testReadsAppSource = (startFile) => {
+      const visited = new Set()
+      const queue = [startFile]
+      while (queue.length > 0) {
+        const current = queue.shift()
+        if (visited.has(current)) continue
+        visited.add(current)
+        const info = inspectModuleForAppReads(current)
+        if (info.readsApp) return true
+        for (const dep of info.localHelperDeps) {
+          if (!visited.has(dep)) queue.push(dep)
+        }
+      }
+      return false
+    }
+
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const expectedAppTests = new Set()
+    for (const entry of readdirSync(testDir).sort()) {
+      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
+      if (testReadsAppSource(join(testDir, entry))) expectedAppTests.add(`test/${entry}`)
+    }
+    assert.ok(
+      expectedAppTests.has('test/style-debt.test.js'),
+      'contract detector must discover indirect app/ reads via ds-bot/scripts/style-debt.mjs',
+    )
+    assert.ok(
+      expectedAppTests.has('test/composer-slot-guard.test.js'),
+      'contract detector must discover indirect app/ reads via ds-bot/scripts/composer-slot-guard.mjs',
+    )
     assert.ok(
       expectedAppTests.has('test/overlay-attachment-overflow.test.js'),
       'contract detector must recognize join(ROOT, \'app/...\') references',
