@@ -8,7 +8,7 @@ import { build } from 'esbuild'
 // voice.js imports react; the client tests bundle it and stub react, as the
 // other client tests do.
 const bundle = await build({
-  stdin: { contents: "export { watchReply, transcribeUtterance } from './src/client/voice.js'", resolveDir: dirname(dirname(fileURLToPath(import.meta.url))) },
+  stdin: { contents: "export { watchReply, transcribeUtterance, writeVoiceLevel } from './src/client/voice.js'", resolveDir: dirname(dirname(fileURLToPath(import.meta.url))) },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -132,4 +132,68 @@ test('watchReply waits for the reply, speaks it once, then stops', () => {
   assert.deepEqual(consumed, ['first'])
   assert.equal(calls.length, 1)
   off()
+})
+
+function createVoiceLevelEnv({ osReduced = false, effects = 'full' } = {}) {
+  let reduced = osReduced
+  const levelWrites = []
+  const document = { body: { dataset: { btEffects: effects } }, documentElement: { dataset: {} } }
+  const window = { matchMedia: query => ({ matches: query === '(prefers-reduced-motion: reduce)' ? reduced : false }) }
+  const localModule = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localModule,
+    exports: localModule.exports,
+    AbortController, AbortSignal, btoa, atob,
+    window,
+    document,
+    require: name => platform[name] ?? {},
+  })
+  const target = { style: { setProperty: (prop, val) => { if (prop === '--bt-level') levelWrites.push(val) } } }
+  return {
+    write: val => localModule.exports.writeVoiceLevel(target, val),
+    setOsReduced: next => { reduced = next },
+    setEffects: next => { document.body.dataset.btEffects = next },
+    levelWrites,
+  }
+}
+
+test('writeVoiceLevel clamps --bt-level to 0 when OS prefers-reduced-motion is active', () => {
+  const env = createVoiceLevelEnv({ osReduced: true })
+  env.write(0.75)
+  assert.deepEqual(env.levelWrites, ['0'])
+})
+
+test('writeVoiceLevel clamps --bt-level to 0 when data-bt-effects=off is active', () => {
+  const env = createVoiceLevelEnv({ effects: 'off' })
+  env.write(0.75)
+  assert.deepEqual(env.levelWrites, ['0'])
+})
+
+test('writeVoiceLevel clamps --bt-level to 0 when data-bt-effects=reduced is active', () => {
+  const env = createVoiceLevelEnv({ effects: 'reduced' })
+  env.write(0.75)
+  assert.deepEqual(env.levelWrites, ['0'])
+})
+
+test('writeVoiceLevel writes live level under normal motion and clamps to 0 when reduced motion or reduced effects toggles on', () => {
+  const env = createVoiceLevelEnv({ osReduced: false, effects: 'full' })
+  env.write(0.64)
+  assert.deepEqual(env.levelWrites, ['0.64'])
+
+  env.setOsReduced(true)
+  env.write(0.82)
+  assert.deepEqual(env.levelWrites, ['0.64', '0'])
+
+  env.setOsReduced(false)
+  env.setEffects('reduced')
+  env.write(0.6)
+  assert.deepEqual(env.levelWrites, ['0.64', '0', '0'])
+
+  env.setEffects('off')
+  env.write(0.5)
+  assert.deepEqual(env.levelWrites, ['0.64', '0', '0', '0'])
+
+  env.setEffects('full')
+  env.write(0.42)
+  assert.deepEqual(env.levelWrites, ['0.64', '0', '0', '0', '0.42'])
 })

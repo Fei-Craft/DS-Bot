@@ -268,6 +268,7 @@ test('an active message toolbar stacks above the next message', () => {
   // Later .bt-msg siblings are position:relative in the flat layout and on touch,
   // so without a z-index they paint over a toolbar that hangs below this message.
   assert.match(css, /\.bt-msg:hover,\.bt-msg:focus-within,\.bt-msg:has\(>\.bt-msg-line>\.bt-tools\[data-open\]\)\{z-index:2\}/)
+  assert.match(css, /\.bt-msg:has\(>\.bt-msg-line>\.bt-tools \.bt-tip-wrap\[data-tip-open\]\)\{z-index:3\}/)
 })
 
 // #1571: on macOS the side panel and the body-level browser layer are body children that

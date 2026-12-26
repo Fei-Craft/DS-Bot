@@ -14,14 +14,15 @@ const code = await loadClientBundle(`
 
 function makeListenerHub() {
   const map = new Map()
+  const cap = opts => (typeof opts === 'object' ? Boolean(opts?.capture) : Boolean(opts))
   return {
     add: (type, fn, opts) => {
-      const key = `${type}:${Boolean(opts)}`
+      const key = `${type}:${cap(opts)}`
       if (!map.has(key)) map.set(key, new Set())
       map.get(key).add(fn)
     },
     remove: (type, fn, opts) => {
-      map.get(`${type}:${Boolean(opts)}`)?.delete(fn)
+      map.get(`${type}:${cap(opts)}`)?.delete(fn)
     },
     emit: (type, event, capture) => {
       for (const fn of [...(map.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
@@ -78,7 +79,7 @@ function loadBundle(extraGlobals = {}) {
     globals.setTimeout, globals.clearTimeout, globals.ResizeObserver, globals.MutationObserver,
   )
   const render = (Component, props, ...children) => fake.render(fake.React.createElement(Component, props, ...children))
-  return { mod: mod.exports, fake, h: fake.React.createElement, render, dispatchKey }
+  return { mod: mod.exports, fake, h: fake.React.createElement, render, dispatchKey, emitWindow: winHub.emit }
 }
 
 function textOf(node) {
@@ -340,7 +341,7 @@ test('HoverTip sibling sweeps across gaps show at most 1 tooltip, skip warm boun
   assert.equal(textOf(tips[0]), 'More')
   assert.equal(tips[0].props['data-warm'], '')
 
-  // Leave >65ms so sibling 3 enters its 100ms leaving fade, then enter sibling 1 within 300ms warm window:
+  // Leave >65ms (GROUP_GAP_MS) so sibling 3 enters its 100ms leaving fade, then enter sibling 1 within 300ms warm window:
   // sibling 3's leaving ghost must be cancelled immediately so still strictly 1 tooltip.
   wraps()[2].props.onMouseLeave()
   await wait(80)
@@ -355,6 +356,185 @@ test('HoverTip sibling sweeps across gaps show at most 1 tooltip, skip warm boun
   assert.equal(tips.length, 1, 'entering a sibling during a peer leave fade must cancel the leaving ghost immediately')
   assert.equal(textOf(tips[0]), 'Add reaction')
   assert.equal(tips[0].props['data-warm'], '')
+})
+
+test('HoverTip stays open when pointer bridges onto tooltip via pointermove, persists under focus-visible, and closes on leave, pointerdown, or Escape', async () => {
+  const { mod, h, render, dispatchKey, emitWindow } = loadBundle()
+
+  function Single({ label = 'Copy message' } = {}) {
+    return h(mod.HoverTip, { label, openDelay: 15 },
+      h('button', { type: 'button' }, 'C'))
+  }
+
+  let tree = render(Single, {})
+  const wrap = () => findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))[0]
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 224, top: 200, bottom: 224, width: 24, height: 24 }) }
+
+  // Open tooltip via trigger hover; wrapper exposes data-tip-open so parent hover toolbars stay visible.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  let tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip, 'tooltip renders after openDelay')
+  assert.equal(wrap().props['data-tip-open'], '')
+  // Mock rendered tooltip rect 6px above trigger (y: 170..194, x: 162..262).
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+
+  // Leave trigger and move pointer across the 6px gap (y=197) onto tooltip (y=182): stays open past GROUP_GAP_MS.
+  wrap().props.onMouseLeave()
+  await wait(20)
+  emitWindow('pointermove', { clientX: 212, clientY: 197 })
+  await wait(50)
+  emitWindow('pointermove', { clientX: 212, clientY: 182 })
+  await wait(80)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip, 'tooltip must remain visible while pointer is over gap or tooltip')
+  assert.equal(tip.props['data-leaving'], undefined)
+
+  // Moving pointer away from tooltip into empty space schedules close after GROUP_GAP_MS (65ms) + TIP_EXIT_MS (100ms).
+  emitWindow('pointermove', { clientX: 50, clientY: 50 })
+  await wait(85)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'leaving tooltip starts exit fade after GROUP_GAP_MS')
+  await wait(120)
+  tree = render(Single, {})
+  assert.equal(findAll(tree, n => n.props?.role === 'tooltip').length, 0, 'tooltip unmounts after exit fade')
+
+  // Keyboard :focus-visible tooltip must stay open even when mouse sweeps across trigger/tooltip and leaves.
+  wrap().props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined)
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  emitWindow('pointermove', { clientX: 212, clientY: 182 })
+  emitWindow('pointermove', { clientX: 50, clientY: 50 })
+  wrap().props.onMouseLeave()
+  await wait(100)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'focus-visible tooltip must persist across mouse sweeps')
+  wrap().props.onBlur()
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'blur closes focus-visible tooltip')
+  await wait(120)
+
+  // Escape still dismisses immediately while pointer is resting on the tooltip.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  wrap().props.onMouseLeave()
+  emitWindow('pointermove', { clientX: 212, clientY: 182 })
+  const esc = dispatchKey('Escape')
+  assert.equal(esc.defaultPrevented, true)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'Escape starts immediate dismissal while tooltip is hovered')
+  await wait(120)
+
+  // Capture-phase pointerdown anywhere dismisses an open tooltip immediately.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined)
+  emitWindow('pointerdown', {}, true)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props['data-leaving'], '', 'pointerdown immediately dismisses an open tooltip')
+  await wait(120)
+
+  // Focus-visible arriving after mouseleave cancels the pending 65ms close timer.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  wrap().props.onMouseLeave({ clientX: 50, clientY: 50 })
+  await wait(20)
+  wrap().props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
+  await wait(80)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'focus-visible cancels pending hover close timer')
+  wrap().props.onBlur()
+  await wait(120)
+
+  // Leaving trigger directly onto the 6px gap or tooltip without any follow-up pointermove stays open.
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  wrap().props.onMouseLeave({ clientX: 212, clientY: 197 })
+  await wait(90)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'resting pointer in 6px gap on mouseleave keeps tooltip open without pointermove')
+
+  // Leaving trigger to side coordinates, moving onto tooltip via pointermove, and then recalculating
+  // `place` (e.g., viewport shift or label/width change) must not replay stale leave coordinates.
+  let wrapLeft = 200
+  wrap().props.ref.current = { getBoundingClientRect: () => ({ left: wrapLeft, right: wrapLeft + 24, top: 200, bottom: 224, width: 24, height: 24 }) }
+  wrap().props.onMouseEnter()
+  await wait(30)
+  tree = render(Single, {})
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  tip.props.ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  wrap().props.onMouseLeave({ clientX: 190, clientY: 210 })
+  await wait(20)
+  emitWindow('pointermove', { clientX: 190, clientY: 190 })
+  wrapLeft = 204
+  tree = render(Single, { label: 'Copy message updated' })
+  tree = render(Single, { label: 'Copy message updated' })
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.equal(tip?.props.style?.left, 216, 'place must recalculate to shifted trigger center')
+  await wait(90)
+  tree = render(Single, { label: 'Copy message updated' })
+  tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip && tip.props['data-leaving'] === undefined, 'recalculating place while hovering tooltip must not replay stale mouseleave coordinates')
+})
+
+test('HoverTip in warm group stays open if mouseleave lands on tooltip before pointermove effect attaches', async () => {
+  const { mod, h, render } = loadBundle()
+  const group = mod.createHoverGroup()
+
+  function Pair() {
+    return h('div', null,
+      h(mod.HoverTip, { label: 'React', group, openDelay: 15 }, h('button', { type: 'button' }, 'R')),
+      h(mod.HoverTip, { label: 'Reply', group, openDelay: 15 }, h('button', { type: 'button' }, 'P')),
+    )
+  }
+
+  let tree = render(Pair, {})
+  const wraps = () => findAll(tree, n => String(n.props?.className ?? '').includes('bt-tip-wrap'))
+  wraps()[0].props.ref.current = { getBoundingClientRect: () => ({ left: 100, right: 124, top: 200, bottom: 224, width: 24, height: 24 }) }
+  wraps()[1].props.ref.current = { getBoundingClientRect: () => ({ left: 200, right: 224, top: 200, bottom: 224, width: 24, height: 24 }) }
+
+  // Open sibling 1 briefly to obtain its stable tipRef, then yield back to sibling 0 (keeping group warm).
+  wraps()[1].props.onMouseEnter()
+  await wait(30)
+  tree = render(Pair, {})
+  const tip1Ref = findAll(tree, n => n.props?.role === 'tooltip')[0].props.ref
+  tip1Ref.current = null
+  wraps()[0].props.onMouseEnter()
+  tree = render(Pair, {})
+
+  // Enter sibling 1 (opens synchronously in warm group) and leave onto its tooltip BEFORE render/useEffect runs
+  // (tip1Ref.current is still null during onMouseLeave because the portal has not committed yet).
+  wraps()[1].props.onMouseEnter()
+  wraps()[1].props.onMouseLeave({ clientX: 212, clientY: 182 })
+  // Simulate React attaching the portal ref on commit right before running useEffect.
+  tip1Ref.current = { getBoundingClientRect: () => ({ left: 162, right: 262, top: 170, bottom: 194, width: 100, height: 24 }) }
+  tree = render(Pair, {})
+  const tip = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(tip, 'warm sibling tooltip opens immediately')
+  await wait(90)
+  tree = render(Pair, {})
+  const stillOpen = findAll(tree, n => n.props?.role === 'tooltip')[0]
+  assert.ok(stillOpen && stillOpen.props['data-leaving'] === undefined, 'warm tooltip stays open when leave coordinates land on tip before effect attaches')
 })
 
 test('measureTipPlace flips below near top viewport edge and clamps wide tooltips using rendered width', () => {
@@ -579,6 +759,9 @@ test('SHELL_CSS and icons enforce PopoverMenu specificity, unmasked anchor divid
   assert.doesNotMatch(mod.SHELL_CSS, /:where\(\.bt-menu:has\(>\.bt-menu-scroll\)\)/)
   assert.match(mod.SHELL_CSS, /\.bt-menu-scroll\{/)
   assert.match(mod.SHELL_CSS, /\.bt-hover-tip\{[^}]*z-index:var\(--bt-z-palette\)/)
+  assert.match(mod.SHELL_CSS, /\.bt-hover-tip\{[^}]*pointer-events:none/)
+  assert.match(mod.SHELL_CSS, /\.bt-hover-tip\{[^}]*overflow:hidden;text-overflow:ellipsis/)
+  assert.match(mod.SHELL_CSS, /\.bt-tools:has\(\.bt-tip-wrap\[data-tip-open\]\)\{opacity:1;visibility:visible\}/)
   assert.match(mod.SHELL_CSS, /\.bt-mid-ellipsis\{/)
 
   // Anchor strip divider sits on outer wrap so inner horizontal mask never fades the hairline, and scroll padding clears the 22px fade band.

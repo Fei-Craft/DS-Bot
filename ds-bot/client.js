@@ -46634,7 +46634,7 @@ html:not([data-windows-titlebar]) body:has(>.bt-title-toggle[data-left=hidden])>
 /* A below-message toolbar bridges only its 2px gap. The bridge stays under the
    toolbar in its stacking context, clear of the message text and reactions. */
 .bt-tools::after{position:absolute;inset:-2px 0 auto;height:2px;z-index:-1}
-.bt-msg:hover>.bt-msg-line>.bt-tools,.bt-msg:focus-within>.bt-msg-line>.bt-tools,.bt-tools[data-open],.bt-tools:has([data-reading]){opacity:1;visibility:visible}
+.bt-msg:hover>.bt-msg-line>.bt-tools,.bt-msg:focus-within>.bt-msg-line>.bt-tools,.bt-tools[data-open],.bt-tools:has([data-reading]),.bt-tools:has(.bt-tip-wrap[data-tip-open]){opacity:1;visibility:visible}
 .bt-tool[data-reading]{color:var(--bt-accent);background:var(--bt-accent-soft)}
 /* The flat layout: a Bot's text has no bubble and takes its own share of the column
    (the whole of it unless set). The toolbar hangs below the message's bottom right,
@@ -46659,6 +46659,7 @@ body[data-bt-layout=flat] .bt-tools{top:100%;bottom:auto;right:0;left:auto;margi
    The next message is position:relative too, so it paints over that toolbar and
    takes the tap. The active message stays above its neighbors. */
 .bt-msg:hover,.bt-msg:focus-within,.bt-msg:has(>.bt-msg-line>.bt-tools[data-open]){z-index:2}
+.bt-msg:has(>.bt-msg-line>.bt-tools .bt-tip-wrap[data-tip-open]){z-index:3}
 .bt-tool{width:24px;height:24px;border:0;padding:0;border-radius:6px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-tool:hover,.bt-tool[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-tool:active{background:var(--bt-active)}
@@ -51016,6 +51017,7 @@ var ISLAND_CSS = `
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
+body[data-bt-effects=reduced] .bt-live-wave i{animation:none}
 `;
 
 // src/client/ui/layers.js
@@ -51521,18 +51523,14 @@ function useHoverIntent({
   const box = (0, import_react19.useRef)(null);
   if (box.current === null) {
     const s = { openTimer: null, closeTimer: null, open: false, mounted: true, opts: null };
-    const clearOpen = () => {
-      if (s.openTimer !== null) {
-        clearTimeout(s.openTimer);
-        s.openTimer = null;
+    const clear = (k) => {
+      if (s[k] !== null) {
+        clearTimeout(s[k]);
+        s[k] = null;
       }
     };
-    const clearClose = () => {
-      if (s.closeTimer !== null) {
-        clearTimeout(s.closeTimer);
-        s.closeTimer = null;
-      }
-    };
+    const clearOpen = () => clear("openTimer");
+    const clearClose = () => clear("closeTimer");
     const member = {
       yield() {
         clearOpen();
@@ -51646,36 +51644,44 @@ function HoverTip({
   const tipId = (0, import_react19.useId)();
   const wrap3 = (0, import_react19.useRef)(null);
   const tipRef = (0, import_react19.useRef)(null);
+  const ptr = (0, import_react19.useRef)({});
   const [suppressed, setSuppressed] = (0, import_react19.useState)(false);
   const [warmOpen, setWarmOpen] = (0, import_react19.useState)(false);
   const [place, setPlace] = (0, import_react19.useState)(null);
   const [shownPlace, leaving] = useLinger(place, TIP_EXIT_MS);
   const active = Boolean(label) && !disabled;
   const tick = useViewport(place !== null);
+  const rect = (r) => r.current?.getBoundingClientRect?.();
   const measure = () => measureTipPlace(
-    wrap3.current?.getBoundingClientRect?.(),
+    rect(wrap3),
     side2,
-    tipRef.current?.offsetWidth || tipRef.current?.getBoundingClientRect?.().width || 0
+    tipRef.current?.offsetWidth || rect(tipRef)?.width || 0
   );
   const hover = useHoverIntent({
     group,
     openDelay,
-    closeDelay: group ? HOVER_TIMING.GROUP_GAP_MS : 0,
+    closeDelay: HOVER_TIMING.GROUP_GAP_MS,
     disabled: !active,
-    onOpen: (_reason, meta) => {
+    onOpen: (reason, meta) => {
+      ptr.current.reason = reason;
       setSuppressed(false);
       setWarmOpen(Boolean(meta?.warm));
       const next = measure();
       if (next) setPlace(next);
     },
     onClose: (reason) => {
+      ptr.current = {};
       setSuppressed(reason === "yield");
       setPlace(null);
     },
     onYield: () => {
+      ptr.current = {};
       setSuppressed(true);
     }
   });
+  const scheduleHoverClose = () => {
+    if (ptr.current.reason !== "focus") hover.scheduleClose();
+  };
   (0, import_react19.useLayoutEffect)(() => {
     if (place === null) return;
     const next = measure();
@@ -51683,13 +51689,55 @@ function HoverTip({
       setPlace(next);
     }
   }, [place, tick, label, side2]);
-  useEscape(() => hover.closeNow("escape", { cool: false }), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
+  const closeNow = (reason) => hover.closeNow(reason, { cool: false });
+  const inRect = (x, y, r) => Boolean(r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  const overTip = (x, y, tipSide) => {
+    const p = rect(tipRef);
+    const t2 = rect(wrap3);
+    if (!p) return false;
+    if (inRect(x, y, p)) return true;
+    if (!t2) return false;
+    const [a, b2] = tipSide === "top" ? [p, t2] : [t2, p];
+    return x >= Math.min(p.left, t2.left) && x <= Math.max(p.right, t2.right) && y >= a.bottom && y <= b2.top;
+  };
+  useEscape(() => closeNow("escape"), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
   (0, import_react19.useEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
-    const hide = () => hover.closeNow("dismiss", { cool: false });
-    window.addEventListener("scroll", hide, true);
+    const hide = () => closeNow("dismiss");
+    const onMove = (e) => {
+      const x = e?.clientX;
+      const y = e?.clientY;
+      if (typeof x !== "number" || typeof y !== "number") return;
+      const s = ptr.current;
+      s.xy = null;
+      if (overTip(x, y, place.side)) {
+        s.over = true;
+        hover.cancelClose();
+      } else if (s.over) {
+        s.over = false;
+        if (!inRect(x, y, rect(wrap3))) scheduleHoverClose();
+      }
+    };
+    const onLeave = () => {
+      if (!ptr.current.over) return;
+      ptr.current.over = false;
+      scheduleHoverClose();
+    };
+    if (ptr.current.xy) {
+      const [x, y] = ptr.current.xy;
+      ptr.current.xy = null;
+      onMove({ clientX: x, clientY: y });
+    }
+    const listeners6 = [
+      [window, "scroll", hide, true],
+      [window, "pointerdown", hide, true],
+      [window, "pointermove", onMove, { passive: true }],
+      [window, "blur", onLeave],
+      [document.documentElement, "mouseleave", onLeave]
+    ];
+    for (const [target, type, fn2, opts] of listeners6) target?.addEventListener?.(type, fn2, opts);
     return () => {
-      window.removeEventListener("scroll", hide, true);
+      for (const [target, type, fn2, opts] of listeners6) target?.removeEventListener?.(type, fn2, opts === true);
     };
   }, [place, hover]);
   const open = place !== null && active;
@@ -51714,13 +51762,38 @@ function HoverTip({
   return (0, import_react19.createElement)("span", {
     ref: wrap3,
     className: className ? `bt-tip-wrap ${className}` : "bt-tip-wrap",
-    onMouseEnter: () => hover.scheduleOpen(false),
-    onMouseLeave: () => hover.scheduleClose(),
-    onMouseDown: () => hover.closeNow("press", { cool: false }),
-    onFocus: (event) => {
-      if (event?.target?.matches?.(":focus-visible")) hover.openNow("focus");
+    "data-tip-open": open ? "" : void 0,
+    onMouseEnter: () => {
+      ptr.current.over = false;
+      ptr.current.xy = null;
+      hover.scheduleOpen(false);
     },
-    onBlur: () => hover.closeNow("blur", { cool: false })
+    onMouseLeave: (event) => {
+      const x = event?.clientX;
+      const y = event?.clientY;
+      if (typeof x === "number" && typeof y === "number") {
+        if (place && overTip(x, y, place.side)) {
+          ptr.current.over = true;
+          ptr.current.xy = null;
+          hover.cancelClose();
+          return;
+        }
+        if (!place || !tipRef.current) ptr.current.xy = [x, y];
+      }
+      if (!ptr.current.over) scheduleHoverClose();
+    },
+    onMouseDown: () => closeNow("press"),
+    onFocus: (event) => {
+      if (event?.target?.matches?.(":focus-visible")) {
+        if (hover.isOpen()) {
+          ptr.current.reason = "focus";
+          hover.cancelClose();
+        } else {
+          hover.openNow("focus");
+        }
+      }
+    },
+    onBlur: () => closeNow("blur")
   }, describedChild, portal);
 }
 
@@ -84362,7 +84435,7 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-pfiles{margin-left:30px}
 .bt-urefs{font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:16px;vertical-align:1px}
 .bt-utools{position:absolute;inset-inline-end:100%;margin-inline-end:4px;top:50%;transform:translateY(-50%);display:flex;opacity:0;pointer-events:none;transition:opacity .12s ease}
-.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;pointer-events:auto}
+.bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools,.bt-utools:has(.bt-tip-wrap[data-tip-open]){opacity:1;pointer-events:auto}
 .dsb-secret{display:inline;border-radius:4px;padding:1px 4px;background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 .dsb-secret.is-revealed{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .dsb-secret-val{font-family:var(--bt-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);font-size:.92em;overflow-wrap:anywhere;word-break:break-word}
@@ -116733,6 +116806,7 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-faded{opacity:.5}
 .bt-release-line{position:relative;height:0;border-top:1px dashed currentColor;opacity:.5}
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
+@media (prefers-reduced-motion:reduce){.bt-spin{animation-duration:2s;animation-timing-function:steps(8)}}
 `;
 
 // src/client/frame-watch.js
@@ -120438,6 +120512,9 @@ function watchReply(read, watch2, consume) {
     off();
   };
 }
+function writeVoiceLevel(el, val) {
+  el?.style.setProperty("--bt-level", String(reducedEffects() ? 0 : val));
+}
 var WAVE_BARS = [0.45, 0.9, 1, 0.78, 0.5];
 var useNullHook = () => null;
 var useFalseHook = () => false;
@@ -120587,7 +120664,7 @@ function LiveVoicePod({
   (0, import_react127.useEffect)(() => {
     let live2 = true;
     const writeLevel = (val) => {
-      waveRef.current?.style.setProperty("--bt-level", String(val));
+      writeVoiceLevel(waveRef.current, val);
     };
     const common = {
       sessionId,

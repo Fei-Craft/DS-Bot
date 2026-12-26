@@ -94,8 +94,9 @@ export function useHoverIntent({
   const box = useRef(null)
   if (box.current === null) {
     const s = { openTimer: null, closeTimer: null, open: false, mounted: true, opts: null }
-    const clearOpen = () => { if (s.openTimer !== null) { clearTimeout(s.openTimer); s.openTimer = null } }
-    const clearClose = () => { if (s.closeTimer !== null) { clearTimeout(s.closeTimer); s.closeTimer = null } }
+    const clear = (k) => { if (s[k] !== null) { clearTimeout(s[k]); s[k] = null } }
+    const clearOpen = () => clear('openTimer')
+    const clearClose = () => clear('closeTimer')
     const member = {
       yield() {
         clearOpen()
@@ -209,6 +210,7 @@ export function HoverTip({
   const tipId = useId()
   const wrap = useRef(null)
   const tipRef = useRef(null)
+  const ptr = useRef({})
   const [suppressed, setSuppressed] = useState(false)
   const [warmOpen, setWarmOpen] = useState(false)
   const [place, setPlace] = useState(null)
@@ -216,31 +218,39 @@ export function HoverTip({
   const active = Boolean(label) && !disabled
   const tick = useViewport(place !== null)
 
+  const rect = (r) => r.current?.getBoundingClientRect?.()
   const measure = () => measureTipPlace(
-    wrap.current?.getBoundingClientRect?.(),
+    rect(wrap),
     side,
-    tipRef.current?.offsetWidth || tipRef.current?.getBoundingClientRect?.().width || 0,
+    tipRef.current?.offsetWidth || rect(tipRef)?.width || 0,
   )
 
   const hover = useHoverIntent({
     group,
     openDelay,
-    closeDelay: group ? HOVER_TIMING.GROUP_GAP_MS : 0,
+    closeDelay: HOVER_TIMING.GROUP_GAP_MS,
     disabled: !active,
-    onOpen: (_reason, meta) => {
+    onOpen: (reason, meta) => {
+      ptr.current.reason = reason
       setSuppressed(false)
       setWarmOpen(Boolean(meta?.warm))
       const next = measure()
       if (next) setPlace(next)
     },
     onClose: (reason) => {
+      ptr.current = {}
       setSuppressed(reason === 'yield')
       setPlace(null)
     },
     onYield: () => {
+      ptr.current = {}
       setSuppressed(true)
     },
   })
+
+  const scheduleHoverClose = () => {
+    if (ptr.current.reason !== 'focus') hover.scheduleClose()
+  }
 
   // Refine horizontal clamping after the tooltip mounts with its real width, and on viewport moves.
   useLayoutEffect(() => {
@@ -251,13 +261,58 @@ export function HoverTip({
     }
   }, [place, tick, label, side])
 
-  useEscape(() => hover.closeNow('escape', { cool: false }), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
+  const closeNow = (reason) => hover.closeNow(reason, { cool: false })
+  const inRect = (x, y, r) => Boolean(r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+  const overTip = (x, y, tipSide) => {
+    const p = rect(tipRef)
+    const t = rect(wrap)
+    if (!p) return false
+    if (inRect(x, y, p)) return true
+    if (!t) return false
+    const [a, b] = tipSide === 'top' ? [p, t] : [t, p]
+    return x >= Math.min(p.left, t.left) && x <= Math.max(p.right, t.right) && y >= a.bottom && y <= b.top
+  }
+
+  useEscape(() => closeNow('escape'), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
 
   useEffect(() => {
     if (place === null || typeof window === 'undefined') return undefined
-    const hide = () => hover.closeNow('dismiss', { cool: false })
-    window.addEventListener('scroll', hide, true)
-    return () => { window.removeEventListener('scroll', hide, true) }
+    const hide = () => closeNow('dismiss')
+    const onMove = (e) => {
+      const x = e?.clientX
+      const y = e?.clientY
+      if (typeof x !== 'number' || typeof y !== 'number') return
+      const s = ptr.current
+      s.xy = null
+      if (overTip(x, y, place.side)) {
+        s.over = true
+        hover.cancelClose()
+      } else if (s.over) {
+        s.over = false
+        if (!inRect(x, y, rect(wrap))) scheduleHoverClose()
+      }
+    }
+    const onLeave = () => {
+      if (!ptr.current.over) return
+      ptr.current.over = false
+      scheduleHoverClose()
+    }
+    if (ptr.current.xy) {
+      const [x, y] = ptr.current.xy
+      ptr.current.xy = null
+      onMove({ clientX: x, clientY: y })
+    }
+    const listeners = [
+      [window, 'scroll', hide, true],
+      [window, 'pointerdown', hide, true],
+      [window, 'pointermove', onMove, { passive: true }],
+      [window, 'blur', onLeave],
+      [document.documentElement, 'mouseleave', onLeave],
+    ]
+    for (const [target, type, fn, opts] of listeners) target?.addEventListener?.(type, fn, opts)
+    return () => {
+      for (const [target, type, fn, opts] of listeners) target?.removeEventListener?.(type, fn, opts === true)
+    }
   }, [place, hover])
 
   const open = place !== null && active
@@ -290,12 +345,37 @@ export function HoverTip({
   return h('span', {
     ref: wrap,
     className: className ? `bt-tip-wrap ${className}` : 'bt-tip-wrap',
-    onMouseEnter: () => hover.scheduleOpen(false),
-    onMouseLeave: () => hover.scheduleClose(),
-    onMouseDown: () => hover.closeNow('press', { cool: false }),
-    onFocus: (event) => {
-      if (event?.target?.matches?.(':focus-visible')) hover.openNow('focus')
+    'data-tip-open': open ? '' : undefined,
+    onMouseEnter: () => {
+      ptr.current.over = false
+      ptr.current.xy = null
+      hover.scheduleOpen(false)
     },
-    onBlur: () => hover.closeNow('blur', { cool: false }),
+    onMouseLeave: (event) => {
+      const x = event?.clientX
+      const y = event?.clientY
+      if (typeof x === 'number' && typeof y === 'number') {
+        if (place && overTip(x, y, place.side)) {
+          ptr.current.over = true
+          ptr.current.xy = null
+          hover.cancelClose()
+          return
+        }
+        if (!place || !tipRef.current) ptr.current.xy = [x, y]
+      }
+      if (!ptr.current.over) scheduleHoverClose()
+    },
+    onMouseDown: () => closeNow('press'),
+    onFocus: (event) => {
+      if (event?.target?.matches?.(':focus-visible')) {
+        if (hover.isOpen()) {
+          ptr.current.reason = 'focus'
+          hover.cancelClose()
+        } else {
+          hover.openNow('focus')
+        }
+      }
+    },
+    onBlur: () => closeNow('blur'),
   }, describedChild, portal)
 }
