@@ -1744,14 +1744,16 @@ export function install(rt) {
   }
   ctx.on?.('workspace/session-archived', ({ sessionId }) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     started.delete(sessionId)
     noted.delete(sessionId)
     forgetSessionCursors(sessionId)
   })
-  rt.onSessionReleased?.((id) => {
+  rt.onSessionReleased?.((id, { reason } = {}) => {
     started.delete(id)
     noted.delete(id)
-  })
+    if (reason !== 'idle-unload') forgetSessionCursors(id)
+  }, { includeActiveOwnerOnArchive: true })
 
   // The user's answer to a card. Serialized per proposal id so double-clicks or
   // concurrent windows cannot run applySkill / applyAgents twice for the same proposal.
