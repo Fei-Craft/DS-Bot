@@ -535,7 +535,7 @@ export function settingsPage(page, id, env) {
     case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
     case 'local-agents': return h(LocalAgentsPage, { run, ...parts, readOnly })
     // A preset opens the page afresh each time search offers it.
-    case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id })
+    case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id, onDismissPreset: env.onClearRequest })
     // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
     case 'deepseek-services': return h(DeepSeekServicesPage, {
       key: roster.modelsKey ?? '', actions, run, ...parts, Switch, Segmented, readOnly,
@@ -544,7 +544,7 @@ export function settingsPage(page, id, env) {
     })
     case 'bots': return h(BotsPage, { roster, actions, run })
     case 'groups': return h(GroupsPage, { roster, actions, run })
-    case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined })
+    case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined, onClearStart: env.onClearRequest })
     case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef })
     case 'plugins': return h(PluginsPage, {
       roster, actions, viewCache: env.pluginsView, only: env.only, ...parts,

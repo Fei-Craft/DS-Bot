@@ -1697,6 +1697,78 @@ test('Scheduled tasks "Show all" clears a Bot filter, while an anchor round trip
     assert.equal(findAll(part(tree), n => n.type === 'select').length, 0)
     const target = findAll(part(tree), n => n.type === 'button' && n.props?.['aria-haspopup'] === 'listbox' && n.props?.className?.includes('bt-task-bot'))[0]
     assert.equal(target.props['data-value'], 'chief')
+
+    // Returning via tab after "Show all" does not re-apply the cleared Bot filter.
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && textOf(n) === 'Bots')[0].props.onClick()
+    tree = draw()
+    findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && textOf(n) === 'Scheduled tasks')[0].props.onClick()
+    tree = draw()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = draw()
+    assert.equal(showAll(tree).length, 0, 'cleared filter stays cleared after tab round trip')
+    harness.unmount()
+  })
+})
+
+test('dismissing a Bot models offer or cancelling a Scheduled tasks request stays cleared across tab round trips', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const roster = {
+      ...baseRoster,
+      bots: [{ id: 'chief', name: 'Chief', model: 'deepseek/deepseek-chat' }],
+      models: [
+        { ref: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', providerName: 'DeepSeek' },
+        { ref: 'router/deepseek-chat', name: 'DeepSeek Chat', providerName: 'Router' },
+      ],
+    }
+    let route = ['bot-models', 'router/deepseek-chat']
+    const actions = {
+      openSettings: (page, id) => { route = [page, id ?? null] },
+      closeSettings() {},
+      setPrefs: () => Promise.resolve(),
+      providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      schedules: () => Promise.resolve({ available: true, tasks: [] }),
+    }
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page: route[0], id: route[1], roster, actions, useUpdate: sel => sel({}) }))
+    const tabBtn = (tree, label) => findAll(tree, n => n.type === 'button' && n.props?.role === 'tab' && textOf(n) === label)[0]
+    const panel = (tree, key) => findAll(tree, n => n.props?.role === 'tabpanel' && n.props?.id === `bt-tabpanel-${key}`)[0]
+
+    // 1. Bot models offer: Cancel clears the saved preset so a Providers round-trip does not replay it.
+    let tree = draw()
+    const offerOf = t => findAll(panel(t, 'bot-models'), n => n.props?.className?.includes('bt-bm-offer'))
+    assert.equal(offerOf(tree).length, 1, 'preset offer banner renders initially')
+    findAll(offerOf(tree)[0], n => n.type === 'button' && textOf(n) === 'Cancel')[0].props.onClick()
+    tree = draw()
+    assert.equal(offerOf(tree).length, 0, 'Cancel dismisses the offer banner')
+    tabBtn(tree, 'Providers').props.onClick()
+    tree = draw()
+    tabBtn(tree, 'Bot models').props.onClick()
+    tree = draw()
+    assert.equal(offerOf(tree).length, 0, 'dismissed offer stays hidden after tab round trip')
+
+    // 2. Scheduled tasks new-task request: Cancel clears the saved start so a Bots round-trip does not reopen it.
+    route = ['schedules', 'chief']
+    draw()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = draw()
+    const newTaskBtn = t => findAll(panel(t, 'schedules'), n => n.type === 'button' && n.props?.['data-tour'] === 'new-task')
+    assert.equal(newTaskBtn(tree).length, 0, 'new-task link opens the form')
+    findAll(panel(tree, 'schedules'), n => n.type === 'button' && textOf(n) === 'Cancel')[0].props.onClick()
+    tree = draw()
+    assert.equal(newTaskBtn(tree).length, 1, 'Cancel closes the new-task form')
+    tabBtn(tree, 'Bots').props.onClick()
+    tree = draw()
+    tabBtn(tree, 'Scheduled tasks').props.onClick()
+    tree = draw()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = draw()
+    assert.equal(newTaskBtn(tree).length, 1, 'cancelled new-task form stays closed after tab round trip')
     harness.unmount()
   })
 })

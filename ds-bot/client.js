@@ -75135,7 +75135,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
     (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", "data-tour": "open-plugins", onClick: () => actions.openSettings("dsh", "plugins") }, t("Open Plugins"))
   );
 }
-function SchedulesPage({ roster, actions, start }) {
+function SchedulesPage({ roster, actions, start, onClearStart }) {
   const readOnly = Boolean(roster?.readOnly);
   const { view, error: loadError, retry } = useSchedulesState(actions);
   const [owner, setOwner] = (0, import_react53.useState)(() => start?.startsWith("bot:") ? start.slice(4) : start?.startsWith("room:") ? start.slice(5) : null);
@@ -75161,6 +75161,7 @@ function SchedulesPage({ roster, actions, start }) {
   const shown = (next) => {
     publish(next);
     setAdding(false);
+    if (!filter) onClearStart?.();
   };
   const byChat = [
     ...roster.bots.map((bot) => [bot.id, (0, import_react53.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter((task) => task.botId === bot.id)]),
@@ -75173,7 +75174,10 @@ function SchedulesPage({ roster, actions, start }) {
     canCreate ? (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-task", disabled: readOnly, onClick: () => {
       if (!readOnly) setAdding(true);
     } }, (0, import_react53.createElement)(PlusIcon), t("New task")) : null,
-    owner !== null ? (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwner(null) }, t("Show all")) : null
+    owner !== null ? (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+      setOwner(null);
+      onClearStart?.();
+    } }, t("Show all")) : null
   );
   return [
     !view.available && !adding ? (0, import_react53.createElement)(AutomationOff, { key: "off", view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
@@ -75185,7 +75189,10 @@ function SchedulesPage({ roster, actions, start }) {
       canPrompt: view.available === true,
       canScript: view.scriptAvailable === true,
       onDone: shown,
-      onCancel: () => setAdding(false)
+      onCancel: () => {
+        setAdding(false);
+        if (!filter) onClearStart?.();
+      }
     }) : null,
     byChat.length === 0 ? !adding ? (0, import_react53.createElement)(
       "section",
@@ -91653,7 +91660,7 @@ var summaryLine = (results) => {
   if (counts2.failed > 0) parts.push(t("Failed: {count}", { count: counts2.failed }));
   return parts.join(" · ");
 };
-function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset = null }) {
+function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset = null, onDismissPreset }) {
   const readOnly = Boolean(roster?.readOnly);
   const bots = roster.bots ?? [];
   const [selected, setSelected] = (0, import_react82.useState)(() => /* @__PURE__ */ new Set());
@@ -91676,6 +91683,10 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
   (0, import_react82.useEffect)(() => {
     setOffer(preset);
   }, [preset]);
+  const dismissOffer = () => {
+    setOffer(null);
+    onDismissPreset?.();
+  };
   const offered = offer ? (roster.models ?? []).find((entry) => entry.ref === offer) : void 0;
   const moving = offered ? eligible.filter((bot) => modelRefOf(bot) !== offered.ref) : [];
   const apply2 = (ref, chosen = bots.filter((bot) => selected.has(bot.id))) => {
@@ -91708,9 +91719,9 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
       (0, import_react82.createElement)(
         "div",
         { className: "bt-set-control bt-bm-actions" },
-        (0, import_react82.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setOffer(null) }, t("Cancel")),
+        (0, import_react82.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: dismissOffer }, t("Cancel")),
         (0, import_react82.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: () => {
-          setOffer(null);
+          dismissOffer();
           apply2(offered.ref, moving);
         } }, t("Switch"))
       )
@@ -110956,7 +110967,7 @@ function settingsPage(page, id, env) {
       return (0, import_react111.createElement)(LocalAgentsPage, { run: run2, ...parts, readOnly });
     // A preset opens the page afresh each time search offers it.
     case "bot-models":
-      return (0, import_react111.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id });
+      return (0, import_react111.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id, onDismissPreset: env.onClearRequest });
     // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
     case "deepseek-services":
       return (0, import_react111.createElement)(DeepSeekServicesPage, {
@@ -110975,7 +110986,7 @@ function settingsPage(page, id, env) {
     case "groups":
       return (0, import_react111.createElement)(GroupsPage, { roster, actions, run: run2 });
     case "schedules":
-      return (0, import_react111.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0 });
+      return (0, import_react111.createElement)(SchedulesPage, { key: env.requestKey ?? id ?? "schedules", roster, actions, start: id ?? void 0, onClearStart: env.onClearRequest });
     case "connectors":
       return (0, import_react111.createElement)(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef });
     case "plugins":
@@ -111453,6 +111464,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     tabSwitch.current = null;
   }
   const request2 = (part) => requests.current.parts[part];
+  const clearRequest = (part) => {
+    const cur = requests.current.parts[part];
+    if (cur) requests.current.parts[part] = { key: cur.key, id: null };
+  };
   (0, import_react113.useEffect)(() => {
     setError("");
     const cur = highlightedRef.current;
@@ -111868,7 +111883,11 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     diagnostics: diagSubTarget,
     diagnosticsToken: diagOpenToken
   };
-  const partPage = (key) => settingsPage(key, request2(key)?.id ?? (key === "plugins" && shown === key ? id : null), { ...env, requestKey: request2(key)?.key });
+  const partPage = (key) => settingsPage(key, request2(key)?.id ?? (key === "plugins" && shown === key ? id : null), {
+    ...env,
+    requestKey: request2(key)?.key,
+    onClearRequest: key === "bot-models" || key === "schedules" ? () => clearRequest(key) : void 0
+  });
   const beta = (key) => key === "phone" ? (0, import_react113.createElement)("span", { className: "bt-tag bt-tab-tag" }, t("Beta")) : null;
   const body = () => {
     if (shown === "usage") return null;

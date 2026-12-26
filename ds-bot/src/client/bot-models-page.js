@@ -41,7 +41,7 @@ export const summaryLine = (results) => {
 }
 
 // `preset`: a model search offered to switch to; the page asks before it moves any Bot.
-export function BotModelsPage({ roster, actions, run, Section, preset = null }) {
+export function BotModelsPage({ roster, actions, run, Section, preset = null, onDismissPreset }) {
   const readOnly = Boolean(roster?.readOnly)
   const bots = roster.bots ?? []
   const [selected, setSelected] = useState(() => new Set())
@@ -62,6 +62,7 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
   }
   const [offer, setOffer] = useState(preset)
   useEffect(() => { setOffer(preset) }, [preset])
+  const dismissOffer = () => { setOffer(null); onDismissPreset?.() }
   const offered = offer ? (roster.models ?? []).find(entry => entry.ref === offer) : undefined
   // Only the Bots that would change: one already on the model is not counted.
   const moving = offered ? eligible.filter(bot => modelRefOf(bot) !== offered.ref) : []
@@ -82,8 +83,8 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
     offered && moving.length > 0 ? h('div', { className: 'bt-set-row bt-bm-offer', role: 'status' },
       h('span', { className: 'bt-set-copy' }, h('span', null, t('Switch {names} to {model}?', { names: moving.map(bot => bot.name).join(t(', ')), model: modelName(offered, (roster.models ?? []).filter(entry => !entry.needsKey && !isLocalRoute(entry.ref))) }))),
       h('div', { className: 'bt-set-control bt-bm-actions' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setOffer(null) }, t('Cancel')),
-        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { setOffer(null); apply(offered.ref, moving) } }, t('Switch')))) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: dismissOffer }, t('Cancel')),
+        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { dismissOffer(); apply(offered.ref, moving) } }, t('Switch')))) : null,
     h('div', { className: 'bt-set-row bt-bm-bar', 'data-tour': 'bm-bar' },
       h('span', { className: 'bt-set-copy' },
         h('span', null, t('{selected} of {total} selected', { selected: selected.size, total: bots.length })),

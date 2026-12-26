@@ -487,7 +487,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
 // A plain `start` opens the create form for that Bot or group chat; the
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
-export function SchedulesPage({ roster, actions, start }) {
+export function SchedulesPage({ roster, actions, start, onClearStart }) {
   const readOnly = Boolean(roster?.readOnly)
   const { view, error: loadError, retry } = useSchedulesState(actions)
   // "Show all" lifts the owner filter here: Settings keeps one Scheduled tasks page per
@@ -511,7 +511,7 @@ export function SchedulesPage({ roster, actions, start }) {
     if (view.pending === true) return h('div', { className: 'bt-set-hint' }, t('Starting scheduled tasks…'))
     return h(AutomationOff, { view, actions, readOnly, onEnabled: publish, onRetry: retry })
   }
-  const shown = next => { publish(next); setAdding(false) }
+  const shown = next => { publish(next); setAdding(false); if (!filter) onClearStart?.() }
   const byChat = [
     ...roster.bots.map(bot => [bot.id, h(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter(task => task.botId === bot.id)]),
     ...roster.rooms.map(room => [room.id, h(RoomAvatar, { room, roster, size: 18 }), room.name, view.tasks.filter(task => task.botId === undefined && task.roomId === room.id)]),
@@ -519,7 +519,7 @@ export function SchedulesPage({ roster, actions, start }) {
   const canCreate = view.available === true || view.scriptAvailable === true
   const addBar = adding ? null : h('div', { className: 'bt-actions' },
     canCreate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('New task')) : null,
-    owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwner(null) }, t('Show all')) : null)
+    owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { setOwner(null); onClearStart?.() } }, t('Show all')) : null)
   return [
     !view.available && !adding ? h(AutomationOff, { key: 'off', view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
     adding && canCreate && !readOnly ? h(TaskForm, {
@@ -530,7 +530,7 @@ export function SchedulesPage({ roster, actions, start }) {
       canPrompt: view.available === true,
       canScript: view.scriptAvailable === true,
       onDone: shown,
-      onCancel: () => setAdding(false),
+      onCancel: () => { setAdding(false); if (!filter) onClearStart?.() },
     }) : null,
     byChat.length === 0
       ? (!adding ? h('section', { key: 'none', className: 'bt-set-section' },

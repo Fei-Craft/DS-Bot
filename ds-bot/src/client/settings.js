@@ -301,6 +301,12 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     tabSwitch.current = null
   }
   const request = part => requests.current.parts[part]
+  // Clear a consumed or dismissed request id while keeping its React key stable so the
+  // active page does not remount on re-render, and a tab round-trip does not replay it.
+  const clearRequest = part => {
+    const cur = requests.current.parts[part]
+    if (cur) requests.current.parts[part] = { key: cur.key, id: null }
+  }
   useEffect(() => {
     setError('')
     const cur = highlightedRef.current
@@ -705,7 +711,11 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }
   // Beside its siblings a part keeps what it was asked for; the plugin filter goes with the route.
-  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), { ...env, requestKey: request(key)?.key })
+  const partPage = key => settingsPage(key, request(key)?.id ?? (key === 'plugins' && shown === key ? id : null), {
+    ...env,
+    requestKey: request(key)?.key,
+    onClearRequest: key === 'bot-models' || key === 'schedules' ? () => clearRequest(key) : undefined,
+  })
   const beta = key => (key === 'phone' ? h('span', { className: 'bt-tag bt-tab-tag' }, t('Beta')) : null)
 
   const body = () => {
