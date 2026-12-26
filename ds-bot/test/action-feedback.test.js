@@ -124,7 +124,15 @@ const resetRender = () => {
 const expand = (node, index = 0) => {
   if (Array.isArray(node)) return node.map((child, i) => expand(child, i))
   if (!node || typeof node !== 'object') return node
-  if (typeof node.type !== 'function') return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
+  if (typeof node.type !== 'function') {
+    const outer = scope
+    scope = `${scope}/${typeof node.type === 'string' ? node.type : 'host'}:${node.props?.key ?? index}`
+    try {
+      return { ...node, props: { ...node.props, children: expand(node.props?.children) } }
+    } finally {
+      scope = outer
+    }
+  }
   const outer = [scope, cursor]
   scope = `${scope}/${node.type.name || 'anon'}:${node.props?.key ?? index}`
   cursor = 0
