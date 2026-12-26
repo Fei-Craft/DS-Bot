@@ -642,6 +642,7 @@ jobs:
             test/i18n.test.js \
             test/ui-standard-guards.test.js \
             test/ui-architecture-guard.test.js \
+            test/composer-slot-guard.test.js \
             test/repo-invariants.test.js \
             test/style-debt.test.js \
             test/appearance-page.test.js \

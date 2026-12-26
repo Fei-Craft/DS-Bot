@@ -1216,14 +1216,16 @@ describe('CI workflow separation and path classification', () => {
       assert.ok(existsSync(join(PLUGIN_ROOT, rel)), `listed app cross-package guard test does not exist: ${rel}`)
     }
 
-    // composer-slot-guard is skipped here because app/test/composer-slot-guard.test.mjs
-    // already enforces it during `app` npm test. ui-architecture-guard.test.js runs directly
-    // in the guard step so lowered-debt drift (`more < 0`) has full parity on app/-only PRs.
-    const appGuardMirror = readFileSync(join(REPO_ROOT, 'app', 'test', 'composer-slot-guard.test.mjs'), 'utf8')
-    assert.match(appGuardMirror, /ds-bot\/scripts\/composer-slot-guard\.mjs/u)
+    // Both ui-architecture-guard.test.js and composer-slot-guard.test.js run directly in the
+    // app cross-package guard step so lowered-debt drift (`more < 0`) and composer-slot rules
+    // cannot be bypassed on app/-only PRs even if app/test/composer-slot-guard.test.mjs changes.
     assert.ok(
       listedTests.has('test/ui-architecture-guard.test.js'),
       'app cross-package guard must run test/ui-architecture-guard.test.js for lowered-debt drift parity',
+    )
+    assert.ok(
+      listedTests.has('test/composer-slot-guard.test.js'),
+      'app cross-package guard must run test/composer-slot-guard.test.js directly',
     )
     // ci-workflows.test.js reads app/package.json, so app/package.json edits must trigger ds_bot=true.
     assert.equal(
@@ -1234,7 +1236,6 @@ describe('CI workflow separation and path classification', () => {
 
     const coveredElsewhere = new Set([
       'ci-workflows.test.js',
-      'composer-slot-guard.test.js',
     ])
     // Tests that only pass app/ path strings as synthetic fixtures or use app/package.json solely as a createRequire anchor.
     const fixtureOnlyAppMentions = new Set([
@@ -1244,7 +1245,11 @@ describe('CI workflow separation and path classification', () => {
       'test-changed.test.js',
     ])
     const testDir = join(PLUGIN_ROOT, 'test')
-    const expectedAppTests = new Set(['test/style-debt.test.js', 'test/ui-architecture-guard.test.js'])
+    const expectedAppTests = new Set([
+      'test/style-debt.test.js',
+      'test/ui-architecture-guard.test.js',
+      'test/composer-slot-guard.test.js',
+    ])
     for (const entry of readdirSync(testDir).sort()) {
       if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
       const src = readFileSync(join(testDir, entry), 'utf8')
