@@ -9128,6 +9128,10 @@ export function install(rt) {
         return
       }
       if (round === undefined) {
+        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+          sweepDequeuedPosts(running)
+          return
+        }
         if (
           (!abortedBeforeWait && running.abort?.signal.aborted === true)
           || posts.every(post => isPreStopPost(room, post))
@@ -9154,7 +9158,6 @@ export function install(rt) {
           return joinRound(room, current, posts, agent)
         }
         sweepDequeuedPosts(running)
-        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
         if (finalizing.has(room.id)) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
         else {
           const resolvedAgent = agent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
@@ -9611,8 +9614,14 @@ export function install(rt) {
       }
     }
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
+      if (signal.aborted) break
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room), signal)
       if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        clearOpeningPendingChildRelays()
+        return
+      }
+      // Keep the interrupted user's image in history, but never publish a withdrawn Bot relay.
+      if (isBotPendingPost(post) && (signal.aborted || isPostStoppedByRoomGen(room, post))) {
         clearOpeningPendingChildRelays()
         return
       }
@@ -9640,7 +9649,7 @@ export function install(rt) {
         ...(typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? { rpcId: post.rpcId.trim() } : {}),
         ...(typeof post.messageId === 'string' && post.messageId !== '' ? { messageId: post.messageId } : {}),
         ...(post.images === undefined ? {} : { images: post.images }),
-        ...(post.images !== undefined && (readings === undefined || signal.aborted) ? { imageReadingStopped: true } : {}),
+        ...(post.images !== undefined && readings === undefined ? { imageReadingStopped: true } : {}),
         ...(post.files === undefined ? {} : { files: post.files }),
         ...(post.references?.length > 0 ? { hasReferences: true } : {}),
         ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}),
@@ -9718,7 +9727,7 @@ export function install(rt) {
         clearOpeningPendingChildRelays()
         return
       }
-      if (signal.aborted) {
+      if (readings === undefined) {
         // The ledger already owns the original post. Only mark the member-visible copy.
         const at = room.log.findIndex(line => line.seq === post.logged)
         if (missingImageAttachments.length > 0 && at !== -1) room.log[at] = { ...room.log[at], imageReadingStopped: true }
@@ -9872,7 +9881,8 @@ export function install(rt) {
       // child work, and the parent must not keep waiting on a relay that resolved to
       // nothing. Clearing happens AFTER `callIn` — its transaction registers real children
       // first — so the orphan re-check never beats the child creation.
-      const relayParentId = poster !== undefined && (kind === 'call' || (post.externalPost === true && isCallRoute(post.route)))
+      const relayParentId = post.exchangeId !== undefined && poster !== undefined
+        && (kind === 'call' || (post.externalPost === true && isCallRoute(post.route)))
         ? (post.parentWorkId ?? post.parentBatchKey)
         : undefined
       if (speakers.length > 0) {
@@ -10201,28 +10211,19 @@ export function install(rt) {
         laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
         schedulePendingRoomLedgerRetry(room.id)
       } else {
-        const filteredQueued = queued.filter((post) => {
+        const combined = [...(laterPosts.get(room.id) ?? []), ...queued]
+        const pending = combined.filter(post => {
           if (!isPostStoppedByRoomGen(room, post)) return true
           if (post?.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
           return false
         })
-        const left = laterPosts.get(room.id) ?? []
-        if (queued.length > 0 && filteredQueued.length === 0 && left.length === 0) {
-          // Every dequeued post was already cancelled and nothing is waiting in laterPosts.
-        } else if (filteredQueued.length > 0 && filteredQueued.every(post => isPreStopPost(room, post))) {
-          // Pre-stop user/draft posts reached group_relay after stop-room-work; park them
-          // until a post-stop message arrives, matching joinRound.
-          const kept = filteredQueued.filter((post) => {
-            if (!isBotPendingPost(post)) return true
-            rememberStoppedRelay(post.exchangeId)
-            rememberStoppedRelay(post.reportId)
-            if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-            return false
-          })
-          if (kept.length > 0) laterPosts.set(room.id, [...left, ...kept])
-        } else {
-          laterPosts.delete(room.id)
-          startRound(room, [...left, ...filteredQueued], exec.agent, exec.callId, anchor)
+        laterPosts.delete(room.id)
+        // A cancelled or empty replay cannot wake older posts. A fresh post in either
+        // queue can release the batch, even when the last arrival predates Stop.
+        if (pending.length > 0 && pending.every(post => isPreStopPost(room, post))) {
+          laterPosts.set(room.id, pending)
+        } else if (pending.length > 0 || combined.length === 0) {
+          startRound(room, pending, exec.agent, exec.callId, anchor)
         }
       }
       if (typeof rt.yieldToolTurn === 'function') rt.yieldToolTurn(exec, 'group_relay')
