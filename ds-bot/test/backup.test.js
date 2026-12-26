@@ -556,6 +556,7 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
       '*.replaced-*',
       'secret-refs',
       'secret-files',
+      'memory/pending.json',
       'backups',
     ]) {
       assert.ok(excluded.has(mustExclude), `${id} dsh.dataDirs exclude missing "${mustExclude}"`)
@@ -570,6 +571,7 @@ test('ds-bot/package.json dsh.dataDirs aligns with STORAGE_MANIFEST portable pat
       'phone.json',
       'connectors',
       'browser-profiles/*/cookies.json',
+      'memory/pending.json',
     ])
     const manifestPortable = STORAGE_MANIFEST
       .filter(e => e.scope === 'bot-home' && e.moveWithData && !e.rebuildable && !secretOrLocalFiles.has(e.name))
