@@ -75,6 +75,7 @@ jobs:
       draft_light: ${{ steps.filter.outputs.draft_light }}
       ds_bot: ${{ steps.filter.outputs.ds_bot }}
       ds_bot_browser: ${{ steps.filter.outputs.ds_bot_browser }}
+      ds_bot_smoke: ${{ steps.filter.outputs.ds_bot_smoke }}
       ds_bot_win: ${{ steps.filter.outputs.ds_bot_win }}
       win_harness_warm: ${{ steps.filter.outputs.win_harness_warm }}
       node22: ${{ steps.filter.outputs.node22 }}
@@ -176,6 +177,7 @@ jobs:
           if [ "$full" = "true" ]; then
             ds_bot=true
             ds_bot_browser=true
+            ds_bot_smoke=true
             ds_bot_win=true
             node22=true
             app_unit=true
@@ -188,6 +190,7 @@ jobs:
           elif [ "$main_push" = "true" ]; then
             ds_bot=true
             ds_bot_browser=true
+            ds_bot_smoke=true
             ds_bot_win=false
             node22=true
             app_unit=true
@@ -200,6 +203,7 @@ jobs:
           else
             ds_bot=false
             ds_bot_browser=false
+            ds_bot_smoke=false
             ds_bot_win=false
             node22=false
             app_unit=false
@@ -211,6 +215,7 @@ jobs:
             docker=false
             if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
+            if has '^ds-bot/((index|plugin|code-mode|web-search|web-fetch)\.js$|cordis\.patch\.yml$|src/(host|shared)/|dev/)'; then ds_bot_smoke=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
             if has '^link/'; then link=true; fi
@@ -258,6 +263,7 @@ jobs:
             echo "draft_light=$draft_light"
             echo "ds_bot=$ds_bot"
             echo "ds_bot_browser=$ds_bot_browser"
+            echo "ds_bot_smoke=$ds_bot_smoke"
             echo "ds_bot_win=$ds_bot_win"
             echo "win_harness_warm=$win_harness_warm"
             echo "node22=$node22"
@@ -289,6 +295,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+      - name: Fetch PR base ref for allowlist guard
+        if: github.event_name == 'pull_request' && github.base_ref != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -315,7 +332,11 @@ jobs:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
-        run: node --import ./test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/3 --test-timeout=120000 --test-force-exit "test/*.test.js"
+        env:
+          # Shared total budget (12m) across clean + allowlisted batches inside the
+          # 15m Linux job timeout so setup and lint still have headroom.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '720000'
+        run: node scripts/run-tests.mjs --test-shard=${{ matrix.shard }}/3 --timeout=120000
       - name: Lint
         if: matrix.shard == 1
         run: npm run lint
@@ -378,7 +399,74 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
       - name: Browser tests
+        env:
+          # test-browser runs inside a 25m job timeout; cap the shared run budget at 20m
+          # so a leaked handle fails with annotations before GitHub kills the job.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1200000'
         run: npm run test:browser
+
+  test-smoke:
+    name: Mock-LLM smoke test (ubuntu-latest)
+    needs: changes
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.ds_bot_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: ds-bot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.changes.outputs.checkout_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
+          cache-dependency-path: |
+            ds-bot/package-lock.json
+            link/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - name: Install the phone link's packages
+        run: npm ci --no-fund --no-audit --prefix ../link
+      - name: Restore DSH test harness
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        run: npm run harness
+      - name: Run mock-LLM smoke suite
+        env:
+          CONTEXT_WINDOW: '120000'
+          CHECK_RATIO: '0.50'
+          MOCK_DELAY_MS: '20'
+          DSH_BENCH_MODE: harness
+        run: |
+          set -euo pipefail
+          dev/bench.sh smoke 3096 8796 reset
+          node dev/smoke.mjs smoke 3096
+      - name: Dump mock-LLM smoke logs on failure
+        if: failure()
+        run: |
+          BENCH_DIR="../.dsh-test-smoke"
+          for log_file in web.log mock.out; do
+            if [ -f "$BENCH_DIR/$log_file" ]; then
+              echo "::group::${log_file} (tail -100, redacted)"
+              tail -n 100 "$BENCH_DIR/$log_file" | grep -vE 'token=|Authorization:|Bearer ' || true
+              echo "::endgroup::"
+            fi
+          done
+          if [ -f "$BENCH_DIR/mock.jsonl" ]; then
+            echo "::group::mock.jsonl (tail -20, redacted)"
+            tail -n 20 "$BENCH_DIR/mock.jsonl" | grep -vE 'token=|Authorization:|Bearer ' || true
+            echo "::endgroup::"
+          fi
+      - name: Stop mock-LLM bench
+        if: always()
+        run: dev/bench.sh smoke 3096 8796 stop || true
 
   test-windows:
     name: windows-latest · Node 24 (shard ${{ matrix.shard }}/6)
@@ -398,6 +486,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+      - name: Fetch PR base ref for allowlist guard
+        if: github.event_name == 'pull_request' && github.base_ref != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -426,6 +525,9 @@ jobs:
       - name: Run unit tests (Windows shard ${{ matrix.shard }}/6)
         env:
           MATRIX_SHARD: ${{ matrix.shard }}
+          # Shared total budget (21m) across clean, retries, and allowlisted batches inside
+          # the 25m Windows job timeout so retries cannot stack past the job limit.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1260000'
         run: |
           # Split Windows unit tests across 6 balanced parallel shards while keeping
           # --test-concurrency=2 per shard to avoid Windows file-lock contention.
@@ -478,6 +580,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+      - name: Fetch PR base ref for allowlist guard
+        if: github.event_name == 'pull_request' && github.base_ref != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -503,7 +616,12 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
-      - run: npm test
+      - name: Run unit tests
+        env:
+          # Shared total budget (21m) across clean + allowlisted batches inside the
+          # 25m unsharded Node 22 job timeout.
+          TEST_SHARD_BATCH_TIMEOUT_MS: '1260000'
+        run: npm test
 
   release-milestone:
     name: Release milestone gate
@@ -604,6 +722,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+      - name: Fetch PR base ref for allowlist guard
+        if: github.event_name == 'pull_request' && github.base_ref != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -657,6 +786,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.changes.outputs.checkout_ref }}
+      - name: Fetch PR base ref for allowlist guard
+        if: github.event_name == 'pull_request' && github.base_ref != ''
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA=$(git rev-parse HEAD^1)
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -843,7 +983,7 @@ jobs:
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
     name: ${{ inputs.force_full && 'Draft full test result' || 'Test result' }}
-    needs: [changes, test, test-browser, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, telemetry, docker]
+    needs: [changes, test, test-browser, test-smoke, test-windows, warm-windows-harness, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, telemetry, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -856,6 +996,8 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           RUN_DS_BOT_BROWSER: ${{ needs.changes.outputs.ds_bot_browser }}
           TEST_BROWSER_RESULT: ${{ needs.test-browser.result }}
+          RUN_DS_BOT_SMOKE: ${{ needs.changes.outputs.ds_bot_smoke }}
+          TEST_SMOKE_RESULT: ${{ needs.test-smoke.result }}
           RUN_DS_BOT_WIN: ${{ needs.changes.outputs.ds_bot_win }}
           TEST_WIN_RESULT: ${{ needs.test-windows.result }}
           RUN_WIN_HARNESS_WARM: ${{ needs.changes.outputs.win_harness_warm }}
@@ -906,6 +1048,7 @@ jobs:
           fi
           check "test" "$RUN_DS_BOT" "$TEST_RESULT"
           check "test-browser" "$RUN_DS_BOT_BROWSER" "$TEST_BROWSER_RESULT"
+          check "test-smoke" "$RUN_DS_BOT_SMOKE" "$TEST_SMOKE_RESULT"
           check "test-windows" "$RUN_DS_BOT_WIN" "$TEST_WIN_RESULT"
           check "warm-windows-harness" "$RUN_WIN_HARNESS_WARM" "$WIN_HARNESS_WARM_RESULT"
           check "test-node22" "$RUN_NODE22" "$NODE22_RESULT"

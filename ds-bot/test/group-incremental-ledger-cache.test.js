@@ -20,7 +20,7 @@ async function startHost(t, services = {}) {
   t.after(async () => {
     await ctx.dispose?.()
     rt.coordDb?.close?.()
-    rmSync(home, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   return { ctx, rt, home }
 }

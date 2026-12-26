@@ -1,5 +1,5 @@
 // Deterministic, size-balanced sharded runner for ds-bot unit tests.
-// Usage: node scripts/run-tests-shard.mjs --shard <index>/<total> [--concurrency <n>] [--timeout <ms>] [--retries <n>] [--list] [-- <extra node --test args>]
+// Usage: node scripts/run-tests-shard.mjs --shard <index>/<total> [--concurrency <n>] [--timeout <ms>] [--retries <n>] [--no-force-exit] [--list] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,8 +7,12 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+export const ALLOWLIST_PATH = join(PLUGIN_ROOT, 'test', 'force-exit-allowlist.json')
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_BATCH_TIMEOUT_MS = 10 * 60_000
+export const DEFAULT_SHARD_BUDGET_MS = 20 * 60_000
+export const DEFAULT_UNSHARDED_BUDGET_MS = 30 * 60_000
 const DEFAULT_RETRIES = 0
 
 /**
@@ -16,9 +20,26 @@ const DEFAULT_RETRIES = 0
  * Used internally when `--retries > 0` so only failing files are retried sequentially.
  */
 export default async function* failedFilesReporter(source) {
+  const detailsMode = process.env.DSB_SHARD_REPORT_MODE === 'details'
   const failed = new Set()
+  let detailCount = 0
   for await (const event of source) {
-    if (event?.type === 'test:fail' && typeof event.data?.file === 'string' && event.data.file.length > 0) {
+    if (event?.type !== 'test:fail') continue
+    if (detailsMode) {
+      if (detailCount >= 5) continue
+      const err = event.data?.details?.error
+      const rawMsg = err?.cause?.message || err?.message || err?.failureType || ''
+      const firstLine = String(rawMsg).split(/\r?\n/u)[0].trim()
+      const name = typeof event.data?.name === 'string' ? event.data.name.trim() : ''
+      const summary = name && firstLine ? `${name}: ${firstLine}` : (name || firstLine)
+      if (summary && !failed.has(summary)) {
+        failed.add(summary)
+        detailCount += 1
+        yield `${summary}\n`
+      }
+      continue
+    }
+    if (typeof event.data?.file === 'string' && event.data.file.length > 0) {
       if (!failed.has(event.data.file)) {
         failed.add(event.data.file)
         yield `${event.data.file}\n`
@@ -51,7 +72,7 @@ export function parseShardSpec(raw) {
   return { index, total }
 }
 
-function compareAscii(a, b) {
+export function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
@@ -105,7 +126,26 @@ export function discoverTopLevelTests(testDir = join(PLUGIN_ROOT, 'test')) {
   return entries
 }
 
-function parseNumericFlag(raw) {
+export function readForceExitAllowlist(allowlistPath = ALLOWLIST_PATH) {
+  const parsed = JSON.parse(readFileSync(allowlistPath, 'utf8'))
+  if (!parsed || !Array.isArray(parsed.files)) {
+    throw new Error(`Invalid force-exit allowlist format at ${allowlistPath}`)
+  }
+  return new Set(parsed.files.map(f => String(f).split('\\').join('/')))
+}
+
+export function splitByForceExitAllowlist(files, allowlist, { strict = false } = {}) {
+  if (strict) return { clean: [...files], allowlisted: [] }
+  const clean = []
+  const allowlisted = []
+  for (const file of files) {
+    if (allowlist.has(file)) allowlisted.push(file)
+    else clean.push(file)
+  }
+  return { clean, allowlisted }
+}
+
+export function parseNumericFlag(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return Number.NaN
   return Number(raw)
 }
@@ -115,6 +155,7 @@ export function parseCliArgs(argv, env = process.env) {
   let concurrency = DEFAULT_CONCURRENCY
   let timeoutMs = env.TEST_SHARD_TIMEOUT_MS ? parseNumericFlag(env.TEST_SHARD_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS
   let retries = env.TEST_SHARD_RETRIES ? parseNumericFlag(env.TEST_SHARD_RETRIES) : DEFAULT_RETRIES
+  let strict = false
   let listOnly = false
   const extraArgs = []
 
@@ -126,6 +167,8 @@ export function parseCliArgs(argv, env = process.env) {
     }
     if (arg === '--list') {
       listOnly = true
+    } else if (arg === '--no-force-exit' || arg === '--strict') {
+      strict = true
     } else if (arg === '--shard') {
       shardRaw = argv[++i] ?? ''
     } else if (arg.startsWith('--shard=')) {
@@ -157,7 +200,7 @@ export function parseCliArgs(argv, env = process.env) {
   if (!Number.isSafeInteger(retries) || retries < 0) {
     throw new Error(`Invalid retries: ${String(retries)}`)
   }
-  return { index, total, concurrency, timeoutMs, retries, listOnly, extraArgs }
+  return { index, total, concurrency, timeoutMs, retries, strict, listOnly, extraArgs }
 }
 
 function normalizePathKey(filePath, cwd) {
@@ -195,9 +238,127 @@ function readRecordedFailedFiles(reportPath, selected, cwd) {
   return { matched, unmatched }
 }
 
-function formatFlakeWarning(file, attempt, maxRetries, env = process.env) {
-  const msg = `run-tests-shard: flaky test passed on retry (attempt ${String(attempt)}/${String(maxRetries)}): ${file}`
-  return env.GITHUB_ACTIONS === 'true' ? `::warning::${msg}` : `warning: ${msg}`
+function escapeWorkflowCommandData(value) {
+  return String(value).replace(/%/gu, '%25').replace(/\r/gu, '%0D').replace(/\n/gu, '%0A')
+}
+
+function formatFlakeWarning(file, attempt, maxRetries, env = process.env, label = 'run-tests-shard') {
+  const msg = `${label}: flaky test passed on retry (attempt ${String(attempt)}/${String(maxRetries)}): ${file}`
+  return env.GITHUB_ACTIONS === 'true' ? `::warning::${escapeWorkflowCommandData(msg)}` : `warning: ${msg}`
+}
+
+export function formatFailureAnnotation(msg, env = process.env) {
+  return env.GITHUB_ACTIONS === 'true' ? `::error::${escapeWorkflowCommandData(msg)}` : msg
+}
+
+export function resolveRunBudgetMs(env = process.env, defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS) {
+  const raw = env.TEST_RUN_BUDGET_MS || env.TEST_SHARD_BATCH_TIMEOUT_MS
+  if (!raw) return defaultBudgetMs
+  const parsed = parseNumericFlag(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultBudgetMs
+}
+
+export function computeSpawnTimeoutMs(fileCount, timeoutMs, concurrency = null, capMs = DEFAULT_BATCH_TIMEOUT_MS) {
+  const safeFiles = Math.max(1, fileCount)
+  const effConcurrency = concurrency !== null && concurrency > 0 ? concurrency : 1
+  const waves = Math.ceil(safeFiles / effConcurrency)
+  const graceMs = Math.min(30_000, Math.max(1_000, Math.ceil(timeoutMs * 0.25)))
+  const scaled = timeoutMs * waves + graceMs
+  return safeFiles === 1 ? scaled : Math.min(Math.max(capMs, timeoutMs + graceMs), scaled)
+}
+
+const TREE_WATCHDOG_SCRIPT = `
+const { spawn, spawnSync } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const spec = JSON.parse(process.env.DSB_TREE_RUN_SPEC || '{}');
+const childEnv = { ...process.env };
+delete childEnv.DSB_TREE_RUN_SPEC;
+const child = spawn(spec.command, spec.args, {
+  cwd: process.cwd(),
+  env: childEnv,
+  stdio: 'inherit',
+  detached: process.platform !== 'win32',
+});
+let timedOut = false;
+let killTimer = null;
+const killTree = (sig) => {
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  try {
+    process.kill(-child.pid, sig);
+    return;
+  } catch {}
+  try { child.kill(sig); } catch {}
+};
+const writeResult = (data) => {
+  try { writeFileSync(spec.statusFile, JSON.stringify(data)); } catch {}
+};
+const timeoutTimer = setTimeout(() => {
+  timedOut = true;
+  killTree('SIGTERM');
+  killTimer = setTimeout(() => killTree('SIGKILL'), 500);
+  killTimer.unref?.();
+}, spec.timeoutMs);
+const forward = (sig) => { killTree(sig); };
+process.on('SIGINT', () => forward('SIGINT'));
+process.on('SIGTERM', () => forward('SIGTERM'));
+child.on('error', (err) => {
+  clearTimeout(timeoutTimer);
+  if (killTimer) clearTimeout(killTimer);
+  writeResult({ error: { code: err.code || '', message: err.message } });
+  process.exit(1);
+});
+child.on('close', (code, signal) => {
+  clearTimeout(timeoutTimer);
+  if (killTimer) clearTimeout(killTimer);
+  writeResult({ status: code, signal, timedOut });
+  process.exit(0);
+});
+`.trim()
+
+function spawnSyncWithTreeKill(command, args, { cwd, env, stdio = 'inherit', timeout }) {
+  if (!Number.isSafeInteger(timeout) || timeout <= 0) {
+    return spawnSync(command, args, { cwd, env, stdio })
+  }
+  const statusDir = mkdtempSync(join(tmpdir(), 'dsb-shard-tree-'))
+  const statusFile = join(statusDir, 'status.json')
+  try {
+    const res = spawnSync(process.execPath, ['-e', TREE_WATCHDOG_SCRIPT], {
+      cwd,
+      env: {
+        ...env,
+        DSB_TREE_RUN_SPEC: JSON.stringify({ command, args, timeoutMs: timeout, statusFile }),
+      },
+      stdio,
+      timeout: timeout + 15_000,
+    })
+    if (existsSync(statusFile)) {
+      const parsed = JSON.parse(readFileSync(statusFile, 'utf8'))
+      if (parsed.timedOut) {
+        return {
+          status: null,
+          signal: null,
+          error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        }
+      }
+      if (parsed.error) {
+        return {
+          status: null,
+          signal: null,
+          error: Object.assign(new Error(parsed.error.message || 'spawn error'), {
+            code: parsed.error.code || undefined,
+          }),
+        }
+      }
+      return { status: parsed.status ?? null, signal: parsed.signal ?? null, error: undefined }
+    }
+    return res
+  } finally {
+    try { rmSync(statusDir, { recursive: true, force: true }) } catch {}
+  }
 }
 
 /**
@@ -206,16 +367,38 @@ function formatFlakeWarning(file, attempt, maxRetries, env = process.env) {
  */
 export function runShardFiles({
   files,
+  forceExit = false,
   concurrency = DEFAULT_CONCURRENCY,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  spawnTimeoutMs = null,
+  deadlineMs = null,
+  runBudgetMs = null,
+  defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS,
   retries = DEFAULT_RETRIES,
   extraArgs = [],
   cwd = PLUGIN_ROOT,
   importModule = './test/harness-resolve.mjs',
   env = process.env,
   log = line => console.error(line),
+  label = 'run-tests-shard',
 }) {
   if (files.length === 0) return { status: 0, flaked: [], failed: [] }
+
+  const batchCapMs = Number.isSafeInteger(runBudgetMs) && runBudgetMs > 0
+    ? runBudgetMs
+    : resolveRunBudgetMs(env, defaultBudgetMs)
+  const remainingBudgetMs = () => (deadlineMs === null ? null : Math.max(0, deadlineMs - Date.now()))
+  const baseInitialTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+    ? spawnTimeoutMs
+    : (forceExit ? batchCapMs : computeSpawnTimeoutMs(files.length, timeoutMs, concurrency, batchCapMs))
+  const initialRemaining = remainingBudgetMs()
+  if (initialRemaining !== null && initialRemaining <= 0) {
+    log(formatFailureAnnotation(`${label}: skipped batch because shared run budget was exhausted`, env))
+    return { status: 1, flaked: [], failed: [...files] }
+  }
+  const initialSpawnTimeoutMs = initialRemaining === null
+    ? baseInitialTimeoutMs
+    : Math.max(1, Math.min(baseInitialTimeoutMs, initialRemaining))
 
   const baseArgs = []
   if (importModule) baseArgs.push('--import', importModule)
@@ -236,20 +419,27 @@ export function runShardFiles({
 
     const initialArgs = [
       ...baseArgs,
-      `--test-concurrency=${String(concurrency)}`,
       `--test-timeout=${String(timeoutMs)}`,
-      '--test-force-exit',
-      ...reporterArgs,
-      ...extraArgs,
-      ...files,
     ]
-    const initialRes = spawnSync(process.execPath, initialArgs, { cwd, env, stdio: 'inherit' })
+    if (concurrency !== null) initialArgs.push(`--test-concurrency=${String(concurrency)}`)
+    if (forceExit) initialArgs.push('--test-force-exit')
+    initialArgs.push(...reporterArgs, ...extraArgs, ...files)
+
+    const initialRes = spawnSyncWithTreeKill(process.execPath, initialArgs, {
+      cwd,
+      env: { ...env, DSB_SHARD_REPORT_MODE: 'files' },
+      stdio: 'inherit',
+      timeout: initialSpawnTimeoutMs,
+    })
     if (initialRes.error) {
-      log(`run-tests-shard: failed to spawn node: ${initialRes.error.message}`)
+      const msg = initialRes.error.code === 'ETIMEDOUT'
+        ? `${label}: batch timed out after ${String(initialSpawnTimeoutMs)}ms (possible leaked open handle)`
+        : `${label}: failed to spawn node: ${initialRes.error.message}`
+      log(formatFailureAnnotation(msg, env))
       return { status: 1, flaked: [], failed: [...files] }
     }
     if (initialRes.signal) {
-      log(`run-tests-shard: terminated by signal ${initialRes.signal}`)
+      log(formatFailureAnnotation(`${label}: terminated by signal ${initialRes.signal}`, env))
       return { status: 1, flaked: [], failed: [...files] }
     }
     const initialStatus = initialRes.status ?? 1
@@ -259,40 +449,82 @@ export function runShardFiles({
 
     const { matched, unmatched } = readRecordedFailedFiles(reportPath, files, cwd)
     if (matched.length === 0 || unmatched.length > 0) {
-      log(
-        `run-tests-shard: initial run failed (exit ${String(initialStatus)}) without a complete failing-file list (matched=${String(matched.length)}, unmatched=${String(unmatched.length)}); refusing to retry`,
-      )
+      log(formatFailureAnnotation(
+        `${label}: initial run failed (exit ${String(initialStatus)}) without a complete failing-file list (matched=${String(matched.length)}, unmatched=${String(unmatched.length)}); refusing to retry`,
+        env,
+      ))
       return { status: initialStatus, flaked: [], failed: [...files] }
     }
 
     log(
-      `run-tests-shard: retrying ${String(matched.length)} failing test file(s) sequentially (up to ${String(retries)} retr${retries === 1 ? 'y' : 'ies'} each)`,
+      `${label}: retrying ${String(matched.length)} failing test file(s) sequentially (up to ${String(retries)} retr${retries === 1 ? 'y' : 'ies'} each)`,
     )
     const flaked = []
     const stillFailed = []
-    for (const file of matched) {
+    for (let fileIdx = 0; fileIdx < matched.length; fileIdx += 1) {
+      const file = matched[fileIdx]
       let passed = false
+      let lastFailureSummary = ''
       for (let attempt = 1; attempt <= retries; attempt += 1) {
-        log(`run-tests-shard: retry ${String(attempt)}/${String(retries)} — ${file}`)
+        const retryRem = remainingBudgetMs()
+        if (retryRem !== null && retryRem <= 0) {
+          lastFailureSummary = 'shared run budget exhausted before retry'
+          break
+        }
+        const baseRetryTimeoutMs = Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+          ? spawnTimeoutMs
+          : (forceExit ? batchCapMs : computeSpawnTimeoutMs(1, timeoutMs, 1, batchCapMs))
+        const attemptTimeoutMs = retryRem === null
+          ? baseRetryTimeoutMs
+          : Math.max(1, Math.min(baseRetryTimeoutMs, retryRem))
+
+        log(`${label}: retry ${String(attempt)}/${String(retries)} — ${file}`)
+        const retryDetailsPath = join(reportDir, `retry-details-${String(fileIdx)}-${String(attempt)}.txt`)
+        const retryReporterArgs = []
+        if (!hasReporterArg(extraArgs)) {
+          retryReporterArgs.push('--test-reporter=spec', '--test-reporter-destination=stdout')
+        }
+        retryReporterArgs.push(`--test-reporter=${import.meta.url}`, `--test-reporter-destination=${retryDetailsPath}`)
         const retryArgs = [
           ...baseArgs,
           '--test-concurrency=1',
           `--test-timeout=${String(timeoutMs)}`,
-          '--test-force-exit',
-          ...extraArgs,
-          file,
         ]
-        const retryRes = spawnSync(process.execPath, retryArgs, { cwd, env, stdio: 'inherit' })
+        if (forceExit) retryArgs.push('--test-force-exit')
+        retryArgs.push(...retryReporterArgs, ...extraArgs, file)
+        const retryRes = spawnSyncWithTreeKill(process.execPath, retryArgs, {
+          cwd,
+          env: { ...env, DSB_SHARD_REPORT_MODE: 'details' },
+          stdio: 'inherit',
+          timeout: attemptTimeoutMs,
+        })
         if (!retryRes.error && !retryRes.signal && retryRes.status === 0) {
           passed = true
           flaked.push(file)
-          log(formatFlakeWarning(file, attempt, retries, env))
+          log(formatFlakeWarning(file, attempt, retries, env, label))
           break
+        }
+        if (existsSync(retryDetailsPath)) {
+          const lines = readFileSync(retryDetailsPath, 'utf8')
+            .split(/\r?\n/u)
+            .map(line => line.trim())
+            .filter(Boolean)
+          if (lines.length > 0) {
+            lastFailureSummary = lines.join(' | ').slice(0, 500)
+          }
+        }
+        if (!lastFailureSummary && retryRes.error) {
+          lastFailureSummary = retryRes.error.code === 'ETIMEDOUT'
+            ? `timed out after ${String(attemptTimeoutMs)}ms (possible leaked open handle)`
+            : `spawn error: ${retryRes.error.message}`
+        } else if (!lastFailureSummary && retryRes.signal) {
+          lastFailureSummary = `terminated by signal ${retryRes.signal}`
         }
       }
       if (!passed) {
         stillFailed.push(file)
-        log(`run-tests-shard: persistent failure after ${String(retries)} retr${retries === 1 ? 'y' : 'ies'}: ${file}`)
+        const detailSuffix = lastFailureSummary ? ` — ${lastFailureSummary}` : ''
+        log(formatFailureAnnotation(`${label}: persistent failure after ${String(retries)} retr${retries === 1 ? 'y' : 'ies'}: ${file}${detailSuffix}`, env))
       }
     }
 
@@ -305,6 +537,93 @@ export function runShardFiles({
       try { rmSync(reportDir, { recursive: true, force: true }) } catch {}
     }
   }
+}
+
+export function runScopedTestBatches({
+  clean,
+  allowlisted,
+  concurrency = null,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  spawnTimeoutMs = null,
+  runBudgetMs = null,
+  defaultBudgetMs = DEFAULT_SHARD_BUDGET_MS,
+  retries = DEFAULT_RETRIES,
+  extraArgs = [],
+  cwd = PLUGIN_ROOT,
+  importModule = './test/harness-resolve.mjs',
+  env = process.env,
+  log = line => console.error(line),
+  label = 'run-tests-shard',
+}) {
+  const effectiveBudgetMs = Number.isSafeInteger(runBudgetMs) && runBudgetMs > 0
+    ? runBudgetMs
+    : (Number.isSafeInteger(spawnTimeoutMs) && spawnTimeoutMs > 0
+      ? null
+      : resolveRunBudgetMs(env, defaultBudgetMs))
+  const now = Date.now()
+  const runDeadlineMs = effectiveBudgetMs === null ? null : now + effectiveBudgetMs
+  let cleanDeadlineMs = runDeadlineMs
+  if (effectiveBudgetMs !== null && clean.length > 0 && allowlisted.length > 0) {
+    const allowlistedReserveMs = Math.min(
+      Math.floor(effectiveBudgetMs * 0.3),
+      Math.max(timeoutMs + 30_000, allowlisted.length * 120_000),
+    )
+    cleanDeadlineMs = now + Math.max(1_000, effectiveBudgetMs - allowlistedReserveMs)
+  }
+
+  let exitCode = 0
+  if (clean.length > 0) {
+    log(`${label}: running ${String(clean.length)} test file(s) without --test-force-exit`)
+    const outcome = runShardFiles({
+      files: clean,
+      forceExit: false,
+      concurrency,
+      timeoutMs,
+      spawnTimeoutMs,
+      deadlineMs: cleanDeadlineMs,
+      runBudgetMs: effectiveBudgetMs,
+      defaultBudgetMs,
+      retries,
+      extraArgs,
+      cwd,
+      importModule,
+      env,
+      log,
+      label,
+    })
+    if (outcome.status !== 0 && exitCode === 0) exitCode = outcome.status
+  }
+
+  if (allowlisted.length > 0) {
+    log(`${label}: running ${String(allowlisted.length)} allowlisted legacy test file(s) with --test-force-exit`)
+    const outcome = runShardFiles({
+      files: allowlisted,
+      forceExit: true,
+      concurrency,
+      timeoutMs,
+      spawnTimeoutMs,
+      deadlineMs: runDeadlineMs,
+      runBudgetMs: effectiveBudgetMs,
+      defaultBudgetMs,
+      retries,
+      extraArgs,
+      cwd,
+      importModule,
+      env,
+      log,
+      label,
+    })
+    if (outcome.status !== 0 && exitCode === 0) exitCode = outcome.status
+  }
+
+  return exitCode
+}
+
+export function isEntrypoint(argvPath, moduleUrl) {
+  if (!argvPath) return false
+  const a = resolve(argvPath)
+  const b = fileURLToPath(moduleUrl)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 function main(argv) {
@@ -330,16 +649,23 @@ function main(argv) {
   console.error(
     `run-tests-shard: shard ${String(opts.index)}/${String(opts.total)} — running ${String(selected.length)}/${String(allTests.length)} test files (concurrency=${String(opts.concurrency)}, timeout=${String(opts.timeoutMs)}ms, retries=${String(opts.retries)})`,
   )
-  const outcome = runShardFiles({
-    files: selected,
+  if (selected.length === 0) return
+
+  const allowlist = readForceExitAllowlist()
+  const { clean, allowlisted } = splitByForceExitAllowlist(selected, allowlist, { strict: opts.strict })
+
+  const exitCode = runScopedTestBatches({
+    clean,
+    allowlisted,
     concurrency: opts.concurrency,
     timeoutMs: opts.timeoutMs,
     retries: opts.retries,
     extraArgs: opts.extraArgs,
+    label: 'run-tests-shard',
   })
-  process.exit(outcome.status)
+  process.exit(exitCode)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntrypoint(process.argv[1], import.meta.url)) {
   main(process.argv.slice(2))
 }

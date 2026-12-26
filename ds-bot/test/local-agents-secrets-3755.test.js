@@ -3037,6 +3037,7 @@ test('R4 Auto-Review P2-1 & P2-2: openLiveSession coalesces concurrent cold open
     effectivePreset: 'workspace-write',
     model: 'default',
   })
+  adapter.live.set('s-concurrent', live)
 
   const p1 = adapter.openLiveSession(live, 's-concurrent', { model: 'default' })
   await openGate
@@ -3131,6 +3132,7 @@ test('R5 P2: concurrent openLiveSession waiter refreshes authorized memory when 
     effectivePreset: 'workspace-write',
     model: 'default',
   })
+  adapter.live.set('s-concurrent-resume-drop', live)
   const sysMsg = {
     role: 'system',
     content: [{ type: 'text', text: `System intro\n\n${previousMem}\n` }],

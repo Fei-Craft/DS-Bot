@@ -248,8 +248,11 @@ export function install(rt) {
     return { url, headers }
   }
 
+  const stoppedError = () => Object.assign(new Error('Connectors stopped'), { code: 'bot/connectors-stopped' })
+
   const gateway = async () => {
-    gateways.gw ??= createGateway({
+    if (stopped) throw stoppedError()
+    const gw = (gateways.gw ??= createGateway({
       credential: upstreamOf,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
       onUnauthorized: id => refreshConnector(id),
@@ -261,9 +264,14 @@ export function install(rt) {
         }
       },
       log: (...args) => rt.warn(...args),
-    })
-    await gateways.gw.listen()
-    return gateways.gw
+    }))
+    await gw.listen()
+    if (stopped) {
+      if (gateways.gw === gw) gateways.gw = null
+      await gw.close()
+      throw stoppedError()
+    }
+    return gw
   }
 
   const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load connectors' })
@@ -386,11 +394,13 @@ export function install(rt) {
   }
 
   async function mountOne(id) {
+    if (stopped) return
     if (isCatalogCapabilityCollision(id)) {
       await unmount(id, { invalidate: true })
       return
     }
     const fp = await fingerprint(id)
+    if (stopped) return
     if (mounts.get(id)?.fp === fp) return
     await unmount(id)
     statuses.set(id, { state: 'connecting', owner: 'mount' })
@@ -615,20 +625,28 @@ export function install(rt) {
   }
 
   async function reconcile(force = false) {
+    if (stopped) return
     lastCollidingCapIds = collidingCapabilityIdsFingerprint()
     await migrateRetiredCatalog()
+    if (stopped) return
     await resolveConnectorSecrets()
+    if (stopped) return
     for (const id of mounts.keys()) {
+      if (stopped) return
       const missing = !hasCredential(id) || isCatalogCapabilityCollision(id)
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
+      if (stopped) return
       if (entry.id === 'mail' || entry.id === 'x' || !hasCredential(entry.id)) continue
       await mountOne(entry.id)
     }
   }
   const enqueue = (work) => {
-    queue = queue.then(work).catch(error => rt.warn('ds-bot: connectors: %s', reason(error)))
+    queue = queue.then(work).catch((error) => {
+      if (stopped && error?.code === 'bot/connectors-stopped') return
+      rt.warn('ds-bot: connectors: %s', reason(error))
+    })
     return queue
   }
   const sync = (force = false) => {

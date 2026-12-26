@@ -182,6 +182,11 @@ function planSettings(content) {
 }
 
 const systemOf = body => systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+const systemSnapshotsOf = body => [
+  systemText(body.system),
+  ...(body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)),
+].filter(Boolean)
+const CAPABILITY_INTROSPECT_RE = /^\/\* mock-capability-lookup:("(?:\\.|[^"\\])*") \*\//
 
 // With Code Mode on, a request offers few tools; the prompt describes the others as functions
 // for a `run_code` script. The scenarios below know nothing of that: a call to such a tool
@@ -215,6 +220,7 @@ function decide(body) {
 
 function decideCalls(body) {
   const system = systemOf(body)
+  const systemSnapshots = systemSnapshotsOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
@@ -325,8 +331,16 @@ function decideCalls(body) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
-    if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
-    if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, tools, messages, used.input.query, resultText))]
+    if (used?.name === 'run_code') {
+      const capMatch = CAPABILITY_INTROSPECT_RE.exec(used.input?.code ?? '')
+      if (capMatch) {
+        let filter = ''
+        try { filter = JSON.parse(capMatch[1]) } catch { filter = '' }
+        return [text(capabilityReport(me, systemSnapshots, tools, messages, filter, result.is_error ? '' : resultText))]
+      }
+      return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
+    }
+    if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, systemSnapshots, tools, messages, used.input.query, resultText))]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
     const openerAt = messages.findLastIndex(m => m.role === 'user' && !isResults(m) && /^长任务\s*\d+/.test(commandText(m.content)))
     if (openerAt !== -1 && used?.name === 'list_bots') {
@@ -536,7 +550,7 @@ function decideCalls(body) {
     if ((ask = /^User: 忘掉\s*[:：]?\s*(.+)$/.exec(userLine)) && tools.has('bot_forget')) return leads ? [tool('bot_forget', { entry: ask[1].trim() })] : [text('[PASS]')]
     if ((ask = /^User: 回忆(?:\s+(.+))?$/.exec(userLine)) && tools.has('bot_recall')) return [tool('bot_recall', ask[1] ? { query: ask[1].trim() } : {})]
     // Group Sessions: the frozen brief is in the Session's first message, the lookup a tool.
-    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [capabilityLookup(tools, ask[1]) ?? text(capabilityReport(me, tools, messages, ask[1]))]
+    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [capabilityLookup(tools, ask[1]) ?? text(capabilityReport(me, systemSnapshots, tools, messages, ask[1]))]
     if ((ask = /查私聊\s*(\S*)/.exec(userLine))) return [tool('read_own_chat', ask[1] ? { query: ask[1] } : {})]
     if (/私聊聊了啥/.test(userLine)) {
       const all = messages.map(m => textOf(m.content)).join('\n')
@@ -664,7 +678,7 @@ function decideCalls(body) {
   if ((order = /^查记录\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { query: order[1].trim() })]
   if ((order = /^查锚点\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { around: order[1].trim() })]
   if ((order = /^查第\s*(\d+)\s*段/.exec(userText))) return [tool('read_own_chat', { part: Number(order[1]) })]
-  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [capabilityLookup(tools, order[1]) ?? text(capabilityReport(me, tools, messages, order[1]))]
+  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [capabilityLookup(tools, order[1]) ?? text(capabilityReport(me, systemSnapshots, tools, messages, order[1]))]
   if ((order = /^上下文里有\s*(\S+)/.exec(userText))) {
     const all = messages.slice(0, -1).map(m => textOf(m.content)).join('\n')
     return [text(all.includes(order[1]) ? `上下文里有「${order[1]}」。` : `上下文里没有「${order[1]}」。`)]
@@ -917,31 +931,121 @@ function memoryReview(request) {
 // Schemas of MCP tools are not sent with Code Mode on or while they load on demand, so look
 // them up first, the way a model would.
 function capabilityLookup(tools, filter) {
-  const name = ['tool_search', 'mcp_search'].find(entry => tools.has(entry))
-  return name && tool(name, { query: filter })
+  if (tools.has('tool_search')) {
+    return tool('tool_search', { query: filter, namespace: 'mcp', limit: 25, unlock: false })
+  }
+  if (tools.has('mcp_search')) {
+    return tool('mcp_search', { query: filter, limit: 50 })
+  }
+  if (tools.has('run_code')) {
+    const encoded = JSON.stringify(filter ?? '')
+    return tool('run_code', {
+      code: `/* mock-capability-lookup:${encoded} */\nreturn ALL_TOOLS.map(t => t.name).filter(n => n.startsWith('mcp__') && n.includes(${encoded})).sort()`,
+      description: 'List available MCP tools',
+    })
+  }
+  return undefined
 }
 
-// The skills a model would know of: the latest full catalog with the later changes applied
-// (src/host/skill-catalog-diff.js writes both).
-function visibleSkills(messages) {
+// Extract inline `mcp__*` tool names from the latest `# Available MCP tools (on-demand)` catalog
+// section across system snapshots and current-turn texts in chronological order. Each later
+// system snapshot supersedes the previous one (clearing the catalog if the section was removed),
+// while turn-level reminders only replace the catalog when they carry the heading.
+function latestLazyMcpCatalogTools(systemSnapshots, turnTexts = []) {
+  let latest = []
+  const pattern = /(?:^|\n)# Available MCP tools \(on-demand\)\r?\n([\s\S]*?)(?=\r?\n(?:#{1,6} |<\/)|$)/g
+  const parseSection = (body) => {
+    const names = []
+    let inList = false
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (line.startsWith('- ')) {
+        inList = true
+        const colon = line.indexOf('): ')
+        if (colon === -1) continue
+        const list = line.slice(colon + 3).replace(/,\s*…[\s\S]*$/, '')
+        for (const item of list.split(', ')) {
+          const name = item.trim()
+          if (name.startsWith('mcp__')) names.push(name)
+        }
+      } else if (inList) {
+        break
+      }
+    }
+    return names
+  }
+  for (const snapshot of systemSnapshots) {
+    const matches = [...String(snapshot ?? '').matchAll(pattern)]
+    latest = matches.length > 0 ? parseSection(matches.at(-1)[1]) : []
+  }
+  for (const text of turnTexts) {
+    for (const match of String(text ?? '').matchAll(pattern)) {
+      latest = parseSection(match[1])
+    }
+  }
+  return latest
+}
+
+// Replay full `<available_skills>` catalogs and compact lossless skill-catalog diffs
+// (`src/host/skill-catalog-diff.js`) in chronological order to get the active skill map.
+function resolveCatalogSkills(messages) {
   const skills = new Map()
-  const add = lines => { for (const [, name, description] of lines.matchAll(/^- `([^`]+)`: (.*)$/gm)) skills.set(name, description) }
-  for (const value of messages.flatMap(m => textBlocks(m.content))) {
-    for (const [, full, changes] of value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>|The available skill catalog changed relative to([\s\S]*?)<\/system-reminder>/g)) {
-      if (full !== undefined) skills.clear()
-      add(full ?? changes)
-      const removed = /^Removed skills[^:]*: (.*)$/m.exec(changes ?? '')?.[1] ?? ''
-      for (const [, name] of removed.matchAll(/`([^`]+)`/g)) skills.delete(name)
+  const pattern = /(?:<available_skills>([\s\S]*?)<\/available_skills>|<system-reminder>\r?\nThe available skill catalog changed relative to the earlier skill list in this session\.([\s\S]*?)<\/system-reminder>)/g
+  for (const message of messages) {
+    for (const block of textBlocks(message.content)) {
+      for (const match of block.matchAll(pattern)) {
+        if (match[1] !== undefined) {
+          skills.clear()
+          for (const line of match[1].split(/\r?\n/)) {
+            const entry = /^- `([^`]+)`: ?(.*)$/.exec(line.trim())
+            if (entry) skills.set(entry[1], entry[2])
+          }
+          continue
+        }
+        let section = null
+        for (const rawLine of match[2].split(/\r?\n/)) {
+          const line = rawLine.trim()
+          if (line === 'Added skills:' || line === 'Updated skills:') {
+            section = 'entries'
+            continue
+          }
+          const removed = /^Removed skills \(no longer available\): (.+)$/.exec(line)
+          if (removed) {
+            section = null
+            for (const [, name] of removed[1].matchAll(/`([^`]+)`/g)) skills.delete(name)
+            continue
+          }
+          if (section === 'entries') {
+            const entry = /^- `([^`]+)`: ?(.*)$/.exec(line)
+            if (entry) {
+              skills.set(entry[1], entry[2])
+              continue
+            }
+          }
+          section = null
+        }
+      }
     }
   }
   return skills
 }
 
-// The MCP tools in this request or found by the lookup, and the skills, both limited to
-// names that contain `filter`.
-function capabilityReport(me, tools, messages, filter, found = '') {
-  const skills = [...visibleSkills(messages)].filter(([name]) => name.includes(filter)).map(([name, description]) => `${name}（${description}）`)
-  const mcp = [...new Set([...tools, ...found.match(/mcp__[\w-]+/g) ?? []])].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
+// The MCP tools in this request (eager tool schemas, lookup results, or on-demand lazy catalog)
+// and the entries of the latest skill catalog (including compact lossless diffs),
+// both limited to names that contain `filter`.
+function capabilityReport(me, systemSnapshots, tools, messages, filter, found) {
+  const skills = [...resolveCatalogSkills(messages).entries()]
+    .filter(([name]) => name.includes(filter))
+    .map(([name, description]) => `${name}（${description}）`)
+  const mcpSources = [...tools].filter(name => name.startsWith('mcp__'))
+  if (found !== undefined) {
+    mcpSources.push(...(found.match(/mcp__[\w-]+/g) ?? []))
+  } else {
+    const lastNonUser = messages.findLastIndex(m => m.role !== 'user')
+    const turnTexts = messages.slice(lastNonUser + 1).flatMap(m => textBlocks(m.content))
+    mcpSources.push(...latestLazyMcpCatalogTools(systemSnapshots, turnTexts))
+  }
+  const mcp = [...new Set(mcpSources)].filter(name => name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`
 }
 

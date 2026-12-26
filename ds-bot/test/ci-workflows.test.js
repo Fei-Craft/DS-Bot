@@ -352,6 +352,22 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(testWf.jobs['test-browser'])
     const browserSaveHarness = testWf.jobs['test-browser'].steps.find((s) => s.name === 'Save DSH test harness')
     assert.match(String(browserSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
+    assert.ok(testWf.jobs['test-smoke'])
+    assert.equal(testWf.jobs['test-smoke']['runs-on'], 'ubuntu-latest')
+    const smokeRunStep = testWf.jobs['test-smoke'].steps.find((s) => String(s.run || '').includes('dev/smoke.mjs'))
+    assert.ok(smokeRunStep, 'test-smoke must invoke ds-bot/dev/smoke.mjs')
+    const smokeDumpIndex = testWf.jobs['test-smoke'].steps.findIndex((s) => s.name === 'Dump mock-LLM smoke logs on failure')
+    const smokeStopIndex = testWf.jobs['test-smoke'].steps.findIndex((s) => String(s.run || '').includes('dev/bench.sh') && String(s.run || '').includes('stop'))
+    assert.ok(smokeDumpIndex !== -1, 'test-smoke must dump bench logs on failure')
+    const smokeDumpStep = testWf.jobs['test-smoke'].steps[smokeDumpIndex]
+    assert.equal(smokeDumpStep?.if, 'failure()', 'test-smoke log dump step must run on failure()')
+    assert.match(String(smokeDumpStep?.run || ''), /web\.log/u)
+    assert.match(String(smokeDumpStep?.run || ''), /mock\.out/u)
+    assert.match(String(smokeDumpStep?.run || ''), /mock\.jsonl/u)
+    assert.match(String(smokeDumpStep?.run || ''), /token=/u, 'test-smoke log dump step must redact token= lines')
+    assert.ok(smokeStopIndex > smokeDumpIndex, 'test-smoke log dump step must run before Stop mock-LLM bench')
+    const smokeStopStep = testWf.jobs['test-smoke'].steps[smokeStopIndex]
+    assert.equal(smokeStopStep?.if, 'always()', 'test-smoke must stop bench processes in an always() cleanup step')
     assert.ok(testWf.jobs['test-windows'])
     assert.equal(testWf.jobs['test-windows']['runs-on'], 'windows-latest')
     assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4, 5, 6])
@@ -376,6 +392,25 @@ describe('CI workflow separation and path classification', () => {
     assert.match(milestoneRun, /--head-ref HEAD/u)
     assert.equal(testWf.jobs['pr-guard'], undefined, 'label/milestone merge guard must stay isolated in pr-merge-guard.yml')
     assert.ok(testWf.jobs['app-windows'])
+    for (const jobId of ['test', 'test-windows', 'test-node22', 'app', 'app-windows']) {
+      const fetchStep = testWf.jobs[jobId].steps.find((s) => s.name === 'Fetch PR base ref for allowlist guard')
+      assert.ok(fetchStep, `test.yml job ${jobId} must fetch the PR base ref for the force-exit allowlist guard`)
+      assert.match(String(fetchStep.if || ''), /github\.event_name == 'pull_request'/u)
+      assert.match(String(fetchStep.run || ''), /git rev-parse --verify --quiet HEAD\^2/u)
+      assert.match(String(fetchStep.run || ''), /git fetch --no-tags --depth=1 origin "\$BASE_REF:refs\/remotes\/origin\/\$BASE_REF"/u)
+    }
+    for (const jobId of ['app-package', 'app-package-macos']) {
+      const fetchStep = pkgWf.jobs[jobId].steps.find((s) => s.name === 'Fetch PR base ref for allowlist guard')
+      assert.ok(fetchStep, `package.yml job ${jobId} must fetch the PR base ref for the force-exit allowlist guard`)
+      assert.match(String(fetchStep.if || ''), /github\.event_name == 'pull_request'/u)
+      assert.match(String(fetchStep.run || ''), /git rev-parse --verify --quiet HEAD\^2/u)
+      assert.match(String(fetchStep.run || ''), /git fetch --no-tags --depth=1 origin "\$BASE_REF:refs\/remotes\/origin\/\$BASE_REF"/u)
+    }
+    const linuxTestStep = testWf.jobs.test.steps.find((s) => String(s.run || '').includes('scripts/run-tests.mjs'))
+    assert.equal(linuxTestStep?.env?.TEST_SHARD_BATCH_TIMEOUT_MS, '720000', 'sharded Linux test job must cap shared run budget at 12m inside its 15m job timeout')
+    const node22TestStep = testWf.jobs['test-node22'].steps.find((s) => String(s.run || '').trim() === 'npm test')
+    assert.equal(node22TestStep?.env?.TEST_SHARD_BATCH_TIMEOUT_MS, '1260000', 'unsharded test-node22 job must set shared run budget to 21m inside its 25m job timeout')
+    assert.equal(winShardRun?.env?.TEST_SHARD_BATCH_TIMEOUT_MS, '1260000', 'sharded test-windows job must set shared run budget to 21m inside its 25m job timeout')
     assert.equal(testWf.jobs['app-package'], undefined)
     assert.equal(testWf.jobs['app-package-macos'], undefined)
     assert.equal(testWf.jobs['app-package-linux'], undefined)
@@ -1053,6 +1088,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(heavy.checkout_ref, '')
     assert.equal(fast.ds_bot, 'true')
     assert.equal(fast.ds_bot_browser, 'false')
+    assert.equal(fast.ds_bot_smoke, 'true')
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.node22, 'false')
     assert.equal(fast.app_unit, 'true')
@@ -1075,6 +1111,28 @@ describe('CI workflow separation and path classification', () => {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot_browser, 'true', `${file} must trigger ds_bot_browser`)
       assert.equal(fast.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
+    }
+  })
+
+  it('triggers test-smoke on smoke-loaded ds-bot host, entry, shared, and dev files only', () => {
+    for (const file of [
+      'ds-bot/index.js',
+      'ds-bot/plugin.js',
+      'ds-bot/cordis.patch.yml',
+      'ds-bot/code-mode.js',
+      'ds-bot/web-search.js',
+      'ds-bot/web-fetch.js',
+      'ds-bot/src/host/turns.js',
+      'ds-bot/src/shared/agent-routes.js',
+      'ds-bot/dev/smoke.mjs',
+      'ds-bot/dev/bench.sh',
+    ]) {
+      const res = runClassifier('test.yml', [file])
+      assert.equal(res.ds_bot_smoke, 'true', `${file} must trigger ds_bot_smoke`)
+    }
+    for (const file of ['ds-bot/src/client/themes.js', 'mobile/src/App.tsx', 'app/ui/src/App.jsx']) {
+      const res = runClassifier('test.yml', [file])
+      assert.equal(res.ds_bot_smoke, 'false', `${file} must not trigger ds_bot_smoke on everyday PRs`)
     }
   })
 
@@ -1184,6 +1242,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.release_pr, expectReleasePr ? 'true' : 'false')
       assert.equal(fast.ds_bot, 'true')
       assert.equal(fast.ds_bot_browser, 'true')
+      assert.equal(fast.ds_bot_smoke, 'true')
       assert.equal(fast.ds_bot_win, 'true')
       assert.equal(fast.node22, 'true')
       assert.equal(fast.app_unit, 'true')
@@ -1905,7 +1964,7 @@ describe('CI workflow separation and path classification', () => {
 })
 
 describe('draft pull request light mode and manual draft full runs', () => {
-  it('exposes the force_full workflow_call input, gates all 12 heavy jobs on draft_light, and keeps the required Test result contract', () => {
+  it('exposes the force_full workflow_call input, gates all 13 heavy jobs on draft_light, and keeps the required Test result contract', () => {
     const wf = loadWorkflow('test.yml')
 
     assert.deepEqual(wf.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'])
@@ -1925,7 +1984,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const heavyJobs = Object.keys(wf.jobs)
       .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
       .sort()
-    assert.equal(heavyJobs.length, 12)
+    assert.equal(heavyJobs.length, 13)
     for (const jobId of heavyJobs) {
       assert.match(
         String(wf.jobs[jobId].if || ''),
@@ -1983,7 +2042,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
     assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
     assert.equal(forced.full, 'true')
-    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'link', 'cloud_auth', 'telemetry', 'docker']) {
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_smoke', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'link', 'cloud_auth', 'telemetry', 'docker']) {
       assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
     }
 
@@ -2098,6 +2157,28 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const missing = runResultCheck({ outputs: { ds_bot: '' } })
     assert.notEqual(missing.status, 0)
     assert.match(missing.text, /unexpected requirement flag ''/)
+  })
+
+  it('caps unsharded runner budgets below job timeout-minutes in browser and release workflows', () => {
+    const testWf = loadWorkflow('test.yml')
+    const browserJob = testWf.jobs['test-browser']
+    assert.ok(browserJob, 'test.yml: missing test-browser job')
+    const browserStep = browserJob.steps.find(step => step.name === 'Browser tests')
+    assert.ok(browserStep, 'test.yml: missing Browser tests step in test-browser')
+    const browserBudgetMs = Number(browserStep.env?.TEST_SHARD_BATCH_TIMEOUT_MS)
+    assert.equal(browserBudgetMs, 1_200_000)
+    assert.ok(browserBudgetMs < browserJob['timeout-minutes'] * 60_000)
+
+    for (const filename of ['release.yml', 'alpha-release.yml']) {
+      const wf = loadWorkflow(filename)
+      const packJob = wf.jobs['pack-plugin']
+      assert.ok(packJob, `${filename}: missing pack-plugin job`)
+      const testStep = packJob.steps.find(step => String(step.run || '').trim() === 'npm test')
+      assert.ok(testStep, `${filename}: missing npm test step in pack-plugin`)
+      const budgetMs = Number(testStep.env?.TEST_SHARD_BATCH_TIMEOUT_MS)
+      assert.equal(budgetMs, 900_000)
+      assert.ok(budgetMs < packJob['timeout-minutes'] * 60_000)
+    }
   })
 })
 

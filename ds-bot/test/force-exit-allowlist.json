@@ -1,0 +1,26 @@
+{
+  "description": "Legacy ds-bot test files that currently leave open handles on exit and require --test-force-exit. Do not add new entries; fix leaks and remove files from this list.",
+  "maxFiles": 20,
+  "files": [
+    "test/browser-plugin-surface-3543.test.js",
+    "test/capabilities-parallel-1406.test.js",
+    "test/cloud-account.test.js",
+    "test/connectors-slack-flow.test.js",
+    "test/discord-gateway.test.js",
+    "test/external-api.test.js",
+    "test/group-room-durability-cancel.test.js",
+    "test/group-room-durability-fifo.test.js",
+    "test/group-room-durability-recovery.test.js",
+    "test/group-room-durability-stop.test.js",
+    "test/group-work.test.js",
+    "test/im-qq.test.js",
+    "test/im.test.js",
+    "test/local-agent-cwd-3103.test.js",
+    "test/local-agent-session-cwd-3153.test.js",
+    "test/local-agents.test.js",
+    "test/session-pool.test.js",
+    "test/settings-search.test.js",
+    "test/web-dm-send-durability.test.js",
+    "test/xai-plan.test.js"
+  ]
+}

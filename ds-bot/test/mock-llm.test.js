@@ -172,6 +172,81 @@ test('mock-llm strips conversation-layer memory blocks and reads latest group Me
   assert.deepEqual(groupAdmin.tools.map(used => used.name), ['bot_remember'])
 })
 
+test('mock-llm capabilityReport applies compact skill-catalog diffs and full replacements', async (t) => {
+  const url = await startMock(t)
+  const baseline = '<system-reminder>\nA skill is a reusable set of task-specific instructions.\n\n<available_skills>\n- `base-skill`: Base skill\n</available_skills>\n</system-reminder>'
+  const addedDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nAdded skills:\n- `smoke-guide`: Smoke test skill\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+  const updatedDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nUpdated skills:\n- `smoke-guide`: Updated smoke skill\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+  const removedDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nRemoved skills (no longer available): `smoke-guide`\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+
+  const added = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+  ], ['mcp__smoke-echo__echo'])
+  assert.equal(added.text, 'Bot 能力：工具 mcp__smoke-echo__echo；技能 smoke-guide（Smoke test skill）')
+
+  const updated = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+    { role: 'assistant', content: added.text },
+    { role: 'user', content: `查能力 smoke\n${updatedDiff}` },
+  ], ['mcp__smoke-echo__echo'])
+  assert.equal(updated.text, 'Bot 能力：工具 mcp__smoke-echo__echo；技能 smoke-guide（Updated smoke skill）')
+
+  const removed = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+    { role: 'assistant', content: added.text },
+    { role: 'user', content: `查能力 smoke\n${removedDiff}` },
+  ], [])
+  assert.equal(removed.text, 'Bot 能力：工具 无；技能 无')
+
+  const replaced = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${addedDiff}` },
+    { role: 'assistant', content: added.text },
+    { role: 'user', content: '查能力 smoke\n<system-reminder>\n<available_skills>\n- `base-skill`: Base skill\n</available_skills>\n</system-reminder>' },
+  ], [])
+  assert.equal(replaced.text, 'Bot 能力：工具 无；技能 无')
+
+  // An empty-description entry in Added/Updated skills must be preserved and must not reset
+  // section parsing and drop subsequent entries in the same section.
+  const emptyDescDiff = '<system-reminder>\nThe available skill catalog changed relative to the earlier skill list in this session. All other previously listed skills remain available unchanged.\n\nAdded skills:\n- `smoke-empty`: \n- `smoke-after`: Follows empty description\n\nCall the `skill` tool with the exact skill name before acting on a matching task.\n</system-reminder>'
+  const withEmptyDesc = await call(url, [
+    { role: 'user', content: `${baseline}\n你好` },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: `查能力 smoke\n${emptyDescDiff}` },
+  ], [])
+  assert.equal(withEmptyDesc.text, 'Bot 能力：工具 无；技能 smoke-empty（）, smoke-after（Follows empty description）')
+})
+
+test('mock-llm capabilityReport lets deferred MCP catalog replace pinned baseline system catalog', async (t) => {
+  const url = await startMock(t)
+  const baselineCatalog = '# Available MCP tools (on-demand)\n- alpha (1 tool): mcp__alpha__one\n- beta (1 tool): mcp__beta__two'
+  const deferredCatalog = '# Available MCP tools (on-demand)\n- beta (1 tool): mcp__beta__two'
+
+  // Unchanged from baseline: system catalog is reported.
+  const unchanged = await call(url, [
+    { role: 'system', content: baselineCatalog },
+    { role: 'user', content: '查能力 mcp__' },
+  ], [])
+  assert.equal(unchanged.text, 'Bot 能力：工具 mcp__alpha__one, mcp__beta__two；技能 无')
+
+  // Alpha detached mid-session: pinned baseline remains in system while current-turn deferred context
+  // carries only beta; capabilityReport must replace baseline instead of unioning alpha back in.
+  const updated = await call(url, [
+    { role: 'system', content: baselineCatalog },
+    { role: 'user', content: '你好' },
+    { role: 'assistant', content: '收到' },
+    { role: 'user', content: [{ type: 'text', text: '查能力 mcp__' }, { type: 'text', text: deferredCatalog }] },
+  ], [])
+  assert.equal(updated.text, 'Bot 能力：工具 mcp__beta__two；技能 无')
+})
+
 // The texts come from the code that writes them for a Bot, so a new wording there fails here.
 test('查能力 reports the skills of the last full catalog with the later changes applied', async t => {
   const url = await startMock(t)
@@ -189,4 +264,45 @@ test('查能力 reports the skills of the last full catalog with the later chang
   assert.equal(await seen(full, changes), 'demo-a（First, rewritten）, demo-c（Third）')
   assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
   assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
+})
+
+test('查能力 uses MCP namespace and raised limits for tool_search/mcp_search and falls back to run_code in non-layered Code Mode', async t => {
+  const url = await startMock(t)
+
+  const toolSearchOut = await call(url, [{ role: 'user', content: '查能力' }], ['tool_search', 'run_code'])
+  assert.deepEqual(toolSearchOut.tools.map(u => ({ name: u.name, input: u.input })), [
+    { name: 'tool_search', input: { query: '', namespace: 'mcp', limit: 25, unlock: false } },
+  ])
+
+  const mcpSearchOut = await call(url, [{ role: 'user', content: '查能力 alpha' }], ['mcp_search'])
+  assert.deepEqual(mcpSearchOut.tools.map(u => ({ name: u.name, input: u.input })), [
+    { name: 'mcp_search', input: { query: 'alpha', limit: 50 } },
+  ])
+
+  // Non-layered Code Mode (only run_code offered, no tool_search/mcp_search) introspects ALL_TOOLS
+  // via run_code and formats the result as a capabilityReport instead of "Code-mode ok: ...".
+  const codeOnlyOut = await call(url, [{ role: 'user', content: '查能力 alpha' }], ['run_code'])
+  assert.equal(codeOnlyOut.tools.length, 1)
+  assert.equal(codeOnlyOut.tools[0].name, 'run_code')
+  assert.match(codeOnlyOut.tools[0].input.code, /ALL_TOOLS/u)
+  const report = await call(url, [
+    { role: 'user', content: '查能力 alpha' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: codeOnlyOut.tools[0].id, name: 'run_code', input: codeOnlyOut.tools[0].input }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: codeOnlyOut.tools[0].id, content: '["mcp__alpha__one","mcp__alpha__two"]\n[Script completed · 0.0 s · 0 calls · no log]' }] },
+  ], ['run_code'])
+  assert.equal(report.text, 'Bot 能力：工具 mcp__alpha__one, mcp__alpha__two；技能 无')
+})
+
+test('mock-llm clears lazy MCP catalog when a later in-history system message omits the section', async t => {
+  const url = await startMock(t)
+  const baselineCatalog = '# Available MCP tools (on-demand)\n- alpha (1 tool): mcp__alpha__one'
+
+  const cleared = await call(url, [
+    { role: 'system', content: baselineCatalog },
+    { role: 'user', content: '你好' },
+    { role: 'assistant', content: '收到' },
+    { role: 'system', content: 'You are Bot, a Bot on the user\'s team.' },
+    { role: 'user', content: '查能力 mcp__' },
+  ], [])
+  assert.equal(cleared.text, 'Bot 能力：工具 无；技能 无')
 })

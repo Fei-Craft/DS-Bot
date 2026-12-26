@@ -1,0 +1,12 @@
+{
+  "description": "Legacy app test files that currently leave open handles on exit and require --test-force-exit. Do not add new entries; fix leaks and remove files from this list.",
+  "maxFiles": 6,
+  "files": [
+    "test/dsh-settings-parity.test.mjs",
+    "test/host.test.mjs",
+    "test/long-session-perf.test.mjs",
+    "test/markdown-streaming.test.mjs",
+    "test/socket-tos-guard.test.mjs",
+    "test/streaming-render-count.test.mjs"
+  ]
+}

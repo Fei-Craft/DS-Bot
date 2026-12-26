@@ -263,7 +263,10 @@ async function startHttpServer(t, handler) {
     server.listen(0, '127.0.0.1', resolve)
     server.on('error', reject)
   })
-  t.after(() => new Promise(done => server.close(() => done())))
+  t.after(() => new Promise((done) => {
+    server.closeAllConnections?.()
+    server.close(() => done())
+  }))
   return { baseUrl: `http://127.0.0.1:${server.address().port}` }
 }
 
@@ -667,7 +670,7 @@ test('folder Watch diffs created/modified/deleted files and blocks home, private
   writeFileSync(join(b1Dir, 'existing.txt'), 'v1')
   writeFileSync(join(privDir, 'secret.txt'), 'TOP_SECRET')
   symlinkSync(join(privDir, 'secret.txt'), join(b1Dir, 'escape-link.txt'))
-  symlinkSync(privDir, join(b1Dir, 'escape-dir'))
+  symlinkSync(privDir, join(b1Dir, 'escape-dir'), process.platform === 'win32' ? 'junction' : undefined)
 
   const createdFolder = await h.runTool('watch', {
     kind: 'folder',
