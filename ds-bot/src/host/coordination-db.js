@@ -23,7 +23,6 @@ const MAX_BUSY_RETRY_WAIT_MS = 100
 const SYNC_RETRY_EXTRA_BUDGET_MS = 250
 const BUSY_WARN_MIN_INTERVAL_MS = 5000
 const WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
-const SYNCHRONOUS_MODES = Object.freeze(['FULL', 'NORMAL', 'OFF'])
 
 function sleepSyncMs(ms) {
   const delay = Math.max(0, Math.trunc(ms))
@@ -614,7 +613,6 @@ export function openCoordinationDb({
   busyRetryBaseMs = DEFAULT_BUSY_RETRY_BASE_MS,
   busyRetryBudgetMs,
   journalMode,
-  synchronous,
   now = Date.now,
   idGenerator = randomUUID,
   onWarn,
@@ -644,12 +642,6 @@ export function openCoordinationDb({
     : journalMode === 'WAL'
       ? 'WAL'
       : (IS_WINDOWS ? 'DELETE' : 'WAL')
-  const envSynchronous = process.env.DSB_TEST_COORD_SYNC
-  const effectiveSynchronous = synchronous !== undefined
-    ? oneOf(synchronous, SYNCHRONOUS_MODES, 'synchronous')
-    : (typeof envSynchronous === 'string' && envSynchronous !== ''
-        ? oneOf(envSynchronous, SYNCHRONOUS_MODES, 'DSB_TEST_COORD_SYNC')
-        : 'FULL')
   if (writeFence !== undefined && typeof writeFence !== 'function') {
     throw new CoordinationError('coordination/invalid_argument', 'openCoordinationDb writeFence must be a function')
   }
@@ -1080,7 +1072,7 @@ export function openCoordinationDb({
             execWithBusyRetry(conn, () => conn.exec('PRAGMA journal_mode = WAL'), { label: 'PRAGMA journal_mode = WAL' })
             conn.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT}`)
           }
-          conn.exec(`PRAGMA synchronous = ${effectiveSynchronous}`)
+          conn.exec('PRAGMA synchronous = FULL')
         }
         if (version < SCHEMA_VERSION) {
           schemaTransaction(() => {
@@ -1221,14 +1213,18 @@ export function openCoordinationDb({
   const preparedCache = new Map()
   const prepareCached = (sql) => {
     let cached = preparedCache.get(sql)
-    if (cached === undefined) {
-      cached = db.prepare(sql)
-      if (preparedCache.size >= MAX_PREPARED_CACHE) {
-        const oldest = preparedCache.keys().next().value
-        if (oldest !== undefined) preparedCache.delete(oldest)
-      }
+    if (cached !== undefined) {
+      // Refresh LRU recency so frequently executed statements are never evicted by FIFO.
+      preparedCache.delete(sql)
       preparedCache.set(sql, cached)
+      return cached
     }
+    cached = db.prepare(sql)
+    if (preparedCache.size >= MAX_PREPARED_CACHE) {
+      const oldest = preparedCache.keys().next().value
+      if (oldest !== undefined) preparedCache.delete(oldest)
+    }
+    preparedCache.set(sql, cached)
     return cached
   }
 

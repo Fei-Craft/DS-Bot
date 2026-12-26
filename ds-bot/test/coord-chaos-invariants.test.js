@@ -377,7 +377,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
   it('foreground receiveMessage(result/answer) and reconciler wake uniformly across all wait kinds (call, ask, approval, user_question, secret)', () => {
     for (const waitKind of ['call', 'ask', 'approval', 'user_question', 'secret']) {
       const home = makeHome(`fg-nonblock-${waitKind}`)
-      const db = openCoordinationDb({ home, synchronous: 'OFF' })
+      const db = openCoordinationDb({ home })
       openDbs.push(db)
 
       const { work: fg } = db.ensureForegroundWork({ botId: 'main', sessionId: 'sess-main' })
@@ -442,7 +442,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 
   it('reconcileRuntimeInvariants skips works reserved with pendingSessionBind until atomic bind+enqueue', async () => {
     const home = makeHome('pending-session-bind')
-    const db = openCoordinationDb({ home, synchronous: 'OFF' })
+    const db = openCoordinationDb({ home })
     openDbs.push(db)
 
     const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
@@ -488,7 +488,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 
   it('startup recovery binds pendingSessionBind delegations interrupted by crash instead of failing them as unresolvable', async () => {
     const home = makeHome('restart-pending-bind')
-    const db = openCoordinationDb({ home, synchronous: 'OFF' })
+    const db = openCoordinationDb({ home })
     openDbs.push(db)
 
     const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
@@ -526,7 +526,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 
   it('reconcileScheduler does not spin waiting non-foreground works that have active DSH runningJobs or subagents', async () => {
     const home = makeHome('external-wait-skip')
-    const db = openCoordinationDb({ home, synchronous: 'OFF' })
+    const db = openCoordinationDb({ home })
     openDbs.push(db)
 
     const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
@@ -565,7 +565,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 
   it('reconcileRuntimeInvariants cancels stale required call waits on idle foreground works and wakes unread results', () => {
     const home = makeHome('idle-stale-wait')
-    const db = openCoordinationDb({ home, synchronous: 'OFF' })
+    const db = openCoordinationDb({ home })
     openDbs.push(db)
 
     const { work: fg } = db.ensureForegroundWork({ botId: 'main', sessionId: 'sess-main' })
@@ -608,7 +608,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 
   it('level-triggered periodic reconciler gates on startup adoption and heals missing ready tokens afterwards', async () => {
     const home = makeHome('periodic-reconcile')
-    const db = openCoordinationDb({ home, synchronous: 'OFF' })
+    const db = openCoordinationDb({ home })
     openDbs.push(db)
 
     const env = createMockRuntime(db, { reconcileIntervalMs: 50 })
@@ -651,7 +651,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 
   it('adoptActiveDelivery fails closed to needs_verification (without deadlock or duplicate key) when parked message vanished from live inbox', async () => {
     const home = makeHome('adopt-vanished-parked')
-    const db = openCoordinationDb({ home, synchronous: 'OFF' })
+    const db = openCoordinationDb({ home })
     openDbs.push(db)
 
     const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
@@ -728,7 +728,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
     for (const seed of seeds) {
       const rng = createRng(seed)
       const home = makeHome(`seed-${seed}`)
-      let db = openCoordinationDb({ home, synchronous: 'OFF' })
+      let db = openCoordinationDb({ home })
       openDbs.push(db)
 
       let env = createMockRuntime(db, { reconcileIntervalMs: 0, asyncQueueChance: 0.35, rng })
@@ -900,7 +900,7 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
           env.dispose()
           db.close()
 
-          db = openCoordinationDb({ home, synchronous: 'OFF' })
+          db = openCoordinationDb({ home })
           openDbs.push(db)
           env = createMockRuntime(db, { reconcileIntervalMs: 0, asyncQueueChance: 0.35, rng })
           for (const [k, v] of savedSessions) {

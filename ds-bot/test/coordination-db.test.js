@@ -614,7 +614,7 @@ test('unified waits (approval, user_question, secret) and privacy boundary enfor
 })
 
 test('hard-signal no-progress detection: allows 1000 progressing steps, pauses only stagnant chain, and supports resume', (t) => {
-  const { db } = makeDb(t, { synchronous: 'OFF' })
+  const { db } = makeDb(t)
   const chain1Root = db.createWork({ botId: 'botA', kind: 'task', title: 'chain1' }).work
   const chain1Child = db.createWork({
     botId: 'botB',

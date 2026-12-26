@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
-import { CoordinationError, SCHEMA_VERSION, openCoordinationDb } from '../src/host/coordination-db.js'
+import { SCHEMA_VERSION, openCoordinationDb } from '../src/host/coordination-db.js'
 import { createApiAuth } from '../src/host/api/auth.js'
 import { MAX_MEM_RUNS, createRunCoordinator } from '../src/host/api/runs.js'
 
@@ -45,7 +45,6 @@ test('Fix A: ackInbox & ackInboxWaking use idx_inbox_unread, touch only unread r
   let realSqlite
   const db = openCoordinationDb({
     path: dbPath,
-    synchronous: 'OFF',
     openDatabase: (p, opts) => {
       realSqlite = opts ? new DatabaseSync(p, opts) : new DatabaseSync(p)
       return realSqlite
@@ -149,7 +148,7 @@ test('Fix A: ackInbox & ackInboxWaking use idx_inbox_unread, touch only unread r
 test('Fix A/D migration: idx_inbox_idempotency and idx_works_api_run upgrade existing v4 DBs idempotently', (t) => {
   const dir = tempDir('dsb-perf-mig-')
   const dbPath = join(dir, 'coordination.sqlite')
-  const first = openCoordinationDb({ path: dbPath, synchronous: 'OFF' })
+  const first = openCoordinationDb({ path: dbPath })
   first.close()
 
   const listNewIndexes = conn => conn.prepare(
@@ -170,7 +169,7 @@ test('Fix A/D migration: idx_inbox_idempotency and idx_works_api_run upgrade exi
   t.after(() => ro.close())
   assert.equal(ro.schemaVersion(), SCHEMA_VERSION)
 
-  const upgraded = openCoordinationDb({ path: dbPath, synchronous: 'OFF' })
+  const upgraded = openCoordinationDb({ path: dbPath })
   t.after(() => upgraded.close())
   assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION)
 
@@ -186,7 +185,6 @@ test('Fix B: hot coordination-db operations cache prepared statements and do not
   let counting = false
   const db = openCoordinationDb({
     home: dir,
-    synchronous: 'OFF',
     openDatabase: (p, opts) => {
       const real = opts ? new DatabaseSync(p, opts) : new DatabaseSync(p)
       return wrapSqlite(real, {
@@ -365,7 +363,7 @@ test('Fix C: WAL mode sets journal_size_limit = 64 MiB and close() checkpoints W
 test('Fix D: listApiRunWorks & findWorkByTaskId bypass >1000 non-API works via idx_works_api_run, and api/runs.js bounds memRuns', async (t) => {
   const dir = tempDir('dsb-perf-fix-d-')
   const dbPath = join(dir, 'coordination.sqlite')
-  const db = openCoordinationDb({ path: dbPath, synchronous: 'OFF' })
+  const db = openCoordinationDb({ path: dbPath })
   t.after(() => db.close())
 
   // Create 3 API runs BEFORE 1,200 newer non-API works (old `listWorks({ limit: 1000 })` would drop all 3!)
@@ -657,13 +655,139 @@ test('Fix D: listApiRunWorks & findWorkByTaskId bypass >1000 non-API works via i
   assert.equal(liveSendCount, 5)
 })
 
-test('Fix E: synchronous pragma defaults strictly to FULL, supports allowlisted opt-in & env var, and rejects invalid values', (t) => {
+test('Fix B LRU: prepareCached promotes hits so hot statements survive >256 distinct dynamic queries', (t) => {
+  const dir = tempDir('dsb-perf-lru-')
+  const preparedSqls = []
+  let tracking = false
+  const db = openCoordinationDb({
+    home: dir,
+    openDatabase: (p, opts) => {
+      const real = opts ? new DatabaseSync(p, opts) : new DatabaseSync(p)
+      return wrapSqlite(real, {
+        onPrepare(sql, run) {
+          if (tracking) preparedSqls.push(String(sql))
+          return run()
+        },
+      })
+    },
+  })
+  t.after(() => db.close())
+
+  const { work } = db.createWork({
+    workId: 'w-lru-hot',
+    botId: 'botA',
+    kind: 'task',
+    apiRunId: 'run_lru_hot',
+    apiMeta: { step: 0 },
+  })
+
+  // Compile both a hot statement (`updateWorkMeta`) and a cold statement (`updateApiMeta`) first.
+  db.updateWorkMeta(work.workId, { step: 0 })
+  db.updateApiMeta(work.workId, { cold: 0 })
+
+  // Push 300 (> MAX_PREPARED_CACHE = 256) distinct dynamic `listWorks` SQL strings through
+  // `prepareCached`, periodically touching `updateWorkMeta` so true LRU keeps it hot while
+  // never touching `updateApiMeta`.
+  tracking = true
+  for (let i = 1; i <= 300; i += 1) {
+    db.listWorks({ statuses: Array.from({ length: i }, () => 'queued'), limit: 1 })
+    if (i % 100 === 0) {
+      db.updateWorkMeta(work.workId, { step: i })
+    }
+  }
+
+  // After >256 distinct queries, the hot statement must STILL be cached (0 new db.prepare calls),
+  // whereas the untouched cold statement must have been evicted and re-prepared once.
+  preparedSqls.length = 0
+  db.updateWorkMeta(work.workId, { step: 301 })
+  assert.equal(preparedSqls.length, 0, `hot statement must survive >256 distinct queries under true LRU, got prepares: ${preparedSqls.join('; ')}`)
+
+  db.updateApiMeta(work.workId, { cold: 1 })
+  assert.equal(preparedSqls.length, 1, 'cold untouched statement should have been evicted once cache exceeded 256')
+  tracking = false
+})
+
+test('Fix D recovery: releasePreDispatchIdempotency cleans memIdem even when coordDb recovers before api/client-closed', async (t) => {
+  const dir = tempDir('dsb-perf-idem-recovery-')
+  const recoveredDb = openCoordinationDb({ home: dir })
+  t.after(() => recoveredDb.close())
+
+  const bots = { b1: { id: 'b1', name: 'Chief', private: false } }
+  let activeDb = null
+  let shouldAbortAndRecover = true
+  let sendCount = 0
+  const abortController = new AbortController()
+
+  const rt = {
+    home: dir,
+    get coordDb() { return activeDb },
+    existingCoordDb: () => activeDb,
+    hasExistingCoordDb: () => activeDb !== null,
+    readOnly: () => undefined,
+    ctx: { on: () => () => {} },
+    state: { bots, rooms: {}, questions: {}, views: {}, secretRequests: {} },
+    live: new Map(),
+    chatOwners: new Map(),
+    roomOwners: new Map(),
+    groupOwners: new Map(),
+    botOf: id => bots[id],
+    roomOf: () => undefined,
+    chatOf: id => id,
+    isMain: () => false,
+    own: () => false,
+    sendUser: async () => {
+      if (shouldAbortAndRecover) {
+        shouldAbortAndRecover = false
+        // Simulate coordDb recovering BEFORE client disconnects pre-dispatch.
+        activeDb = recoveredDb
+        abortController.abort()
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      sendCount += 1
+    },
+  }
+
+  const auth = createApiAuth(rt)
+  const tok = auth.createToken({ name: 'RecoverTok', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principal = (await auth.authenticate({ headers: { host: 'localhost', authorization: `Bearer ${tok.token}` }, socket: { remoteAddress: 'local' } })).token
+  const runs = createRunCoordinator(rt, auth)
+  t.after(async () => {
+    runs.dispose()
+    await auth.dispose()
+  })
+
+  // 1. persistCreateWork writes to memRuns/memIdem (coordDb is null); then coordDb recovers
+  //    before client aborts pre-dispatch (`api/client-closed`).
+  await assert.rejects(
+    () => runs.startBotRun({
+      principal,
+      bot: bots.b1,
+      text: 'aborted pre-dispatch',
+      idempotencyKey: 'transient-db-key',
+      signal: abortController.signal,
+    }),
+    err => err?.code === 'api/client-closed' && err?.status === 499,
+  )
+
+  // 2. If coordDb becomes unavailable again, `memIdem` must NOT hold a stale entry for
+  //    `transient-db-key` (neither replaying the failed run nor throwing 409 conflict).
+  activeDb = null
+  const retry = await runs.startBotRun({
+    principal,
+    bot: bots.b1,
+    text: 'fresh retry payload after recovery cleanup',
+    idempotencyKey: 'transient-db-key',
+  })
+  assert.equal(retry.replayed, false, 'stale memIdem entry must be purged even if coordDb recovered before api/client-closed')
+  assert.equal(sendCount, 1)
+})
+
+test('Durability invariant: PRAGMA synchronous remains FULL (2) unconditionally', (t) => {
   const prevEnv = process.env.DSB_TEST_COORD_SYNC
   t.after(() => {
     if (prevEnv === undefined) delete process.env.DSB_TEST_COORD_SYNC
     else process.env.DSB_TEST_COORD_SYNC = prevEnv
   })
-  delete process.env.DSB_TEST_COORD_SYNC
 
   const checkSyncMode = (opts) => {
     const dir = tempDir('dsb-perf-sync-')
@@ -687,34 +811,18 @@ test('Fix E: synchronous pragma defaults strictly to FULL, supports allowlisted 
     return { syncVal, execs }
   }
 
-  // Default strictly FULL (SQLite PRAGMA synchronous: 0=OFF, 1=NORMAL, 2=FULL)
+  delete process.env.DSB_TEST_COORD_SYNC
   const def = checkSyncMode({})
-  assert.equal(def.syncVal, 2)
+  assert.equal(def.syncVal, 2, 'default PRAGMA synchronous must be FULL (2)')
   assert.ok(def.execs.includes('PRAGMA synchronous = FULL'))
 
-  // Explicit allowlist values
-  assert.equal(checkSyncMode({ synchronous: 'NORMAL' }).syncVal, 1)
-  assert.equal(checkSyncMode({ synchronous: 'OFF' }).syncVal, 0)
-  assert.equal(checkSyncMode({ synchronous: 'FULL' }).syncVal, 2)
-
-  // Env var opt-in works when option omitted, and explicit option overrides env var
+  // Neither DSB_TEST_COORD_SYNC nor a synchronous option may weaken durability.
   process.env.DSB_TEST_COORD_SYNC = 'OFF'
-  assert.equal(checkSyncMode({}).syncVal, 0)
-  assert.equal(checkSyncMode({ synchronous: 'FULL' }).syncVal, 2)
+  const withEnv = checkSyncMode({})
+  assert.equal(withEnv.syncVal, 2, 'DSB_TEST_COORD_SYNC must not override PRAGMA synchronous = FULL')
+  assert.ok(withEnv.execs.includes('PRAGMA synchronous = FULL'))
 
-  // Invalid values rejected fail-closed for both option and env var
-  delete process.env.DSB_TEST_COORD_SYNC
-  for (const bad of ['full', 'EXTRA', '', 'OFF; DROP TABLE works', 0, null]) {
-    assert.throws(
-      () => openCoordinationDb({ home: tempDir('dsb-perf-sync-bad-'), synchronous: bad }),
-      err => err instanceof CoordinationError && err.code === 'coordination/invalid_argument',
-      `invalid synchronous option ${JSON.stringify(bad)} must be rejected`,
-    )
-  }
-
-  process.env.DSB_TEST_COORD_SYNC = 'INVALID_MODE'
-  assert.throws(
-    () => openCoordinationDb({ home: tempDir('dsb-perf-sync-badenv-') }),
-    err => err instanceof CoordinationError && err.code === 'coordination/invalid_argument',
-  )
+  const withOpt = checkSyncMode({ synchronous: 'OFF' })
+  assert.equal(withOpt.syncVal, 2, 'synchronous option must not override PRAGMA synchronous = FULL')
+  assert.ok(withOpt.execs.includes('PRAGMA synchronous = FULL'))
 })

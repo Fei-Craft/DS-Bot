@@ -2214,13 +2214,18 @@ export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {
     const db = writableDb()
     if (db) {
       try { db.clearApiIdempotencyKey?.(workIdOf(record.runId)) } catch { /* best-effort */ }
-    } else if (memIdem.get(idemKey)?.runId === record.runId) {
-      memIdem.delete(idemKey)
-      const set = memIdemByRun.get(record.runId)
-      if (set !== undefined) {
-        set.delete(idemKey)
-        if (set.size === 0) memIdemByRun.delete(record.runId)
+    }
+    // Unconditionally purge any fallback in-memory idempotency mapping for this run too,
+    // even if `coordDb` recovered between `persistCreateWork` and `api/client-closed`.
+    if (memIdem.get(idemKey)?.runId === record.runId) {
+      deleteMemIdemKey(idemKey, record.runId)
+    }
+    const keys = memIdemByRun.get(record.runId)
+    if (keys !== undefined) {
+      for (const k of keys) {
+        if (memIdem.get(k)?.runId === record.runId) memIdem.delete(k)
       }
+      memIdemByRun.delete(record.runId)
     }
   }
 

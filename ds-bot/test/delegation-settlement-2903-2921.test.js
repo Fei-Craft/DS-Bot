@@ -1536,7 +1536,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
 
 
 describe('PR #2951 concurrency review regressions', () => {
-  function bootFakeChannelHost(tag, sessionId = 'sess-worker', homeOverride, { synchronous } = {}) {
+  function bootFakeChannelHost(tag, sessionId = 'sess-worker', homeOverride) {
     const home = homeOverride ?? makeHome(tag)
     const agent = makeFakeAgent(sessionId)
     const ctx = makeFakeCtx(new Map([[sessionId, agent]]))
@@ -1576,15 +1576,6 @@ describe('PR #2951 concurrency review regressions', () => {
     }
     installLedger(rt)
     installCoordDb(rt)
-    if (synchronous !== undefined) {
-      if (rt.hasExistingCoordDb?.()) rt.coordDb?.close?.()
-      rt.coordDb = openCoordinationDb({
-        home,
-        synchronous,
-        onWarn: rt.warn,
-        onWorkSettled: payload => rt.emitWorkSettled?.(payload),
-      })
-    }
     installAdapter(rt)
     installDelivery(rt)
     installHandoffs(rt)
@@ -1912,7 +1903,7 @@ describe('PR #2951 concurrency review regressions', () => {
   })
 
   it('late cancelled-card answers find their exact closed wait beyond 500 older card waits', async () => {
-    const { rt, agent, sessionId } = bootFakeChannelHost('card-wait-history-over-500', 'sess-worker', undefined, { synchronous: 'OFF' })
+    const { rt, agent, sessionId } = bootFakeChannelHost('card-wait-history-over-500')
     const foreground = rt.coordDb.ensureForegroundWork({ botId: 'worker', sessionId }).work
     const filler = rt.coordDb.createWork({
       workId: 'w-card-history-filler',
