@@ -1129,7 +1129,10 @@ export class AccountManager {
         // route, and the next login or logout is what retries the cleanup.
         let cleanupError = null
         try {
-          await this.invalidateIdentity(run.route, { signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined })
+          await this.invalidateIdentity(run.route, {
+            signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
+            ...(run.spec.id === 'antigravity' && run.spec.profile !== true ? { version: run.version } : {}),
+          })
         } catch (error) {
           cleanupError = error
         }

@@ -232,9 +232,15 @@ export function install(rt, {
   }
   const cachedVersionOf = (entry) => {
     if (entry === undefined) return undefined
-    if (entry.version !== undefined && entry.versionFingerprint !== undefined) {
+    const needsVersionCheck = entry.version !== undefined && entry.versionFingerprint !== undefined
+    const needsFailedCheck = entry.versionFailedAt !== undefined && entry.versionFailedFingerprint !== undefined
+    if (needsVersionCheck || needsFailedCheck) {
       const currentFp = executableFingerprint(entry.path)
-      if (currentFp !== entry.versionFingerprint) {
+      if (needsFailedCheck && currentFp !== entry.versionFailedFingerprint) {
+        delete entry.versionFailedAt
+        delete entry.versionFailedFingerprint
+      }
+      if (needsVersionCheck && currentFp !== entry.versionFingerprint) {
         const spec = ENGINES[entry.route]
         const prevCheckFp = entry.signedInCheckFingerprint
           ?? signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: entry.version }))
@@ -242,6 +248,7 @@ export function install(rt, {
         delete entry.versionFingerprint
         delete entry.supportsFork
         delete entry.versionFailedAt
+        delete entry.versionFailedFingerprint
         delete entry.versionProbeOutcome
         invalidateRouteAndProfileQuotas(entry.route)
         const nextCheck = signedInFor(spec, entry.path, { platform, version: undefined })
@@ -341,6 +348,7 @@ export function install(rt, {
             entry.versionFingerprint = endFp
             entry.supportsFork = versionSupportsFork(spec.kind, result.version)
             delete entry.versionFailedAt
+            delete entry.versionFailedFingerprint
             confirmed = true
           } else {
             // A transient failure must not erase the last confirmed version for the
@@ -355,8 +363,13 @@ export function install(rt, {
               delete entry.supportsFork
               invalidateRouteAndProfileQuotas(entry.route)
             }
-            if (binarySwappedMidProbe) delete entry.versionFailedAt
-            else entry.versionFailedAt = now()
+            if (binarySwappedMidProbe) {
+              delete entry.versionFailedAt
+              delete entry.versionFailedFingerprint
+            } else {
+              entry.versionFailedAt = now()
+              entry.versionFailedFingerprint = endFp
+            }
             confirmed = false
           }
           entry.versionProbeOutcome = { epoch, confirmed, version: entry.version }
@@ -492,6 +505,12 @@ export function install(rt, {
           return
         }
         const checkFingerprint = signInCheckFingerprint(check)
+        if (!force && entry.signInProbe !== undefined && entry.signInProbeFingerprint !== checkFingerprint) {
+          while (entry.signInProbe !== undefined && entry.signInProbeFingerprint !== checkFingerprint) {
+            await entry.signInProbe
+          }
+          if (found.get(entry.route) !== entry) return
+        }
         if (!force) {
           const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
           if (entry.signedIn !== undefined
@@ -504,6 +523,7 @@ export function install(rt, {
           entry.signInAbort?.abort()
           const controller = new AbortController()
           entry.signInAbort = controller
+          entry.signInProbeFingerprint = checkFingerprint
           const probe = Promise.resolve()
             .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
@@ -521,6 +541,7 @@ export function install(rt, {
               if (entry.signInProbe === probe) {
                 delete entry.signInProbe
                 delete entry.signInAbort
+                delete entry.signInProbeFingerprint
               }
             })
           entry.signInProbe = probe
@@ -1764,8 +1785,11 @@ export function install(rt, {
         delete entry.signedInAt
         delete entry.signedInCheckFingerprint
         if (typeof outcome?.signedIn === 'boolean') {
+          const seedVersion = Object.hasOwn(outcome, 'version') ? outcome.version : cachedVersionOf(entry)
+          const seedCheck = signedInFor(ENGINES[route], entry.path, { platform, version: seedVersion })
           entry.signedIn = outcome.signedIn
           entry.signedInAt = now()
+          if (seedCheck !== undefined) entry.signedInCheckFingerprint = signInCheckFingerprint(seedCheck)
         }
       }
     }

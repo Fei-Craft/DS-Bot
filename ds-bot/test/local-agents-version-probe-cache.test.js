@@ -43,7 +43,7 @@ function installHarness(t, { route, version, profiles = [], probeSignIn = async 
   writeFileSync(fakeScript, `
 import { appendFileSync } from 'node:fs'
 appendFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')
-process.exit(1)
+process.exit(process.argv.includes('logout') ? 0 : 1)
 `)
   const command = ENGINES[route].command
   const shim = writeCommandShim(root, command, fakeScript)
@@ -322,4 +322,39 @@ test('forced readLoginStatus keeps a failed Antigravity probe unknown while stan
   const legacyView = await standalone.readLoginStatus('local-antigravity', { force: true })
   assert.equal(legacyView.state, 'signed-out')
   assert.doesNotMatch(JSON.stringify(standaloneChecks[0]), /antigravity-unified/, 'without ensureVersionForBase, readLoginStatus falls back to versionForBase')
+})
+test('base-route logout seeding preserves signedInCheckFingerprint so immediate inventory polls reuse the seeded TTL cache', async (t) => {
+  let signInCalls = 0
+  const h = installHarness(t, {
+    route: 'local-grok-cli',
+    version: 'grok 1.0.99',
+    probeSignIn: async () => {
+      signInCalls += 1
+      return null
+    },
+  })
+  await h.rt.localAgentsEndpoint('local-agents', {})
+  await h.rt.localAgentsEndpoint('local-agent-logout', { route: 'local-grok-cli' })
+  const callsAfterLogout = signInCalls
+  const afterLogout = await h.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(afterLogout.detected.find(entry => entry.route === 'local-grok-cli')?.signedIn, false, 'seeded signed-out state must survive immediate local-agents poll even when probeSignIn returns null')
+  assert.equal(signInCalls, callsAfterLogout, 'seeded base-route state must hit the TTL cache without re-spawning probeSignIn')
+})
+test('replacing a previously failing unversioned binary clears VERSION_FAIL_TTL_MS immediately', async (t) => {
+  let nowMs = 3_000_000
+  const h = installHarness(t, {
+    route: 'local-grok-cli',
+    version: 'grok 1.0.99',
+    now: () => nowMs,
+  })
+  h.setProbeHook(async () => ({ ok: false, timedOut: true }))
+  await h.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(h.baseVersion(), undefined)
+  const afterFail = h.versionProbes.length
+  nowMs += 5_000
+  h.setProbeHook(async () => ({ ok: true, version: 'grok 1.0.99' }))
+  writeFileSync(h.shim, `${readFileSync(h.shim, 'utf8')}\n# repaired binary\n`)
+  const repaired = await h.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(h.versionProbes.length, afterFail + 1, 'replacing a previously failing binary must clear the failure backoff immediately')
+  assert.equal(repaired.detected.find(entry => entry.route === 'local-grok-cli')?.version, 'grok 1.0.99')
 })
