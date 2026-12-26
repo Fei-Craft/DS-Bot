@@ -9,6 +9,7 @@ import { compactSessionRows, transcriptOf, writingBlocks } from '../../../ds-bot
 import { contentText, isHiddenTurn, isScheduleChangeText, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 export { compactSessionRows }
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
+import { closedOutcome } from '../../../ds-bot/src/shared/closed-cards.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
 
 const ACTIVITY_PREFIX = '▸ '
@@ -339,6 +340,16 @@ function turnEndFailure(reason) {
   return undefined
 }
 
+// Some models use the same short call ids again and again. A call from another turn, or a settled
+// one from another step, is an earlier one, so a new call with its id gets a row of its own. The
+// id goes to the new call: a form that waits, a request or an approval is looked up by it. The
+// earlier one takes an id with its turn and step, and keeps what the model sent as `modelCallId`.
+const isEarlierCall = (handle, { turn, step }) => (
+  Number.isInteger(turn) && Number.isInteger(step) && Number.isInteger(handle.turn)
+    && (handle.turn !== turn || (handle.phase === 'result' && handle.step !== step))
+)
+const repeatedCallKey = ({ callId, turn, step }) => `call:${callId}@${turn}.${step}`
+
 function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, error }) {
   const name = prev.name ?? ''
   const argsRaw = prev.argsRaw ?? ''
@@ -350,6 +361,8 @@ function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, er
     turn: turn ?? prev.turn,
     step: step ?? prev.step,
     callId: prev.callId,
+    ...(prev.callSeq !== undefined ? { callSeq: prev.callSeq } : {}),
+    ...(prev.modelCallId ? { modelCallId: prev.modelCallId } : {}),
     ...(prev.parentCallId ? { parentCallId: prev.parentCallId } : {}),
     ...(prev.rootCallId ? { rootCallId: prev.rootCallId } : {}),
     name,
@@ -653,7 +666,7 @@ function apiTokensKey(tokens) {
 
 function committedRosterVersion(roster, sessionId, classic = false) {
   const sid = sessionId ?? ''
-  return `${sid}\u0001${classic ? '1' : '0'}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${apiTokensKey(roster?.api?.tokens)}`
+  return `${sid}\u0001${classic ? '1' : '0'}\u0001${stableValueKey(sid ? roster?.exchangeTurns?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCards?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.closedCardSeqs?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.apiVia?.[sid] : undefined)}\u0001${stableValueKey(sid ? roster?.imVia?.[sid] : undefined)}\u0001${apiTokensKey(roster?.api?.tokens)}`
 }
 
 function committedRowsOf(events, roster, sessionId, classic = false) {
@@ -687,6 +700,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   // Maps every callId / subCallId to its handle so upgrades (preparing -> start -> result)
   // and PTC nested dispatches update the exact ToolCallBlock in place without wrapper drift.
   const callsById = new Map()
+  const releasedIds = new Set()
   const retriesById = new Map()
   const turnStarts = new Map()
   const turnReasoningTotals = new Map()
@@ -726,10 +740,20 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
+  const releaseCallId = (handle) => {
+    const { block } = handle
+    // A result whose call is before the loaded window has no step.
+    const callId = `${block.callId}@${handle.turn}.${handle.step ?? `r${block.seq}`}`
+    callsById.delete(block.callId)
+    releasedIds.add(block.callId)
+    handle.update({ ...block, callId, modelCallId: block.callId })
+    if (handle.row !== null) handle.row.callId = callId
+  }
+
   const addTopTool = (block, { seq, time, turn, step }) => {
     const row = {
       kind: 'tool',
-      key: `call:${block.callId}`,
+      key: releasedIds.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step: step ?? `r${seq}` }) : `call:${block.callId}`,
       seq,
       time,
       turn,
@@ -808,12 +832,11 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
-  const closedCards = sessionId ? roster?.closedCards?.[sessionId] : undefined
   // Hidden Bot-to-Bot turns keep their own calls out of the chat, except a question or
   // view card closed into `closedCards` (dismissed, answered by message, or superseded),
   // matching plugin-mode `ToolCell` and earlier-part pagination (#2242).
-  const isClosedCard = (name, callId) => (name === 'ask_user' || name === 'show_view')
-    && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
+  const isClosedCard = (name, callId, { callSeq, callTime }) => (name === 'ask_user' || name === 'show_view')
+    && closedOutcome(roster, sessionId, { callId, callSeq, callTime }) !== undefined
 
   for (const item of items) {
     if (item.kind === 'compaction') {
@@ -1154,7 +1177,11 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         if (block?.type !== 'tool-call') continue
         const callId = block.id || `msg-${item.seq}-${callIdx}`
         callIdx += 1
-        if (callsById.has(callId)) continue
+        const known = callsById.get(callId)
+        if (known !== undefined) {
+          if (!isEarlierCall(known, { turn, step })) continue
+          releaseCallId(known)
+        }
         const name = typeof block.name === 'string' ? block.name : ''
         const argsRaw = stringifyArgs(block.arguments)
         addTopTool({
@@ -1178,12 +1205,17 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const step = item.data?.step ?? currentStep
       const callId = item.data?.callId ?? `call-${item.seq}`
       const name = typeof item.data?.name === 'string' ? item.data.name : ''
-      if (hidden(turn, item) && !isClosedCard(name, callId)) continue
+      // A hidden call takes its id too, or the earlier row would draw what it asks.
+      const known = callsById.get(callId)
+      const earlier = known !== undefined && isEarlierCall(known, { turn, step })
+      if (earlier) releaseCallId(known)
+      const existing = earlier ? undefined : known
+      if (hidden(turn, item) && !isClosedCard(name, callId, { callSeq: item.seq, callTime: item.time })) continue
       const argsRaw = stringifyArgs(item.data?.arguments)
-      const existing = callsById.get(callId)
       const block = {
         phase: 'start',
         seq: item.seq,
+        callSeq: item.seq,
         time: item.time,
         turn,
         step,
@@ -1254,7 +1286,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
       const effectiveTurn = parentHandle?.turn ?? turn
       const effectiveStep = parentHandle?.step ?? step
-      if (hidden(effectiveTurn, item) && !isClosedCard(name, subCallId)) continue
+      if (hidden(effectiveTurn, item) && !isClosedCard(name, subCallId, { callTime: item.time })) continue
       const block = {
         phase: 'start',
         seq: item.seq,
@@ -1286,7 +1318,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const effectiveTurn = existing?.turn ?? parentHandle?.turn ?? currentTurn
       const effectiveStep = existing?.step ?? parentHandle?.step ?? currentStep
       const name = typeof data.name === 'string' ? data.name : (existing?.block?.name ?? '')
-      if (hidden(effectiveTurn, item) && existing === undefined && !isClosedCard(name, subCallId)) continue
+      if (hidden(effectiveTurn, item) && existing === undefined && !isClosedCard(name, subCallId, {})) continue
       const argsRaw = data.arguments !== undefined ? stringifyArgs(data.arguments) : (existing?.block?.argsRaw ?? '')
       const content = Array.isArray(data.content) ? data.content : []
       const isError = data.isError === true
@@ -1365,7 +1397,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
   }
 
-  return { rows, callsById, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns: bareHandoffState.userTurns, botTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
+  return { rows, callsById, releasedIds, turnReasoningTotals, turnAssistantSteps, bareHandoffTurns, userInputTurns: bareHandoffState.userTurns, botTurns, openTurn: bareHandoffState.openTurn, seenUserDomKeys }
 }
 
 // Live in-progress reply rows from DSH's BlockAssembler, rebuilt per stream chunk. They
@@ -1454,13 +1486,16 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
     if (block?.type !== 'tool-call') continue
     const callId = block.id || `writing-${attemptId}-${toolIdx}`
     toolIdx += 1
-    if (taken.has(callId) || committed.callsById.has(callId)) continue
+    const known = committed.callsById.get(callId)
+    const repeated = known !== undefined && isEarlierCall(known, { turn: writingTurn, step: writingStep })
+    if (taken.has(callId) || (known !== undefined && !repeated)) continue
+    const reused = repeated || committed.releasedIds?.has(callId)
     taken.add(callId)
     const name = typeof block.name === 'string' ? block.name : ''
     const argsRaw = stringifyArgs(block.arguments)
     rows.push({
       kind: 'tool',
-      key: `call:${callId}`,
+      key: reused && Number.isInteger(writingTurn) && Number.isInteger(writingStep) ? repeatedCallKey({ callId, turn: writingTurn, step: writingStep }) : `call:${callId}`,
       seq: null,
       time: null,
       turn: writingTurn,

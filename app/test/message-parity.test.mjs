@@ -1864,7 +1864,7 @@ test('W6 assistant image blocks and cumulative turn thinking duration work acros
     const thinkTimes = Array.from(view.host.querySelectorAll('.bt-think-time')).map(el => el.textContent)
     assert.ok(thinkTimes.some(txt => txt.includes('5s')), `expected cumulative 5s thinking time, got ${thinkTimes.join(', ')}`)
     const previews = Array.from(view.host.querySelectorAll('.bt-think-preview')).map(el => el.textContent)
-    assert.ok(previews.includes('Final check'), `collapsed thinking preview shows latest paragraph first line, got ${previews.join(', ')}`)
+    assert.deepEqual(previews, [], 'collapsed thinking row omits inline preview text')
   } finally {
     view.unmount()
   }

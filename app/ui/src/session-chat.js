@@ -1044,7 +1044,7 @@ export function UserAttachments({ attachments, sessionId, parent, mode, ancestor
 // the history behind it. Roster, actions, bot, hooks and thinkingAt keep their object
 // identity across stream chunks, which is what the memo relies on.
 const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors, roster, mentionBots, actions, classic = false, onOpenFile, onRevealFolder }) {
-  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs })
+  const { shown, folded, control, shownMentionRefs } = useFold(row.text ?? '', { markdown: false, mentionRefs: row.mentionRefs, compactQuotes: 'column0' })
   const container = useRef(null)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
@@ -1511,7 +1511,7 @@ const SessionToolRow = memo(function SessionToolRow({
     return h('div', {
       className: 'dsb-tool-wrap',
       'data-bt-slot': '',
-      'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
+      'data-bt-anchor-key': callId ? row.key : undefined,
       'data-bt-call-id': callId || undefined,
     }, h(ToolCell, {
       node: {
