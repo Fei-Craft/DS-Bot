@@ -3,7 +3,7 @@ const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { test } = require('node:test')
 const { applyArchs, sign } = require('./android-release-signing.js')
-const { patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES } = require('./android-native.js')
+const { ACCENT, patchMainApplication, patchManifest, patchStyles, REQUIRED_PERMISSIONS, KOTLIN_FILES } = require('./android-native.js')
 const { versionCode } = require('../app.config.js')
 
 // app/build.gradle as `expo prebuild` of Expo 58 writes it.
@@ -166,4 +166,12 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.ok(KOTLIN_FILES.includes('DsBotVendorInfo.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotXiaomiFocus.kt'))
   assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+})
+
+test('fields and selected text take the app accent from the Android theme, once', async () => {
+  const { THEMES } = await import('../../ds-bot/src/shared/theme-palette.js').then(module => ({ THEMES: Object.values(module).flatMap(value => JSON.stringify(value) ?? '') }))
+  assert.ok(THEMES.some(text => text.includes(`"accent":"${ACCENT}"`)), 'the theme uses the palette accent')
+  const xml = { resources: { style: [{ $: { name: 'AppTheme', parent: 'Theme.AppCompat.DayNight.NoActionBar' }, item: [] }] } }
+  const items = patchStyles(patchStyles(xml)).resources.style[0].item
+  assert.deepEqual(items.map(item => [item.$.name, item._]), [['colorAccent', ACCENT], ['android:textColorHighlight', '#404d6bfe']])
 })
