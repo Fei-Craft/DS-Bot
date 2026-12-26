@@ -729,6 +729,20 @@ export function install(rt) {
     if (!Array.isArray(state.exchanges)) state.exchanges = []
     state.prefs ??= {}
     if (state.contextParts === null || typeof state.contextParts !== 'object' || Array.isArray(state.contextParts)) state.contextParts = {}
+    const rawOrphans = state.partSwitchOrphans
+    if (rawOrphans !== undefined) {
+      const entries = rawOrphans !== null && typeof rawOrphans === 'object' && Object.getPrototypeOf(rawOrphans) === Object.prototype
+        ? Object.entries(rawOrphans) : []
+      const valid = entries.filter(([freshId, sourceId]) => freshId.trim() !== ''
+        && typeof sourceId === 'string' && sourceId.trim() !== '' && freshId !== sourceId)
+      if (valid.length === 0) {
+        delete state.partSwitchOrphans
+        migrated = true
+      } else if (valid.length !== entries.length) {
+        state.partSwitchOrphans = Object.fromEntries(valid)
+        migrated = true
+      }
+    }
     // Teams saved before the DSH Agent existed carry no `agents`; corrupt values reset.
     if (state.agents === null || typeof state.agents !== 'object' || Array.isArray(state.agents)) state.agents = {}
     // `computer` is the computer-use switch; absent or corrupt means off.
@@ -2009,7 +2023,7 @@ export function install(rt) {
     || Object.values(state.rooms).some(room => room.segments?.[botId]?.length > 0)
     || (botOf(botId)?.tasks ?? []).some(task => typeof task?.roomId === 'string' && task.roomId !== ''
       && (sessionIdOf(task.sessionId) !== undefined || task.segments?.some(segment => sessionIdOf(segment?.sessionId) !== undefined)))
-  const dropGroupSession = (room, botId) => {
+  const dropGroupSession = (room, botId, { deferOrphans = false } = {}) => {
     const sessionId = room.sessions?.[botId]
     const segments = room.segments?.[botId] ?? []
     const segIds = segments.map(segment => segment?.sessionId).filter(Boolean)
@@ -2021,8 +2035,8 @@ export function install(rt) {
     if (room.memberDirs !== undefined) delete room.memberDirs[botId]
     if (sessionId !== undefined) delete room.sessions[botId]
     for (const segId of segIds) {
+      sessionForgottenRegistry.emit(segId, { roomId: room.id, botId, segment: true, deferOrphans })
       delete state.switching[segId]
-      sessionForgottenRegistry.emit(segId, { roomId: room.id, botId, segment: true })
       void ctx.workspaceRegistry.archiveSession(segId, { stopActivity: true }).catch(() => {})
     }
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
@@ -2033,7 +2047,6 @@ export function install(rt) {
       roomMemberAfterDropRegistry.emit(event)
       return notesDeleted
     }
-    delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
     if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
@@ -2041,7 +2054,8 @@ export function install(rt) {
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)
     roomMemberAfterDropRegistry.emit(event)
-    sessionForgottenRegistry.emit(sessionId, { roomId: room.id, botId, segment: false })
+    sessionForgottenRegistry.emit(sessionId, { roomId: room.id, botId, segment: false, deferOrphans })
+    delete state.switching[sessionId]
     // A plain archive refuses a running Session, which would go on working for a group
     // that no longer has it.
     void ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})

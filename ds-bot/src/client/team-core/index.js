@@ -9,6 +9,7 @@ export {
   heldCardKey,
   countCards,
   partForRoster,
+  partSwitchPauses,
   ownerOfSession,
   seenKeyOf,
 } from './roster.js'
