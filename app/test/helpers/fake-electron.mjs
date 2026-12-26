@@ -542,3 +542,15 @@ export const shell = {
   openExternal: async (url) => { state.opened = (state.opened ?? []).concat(url) },
   openPath: async () => '',
 }
+
+const registeredShortcuts = new Map()
+export const globalShortcut = {
+  register: (accelerator, callback) => {
+    if (!accelerator || state.blockedAccelerators?.has(accelerator)) return false
+    registeredShortcuts.set(accelerator, callback)
+    return true
+  },
+  unregister: (accelerator) => { registeredShortcuts.delete(accelerator) },
+  unregisterAll: () => { registeredShortcuts.clear() },
+  isRegistered: (accelerator) => registeredShortcuts.has(accelerator),
+}

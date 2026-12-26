@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  GLOBAL_SHORTCUT_DEFS,
+  bindingToElectronAccelerator,
+  validateGlobalBinding,
+} from '../src/client/global-shortcuts-model.js'
+import {
   MOUSE_BACK_CODE,
   MOUSE_FORWARD_CODE,
   SHORTCUT_DEFS,
@@ -509,4 +514,18 @@ test('mouse side-button shortcuts integrate with validation, resolution, persist
   const reloaded = createShortcutStore({ storage, mac: true })
   assert.deepEqual(reloaded.bindingOf('history-back'), altLeft)
   assert.deepEqual(reloaded.bindingOf('browser'), shiftBack)
+})
+
+test('global shortcut definitions convert to Electron accelerators and validate keyboard-only bindings', () => {
+  const qa = GLOBAL_SHORTCUT_DEFS.find(def => def.id === 'quick-assistant')
+  assert.ok(qa)
+  assert.equal(bindingToElectronAccelerator(qa.defaultBinding, true), 'Alt+Shift+Space')
+  assert.equal(bindingToElectronAccelerator(qa.defaultBinding, false), 'Alt+Shift+Space')
+  assert.equal(bindingToElectronAccelerator({ code: 'KeyK', mod: true, ctrl: false, alt: false, shift: true }, true), 'Shift+Command+K')
+  assert.equal(bindingToElectronAccelerator({ code: 'KeyK', mod: true, ctrl: false, alt: false, shift: true }, false), 'Control+Shift+K')
+  assert.equal(bindingToElectronAccelerator({ code: MOUSE_BACK_CODE, mod: false, ctrl: false, alt: false, shift: false }, true), null)
+
+  assert.deepEqual(validateGlobalBinding(qa.defaultBinding, true), { ok: true })
+  assert.deepEqual(validateGlobalBinding({ code: MOUSE_BACK_CODE, mod: false, ctrl: false, alt: false, shift: false }, true), { ok: false, reason: 'keyboard-only' })
+  assert.deepEqual(validateGlobalBinding({ code: 'KeyA', mod: false, ctrl: false, alt: false, shift: false }, false), { ok: false, reason: 'need-modifier' })
 })
