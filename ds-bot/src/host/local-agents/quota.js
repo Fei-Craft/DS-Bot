@@ -34,13 +34,13 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { lstat, readlink, realpath } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
 import { createWinProcessTimeProbe, procStatStart, psLstart } from '../home-lock.js'
+import { loadKoffiModule } from '../koffi.js'
 import { readFileWithinRoot } from '../safe-file.js'
 import {
   CODEX_CONFIG_MAX_BYTES,
@@ -358,7 +358,6 @@ export function resetQuotaLatches() {
   latchedUnsupportedAgy.clear()
   latchedUnsupportedGrok.clear()
   cachedWindowsPrincipal = undefined
-  cachedKoffi = undefined
   cachedWinSystemDirProbe = undefined
   cachedWinSystemDir = undefined
   cachedWinProcessTimeProbe = undefined
@@ -531,7 +530,6 @@ const privateFallbackStagingRoots = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
-let cachedKoffi
 let cachedWinSystemDirProbe
 let cachedWinSystemDir
 let cachedWinProcessTimeProbe
@@ -730,32 +728,6 @@ export function createWinSystemDirectoryProbe(koffi) {
     const dir = Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
     return isValidWindowsSystemDir(dir) ? dir.replace(/[\\/]+$/, '') : null
   }
-}
-
-// Loads `koffi` from ds-bot's own declared optionalDependencies first, falling
-// back only to the trusted host entrypoint (`process.argv[1]` when absolute,
-// e.g. DS Bot Desktop / DSH CLI when ds-bot is loaded via a dev symlink or
-// `--omit=optional`). Never consults `process.cwd()`, which can be untrusted.
-export function loadKoffiModule(options) {
-  const isDefault = options === undefined
-  if (isDefault && cachedKoffi !== undefined) return cachedKoffi
-  const requirePrimary = options?.requirePrimary ?? (() => createRequire(import.meta.url)('koffi'))
-  const hostEntry = options !== undefined && Object.hasOwn(options, 'hostEntry') ? options.hostEntry : process.argv[1]
-  const requireFromHost = options?.requireFromHost ?? ((entry) => createRequire(entry)('koffi'))
-  try {
-    const mod = requirePrimary()
-    if (isDefault) cachedKoffi = mod
-    return mod
-  } catch {}
-  if (typeof hostEntry === 'string' && isAbsolute(hostEntry)) {
-    try {
-      const mod = requireFromHost(hostEntry)
-      if (isDefault) cachedKoffi = mod
-      return mod
-    } catch {}
-  }
-  if (isDefault) cachedKoffi = null
-  return null
 }
 
 function nativeWinSystemDir({ loadKoffi } = {}) {
@@ -2196,10 +2168,15 @@ export async function probeAntigravityQuota(path, {
       // of those variables is gone: POSIX children can carry `home` and `HOME`
       // side by side (Node copies the env object verbatim), and Windows'
       // case-insensitive block merges duplicates unpredictably. Strip every
-      // case variant first, then write exactly one canonical key.
+      // case variant first, then write exactly one canonical key. On Windows libuv
+      // copies HOMEDRIVE and HOMEPATH from the host whenever they are missing, so
+      // they must point at the staged HOME instead of being left out.
       if (platform === 'win32') {
-        dropEnvCaseInsensitive(agyEnv, 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        dropEnvCaseInsensitive(agyEnv, 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
+        const drive = win32.parse(tmpHome).root.replace(/[\\/]+$/, '')
         agyEnv.USERPROFILE = tmpHome
+        agyEnv.HOMEDRIVE = drive
+        agyEnv.HOMEPATH = tmpHome.slice(drive.length)
       } else {
         dropEnvCaseInsensitive(agyEnv, 'HOME')
         agyEnv.HOME = tmpHome
