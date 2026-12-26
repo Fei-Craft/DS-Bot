@@ -150,6 +150,7 @@ async function fetchJsonWithTimeout<T>(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  options?: { unref?: boolean },
 ): Promise<{ ok: boolean; status: number; json: T | null }> {
   const controller = typeof AbortController === 'function' && timeoutMs > 0 ? new AbortController() : null
   const upstream = init.signal
@@ -165,6 +166,7 @@ async function fetchJsonWithTimeout<T>(
         controller?.abort()
         reject(new Error('Request timed out'))
       }, timeoutMs)
+      if (options?.unref) (timer as { unref?: () => void }).unref?.()
     })
     : null
   const work = (async () => {
@@ -599,7 +601,7 @@ export function createCloudAuthClient(deps: {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
-    }, tokenTimeoutMs).catch(() => {})
+    }, tokenTimeoutMs, { unref: true }).catch(() => {})
   }
 
   const completeCloudSignIn = async (
