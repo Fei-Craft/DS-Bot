@@ -9,6 +9,7 @@ export type Drafts = Map<string, unknown>
 export const CARD_DRAFTS_KEPT = 16
 
 const chatDrafts = new Map<string, Drafts>()
+const mountedDraftCounts = new Map<string, number>()
 const draftListeners = new Set<() => void>()
 let draftVersion = 0
 
@@ -61,21 +62,57 @@ export function inboxRowDraftKey(
   return target !== null && target !== undefined ? `${hostId}:${target.kind}:${target.id}` : null
 }
 
-export function draftsForChat(chatKey: string, limit = CARD_DRAFTS_KEPT): Drafts {
+function touchChatDrafts(chatKey: string): Drafts | undefined {
   const existing = chatDrafts.get(chatKey)
-  if (existing !== undefined) {
-    chatDrafts.delete(chatKey)
-    chatDrafts.set(chatKey, existing)
-    return existing
-  }
+  if (existing === undefined) return undefined
+  chatDrafts.delete(chatKey)
+  chatDrafts.set(chatKey, existing)
+  return existing
+}
+
+function ensureChatDrafts(chatKey: string): Drafts {
+  const existing = touchChatDrafts(chatKey)
+  if (existing !== undefined) return existing
   const next: Drafts = new Map()
   chatDrafts.set(chatKey, next)
+  return next
+}
+
+function evictInactiveDrafts(limit = CARD_DRAFTS_KEPT): void {
   const cap = Math.max(1, limit)
-  while (chatDrafts.size > cap) {
-    const oldest = chatDrafts.keys().next().value
-    if (oldest === undefined) break
-    chatDrafts.delete(oldest)
+  if (chatDrafts.size <= cap) return
+  for (const key of [...chatDrafts.keys()]) {
+    if (chatDrafts.size <= cap) break
+    // Never evict a Map that is currently retained by a mounted screen/card;
+    // eviction runs once its last mounted consumer unmounts.
+    if ((mountedDraftCounts.get(key) ?? 0) > 0) continue
+    chatDrafts.delete(key)
   }
+}
+
+export function retainChatDrafts(chatKey: string): () => void {
+  mountedDraftCounts.set(chatKey, (mountedDraftCounts.get(chatKey) ?? 0) + 1)
+  touchChatDrafts(chatKey)
+  return () => {
+    const next = (mountedDraftCounts.get(chatKey) ?? 0) - 1
+    if (next > 0) {
+      mountedDraftCounts.set(chatKey, next)
+    } else {
+      mountedDraftCounts.delete(chatKey)
+      // Mark the just-unmounted chat as most recently used before trimming
+      // older inactive entries so returning to it preserves its drafts.
+      touchChatDrafts(chatKey)
+      evictInactiveDrafts()
+    }
+  }
+}
+
+export function draftsForChat(chatKey: string, limit = CARD_DRAFTS_KEPT): Drafts {
+  const existing = touchChatDrafts(chatKey)
+  if (existing !== undefined) return existing
+  const next: Drafts = new Map()
+  chatDrafts.set(chatKey, next)
+  evictInactiveDrafts(limit)
   return next
 }
 
@@ -104,10 +141,13 @@ export function clearAllChatDrafts(): void {
 
 // Subscribes a mounted screen to clearHostDrafts / clearAllChatDrafts so that
 // clearing drops stale input in mounted cards and routes subsequent edits into
-// a freshly indexed Map instead of a detached one.
+// a freshly indexed Map instead of a detached one. Retaining the chatKey in an
+// effect prevents LRU eviction from detaching a mounted Map while >16 rows render.
 export function useChatDrafts(chatKey: string): Drafts {
   const version = useSyncExternalStore(subscribeChatDrafts, chatDraftsVersion)
-  return useMemo(() => draftsForChat(chatKey), [chatKey, version])
+  const drafts = useMemo(() => ensureChatDrafts(chatKey), [chatKey, version])
+  useEffect(() => retainChatDrafts(chatKey), [chatKey])
+  return drafts
 }
 
 export function viewDraftIdentity(

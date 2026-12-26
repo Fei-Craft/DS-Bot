@@ -2285,3 +2285,59 @@ test('useTeamLink awaits hooks.onBeforeClose before closing RpcClient on host sw
   assert.equal(closed, true)
   assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
 })
+
+test('useTeamLink does not bypass closingClientsRef when hello settles during graceful onBeforeClose', async (t) => {
+  const events: string[] = []
+  let closed = false
+  let resolveHello: ((val: { api: number; capabilities: string[]; boot: string; seq: number }) => void) | undefined
+  let resolveAbort: (() => void) | undefined
+
+  const h = mountUseTeamLink({
+    onHelloCall: () => new Promise(resolve => { resolveHello = resolve }),
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onRawCallBot(endpoint) {
+      if (closed) throw Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' })
+      events.push(`rpc-start:${endpoint}`)
+      await new Promise<void>(resolve => {
+        resolveAbort = () => {
+          events.push(`rpc-done:${endpoint}`)
+          resolve()
+        }
+      })
+      return {}
+    },
+    onClose() {
+      closed = true
+      events.push('client-close')
+    },
+    linkHooks: {
+      onBeforeClose(_hostId: string, rawCall: (ep: string, payload?: unknown) => Promise<unknown>) {
+        return rawCall('stage-upload-abort', { id: 'staged-mid-hello' }).then(() => {})
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC 1' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(resolveHello, 'hello RPC should be in flight')
+
+  // Unmount while hello is still pending: closeClientGracefully starts onBeforeClose on client.
+  h.cleanup()
+  assert.equal(closed, false)
+  assert.ok(events.includes('rpc-start:stage-upload-abort'))
+
+  // Now hello resolves late on the superseded client: must NOT call client.close() directly.
+  resolveHello!({ api: 1, capabilities: [], boot: 'b1', seq: 0 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, false, 'late hello resolution must not bypass closingClientsRef and kill onBeforeClose')
+
+  // Once onBeforeClose finishes, client closes cleanly.
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+})
+

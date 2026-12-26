@@ -103,8 +103,12 @@ export async function uploadAttachment(
   const { call, callBinary, canChunkUpload, signal, onProgress, onUploadId, abortStaged } = options
   if (signal?.aborted) throw abortError()
 
+  const abortedTargets = new Set<string>()
   const abortTarget = (target: { uploadId?: string; id?: string }) => {
     if (!target.uploadId && !target.id) return
+    const key = `${target.uploadId ?? ''}|${target.id ?? ''}`
+    if (abortedTargets.has(key)) return
+    abortedTargets.add(key)
     if (abortStaged !== undefined) {
       void Promise.resolve(abortStaged(target)).catch(() => {})
     } else {
@@ -127,6 +131,7 @@ export async function uploadAttachment(
       const slice = total > 0 ? await item.readSlice(0, total) : new Uint8Array(0)
       if (signal?.aborted) throw abortError()
       onProgress?.(Math.min(slice.byteLength, total), Math.max(1, total))
+      if (signal?.aborted) throw abortError()
       const payload = {
         kind: item.kind,
         name: item.name,
@@ -144,7 +149,15 @@ export async function uploadAttachment(
         () => {},
       )
       const res = await raceAbort(startFastRpc, signal)
+      if (signal?.aborted) {
+        if (typeof res?.id === 'string') abortTarget({ id: res.id })
+        throw abortError()
+      }
       onProgress?.(total, Math.max(1, total))
+      if (signal?.aborted) {
+        if (typeof res?.id === 'string') abortTarget({ id: res.id })
+        throw abortError()
+      }
       return { id: res.id, kind: item.kind, size: res.size ?? total }
     }
 
@@ -169,14 +182,20 @@ export async function uploadAttachment(
       () => {},
     )
     const started = await raceAbort(startChunkedRpc, signal)
+    if (signal?.aborted) {
+      if (typeof started?.uploadId === 'string') abortTarget({ uploadId: started.uploadId })
+      throw abortError()
+    }
 
     activeUploadId = started.uploadId
     onUploadId?.(activeUploadId)
+    if (signal?.aborted) throw abortError()
     let offset = started.offset
     const chunkBytes = typeof started.chunkBytes === 'number' && started.chunkBytes > 0
       ? Math.min(started.chunkBytes, UPLOAD_CHUNK_BYTES)
       : UPLOAD_CHUNK_BYTES
     onProgress?.(offset, total)
+    if (signal?.aborted) throw abortError()
 
     let conflictRetries = 0
     while (offset < total) {
@@ -202,13 +221,25 @@ export async function uploadAttachment(
           )
         }
         const ack = await raceAbort(chunkRpc, signal)
+        if (signal?.aborted) {
+          if (ack.done && typeof ack.id === 'string') {
+            activeUploadId = undefined
+            abortTarget({ id: ack.id })
+          }
+          throw abortError()
+        }
         conflictRetries = 0
         offset = ack.offset
         onProgress?.(offset, total)
         if (ack.done && typeof ack.id === 'string') {
           activeUploadId = undefined
+          if (signal?.aborted) {
+            abortTarget({ id: ack.id })
+            throw abortError()
+          }
           return { id: ack.id, kind: item.kind, size: ack.size ?? total }
         }
+        if (signal?.aborted) throw abortError()
       } catch (failure) {
         const err = failure as { code?: string; details?: { expectedOffset?: number } }
         if (err?.code === 'bot/conflict' && typeof err.details?.expectedOffset === 'number' && conflictRetries < MAX_CONFLICT_RETRIES) {
@@ -228,7 +259,15 @@ export async function uploadAttachment(
     )
     const finished = await raceAbort(finishRpc, signal)
     activeUploadId = undefined
+    if (signal?.aborted) {
+      if (typeof finished?.id === 'string') abortTarget({ id: finished.id })
+      throw abortError()
+    }
     onProgress?.(total, total)
+    if (signal?.aborted) {
+      if (typeof finished?.id === 'string') abortTarget({ id: finished.id })
+      throw abortError()
+    }
     return { id: finished.id, kind: item.kind, size: finished.size ?? total }
   } catch (error) {
     if (activeUploadId !== undefined) {
@@ -253,6 +292,7 @@ async function uploadLegacy(
   const bytes = item.size > 0 ? await item.readSlice(0, item.size) : new Uint8Array(0)
   if (signal?.aborted) throw abortError()
   onProgress?.(Math.floor(item.size * 0.5), Math.max(1, item.size))
+  if (signal?.aborted) throw abortError()
   const data = bytesToBase64(bytes)
   const rpcPromise = item.kind === 'image'
     ? (call('stage-image', { mediaType: item.mediaType, name: item.name, data }) as Promise<{ id: string }>)
@@ -268,7 +308,21 @@ async function uploadLegacy(
     () => {},
   )
   const res = await raceAbort(rpcPromise, signal)
+  if (signal?.aborted) {
+    if (typeof res?.id === 'string') {
+      if (abortTarget !== undefined) abortTarget({ id: res.id })
+      else void abortStagedAttachment(call, { id: res.id })
+    }
+    throw abortError()
+  }
   onProgress?.(item.size, Math.max(1, item.size))
+  if (signal?.aborted) {
+    if (typeof res?.id === 'string') {
+      if (abortTarget !== undefined) abortTarget({ id: res.id })
+      else void abortStagedAttachment(call, { id: res.id })
+    }
+    throw abortError()
+  }
   return { id: res.id, kind: item.kind, size: item.size }
 }
 

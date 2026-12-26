@@ -166,6 +166,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     closingClientsRef.current.set(client, done)
     return done
   }, [])
+  const closeClientImmediately = useCallback((client: RpcClient): void => {
+    if (closingClientsRef.current.has(client)) return
+    closingClientsRef.current.set(client, Promise.resolve(client.close()).catch(() => {}))
+  }, [])
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
   // Set when the phone may show a guess the computer never took (a refused write, or
@@ -510,7 +514,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       setLinked(false)
       setSupportsBinary(false)
       hooksRef.current?.onDisconnected?.()
-      void client.close()
+      closeClientImmediately(client)
     }
     const offTransfersIdle = onTransferHoldsIdle(() => {
       if (bgDisconnectPending) disconnectForBackground()
@@ -571,7 +575,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         })
         if (dialAbort === controller) dialAbort = undefined
         if (superseded() || (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true)) {
-          void client.close()
+          closeClientImmediately(client)
           return
         }
         activeClient = client
@@ -656,14 +660,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           callBot<Hello>(client, 'hello', {}),
           hooksRef.current?.loadCursor?.().catch(() => null) ?? Promise.resolve(null),
         ])
-        if (superseded() || clientRef.current !== client) { void client.close(); return }
+        if (superseded() || clientRef.current !== client) { closeClientImmediately(client); return }
         if (helloResult.api === null) {
           if (activeClient === client) activeClient = undefined
           detach(client)
           setError(t('Update DS Bot on the computer to use this phone.'))
           setLinked(false)
           setSupportsBinary(false)
-          void client.close()
+          closeClientImmediately(client)
           connecting = false
           scheduleReconnect()
           return
@@ -762,7 +766,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         })
       } catch (failure) {
         if (superseded()) {
-          if (client !== undefined && clientRef.current !== client) void client.close()
+          if (client !== undefined && clientRef.current !== client) closeClientImmediately(client)
           return
         }
         const closedAlready = client !== undefined && clientRef.current !== client
@@ -773,7 +777,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setLinked(false)
           setSupportsBinary(false)
           if (notifiedConnected) hooksRef.current?.onDisconnected?.()
-          void client.close()
+          closeClientImmediately(client)
         }
         const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
         const failureCode = (failure as { code?: unknown })?.code

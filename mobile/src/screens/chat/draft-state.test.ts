@@ -13,6 +13,7 @@ import {
   inboxRowDraftKey,
   keepDrafts,
   keepHostDrafts,
+  retainChatDrafts,
   subscribeChatDrafts,
   viewDraftIdentity,
   viewDraftKey,
@@ -253,3 +254,29 @@ test('inbox background task cards use isolated :inbox: maps so ChatView keepDraf
   assert.equal(hasChatDrafts(taskQuestionKey!), false)
   assert.equal(hasChatDrafts(taskViewKey!), false)
 })
+
+test('retainChatDrafts prevents LRU eviction of mounted draft maps and trims once unmounted', () => {
+  clearAllChatDrafts()
+  const activeKey = 'host-a:bot:active'
+  const activeMap = draftsForChat(activeKey)
+  activeMap.set('question:s1:q1/custom', 'typing in ChatView')
+  const releaseActive = retainChatDrafts(activeKey)
+
+  try {
+    // Opening more than CARD_DRAFTS_KEPT other maps (e.g. >16 Inbox rows over mounted ChatView)
+    // must never evict the retained active chat map.
+    for (let i = 0; i < CARD_DRAFTS_KEPT + 4; i += 1) {
+      draftsForChat(`host-a:inbox:task-${i}`).set(`question:t${i}:q/custom`, `row-${i}`)
+    }
+    assert.equal(hasChatDrafts(activeKey), true)
+    assert.equal(draftsForChat(activeKey), activeMap)
+    assert.equal(activeMap.get('question:s1:q1/custom'), 'typing in ChatView')
+  } finally {
+    releaseActive()
+  }
+
+  // After unmounting, activeKey was refreshed as MRU and inactive entries are trimmed to CARD_DRAFTS_KEPT.
+  assert.equal(hasChatDrafts(activeKey), true)
+  clearAllChatDrafts()
+})
+

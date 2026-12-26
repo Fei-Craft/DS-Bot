@@ -1151,6 +1151,8 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   assert.match(src, /if \(inflightAbort\?\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\)/)
   assert.match(src, /const tracked = trackOutboxAttachments\([\s\S]*?if \(!tracked\.ok\)/)
   assert.match(src, /abortStaged: \(target\) => abortHostStagedAttachment\(hostId, target, call\)/)
+  assert.match(src, /if \(tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortHostStagedAttachment\(hostId, \{ id: stagedId \}, call\)/)
+  assert.match(src, /if \(abort\.signal\.aborted \|\| tornDown\(\) \|\| !isOutboxAttachmentTracked\(att\)\) \{\s*if \(stagedId\) void abortHostStagedAttachment\(hostId, \{ id: stagedId \}, call\)/)
   assert.match(src, /markOutboxAttachmentStaged\(att, stagedId\)/)
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
   assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
@@ -1295,4 +1297,111 @@ test('uploadAttachment routes late-resolving aborts through abortStaged into pen
 
   clearPendingHostAborts()
 })
+
+test('pruneExpiredOutbox also expires staged draft entries past 30-min TTL while preserving local files', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const sentAborts: Array<Record<string, unknown>> = []
+  const call: AttachmentCall = async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') sentAborts.push(payload as Record<string, unknown>)
+    return {}
+  }
+
+  const item = makeItem('draft-ttl-1', { kind: 'file', size: 10 * 1024 * 1024 })
+  enqueueDraftAttachments(chatA, [item], {
+    call,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-draft-ttl-1', kind: 'file', size: 10 * 1024 * 1024 }),
+  })
+  await flush()
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 10 * 1024 * 1024)
+  const stagedAt = draftAttachmentsOf(chatA)[0]!.handle.stagedAt!
+  assert.equal(typeof stagedAt, 'number')
+
+  // Before 30 minutes, draft remains ready and counted.
+  pruneExpiredOutbox(stagedAt + HOST_STAGED_TTL_MS - 1_000)
+  assert.equal(draftAttachmentsOf(chatA)[0]!.status, 'ready')
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+
+  // Past 30 minutes, draft transitions to error, releases local quota, aborts host, and keeps local file.
+  pruneExpiredOutbox(stagedAt + HOST_STAGED_TTL_MS + 1_000)
+  await flush()
+  const expired = draftAttachmentsOf(chatA)[0]!
+  assert.equal(expired.status, 'error')
+  assert.equal(expired.stagedId, undefined)
+  assert.equal(item.cleaned, false)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 0)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+  assert.deepEqual(sentAborts, [{ uploadId: undefined, id: 'staged-draft-ttl-1' }])
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('abortOutboxAttachments keeps local quota reserved until host confirms stage-upload-abort', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const { uploads, baseOptions } = createHarness()
+
+  const size = 60 * 1024 * 1024
+  const item = makeItem('abort-quota-1', { kind: 'file', size })
+  enqueueDraftAttachments(chatA, [item], baseOptions)
+  await flush()
+  uploads[0]!.resolve({ id: 'staged-quota-1', kind: 'file', size })
+  await flush()
+
+  const taken = takeDraftAttachments(chatA)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), size)
+
+  // 1. While stage-upload-abort is still in flight, quota stays reserved.
+  let resolveAbort!: () => void
+  let rejectAbort!: (err: Error) => void
+  const inflightAbortPromise = abortOutboxAttachments(hostA, taken, async (endpoint) => {
+    if (endpoint === 'stage-upload-abort') {
+      await new Promise<void>((resolve, reject) => {
+        resolveAbort = resolve
+        rejectAbort = reject
+      })
+    }
+    return {}
+  }, false)
+  await flush()
+  assert.equal(hostOutboxAttachmentCount(hostA), 0)
+  assert.equal(isOutboxAttachmentTracked(taken[0]!), false)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1, 'slot stays reserved while abort RPC is in flight')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), size, 'bytes stay reserved while abort RPC is in flight')
+
+  // 2. If stage-upload-abort fails (offline), quota transfers to pendingHostAborts until reconnect confirms it.
+  rejectAbort(new Error('offline'))
+  await inflightAbortPromise
+  assert.equal(pendingHostAbortCount(hostA), 1)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 1, 'slot stays reserved while abort is queued offline')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), size, 'bytes stay reserved while abort is queued offline')
+
+  // 3. Reconnect confirms stage-upload-abort and releases quota.
+  const flushedAborts: Array<Record<string, unknown>> = []
+  await flushPendingHostAborts(hostA, async (endpoint, payload) => {
+    if (endpoint === 'stage-upload-abort') flushedAborts.push(payload as Record<string, unknown>)
+    return {}
+  })
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 0)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+  assert.deepEqual(flushedAborts, [{ uploadId: undefined, id: 'staged-quota-1' }])
+  void resolveAbort
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
 

@@ -662,7 +662,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         if (stagedId === undefined && inflight !== undefined) {
           try {
             stagedId = (await inflight).id
-            if (!isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
+            if (tornDown() || !isOutboxAttachmentTracked(att)) {
+              if (stagedId) void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+              stagedId = undefined
+              throw new Error('Cancelled')
+            }
             markOutboxAttachmentStaged(att, stagedId)
           } catch (err) {
             // Clear stale handle/snapshot so a fallback upload records the pool of the
@@ -707,7 +711,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             stagedId = uploaded.id
             handle.uploadId = undefined
             att.uploadId = undefined
-            if (!isOutboxAttachmentTracked(att)) throw new Error('Cancelled')
+            if (abort.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
+              if (stagedId) void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+              stagedId = undefined
+              throw new Error('Cancelled')
+            }
             markOutboxAttachmentStaged(att, stagedId)
           } catch (err) {
             handle.uploadId = undefined
