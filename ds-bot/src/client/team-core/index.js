@@ -1,4 +1,5 @@
 export {
+  batchSources,
   createSource,
   EMPTY_ROSTER,
   isMainOf,
