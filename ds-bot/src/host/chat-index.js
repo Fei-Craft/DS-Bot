@@ -682,7 +682,10 @@ export function install(rt) {
     const settled = next.catch(() => {})
     sessionOps.set(sessionId, settled)
     settled.finally(() => {
-      if (sessionOps.get(sessionId) === settled) sessionOps.delete(sessionId)
+      if (sessionOps.get(sessionId) === settled) {
+        sessionOps.delete(sessionId)
+        forgetGen.delete(sessionId)
+      }
     })
     return next
   }
@@ -1877,7 +1880,9 @@ export function install(rt) {
 
   function forgetChatIndexSession(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    forgetGen.set(sessionId, (forgetGen.get(sessionId) ?? 0) + 1)
+    if (sessionOps.has(sessionId)) {
+      forgetGen.set(sessionId, (forgetGen.get(sessionId) ?? 0) + 1)
+    }
     if (disposed || !chatIndex) return
     const index = chatIndex
     try {
@@ -1894,6 +1899,7 @@ export function install(rt) {
   }
 
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))
+  const chatIndexStats = () => ({ sessionOps: sessionOps.size, forgetGen: forgetGen.size })
 
   Object.assign(rt, {
     eventsBackwards,
@@ -1906,6 +1912,7 @@ export function install(rt) {
     recallToolOutput,
     forgetChatIndexSession,
     checkpointChatIndex,
+    chatIndexStats,
     partIndex,
     ownChatBrief,
   })

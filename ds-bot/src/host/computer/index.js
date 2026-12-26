@@ -628,17 +628,31 @@ export function install(rt) {
   let revokeEpochSeq = 0
   let globalOffEpoch = 0
   let pendingGlobalDisableCount = 0
+  const APP_REVOKE_EPOCHS_MAX = 2048
   const botStopEpochs = new Map()
   const botTakeoverEpochs = new Map()
   const botOffEpochs = new Map()
   const botAnyRevokeEpochs = new Map()
   const botUnscopedRevokeEpochs = new Map()
+  const botAppRevokeEvictedEpochs = new Map()
   const appRevokeEpochs = new Map()
   const pendingRevokes = new Map()
   const pendingRevokesByBot = new Map()
   const pendingUnscopedRevokesByBot = new Map()
   const botEpochKey = botId => String(botId ?? '')
   const appEpochKey = (botId, appKey) => `${botEpochKey(botId)}\0${appKey}`
+  const pruneAppRevokeEpochs = (keepFull) => {
+    if (appRevokeEpochs.size <= APP_REVOKE_EPOCHS_MAX) return
+    for (const [evictedKey, evictedEpoch] of appRevokeEpochs) {
+      if (appRevokeEpochs.size <= APP_REVOKE_EPOCHS_MAX) break
+      if (evictedKey === keepFull || (pendingRevokes.get(evictedKey) ?? 0) > 0) continue
+      appRevokeEpochs.delete(evictedKey)
+      const sep = evictedKey.indexOf('\0')
+      const evictedBotKey = sep === -1 ? '' : evictedKey.slice(0, sep)
+      const prevFloor = botAppRevokeEvictedEpochs.get(evictedBotKey) ?? 0
+      if (evictedEpoch > prevFloor) botAppRevokeEvictedEpochs.set(evictedBotKey, evictedEpoch)
+    }
+  }
   const botStopEpochOf = botId => botStopEpochs.get(botEpochKey(botId)) ?? 0
   const botTakeoverEpochOf = botId => botTakeoverEpochs.get(botEpochKey(botId)) ?? 0
   const botOffEpochOf = botId => botOffEpochs.get(botEpochKey(botId)) ?? 0
@@ -681,6 +695,7 @@ export function install(rt) {
         if (next <= 0) pendingRevokes.delete(full)
         else pendingRevokes.set(full, next)
       }
+      if (appRevokeEpochs.size > APP_REVOKE_EPOCHS_MAX) pruneAppRevokeEpochs()
     }
   }
   const hasPendingRevokeForBot = botId => (pendingRevokesByBot.get(botEpochKey(botId)) ?? 0) > 0
@@ -746,13 +761,14 @@ export function install(rt) {
     if (botStopEpochOf(botId) !== captured.bot) return true
     const seen = captured.apps ?? {}
     const capturedAt = captured.at ?? 0
+    if ((botAppRevokeEvictedEpochs.get(botEpochKey(botId)) ?? 0) > capturedAt) return true
     const keys = hasStableIdentity(app)
       ? revokeKeysOf(app)
       : [...new Set([...revokeKeysOf(app), ...Object.keys(seen)])]
     for (const key of keys) {
       const current = appRevokeEpochOf(botId, key)
       if (Object.hasOwn(seen, key)) {
-        if (current !== seen[key]) return true
+        if (current > seen[key]) return true
       } else if (current > capturedAt) {
         return true
       }
@@ -767,7 +783,12 @@ export function install(rt) {
     }
     const keys = typeof appKeys === 'string' ? [appKeys] : appKeys
     for (const key of keys) {
-      if (typeof key === 'string' && key !== '') appRevokeEpochs.set(appEpochKey(botId, key), epoch)
+      if (typeof key === 'string' && key !== '') {
+        const full = appEpochKey(botId, key)
+        appRevokeEpochs.delete(full)
+        appRevokeEpochs.set(full, epoch)
+        pruneAppRevokeEpochs(full)
+      }
     }
   }
 
@@ -4120,6 +4141,17 @@ export function install(rt) {
       for (const key of sessionDecisions.keys()) {
         if (key.startsWith(prefix)) sessionDecisions.delete(key)
       }
+      const bKey = botEpochKey(botId)
+      botStopEpochs.delete(bKey)
+      botTakeoverEpochs.delete(bKey)
+      botOffEpochs.delete(bKey)
+      botAnyRevokeEpochs.delete(bKey)
+      botUnscopedRevokeEpochs.delete(bKey)
+      botAppRevokeEvictedEpochs.delete(bKey)
+      const appPrefix = `${bKey}\0`
+      for (const key of appRevokeEpochs.keys()) {
+        if (key.startsWith(appPrefix)) appRevokeEpochs.delete(key)
+      }
     })
     : undefined
 
@@ -4183,6 +4215,13 @@ export function install(rt) {
     for (const { abort } of pendingGates) abort.abort(new Error('DS Bot stopped'))
     for (const held of applied.values()) liftHeld(held)
     applied.clear()
+    botStopEpochs.clear()
+    botTakeoverEpochs.clear()
+    botOffEpochs.clear()
+    botAnyRevokeEpochs.clear()
+    botUnscopedRevokeEpochs.clear()
+    botAppRevokeEvictedEpochs.clear()
+    appRevokeEpochs.clear()
     return teardownProvider()
   }, 'ds-bot: computer use')
 
