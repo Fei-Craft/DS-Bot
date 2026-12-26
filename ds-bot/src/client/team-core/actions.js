@@ -33,7 +33,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted, hasOpenBrowserTabs }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -45,9 +45,61 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // `view` is the next view, since its minimum decides what fits; a yield already
   // given stays.
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true
+  const resetTab = { renaming: false, tab: null }
+  const resetSubjectTab = { ...resetTab, task: null, side: null }
+  // Origins are private to this team's transient document actions, not persisted tabs.
+  const origins = new Map()
+  const notePanelChoice = id => {
+    const origin = origins.get(subjectOf(roster.getSnapshot(), id))
+    if (origin) delete origin.followed
+  }
+  const subjectPanel = (state, details, view) => ({ ...state, details, view, ...resetSubjectTab })
+  const closedPanel = state => {
+    origins.delete(subjectOf(roster.getSnapshot(), state.details))
+    return {
+      ...subjectPanel(state, null, 'details'), ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), fileTab: null,
+    }
+  }
+  const showFileTab = (state, snap, sessionId, tab) => {
+    const { details, view, side, panelYield } = state
+    const subject = subjectOf(snap, sessionId)
+    const priorSubject = subjectOf(snap, details)
+    const fileView = isFileApp(view)
+    const restore = details && priorSubject === subject && !fileView
+    const temporary = fileView && origins.get(priorSubject)?.closed
+    const prior = origins.get(subject)
+    const snapshot = { view, side, tab: state.tab, task: state.task, panelYield }
+    // Surface switches can close the panel outside the shared actions.
+    // A non-temporary panel returns to the view used for the latest activation,
+    // unless following another conversation supplied Details rather than a panel choice.
+    const followedDetails = prior?.followed && view === 'details' && state.tab == null && !state.renaming
+    if (prior) delete prior.followed
+    if (!details || !prior || (restore && !prior.closed && !followedDetails)) {
+      origins.set(subject, restore ? snapshot : {
+        closed: !details || temporary, view: 'details', panelYield: temporary ? false : panelYield,
+      })
+    } else if (prior.closed && restore && (['workspace', 'browser'].includes(view) || (view === 'side' && side))) {
+      // Preserve a live sibling explicitly selected after opening a temporary document.
+      origins.set(subject, { ...snapshot, closed: true, browser: prior.browser || view === 'browser' })
+    }
+    return {
+      details: sessionId, view: tab.app, fileTab: tab.key, ...resetTab,
+      panelYield: yieldTo(state, tab.app),
+    }
+  }
+  const liveWorkspace = state => Boolean(state.rightPanel?.tabs?.length)
+  const liveBrowser = state => hasOpenBrowserTabs?.(state.details) === true
+  const isRestorableView = (state, snap, origin) => {
+    const view = origin?.view
+    if (view === 'browser') return liveBrowser(state)
+    if (view === 'workspace') return liveWorkspace(state)
+    if (view === 'side') return (snap.sideChats?.[snap.byId?.[state.details]?.id] ?? []).some(chat => chat?.id === origin.side)
+    if (view === 'task') return Boolean(origin.task && state.task === origin.task)
+    return view === 'details' || getSideApp(view)?.source === 'plugin'
+  }
   // The panel on a side chat's view, on the chat the strip tab or menu named.
   const openSideChat = (sessionId, chatId) => {
-    ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side') }))
+    ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, ...resetTab, panelYield: yieldTo(state, 'side') }))
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
@@ -122,11 +174,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       full = result.full
       if (result.full) return state
       if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId
-      const keep = auto && state.details && subjectOf(snap, state.details) !== subject
+      const details = state.details
+      const currentSubject = subjectOf(snap, details)
       return {
         ...state,
         fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-        ...(keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }),
+        ...(auto && details && currentSubject !== subject ? {} : showFileTab(state, snap, details && currentSubject === subject ? details : sessionId, tab)),
       }
     })
     if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId)
@@ -157,13 +210,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
     toggleDetails: (id, force) => {
       ui.set((state) => {
+        notePanelChoice(id)
         const snap = roster.getSnapshot()
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
         const details = force || !sameSubject || state.view !== 'details' ? id : null
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
-        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null && panelFolded?.('details') === true) return { ...state, ...resetTab, details: id, view: 'details', panelYield: true }
+        if (details === null) return closedPanel(state)
+        return { ...state, ...resetTab, details, view: 'details', panelYield: yieldTo(state, 'details') }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -177,26 +232,38 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         if (!state.details || state.details === id) return state
         const snap = roster.getSnapshot()
         const hasSubject = snap.byId[id] !== undefined || snap.roomsById?.[id] !== undefined
-        const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0
+        const hasWorkspace = liveWorkspace(state)
         if (!hasSubject) {
-          if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, renaming: false, tab: null, side: null }
-          if (state.rightPanel !== undefined) return { ...state, details: null, view: 'details', task: null, renaming: false, tab: null, side: null }
+          if (hasWorkspace) return subjectPanel(state, id, 'workspace')
+          if (state.rightPanel !== undefined) return closedPanel(state)
         }
-        if (subjectOf(snap, state.details) === subjectOf(snap, id)) return { ...state, details: id }
+        const previousSubject = subjectOf(snap, state.details)
+        const subject = subjectOf(snap, id)
+        if (previousSubject === subject) return { ...state, details: id }
+        if (isFileApp(state.view)) {
+          const matching = state.fileTabs?.[subject]?.find(tab => tab.key === state.fileTab)
+          const origin = origins.get(previousSubject)
+          const temporary = origin?.closed
+          if (!temporary && (origin?.view === 'workspace' || origin?.view === 'browser')) origin.followed = true
+          if (matching) return { ...state, ...showFileTab(state, snap, id, matching), task: null }
+          if (temporary) return hasWorkspace
+            ? { ...subjectPanel(state, id, 'workspace'), fileTab: null }
+            : { ...closedPanel(state), panelYield: false }
+        }
         const view = state.view === 'workspace'
           ? (state.rightPanel !== undefined && !hasWorkspace ? 'details' : 'workspace')
           : state.view === 'browser' && snap.byId[id] === undefined ? 'details'
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
-                : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
+                : isFileApp(state.view) ? 'details'
                   : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
                     : state.view
-        return { ...state, details: id, view, task: null, renaming: false, tab: null }
+        return { ...state, details: id, view, task: null, ...resetTab }
       })
     },
-    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
+    showDetails: (id, tab = null) => { notePanelChoice(id); ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', ...resetTab, tab, panelYield: yieldTo(state, 'details') })) },
     // Opening the conversation would move focus to its composer and blur the name field.
-    renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
+    renameBot: (id) => { notePanelChoice(id); ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
@@ -216,7 +283,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== 'workspace') return
-      ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
+      ui.set(state => {
+        if (!state.details) return state
+        notePanelChoice(state.details)
+        return state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state
+      })
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card,
     // a tool result or an unconsumed open names the file; the host proves it again on
@@ -224,23 +295,47 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openSideApp,
     activateSideApp: (sessionId, key) => {
       ui.set((state) => {
-        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const snap = roster.getSnapshot()
+        const subject = subjectOf(snap, sessionId)
         const found = (state.fileTabs?.[subject] ?? []).find(tab => tab.key === key)
         if (!found) return state
-        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app) }
+        return { ...state, ...showFileTab(state, snap, sessionId, found) }
       })
     },
     closeSideAppTab: (sessionId, key) => {
       ui.set((state) => {
-        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const snap = roster.getSnapshot()
+        const subject = subjectOf(snap, sessionId)
         const own = state.fileTabs?.[subject] ?? []
         const closing = own.find(tab => tab.key === key)
-        if (closing === undefined) return state
+        const active = state.details && subjectOf(snap, state.details) === subject && state.fileTab === key && isFileApp(state.view)
+        if (!closing) return state
         // Only this tab's own conversation loses its reading state.
         dropSession(key, closing.sessionId)
         const rest = closeFileTab(own, key)
-        const leaving = state.fileTab === key && isFileApp(state.view)
-        return { ...state, fileTabs: { ...state.fileTabs, [subject]: rest }, ...(leaving ? { view: 'details', fileTab: null } : {}) }
+        const next = { ...state, fileTabs: { ...state.fileTabs, [subject]: rest } }
+        const remaining = rest.at(-1)
+        const previous = origins.get(subject)
+        if (!remaining) origins.delete(subject)
+        if (!active) return next
+        if (remaining) return { ...next, ...showFileTab(state, snap, state.details, remaining) }
+        const hasDetails = Boolean(snap.byId[state.details] || snap.roomsById?.[state.details])
+        let view = isRestorableView(state, snap, previous) ? previous.view : 'details'
+        const collapseIfEmpty = previous?.closed && !(previous.browser && liveBrowser(state))
+        if (view === 'details' && (previous?.closed || !hasDetails)) {
+          // Retained browser tabs alone do not mean the user reopened a collapsed panel.
+          if (liveWorkspace(state)) view = 'workspace'
+          else if (!collapseIfEmpty && liveBrowser(state)) view = 'browser'
+          else return { ...closedPanel(next), panelYield: false }
+        }
+        return {
+          ...next,
+          // The lazy builder may still filter every tab. Scope the fallback to this list.
+          collapseEmptyTabs: collapseIfEmpty && view === 'workspace' ? state.rightPanel.tabs : null,
+          view, tab: view === 'details' ? previous?.tab ?? null : null,
+          side: view === 'side' ? previous.side : null, task: view === 'task' ? previous.task : null,
+          panelYield: previous?.panelYield ?? state.panelYield, fileTab: null,
+        }
       })
     },
     setSideAppMode: (sessionId, key, mode) => {
@@ -267,7 +362,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeTaskDeck: () => { ui.set(state => (state.taskDeck ? { ...state, taskDeck: null } : state)) },
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return
-      ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
+      ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, ...resetTab, panelYield: yieldTo(state, 'details') }))
     },
     closeTask: () => {
       ui.set(state => (state.details && state.view === 'task' ? { ...state, view: 'details', task: null, tab: null } : { ...state, task: null }))
@@ -302,9 +397,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       return after(call('side-close', { chatId }))
     },
     closePanel: () => {
-      ui.set(state => (state.details || state.rightPanel
-        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null, fileTab: null }
-        : state))
+      ui.set(state => {
+        if (!state.details && !state.rightPanel) return state
+        return closedPanel(state)
+      })
     },
     quote: (sessionId, text) => ui.set(state => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
     // A long paste becomes a card; its text stays here until it goes back into the box.
@@ -363,14 +459,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox)
         return {
-          ...state,
+          ...(keepPanel ? state : closedPanel(state)),
           newChat: null,
           newChatSection: null,
           exchange: null,
           inbox: false,
           groupActivity: null,
-          details: keepPanel ? state.details : null,
-          ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }
       })
     },
@@ -1371,6 +1465,10 @@ export function createBrowserController({
     browserHolds,
     browserPages,
     browserTabs,
+    hasOpenTabs: (id) => {
+      const owner = ownerOf(id)?.ownerId
+      return Boolean(owner && roster.getSnapshot().browser !== false && browserTabs.getSnapshot()[owner]?.ids?.length)
+    },
     cancelPendingOpen: clearPendingOpen,
     actions,
     start,
@@ -1569,6 +1667,7 @@ export function assembleTeamActions({
     questionDrafts,
     foldWrites,
     earlierMounted,
+    hasOpenBrowserTabs: browserCtrl.hasOpenTabs,
   })
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle })
 

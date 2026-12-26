@@ -14,7 +14,8 @@ const appStubs = {
   'classic-goal-island.js': 'export const ClassicGoalIslandPod = () => null',
   'island.js': 'export const DynamicIsland = () => null',
   'i18n.js': 'export const t = s => s; export const language = () => "en"',
-  'icons.js': 'export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
+  'icons.js': 'export const SidebarIcon = () => ({ type: "svg", props: { children: [] } }); export const DiffIcon = SidebarIcon, FileIcon = SidebarIcon, FolderIcon = SidebarIcon, TerminalIcon = SidebarIcon',
+  'browser-pane.js': 'export const BotPanel = () => null',
   'inks.js': 'export const inkText = () => ""; export const paintCss = () => ""',
   'learning-card.js': 'export const PendingLearning = () => null',
   'mark.js': 'export const lookOf = () => ({ color: "blue", icon: "", image: "" })',
@@ -41,7 +42,6 @@ const appStubs = {
   'locale.js': 'export const getAppLocale = () => ({ subscribe: () => () => {} })',
   'plugin-runtime.js': 'export const pluginRuntime = { provide: () => () => {} }; export const usePluginPage = () => {}',
   'right-panel.js': 'export const WorkspacePaneBody = () => null; export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
-  'right-panel-tabs.js': 'export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
   'retryable-lazy.js': 'export const createChunkLoader = () => (...a) => globalThis.__loadTabs(...a); export const createRetryableLazy = () => () => null',
   'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = () => null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
   'shortcuts-dialog.js': 'export const ShortcutsDialog = () => null',
@@ -53,7 +53,11 @@ const appStubs = {
 }
 
 const { outputFiles: appBundle } = await build({
-  entryPoints: [fileURLToPath(new URL('../ui/src/app.js', import.meta.url))],
+  stdin: {
+    contents: "export { App } from './ui/src/app.js'; export { createBotPanel } from './ui/src/lazy-client/browser-pane.js'; export * from './ui/src/right-panel-tabs.js'",
+    resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    loader: 'js',
+  },
   bundle: true,
   format: 'cjs',
   platform: 'browser',
@@ -64,7 +68,7 @@ const { outputFiles: appBundle } = await build({
     name: 'app-tab-stubs',
     setup(bundler) {
       bundler.onResolve({ filter: /^\.\.?\/.+\.js$/ }, (args) => {
-        if (args.path.endsWith('/app.js')) return null
+        if (args.path.endsWith('/app.js') || args.path.includes('lazy-client/browser-pane.js')) return null
         const base = args.path.split('/').pop()
         const key = args.path.includes('shared/appearance.js') ? 'shared-appearance.js' : base
         if (key in appStubs) return { path: key, namespace: 'app-tab-stub' }
@@ -75,7 +79,7 @@ const { outputFiles: appBundle } = await build({
   }],
 })
 
-function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [] } = {}) {
+function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [], selectTab = () => {} } = {}) {
   const slots = []
   let idx = 0
   let pendingEffects = []
@@ -123,7 +127,7 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [] } = {}) {
       }
     },
   }
-  const noop = new Proxy({}, { get: (t, key) => (key in t ? t[key] : () => {}) })
+  const noop = new Proxy({ setRightPanelTab: selectTab }, { get: (t, key) => (key in t ? t[key] : () => {}) })
   const team = {
     start: () => () => {},
     sessionHook: () => selector => selector({}),
@@ -171,11 +175,12 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [] } = {}) {
     document: doc,
     navigator: { platform: 'MacIntel', userAgent: 'Mac' },
     __testTeam: team,
-    __loadTabs: loadTabs,
+    __loadTabs: () => { throw new Error('App must not load the workspace tabs independently') },
     __slotEntries: slotEntries,
   }
   runInNewContext(appBundle[0].text, sandbox)
-  const { App } = mod.exports
+  const { App, createBotPanel } = mod.exports
+  const Panel = createBotPanel(loadTabs)
   const findAll = (node, pred, out = []) => {
     if (!node || typeof node !== 'object') return out
     if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
@@ -184,13 +189,16 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [] } = {}) {
     if (children !== undefined) findAll(children, pred, out)
     return out
   }
+  let rawWorkspace
   const render = () => {
     let tree
     for (let pass = 0; pass < 6; pass += 1) {
       idx = 0
       pendingEffects = []
       pendingLayout = []
-      tree = App()
+      const appTree = App()
+      rawWorkspace = workspaceOf(appTree)
+      tree = Panel({ workspace: rawWorkspace })
       const layout = pendingLayout
       const effects = pendingEffects
       pendingLayout = []
@@ -202,37 +210,48 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [] } = {}) {
     return tree
   }
   const workspaceOf = tree => findAll(tree, node => node.props?.workspace !== undefined)[0]?.props?.workspace
-  return { render, workspaceOf }
+  const remount = (workspace) => {
+    slots.length = 0
+    idx = 0
+    return Panel({ workspace })
+  }
+  return { render, remount, workspaceOf, rawWorkspace: () => rawWorkspace, tabsModule: mod.exports }
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-test('pending right-panel-tabs chunk keeps open workspace tabs so the first open never falls back to Details', async () => {
+test('pending workspace tab builders keep open tabs and replace the placeholders without falling back to Details', async () => {
   let resolveLoad
   const calls = []
-  const loadTabs = (attempt) => {
-    calls.push(attempt)
-    return new Promise(resolve => { resolveLoad = resolve })
-  }
   const ui = { details: 'b1', view: 'workspace', rightPanel: { tab: 'files', tabs: ['files'] } }
   const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
-  const app = mountApp(loadTabs, { ui, roster })
+  const app = mountApp(attempt => { calls.push(attempt); return new Promise(resolve => { resolveLoad = resolve }) }, { ui, roster })
   let tree = app.render()
-  assert.equal(calls.length, 1)
+  assert.deepEqual(calls, [0])
+  assert.equal(app.rawWorkspace().panel, ui.rightPanel, 'App passes the panel directly; the lazy panel owns the loading state')
+  assert.equal(ui.view, 'workspace')
   let workspace = app.workspaceOf(tree)
   assert.equal(workspace.tabs.length, 1, 'pending module must still report an open workspace tab')
   assert.equal(workspace.tabs[0].id, 'files')
   assert.equal(workspace.tabs[0].label, 'Files')
   assert.equal(workspace.active, 'files')
-
   resolveLoad({ buildWorkspaceTabs: () => [{ id: 'files', label: 'REAL:files', closable: true }], buildWorkspacePluginMenuItems: () => [] })
   await flush()
   tree = app.render()
   workspace = app.workspaceOf(tree)
-  assert.equal(workspace.tabs[0].label, 'REAL:files', 'resolved module replaces the placeholder')
+  assert.equal(workspace.tabs[0].label, 'REAL:files')
+  const reopened = app.remount(app.rawWorkspace())
+  assert.equal(app.workspaceOf(reopened).tabs[0].label, 'REAL:files')
+  assert.deepEqual(calls, [0])
 })
 
-test('a failed right-panel-tabs load retries instead of treating the tab strip as empty', async () => {
+test('the shared panel accepts a missing workspace and an empty plugin list', () => {
+  const app = mountApp(() => { throw new Error('no tabs requested') })
+  assert.equal(app.remount(undefined).props.workspace, undefined)
+  assert.equal(app.workspaceOf(app.remount({})).tabs.length, 0)
+})
+
+test('a failed workspace builder retries instead of treating the tab strip as empty', async () => {
   const calls = []
   const mod = { buildWorkspaceTabs: () => [{ id: 'terminal', label: 'REAL:terminal', closable: true }], buildWorkspacePluginMenuItems: () => [] }
   const loadTabs = (attempt) => {
@@ -244,24 +263,99 @@ test('a failed right-panel-tabs load retries instead of treating the tab strip a
   const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
   const app = mountApp(loadTabs, { ui, roster })
   let tree = app.render()
+  assert.equal(app.workspaceOf(tree).active, 'terminal')
   await flush()
   tree = app.render()
   await flush()
   tree = app.render()
-  assert.ok(calls.length >= 2, `expected a retry after the failed load, calls=${calls.length}`)
-  const workspace = app.workspaceOf(tree)
-  assert.equal(workspace.tabs[0].label, 'REAL:terminal')
+  assert.deepEqual(calls, [0, 1])
+  assert.equal(app.workspaceOf(tree).tabs[0].label, 'REAL:terminal')
 })
 
-test('pending tabs derive preview and plugin labels for a subject-less Classic panel', async () => {
+test('an exhausted workspace builder preserves the placeholder tabs after all three attempts', async () => {
+  const calls = []
+  const ui = { details: 'b1', view: 'workspace', rightPanel: { tab: 'terminal', tabs: ['terminal'] } }
+  const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
+  const app = mountApp(attempt => { calls.push(attempt); return Promise.reject(new Error('chunk 404')) }, { ui, roster })
+  let tree
+  for (let i = 0; i < 4; i++) { tree = app.render(); await flush() }
+  assert.deepEqual(calls, [0, 1, 2])
+  assert.equal(app.workspaceOf(tree).tabs[0].label, 'Terminal')
+  assert.equal(app.workspaceOf(tree).active, 'terminal')
+  assert.equal(ui.view, 'workspace')
+})
+
+test('pending tabs derive preview and plugin labels for a subject-less Classic panel', () => {
   const never = () => new Promise(() => {})
   const ui = { details: null, view: 'workspace', rightPanel: { tab: 'plugin:notes', tabs: ['preview:1', 'plugin:notes'], previews: { 'preview:1': { path: 'a/b/notes.md' } } } }
   const slotEntries = [{ id: 'notes', meta: { label: 'Notes' } }]
   const app = mountApp(never, { ui, slotEntries })
-  const tree = app.render()
-  const workspace = app.workspaceOf(tree)
-  assert.deepEqual(workspace.tabs.map(tab => tab.id), ['preview:1', 'plugin:notes'])
+  const workspace = app.workspaceOf(app.render())
+  assert.deepEqual(Array.from(workspace.tabs, tab => tab.id), ['preview:1', 'plugin:notes'])
   assert.equal(workspace.tabs[0].label, 'notes.md')
   assert.equal(workspace.tabs[1].label, 'Notes')
   assert.equal(workspace.active, 'plugin:notes')
+})
+
+test('the lazy panel restores workspace tabs and skips a preview that no longer exists', async () => {
+  let resolveLoad
+  const selected = []
+  const ui = { details: 'b1', view: 'workspace', rightPanel: { tabs: ['terminal', 'files', 'preview:gone'], tab: 'preview:gone' } }
+  const roster = { ready: true, readOnly: false, browser: false, bots: [{ id: 'b1', sessionId: 'b1' }], rooms: [], agents: [], byId: { b1: { id: 'b1', sessionId: 'b1' } }, roomsById: {} }
+  const slotEntries = [{ id: 'tools', component: () => null }]
+  const app = mountApp(() => new Promise(resolve => { resolveLoad = resolve }), { ui, roster, slotEntries, selectTab: id => selected.push(id) })
+  app.render()
+  resolveLoad(app.tabsModule)
+  await flush()
+  let workspace = app.workspaceOf(app.render())
+  assert.deepEqual(Array.from(workspace.tabs, tab => tab.id), ['terminal', 'files'])
+  assert.equal(workspace.active, 'files')
+  ui.rightPanel = { ...ui.rightPanel, tab: 'terminal' }
+  workspace = app.workspaceOf(app.render())
+  assert.equal(workspace.active, 'terminal')
+  workspace.menuItems[0].onPick()
+  assert.deepEqual(selected, ['plugin:tools'])
+})
+
+const builders = label => ({
+  buildWorkspaceTabs: () => [{ id: 'files', label }],
+  buildWorkspacePluginMenuItems: () => [],
+})
+
+test('a fresh demand gets new import URLs after a bounded retry burst', async () => {
+  const calls = []
+  const panel = { tabs: ['files'], tab: 'files' }
+  const ui = { view: 'workspace', rightPanel: panel }
+  const app = mountApp(async attempt => {
+    calls.push(attempt)
+    if (attempt < 3) throw new Error('offline')
+    return builders('recovered')
+  }, { ui })
+  for (let i = 0; i < 4; i++) { app.render(); await flush() }
+  assert.deepEqual(calls, [0, 1, 2])
+  ui.rightPanel = null
+  app.render()
+  ui.rightPanel = panel
+  app.render()
+  await flush()
+  assert.equal(app.workspaceOf(app.render()).tabs[0].label, 'recovered')
+  assert.deepEqual(calls, [0, 1, 2, 3])
+})
+
+test('late completion of a discarded request cannot replace the builders on remount', async () => {
+  const requests = []
+  const panel = { tabs: ['files'], tab: 'files' }
+  const ui = { view: 'workspace', rightPanel: panel }
+  const app = mountApp(() => new Promise(resolve => requests.push(resolve)), { ui })
+  app.render()
+  ui.rightPanel = null
+  app.render()
+  ui.rightPanel = panel
+  app.render()
+  requests[1](builders('current'))
+  await flush()
+  assert.equal(app.workspaceOf(app.render()).tabs[0].label, 'current')
+  requests[0](builders('obsolete'))
+  await flush()
+  assert.equal(app.workspaceOf(app.remount(app.rawWorkspace())).tabs[0].label, 'current')
 })

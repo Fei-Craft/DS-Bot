@@ -46,29 +46,6 @@ const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.WorkspacePaneBody,
 )
-const loadRightPanelTabs = createChunkLoader(
-  () => import('./right-panel-tabs.js'),
-  /\/right-panel-tabs(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
-const EMPTY_LIST = Object.freeze([])
-
-// Minimal workspace tabs while the right-panel-tabs chunk loads (or failed): an open
-// workspace tab must never read as an empty panel (which flips to Details / closes).
-const PENDING_TAB_LABELS = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
-function pendingWorkspaceTabs(panel, entries, t) {
-  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
-  return ids.filter(id => typeof id === 'string' && id !== '').map((id) => {
-    const key = PENDING_TAB_LABELS[id]
-    let label
-    if (key) label = t(key)
-    else if (id?.startsWith?.('preview')) label = String(panel?.previews?.[id]?.path ?? panel?.file ?? '').split(/[\\/]/).pop() || t('Preview')
-    else {
-      const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
-      label = (typeof raw === 'function' ? raw() : raw) ?? id
-    }
-    return { id, label }
-  })
-}
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
 const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -1017,46 +994,16 @@ export function App({ initialTeam } = {}) {
     }).catch(() => {})
     return () => { active = false; dispose?.() }
   }, [rightPluginEntries])
-  const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
-  const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
-  const [rightPanelTabsAttempt, setRightPanelTabsAttempt] = useState(0)
-  useEffect(() => {
-    if (!needsRightPanelTabs || rightPanelTabsMod !== null) return undefined
-    let active = true
-    void loadRightPanelTabs(rightPanelTabsAttempt).then((mod) => {
-      if (active) setRightPanelTabsMod(mod)
-    }).catch(() => {
-      // A failed chunk must not read as an empty tab strip: retry a bounded number of times.
-      if (active && rightPanelTabsAttempt < 2) setRightPanelTabsAttempt(attempt => attempt + 1)
-    })
-    return () => { active = false }
-  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsAttempt])
-  const workspaceTabs = useMemo(
-    () => (rightPanelTabsMod
-      ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) })
-      : (needsRightPanelTabs ? pendingWorkspaceTabs(rightPanel, rightPluginEntries, t) : EMPTY_LIST)),
-    [rightPanelTabsMod, needsRightPanelTabs, rightPanel, rightPluginEntries, localeVersion, chat],
-  )
-  const workspacePluginMenuItems = useMemo(
-    () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),
-    [rightPanelTabsMod, rightPluginEntries, actions, localeVersion, chat],
-  )
   useEffect(() => {
     if (terminalFocusNonce > 0 && rightPanel?.tab !== 'terminal') {
       setTerminalFocusNonce(0)
     }
   }, [terminalFocusNonce, rightPanel?.tab])
-  const workspace = useMemo(() => {
-    const rawActive = rightPanel?.tab ?? null
-    const resolvedActive = rawActive && workspaceTabs.some(tab => tab.id === rawActive)
-      ? rawActive
-      : ((rawActive === 'preview' || rawActive?.startsWith('preview:')) && workspaceTabs.some(tab => tab.id === 'files')
-        ? 'files'
-        : (workspaceTabs[0]?.id ?? null))
-    return {
-      tabs: workspaceTabs,
-      active: resolvedActive,
-      menuItems: workspacePluginMenuItems,
+  const workspace = useMemo(() => ({
+    panel: rightPanel,
+    pluginEntries: rightPluginEntries,
+    hasSubjectDetails: Boolean(chat),
+    localeVersion,
     browserId: inClassicMode && browserEnabled && typeof actions.browserShow === 'function' ? CLASSIC_BROWSER_OWNER : null,
     preload: preloadWorkspacePaneBody,
     onSelect: tabId => actions.setRightPanelTab(tabId),
@@ -1078,8 +1025,7 @@ export function App({ initialTeam } = {}) {
           refreshNonce: rightPanelRefreshNonce,
           closeActiveTerminalRef,
         }))),
-    }
-  }, [workspaceTabs, workspacePluginMenuItems, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
+  }), [rightPluginEntries, localeVersion, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
   const dialogCaps = capabilitiesOf({ browser: browserEnabled }, surfaceMode)
   // Key the conversation by stable Bot/room id so segment rollovers and initial roster
   // hydration on a rolled-over segment both preserve unsent drafts and composer focus.

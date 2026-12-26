@@ -884,3 +884,20 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode] }), 'inbox')
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode, lightboxNode] }), 'dialog')
 })
+
+for (const [view, mac] of [['reader', true], ['canvas', false]]) {
+  test(`${mac ? 'Cmd' : 'Ctrl'}+W closes the active ${view} document, not the panel`, () => {
+    const { exports } = loadUi()
+    const calls = []
+    const event = { key: 'w', code: 'KeyW', metaKey: mac, ctrlKey: !mac }
+    assert.equal(exports.isSurfaceCloseKeyEvent(event, mac), true)
+    assert.equal(exports.closeActiveSurface({
+      uiSnap: { details: 'bot-1', view, fileTab: 'document-2' },
+      actions: {
+        closeSideAppTab: (id, key) => calls.push(['doc', id, key]),
+        closePanel: () => calls.push(['panel']),
+      },
+    }), true)
+    assert.deepEqual(calls, [['doc', 'bot-1', 'document-2']])
+  })
+}

@@ -1143,7 +1143,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     : pane.view === 'side' && sideChat !== undefined ? 'side'
       : fileTab !== undefined ? fileTab.app
         : customSideApp !== undefined ? customSideApp.id
-          : pane.view === 'workspace' && (hasWs || leaving) ? 'workspace'
+          : pane.view === 'workspace' && (hasWs || leaving || pane.collapseEmpty) ? 'workspace'
             : hasSubjectDetails ? 'details'
               : hasWs ? 'workspace'
                 : 'details'
@@ -1243,10 +1243,10 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   useEffect(() => {
     if (pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')
   }, [pane.view, sideChat])
-  // A file tab closed in another window, or one the panel never knew, folds back too.
+  // The pane lingers during its exit, even after its last document has been removed.
   useEffect(() => {
-    if (isFileApp(pane.view) && fileTab === undefined) actions.setPanelView('details')
-  }, [pane.view, fileTab])
+    if (!leaving && isFileApp(pane.view) && fileTab === undefined) actions.setPanelView('details')
+  }, [leaving, pane.view, fileTab])
   // In standalone desktop mode, close the panel if subject details, workspace tabs, and
   // browser tabs are all gone, or fold workspace back to details/browser when workspace tabs clear.
   useEffect(() => {
@@ -1257,10 +1257,11 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
       return
     }
     if (pane.view !== 'workspace' || hasWs) return
-    if (canBrowse && tabState.ids.length > 0) actions.setPanelView('browser')
+    if (pane.collapseEmpty) actions.closePanel?.()
+    else if (canBrowse && tabState.ids.length > 0) actions.setPanelView('browser')
     else if (hasSubjectDetails) actions.setPanelView('details')
     else actions.closePanel?.()
-  }, [leaving, workspace, pane.view, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp])
+  }, [leaving, workspace, pane.view, pane.collapseEmpty, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp])
   // The guest leaves the screen while the details view is up, and on close.
   useEffect(() => {
     if (view !== 'browser' || leaving) void actions.browserShow?.(null)

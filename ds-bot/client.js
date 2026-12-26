@@ -34024,6 +34024,16 @@ function writeFileTabs(all, storage) {
   } catch {
   }
 }
+function createUiSource(initial) {
+  const source = createSource(initial);
+  const update = (apply2) => (next) => apply2((previous) => {
+    const state = typeof next === "function" ? next(previous) : next;
+    if (state.collapseEmptyTabs == null || state === previous) return state;
+    if (state.view === "workspace" && state.details === previous.details && state.rightPanel?.tabs === state.collapseEmptyTabs) return state;
+    return { ...state, collapseEmptyTabs: null };
+  });
+  return { ...source, set: update(source.set), setBatched: update(source.setBatched) };
+}
 function createTeamStore({
   storage = globalThis.localStorage,
   extraUi = null,
@@ -34038,7 +34048,7 @@ function createTeamStore({
   let seenAt = seenStore.read();
   const roster = createSource({ ...EMPTY_ROSTER, prefs: savedPrefs });
   const botCompletions = createSource({});
-  const ui = createSource({
+  const ui = createUiSource({
     details: null,
     view: "details",
     renaming: false,
@@ -41144,14 +41154,68 @@ function sectionFoldWrites() {
     }
   };
 }
-function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted, hasOpenBrowserTabs }) {
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
+  const resetTab = { renaming: false, tab: null };
+  const resetSubjectTab = { ...resetTab, task: null, side: null };
+  const origins = /* @__PURE__ */ new Map();
+  const notePanelChoice = (id) => {
+    const origin = origins.get(subjectOf(roster.getSnapshot(), id));
+    if (origin) delete origin.followed;
+  };
+  const subjectPanel = (state, details, view) => ({ ...state, details, view, ...resetSubjectTab });
+  const closedPanel = (state) => {
+    origins.delete(subjectOf(roster.getSnapshot(), state.details));
+    return {
+      ...subjectPanel(state, null, "details"),
+      ...state.rightPanel !== void 0 ? { rightPanel: null } : {},
+      fileTab: null
+    };
+  };
+  const showFileTab = (state, snap, sessionId, tab) => {
+    const { details, view, side: side2, panelYield } = state;
+    const subject = subjectOf(snap, sessionId);
+    const priorSubject = subjectOf(snap, details);
+    const fileView = isFileApp(view);
+    const restore = details && priorSubject === subject && !fileView;
+    const temporary = fileView && origins.get(priorSubject)?.closed;
+    const prior = origins.get(subject);
+    const snapshot = { view, side: side2, tab: state.tab, task: state.task, panelYield };
+    const followedDetails = prior?.followed && view === "details" && state.tab == null && !state.renaming;
+    if (prior) delete prior.followed;
+    if (!details || !prior || restore && !prior.closed && !followedDetails) {
+      origins.set(subject, restore ? snapshot : {
+        closed: !details || temporary,
+        view: "details",
+        panelYield: temporary ? false : panelYield
+      });
+    } else if (prior.closed && restore && (["workspace", "browser"].includes(view) || view === "side" && side2)) {
+      origins.set(subject, { ...snapshot, closed: true, browser: prior.browser || view === "browser" });
+    }
+    return {
+      details: sessionId,
+      view: tab.app,
+      fileTab: tab.key,
+      ...resetTab,
+      panelYield: yieldTo(state, tab.app)
+    };
+  };
+  const liveWorkspace = (state) => Boolean(state.rightPanel?.tabs?.length);
+  const liveBrowser = (state) => hasOpenBrowserTabs?.(state.details) === true;
+  const isRestorableView = (state, snap, origin) => {
+    const view = origin?.view;
+    if (view === "browser") return liveBrowser(state);
+    if (view === "workspace") return liveWorkspace(state);
+    if (view === "side") return (snap.sideChats?.[snap.byId?.[state.details]?.id] ?? []).some((chat) => chat?.id === origin.side);
+    if (view === "task") return Boolean(origin.task && state.task === origin.task);
+    return view === "details" || getSideApp(view)?.source === "plugin";
+  };
   const openSideChat = (sessionId, chatId) => {
-    ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
+    ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, ...resetTab, panelYield: yieldTo(state, "side") }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
   const openSettings = (page = "overview", id = null) => {
@@ -41223,11 +41287,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       full2 = result.full;
       if (result.full) return state;
       if (prev && prev.sessionId && tab.sessionId && prev.sessionId !== tab.sessionId) replacedSessionId = prev.sessionId;
-      const keep = auto && state.details && subjectOf(snap, state.details) !== subject;
+      const details = state.details;
+      const currentSubject = subjectOf(snap, details);
       return {
         ...state,
         fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-        ...keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }
+        ...auto && details && currentSubject !== subject ? {} : showFileTab(state, snap, details && currentSubject === subject ? details : sessionId, tab)
       };
     });
     if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId);
@@ -41280,11 +41345,13 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     toggleDetails: (id, force) => {
       ui.set((state) => {
+        notePanelChoice(id);
         const snap = roster.getSnapshot();
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id);
         const details = force || !sameSubject || state.view !== "details" ? id : null;
-        if (details === null && panelFolded?.("details") === true) return { ...state, renaming: false, tab: null, details: id, view: "details", panelYield: true };
-        return { ...state, renaming: false, tab: null, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details") } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
+        if (details === null && panelFolded?.("details") === true) return { ...state, ...resetTab, details: id, view: "details", panelYield: true };
+        if (details === null) return closedPanel(state);
+        return { ...state, ...resetTab, details, view: "details", panelYield: yieldTo(state, "details") };
       });
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -41298,21 +41365,33 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         if (!state.details || state.details === id) return state;
         const snap = roster.getSnapshot();
         const hasSubject = snap.byId[id] !== void 0 || snap.roomsById?.[id] !== void 0;
-        const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0;
+        const hasWorkspace = liveWorkspace(state);
         if (!hasSubject) {
-          if (hasWorkspace) return { ...state, details: id, view: "workspace", task: null, renaming: false, tab: null, side: null };
-          if (state.rightPanel !== void 0) return { ...state, details: null, view: "details", task: null, renaming: false, tab: null, side: null };
+          if (hasWorkspace) return subjectPanel(state, id, "workspace");
+          if (state.rightPanel !== void 0) return closedPanel(state);
         }
-        if (subjectOf(snap, state.details) === subjectOf(snap, id)) return { ...state, details: id };
-        const view = state.view === "workspace" ? state.rightPanel !== void 0 && !hasWorkspace ? "details" : "workspace" : state.view === "browser" && snap.byId[id] === void 0 ? "details" : state.view === "side" && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some((chat) => chat?.id === state.side) ? "details" : state.view === "task" ? "details" : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some((tab) => tab.key === state.fileTab) ? "details" : !hasSubject && getSideApp(state.view)?.teamOnly === true ? "details" : state.view;
-        return { ...state, details: id, view, task: null, renaming: false, tab: null };
+        const previousSubject = subjectOf(snap, state.details);
+        const subject = subjectOf(snap, id);
+        if (previousSubject === subject) return { ...state, details: id };
+        if (isFileApp(state.view)) {
+          const matching = state.fileTabs?.[subject]?.find((tab) => tab.key === state.fileTab);
+          const origin = origins.get(previousSubject);
+          const temporary = origin?.closed;
+          if (!temporary && (origin?.view === "workspace" || origin?.view === "browser")) origin.followed = true;
+          if (matching) return { ...state, ...showFileTab(state, snap, id, matching), task: null };
+          if (temporary) return hasWorkspace ? { ...subjectPanel(state, id, "workspace"), fileTab: null } : { ...closedPanel(state), panelYield: false };
+        }
+        const view = state.view === "workspace" ? state.rightPanel !== void 0 && !hasWorkspace ? "details" : "workspace" : state.view === "browser" && snap.byId[id] === void 0 ? "details" : state.view === "side" && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some((chat) => chat?.id === state.side) ? "details" : state.view === "task" ? "details" : isFileApp(state.view) ? "details" : !hasSubject && getSideApp(state.view)?.teamOnly === true ? "details" : state.view;
+        return { ...state, details: id, view, task: null, ...resetTab };
       });
     },
     showDetails: (id, tab = null) => {
-      ui.set((state) => ({ ...state, inbox: false, details: id, view: "details", renaming: false, tab, panelYield: yieldTo(state, "details") }));
+      notePanelChoice(id);
+      ui.set((state) => ({ ...state, inbox: false, details: id, view: "details", ...resetTab, tab, panelYield: yieldTo(state, "details") }));
     },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => {
+      notePanelChoice(id);
       ui.set((state) => ({ ...state, details: id, view: "details", renaming: true, tab: null, panelYield: yieldTo(state, "details") }));
     },
     openSettings,
@@ -41346,7 +41425,11 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== "workspace") return;
-      ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view) } : state);
+      ui.set((state) => {
+        if (!state.details) return state;
+        notePanelChoice(state.details);
+        return state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view) } : state;
+      });
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card,
     // a tool result or an unconsumed open names the file; the host proves it again on
@@ -41354,22 +41437,48 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openSideApp,
     activateSideApp: (sessionId, key) => {
       ui.set((state) => {
-        const subject = subjectOf(roster.getSnapshot(), sessionId);
+        const snap = roster.getSnapshot();
+        const subject = subjectOf(snap, sessionId);
         const found = (state.fileTabs?.[subject] ?? []).find((tab) => tab.key === key);
         if (!found) return state;
-        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app) };
+        return { ...state, ...showFileTab(state, snap, sessionId, found) };
       });
     },
     closeSideAppTab: (sessionId, key) => {
       ui.set((state) => {
-        const subject = subjectOf(roster.getSnapshot(), sessionId);
+        const snap = roster.getSnapshot();
+        const subject = subjectOf(snap, sessionId);
         const own = state.fileTabs?.[subject] ?? [];
         const closing = own.find((tab) => tab.key === key);
-        if (closing === void 0) return state;
+        const active = state.details && subjectOf(snap, state.details) === subject && state.fileTab === key && isFileApp(state.view);
+        if (!closing) return state;
         dropSession(key, closing.sessionId);
         const rest = closeFileTab(own, key);
-        const leaving = state.fileTab === key && isFileApp(state.view);
-        return { ...state, fileTabs: { ...state.fileTabs, [subject]: rest }, ...leaving ? { view: "details", fileTab: null } : {} };
+        const next = { ...state, fileTabs: { ...state.fileTabs, [subject]: rest } };
+        const remaining = rest.at(-1);
+        const previous = origins.get(subject);
+        if (!remaining) origins.delete(subject);
+        if (!active) return next;
+        if (remaining) return { ...next, ...showFileTab(state, snap, state.details, remaining) };
+        const hasDetails = Boolean(snap.byId[state.details] || snap.roomsById?.[state.details]);
+        let view = isRestorableView(state, snap, previous) ? previous.view : "details";
+        const collapseIfEmpty = previous?.closed && !(previous.browser && liveBrowser(state));
+        if (view === "details" && (previous?.closed || !hasDetails)) {
+          if (liveWorkspace(state)) view = "workspace";
+          else if (!collapseIfEmpty && liveBrowser(state)) view = "browser";
+          else return { ...closedPanel(next), panelYield: false };
+        }
+        return {
+          ...next,
+          // The lazy builder may still filter every tab. Scope the fallback to this list.
+          collapseEmptyTabs: collapseIfEmpty && view === "workspace" ? state.rightPanel.tabs : null,
+          view,
+          tab: view === "details" ? previous?.tab ?? null : null,
+          side: view === "side" ? previous.side : null,
+          task: view === "task" ? previous.task : null,
+          panelYield: previous?.panelYield ?? state.panelYield,
+          fileTab: null
+        };
       });
     },
     setSideAppMode: (sessionId, key, mode) => {
@@ -41396,7 +41505,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return;
-      ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, ...resetTab, panelYield: yieldTo(state, "details") }));
     },
     closeTask: () => {
       ui.set((state) => state.details && state.view === "task" ? { ...state, view: "details", task: null, tab: null } : { ...state, task: null });
@@ -41429,7 +41538,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       return after(call2("side-close", { chatId }));
     },
     closePanel: () => {
-      ui.set((state) => state.details || state.rightPanel ? { ...state, details: null, ...state.rightPanel !== void 0 ? { rightPanel: null } : {}, view: "details", renaming: false, tab: null, side: null, task: null, fileTab: null } : state);
+      ui.set((state) => {
+        if (!state.details && !state.rightPanel) return state;
+        return closedPanel(state);
+      });
     },
     quote: (sessionId, text) => ui.set((state) => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
     // A long paste becomes a card; its text stays here until it goes back into the box.
@@ -41496,14 +41608,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox);
         return {
-          ...state,
+          ...keepPanel ? state : closedPanel(state),
           newChat: null,
           newChatSection: null,
           exchange: null,
           inbox: false,
-          groupActivity: null,
-          details: keepPanel ? state.details : null,
-          ...keepPanel || state.rightPanel === void 0 ? {} : { rightPanel: null }
+          groupActivity: null
         };
       });
     },
@@ -42506,6 +42616,10 @@ function createBrowserController({
     browserHolds,
     browserPages,
     browserTabs,
+    hasOpenTabs: (id) => {
+      const owner = ownerOf(id)?.ownerId;
+      return Boolean(owner && roster.getSnapshot().browser !== false && browserTabs.getSnapshot()[owner]?.ids?.length);
+    },
     cancelPendingOpen: clearPendingOpen,
     actions,
     start
@@ -42740,7 +42854,8 @@ function assembleTeamActions({
     panelFolded,
     questionDrafts,
     foldWrites,
-    earlierMounted
+    earlierMounted,
+    hasOpenBrowserTabs: browserCtrl.hasOpenTabs
   });
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle });
   const actions = {};
@@ -131151,7 +131266,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       else actions.closePanel?.();
     }
   };
-  const view = pane.view === "browser" && canBrowse ? "browser" : pane.view === "side" && sideChat !== void 0 ? "side" : fileTab !== void 0 ? fileTab.app : customSideApp !== void 0 ? customSideApp.id : pane.view === "workspace" && (hasWs || leaving) ? "workspace" : hasSubjectDetails ? "details" : hasWs ? "workspace" : "details";
+  const view = pane.view === "browser" && canBrowse ? "browser" : pane.view === "side" && sideChat !== void 0 ? "side" : fileTab !== void 0 ? fileTab.app : customSideApp !== void 0 ? customSideApp.id : pane.view === "workspace" && (hasWs || leaving || pane.collapseEmpty) ? "workspace" : hasSubjectDetails ? "details" : hasWs ? "workspace" : "details";
   const tabState = useBrowserTabs((map) => browserOwner ? map[browserOwner] ?? EMPTY_TABS2 : EMPTY_TABS2);
   const active = tabState.active;
   const page = useBrowserPages((pages) => (active ? pages[active] : null) ?? EMPTY_PAGE);
@@ -131238,8 +131353,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     if (pane.view === "side" && sideChat === void 0) actions.setPanelView("details");
   }, [pane.view, sideChat]);
   (0, import_react150.useEffect)(() => {
-    if (isFileApp(pane.view) && fileTab === void 0) actions.setPanelView("details");
-  }, [pane.view, fileTab]);
+    if (!leaving && isFileApp(pane.view) && fileTab === void 0) actions.setPanelView("details");
+  }, [leaving, pane.view, fileTab]);
   (0, import_react150.useEffect)(() => {
     if (leaving) return;
     const hasBrowser = canBrowse && (pane.view === "browser" || tabState.ids.length > 0);
@@ -131248,10 +131363,11 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       return;
     }
     if (pane.view !== "workspace" || hasWs) return;
-    if (canBrowse && tabState.ids.length > 0) actions.setPanelView("browser");
+    if (pane.collapseEmpty) actions.closePanel?.();
+    else if (canBrowse && tabState.ids.length > 0) actions.setPanelView("browser");
     else if (hasSubjectDetails) actions.setPanelView("details");
     else actions.closePanel?.();
-  }, [leaving, workspace, pane.view, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp]);
+  }, [leaving, workspace, pane.view, pane.collapseEmpty, hasWs, hasSubjectDetails, canBrowse, tabState.ids.length, customSideApp]);
   (0, import_react150.useEffect)(() => {
     if (view !== "browser" || leaving) void actions.browserShow?.(null);
   }, [view, leaving]);
