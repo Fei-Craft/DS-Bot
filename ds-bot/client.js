@@ -48649,7 +48649,7 @@ function useInert(ref, active) {
     return () => releaseInert(element);
   }, [ref, active]);
 }
-var containsNode = (parent, node) => Boolean(parent?.contains?.(node));
+var containsNode = (parent2, node) => Boolean(parent2?.contains?.(node));
 var focusNoScroll = (el) => {
   el?.focus?.({ preventScroll: true });
 };
