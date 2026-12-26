@@ -241,6 +241,158 @@ test('unclosed inline HTML anchors and raw tags do not split across paragraphs a
   assert.equal(splitMarkdownBlocks('Use `<a href="https://a.example">` for links.\n\nhttps://b.example')?.length, 2)
 })
 
+test('top-level and container-prefixed indented code blocks do not leak inline HTML state and preserve incremental Token identity', () => {
+  // 1. Top-level indented code examples (single-line, multi-line, tab-indented, closed/unclosed HTML)
+  //    must NOT set anchorOpen/rawBlockOpen, so subsequent paragraphs still split and keep === Token refs.
+  const incrementalSamples = [
+    'Code example:\n\n    <a href="https://example.com">\n\nHere is how it works.\n\n',
+    'Code example:\n\n    const x = 1\n    <a href="https://example.com">link</a>\n    <code>raw</code>\n\nHere is how it works.\n\n',
+    'Code example:\n\n\t<a href="https://example.com">\n\nHere is how it works.\n\n',
+    'Intro.\n\n>     <a href="https://example.com">\n\nHere is how it works.\n\n',
+    'Intro.\n\n-     <a href="https://example.com">\n\nHere is how it works.\n\n',
+  ]
+  for (const prefix of incrementalSamples) {
+    clearLexedCache()
+    const frame1 = `${prefix}Streaming tail`
+    const frame2 = `${prefix}Streaming tail with more words`
+    const pieces1 = splitMarkdownBlocks(frame1)
+    assert.ok(pieces1 !== null && pieces1.length >= 2, `expected incremental split for: ${JSON.stringify(prefix)}`)
+    assert.equal(pieces1.join(''), frame1)
+
+    const tokens1 = blockTokensOf(frame1, true)
+    const tokens2 = blockTokensOf(frame2, true)
+    const whole1 = lexer(frame1).filter(token => token.type !== 'space')
+    const whole2 = lexer(frame2).filter(token => token.type !== 'space')
+    assert.deepEqual(normalizeTokens(tokens1), normalizeTokens(whole1), `parity mismatch frame1: ${JSON.stringify(prefix)}`)
+    assert.deepEqual(normalizeTokens(tokens2), normalizeTokens(whole2), `parity mismatch frame2: ${JSON.stringify(prefix)}`)
+    assert.ok(tokens1.length >= 3)
+    for (let i = 0; i < tokens1.length - 1; i += 1) {
+      assert.strictEqual(tokens2[i], tokens1[i], `committed block ${i} lost Token identity for: ${JSON.stringify(prefix)}`)
+    }
+  }
+
+  // 2. Container-prefixed indented code closing tags (`>     </a>`, `-     </a>`, nested containers)
+  //    must NOT prematurely clear anchorOpen/rawBlockOpen; blockquote paragraph continuation with 4 spaces
+  //    STILL opens anchorOpen just like marked.lexer.
+  const parityCases = [
+    'Read <a href="https://a.example">here\n\n>     </a>\n\nhttps://b.example',
+    'Read <a href="https://a.example">here\n\n> >     </a>\n\nhttps://b.example',
+    'Read <a href="https://a.example">here\n\n-     </a>\n\nhttps://b.example',
+    'Read <a href="https://a.example">here\n\n> -     </a>\n\nhttps://b.example',
+    'Read <code>open\n\n>     </code>\n\na < b',
+    '> hello\n>     <a href="https://a.example">still paragraph\n\nhttps://b.example',
+    'Read this\n    <a href="https://a.example">paragraph continuation\n\nhttps://b.example',
+  ]
+  for (const sample of parityCases) {
+    clearLexedCache()
+    const streamingTokens = blockTokensOf(sample, true)
+    const wholeTokens = lexer(sample).filter(token => token.type !== 'space')
+    assert.deepEqual(normalizeTokens(streamingTokens), normalizeTokens(wholeTokens), `parity mismatch for: ${JSON.stringify(sample)}`)
+    const last = streamingTokens[streamingTokens.length - 1]
+    assert.equal(JSON.stringify(last).includes('"type":"link"'), false, `bare URL must stay plain text for: ${JSON.stringify(sample)}`)
+  }
+})
+
+test('multi-line <a\\n...> open tags keep anchorOpen while non-anchor tags like <article> and <aside> still split', () => {
+  // Multi-line `<a` at EOL must set anchorOpen (and match marked.lexer).
+  const multilineAnchor = 'Read <a\nhref="https://a.example">this\n\nhttps://b.example'
+  assert.deepEqual(splitMarkdownBlocks(multilineAnchor), [multilineAnchor])
+  clearLexedCache()
+  assert.deepEqual(
+    normalizeTokens(blockTokensOf(multilineAnchor, true)),
+    normalizeTokens(lexer(multilineAnchor).filter(token => token.type !== 'space')),
+  )
+
+  const multilineAnchorSpace = 'Read <a \nhref="https://a.example">this\n\nhttps://b.example'
+  assert.deepEqual(splitMarkdownBlocks(multilineAnchorSpace), [multilineAnchorSpace])
+  clearLexedCache()
+  assert.deepEqual(
+    normalizeTokens(blockTokensOf(multilineAnchorSpace, true)),
+    normalizeTokens(lexer(multilineAnchorSpace).filter(token => token.type !== 'space')),
+  )
+
+  // Non-anchor tag names starting with `a` must NOT trigger anchorOpen and must still split cleanly.
+  for (const sample of [
+    'Read <article\nclass="card">intro</article>\n\nhttps://b.example',
+    'Read <aside\nid="note">side</aside>\n\nhttps://b.example',
+    'Read <a-custom\nid="1">x</a-custom>\n\nhttps://b.example',
+  ]) {
+    clearLexedCache()
+    const pieces = splitMarkdownBlocks(sample)
+    assert.ok(pieces !== null && pieces.length === 2, `expected 2-block split for: ${JSON.stringify(sample)}`)
+    assert.deepEqual(
+      normalizeTokens(blockTokensOf(sample, true)),
+      normalizeTokens(lexer(sample).filter(token => token.type !== 'space')),
+    )
+  }
+})
+
+test('indented ATX headings and thematic breaks inside a list preserve list continuation parity with marked.lexer', () => {
+  const cases = [
+    '1. First\n\n   ### Details\n\n   Note:\n$$\nx = 1\n$$\n\n1. Second',
+    '1. First\n\n   ---\n\n   Note:\n$$\nx = 1\n$$\n\n1. Second',
+    '1. First\n\n  ---\n\n  Note:\n$$\nx = 1\n$$\n\n1. Second',
+    '- First\n\n  ## Subheading\n\n  Note:\n$$\nx = 1\n$$\n\n- Second',
+    '- First\n\n  ---\n\n  Note:\n$$\nx = 1\n$$\n\n- Second',
+  ]
+
+  for (const sample of cases) {
+    clearLexedCache()
+    const streamingTokens = blockTokensOf(sample, true)
+    const wholeTokens = lexer(sample).filter(token => token.type !== 'space')
+    assert.deepEqual(normalizeTokens(streamingTokens), normalizeTokens(wholeTokens), `parity mismatch for: ${JSON.stringify(sample)}`)
+
+    // Verify every line-by-line streaming prefix also matches whole-document marked.lexer.
+    const lines = sample.split('\n')
+    let prefix = ''
+    for (let i = 0; i < lines.length; i += 1) {
+      prefix += (i > 0 ? '\n' : '') + lines[i]
+      const prefixStreaming = blockTokensOf(prefix, true)
+      const prefixWhole = lexer(prefix).filter(token => token.type !== 'space')
+      assert.deepEqual(normalizeTokens(prefixStreaming), normalizeTokens(prefixWhole), `prefix mismatch at line ${i}: ${JSON.stringify(prefix)}`)
+    }
+  }
+
+  // Confirm indented heading and rule inside ordered list stay a single 2-item list token.
+  clearLexedCache()
+  const listWithHeading = blockTokensOf('1. First\n\n   ### Details\n\n   Note:\n$$\nx = 1\n$$\n\n1. Second', true)
+  assert.equal(listWithHeading.length, 1)
+  assert.equal(listWithHeading[0].type, 'list')
+  assert.equal((listWithHeading[0] as { items: unknown[] }).items.length, 2)
+
+  clearLexedCache()
+  const listWithRule = blockTokensOf('1. First\n\n   ---\n\n   Note:\n$$\nx = 1\n$$\n\n1. Second', true)
+  assert.equal(listWithRule.length, 1)
+  assert.equal(listWithRule[0].type, 'list')
+  assert.equal((listWithRule[0] as { items: unknown[] }).items.length, 2)
+
+  // Unindented top-level ATX heading and thematic break still terminate the list and split cleanly.
+  assert.equal(splitMarkdownBlocks('1. First\n\n### Top heading\n\nTrailing paragraph.')?.length, 3)
+  assert.equal(splitMarkdownBlocks('1. First\n\n---\n\nTrailing paragraph.')?.length, 3)
+})
+
+test('long streaming replies (> STREAMING_BLOCKS_KEPT) preserve Token identity without LRU thrashing and repeated unclosed comments stay linear', () => {
+  clearLexedCache()
+  const totalBlocks = STREAMING_BLOCKS_KEPT + 10
+  const prefix = Array.from({ length: totalBlocks }, (_, i) => `Paragraph #${i}\n\n`).join('')
+  const frame1 = blockTokensOf(`${prefix}tail a`, true)
+  const frame2 = blockTokensOf(`${prefix}tail ab`, true)
+  assert.equal(frame1.length, totalBlocks + 1)
+  assert.equal(frame2.length, totalBlocks + 1)
+  for (let i = 0; i < totalBlocks; i += 1) {
+    assert.strictEqual(frame2[i], frame1[i], `committed block ${i} lost Token identity past LRU capacity`)
+  }
+  assert.ok(streamingBlocksCacheSize() <= STREAMING_BLOCKS_KEPT)
+
+  // Repeated unclosed HTML comment markers on a single line must not degrade quadratically.
+  const commentLine = `Note ${'<!--x'.repeat(4000)}\n\nNext paragraph.`
+  const start = performance.now()
+  const pieces = splitMarkdownBlocks(commentLine)
+  const elapsedMs = performance.now() - start
+  assert.ok(pieces !== null && pieces.length === 2)
+  assert.ok(elapsedMs < 500, `expected linear scan on repeated unclosed comments, took ${elapsedMs.toFixed(1)} ms`)
+})
+
 test('markdown.tsx, items.tsx, and Chat.tsx wire incremental streaming, React.memo(Block), and memoized ink', () => {
   const markdownSrc = readFileSync(new URL('./markdown.tsx', import.meta.url), 'utf8')
   const itemsSrc = readFileSync(new URL('./items.tsx', import.meta.url), 'utf8')

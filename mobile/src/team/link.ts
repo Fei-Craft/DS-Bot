@@ -60,11 +60,13 @@ const PENDING_MUTATING = new Set([
 const photoCache = createPhotoCache()
 const photoFetching = new Set<string>()
 let photoCacheHost: string | undefined
+let photoCacheEpoch = 0
 
 function syncPhotoCacheHost(hostDeviceId: string): void {
   if (photoCacheHost !== undefined && photoCacheHost !== hostDeviceId) {
     photoCache.clear()
     photoFetching.clear()
+    photoCacheEpoch += 1
   }
   photoCacheHost = hostDeviceId
 }
@@ -188,10 +190,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     const client = clientRef.current
     if (client === undefined) return
     const fetchHost = hostRef.current
+    const fetchEpoch = photoCacheEpoch
     photoFetching.add(ref)
     void callBot<{ ref?: string | null; image?: string | null }>(client, 'avatar', group ? { roomId: id } : { botId: id })
       .then(answer => {
-        if (hostRef.current !== fetchHost || clientRef.current !== client) return
+        if (photoCacheEpoch !== fetchEpoch || hostRef.current !== fetchHost || clientRef.current !== client) return
         if (typeof answer.image !== 'string') return
         const resolvedRef = typeof answer.ref === 'string' ? answer.ref : ref
         const image = answer.image
@@ -205,7 +208,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       })
       .catch(() => {})
       .finally(() => {
-        if (photoCacheHost === fetchHost) photoFetching.delete(ref)
+        if (photoCacheEpoch === fetchEpoch) photoFetching.delete(ref)
       })
   }
 

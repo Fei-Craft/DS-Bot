@@ -181,3 +181,29 @@ test('fillTeamPhotos keeps stale placeholder distinguishable from hydrated ref s
   assert.deepEqual(fetches, ['ref-new', 'ref-new'])
   assert.equal(reusedV4.bots[0].avatar?.image, 'new-img')
 })
+
+test('fillTeamPhotos never mistakes an unconfirmed optimistic upload or null avatar for a hydrated ref', () => {
+  const cache = createPhotoCache(4, 64)
+  // Simulate an unconfirmed optimistic upload that still carries the old `imageRef` alongside an unsaved `image`,
+  // plus a room whose optimistic avatar was cleared to `null`.
+  const optimisticPrev: TeamState = {
+    revision: 1,
+    bots: [{ id: 'b1', name: 'Chief', avatar: { imageRef: 'ref-a', image: 'unsaved-upload' } }],
+    rooms: [{ id: 'r1', name: 'Team', avatar: null as unknown as { imageRef?: string; image?: string } }],
+  }
+  const rollbackState: TeamState = {
+    revision: 1,
+    bots: [
+      { id: 'b1', name: 'Chief', avatar: { imageRef: 'ref-a' } },
+      { id: 'b2', name: 'Peer', avatar: { imageRef: 'ref-a' } },
+    ],
+    rooms: [{ id: 'r1', name: 'Team', avatar: { imageRef: 'ref-room' } }],
+  }
+  const fetches: [string, string, boolean][] = []
+  const next = fillTeamPhotos(rollbackState, optimisticPrev, cache, (id, ref, group) => {
+    fetches.push([id, ref, group])
+  })
+  assert.deepEqual(fetches, [['b1', 'ref-a', false], ['b2', 'ref-a', false], ['r1', 'ref-room', true]])
+  // Peer must NEVER inherit the unconfirmed upload from b1.
+  assert.equal(next.bots[1].avatar?.image, undefined)
+})

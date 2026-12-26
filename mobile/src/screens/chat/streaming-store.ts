@@ -31,7 +31,6 @@ export interface StreamingStore {
 }
 
 interface StreamingStoreHooks {
-  onSubscribe?: () => void
   onIdle?: () => void
 }
 
@@ -173,7 +172,6 @@ export function createStreamingStore(sessionId: string, hooks?: StreamingStoreHo
       }
     },
     subscribeText(listener) {
-      hooks?.onSubscribe?.()
       textListeners.add(listener)
       return () => {
         textListeners.delete(listener)
@@ -182,7 +180,6 @@ export function createStreamingStore(sessionId: string, hooks?: StreamingStoreHo
       }
     },
     subscribeActive(listener) {
-      hooks?.onSubscribe?.()
       activeListeners.add(listener)
       return () => {
         activeListeners.delete(listener)
@@ -203,13 +200,10 @@ export function createStreamingStore(sessionId: string, hooks?: StreamingStoreHo
 // are pruned on end/clear/hello/unsubscribe so visited sessions never accumulate forever.
 const stores = new Map<string, StreamingStore>()
 
-export function streamingStoreFor(sessionId: string): StreamingStore {
+function acquireBackingStore(sessionId: string): StreamingStore {
   let store = stores.get(sessionId)
   if (store === undefined) {
     const created: StreamingStore = createStreamingStore(sessionId, {
-      onSubscribe: () => {
-        if (!stores.has(sessionId)) stores.set(sessionId, created)
-      },
       onIdle: () => {
         if (stores.get(sessionId) === created) stores.delete(sessionId)
       },
@@ -220,6 +214,43 @@ export function streamingStoreFor(sessionId: string): StreamingStore {
   return store
 }
 
+// Returns a lightweight session-keyed facade that dynamically resolves the active
+// backing store for `sessionId`. Even if `hello`/`end` evicts an idle backing store
+// between React render (`useMemo`) and commit (`useSyncExternalStore` subscribe) and
+// a later frame allocates a new backing store, subscribing through the facade always
+// attaches to the live backing store and never leaves a screen orphaned.
+export function streamingStoreFor(sessionId: string): StreamingStore {
+  return {
+    feed(event, data) {
+      if (event === 'hello') {
+        stores.get(sessionId)?.feed(event, data)
+        return
+      }
+      if (event !== 'stream' || data?.sessionId !== sessionId || typeof data.attemptId !== 'string') return
+      if (!stores.has(sessionId)) {
+        if (data.phase === 'end') return
+        if (data.phase !== 'start' && (typeof data.text !== 'string' || data.text === '')) return
+      }
+      acquireBackingStore(sessionId).feed(event, data)
+    },
+    subscribeText(listener) {
+      return acquireBackingStore(sessionId).subscribeText(listener)
+    },
+    subscribeActive(listener) {
+      return acquireBackingStore(sessionId).subscribeActive(listener)
+    },
+    getSnapshot() {
+      return stores.get(sessionId)?.getSnapshot() ?? ''
+    },
+    getActive() {
+      return stores.get(sessionId)?.getActive() ?? false
+    },
+    clear() {
+      stores.get(sessionId)?.clear()
+    },
+  }
+}
+
 export function feedStreamingStores(event: string, data?: StreamingFrame): void {
   if (event === 'hello') {
     for (const store of [...stores.values()]) store.feed('hello')
@@ -228,9 +259,11 @@ export function feedStreamingStores(event: string, data?: StreamingFrame): void 
   if (event !== 'stream') return
   const sessionId = data?.sessionId
   if (typeof sessionId !== 'string' || typeof data?.attemptId !== 'string') return
-  if (data.phase === 'end' && !stores.has(sessionId)) return
-  if (data.phase !== 'start' && (typeof data.text !== 'string' || data.text === '') && !stores.has(sessionId)) return
-  streamingStoreFor(sessionId).feed(event, data)
+  if (!stores.has(sessionId)) {
+    if (data.phase === 'end') return
+    if (data.phase !== 'start' && (typeof data.text !== 'string' || data.text === '')) return
+  }
+  acquireBackingStore(sessionId).feed(event, data)
 }
 
 export function streamingStoreCount(): number {

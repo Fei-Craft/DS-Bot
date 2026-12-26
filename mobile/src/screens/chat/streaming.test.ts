@@ -56,12 +56,12 @@ test('shared stores survive a chat remount, fan in every session, and reset on h
   feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', phase: 'start' })
   feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', text: 'Before' })
   assert.equal(first.getSnapshot(), 'Before')
-  // Leaving the chat mid-turn remounts the row against the same store, and later
-  // frames still append to the text it already had.
+  // Leaving the chat mid-turn remounts the row against the same shared session state, and
+  // later frames still append to the text it already had across both handles.
   const remounted = streamingStoreFor('shared-one')
-  assert.equal(remounted, first)
   assert.equal(remounted.getSnapshot(), 'Before')
   feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', text: 'After' })
+  assert.equal(first.getSnapshot(), 'BeforeAfter')
   assert.equal(remounted.getSnapshot(), 'BeforeAfter')
 
   // One mounted chat feeds the registry for every session, not only the one on screen.
@@ -242,6 +242,7 @@ test('shared stores prune idle zero-listener sessions on unsubscribe, end, clear
   for (let i = 0; i < 100; i += 1) {
     const sid = `visited-${i}`
     const store = streamingStoreFor(sid)
+    assert.equal(hasStreamingStore(sid), false)
     const offActive = store.subscribeActive(() => {})
     const offText = store.subscribeText(() => {})
     assert.equal(hasStreamingStore(sid), true)
@@ -317,4 +318,87 @@ test('an emptying start/end pair notifies nobody', () => {
   store.feed('stream', { sessionId: 's1', attemptId: 'a1', phase: 'end' })
   assert.equal(activeFlips, 0)
   assert.equal(textPushes, 0)
+})
+
+test('render-vs-commit hello and stream replacement never orphans a streamingStoreFor handle', (t) => {
+  const origRaf = globalThis.requestAnimationFrame
+  const origCancelRaf = globalThis.cancelAnimationFrame
+  let nextRafId = 1
+  const rafQueue = new Map<number, FrameRequestCallback>()
+  globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    const id = nextRafId++
+    rafQueue.set(id, cb)
+    return id
+  }
+  globalThis.cancelAnimationFrame = (id: number | null | undefined) => {
+    if (typeof id === 'number') rafQueue.delete(id)
+  }
+  t.after(() => {
+    globalThis.requestAnimationFrame = origRaf
+    globalThis.cancelAnimationFrame = origCancelRaf
+    feedStreamingStores('hello')
+  })
+
+  feedStreamingStores('hello')
+  assert.equal(streamingStoreCount(), 0)
+
+  // Render phase acquires a handle via useMemo(() => streamingStoreFor('s-race'), [sessionId]).
+  const handle = streamingStoreFor('s-race')
+  assert.equal(hasStreamingStore('s-race'), false)
+
+  // Before commit subscribes, a reconnect hello + live stream arrives for the same session.
+  feedStreamingStores('hello')
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a1', phase: 'start' })
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a1', text: 'live chunk' })
+
+  // Late commit subscribes via useSyncExternalStore on the handle from render.
+  let activeEvents = 0
+  const textEvents: string[] = []
+  const offActive = handle.subscribeActive(() => { activeEvents += 1 })
+  const offText = handle.subscribeText(() => { textEvents.push(handle.getSnapshot()) })
+  assert.equal(handle.getActive(), true)
+  assert.equal(handle.getSnapshot(), 'live chunk')
+
+  // Further streamed chunks must notify the subscribed handle cleanly.
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a1', text: ' + more' })
+  for (const [id, cb] of [...rafQueue.entries()]) {
+    rafQueue.delete(id)
+    cb(16)
+  }
+  assert.deepEqual(textEvents, ['live chunk + more'])
+
+  // End clears active + text and notifies both subscribers.
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a1', phase: 'end' })
+  assert.equal(activeEvents, 1)
+  assert.deepEqual(textEvents, ['live chunk + more', ''])
+  assert.equal(handle.getActive(), false)
+  assert.equal(handle.getSnapshot(), '')
+
+  // A subsequent turn on the same mounted handle notifies both subscribers too.
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a2', phase: 'start' })
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a2', text: 'second turn' })
+  assert.equal(activeEvents, 2)
+  assert.deepEqual(textEvents, ['live chunk + more', '', 'second turn'])
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a2', phase: 'end' })
+  assert.equal(activeEvents, 3)
+
+  // Unsubscribing prunes the now-idle backing store completely.
+  offText()
+  offActive()
+  assert.equal(hasStreamingStore('s-race'), false)
+  assert.equal(streamingStoreCount(), 0)
+
+  // Re-subscribing the same handle after idle eviction + fresh stream binds to the new backing store.
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a3', phase: 'start' })
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a3', text: 'rebound' })
+  const offActive2 = handle.subscribeActive(() => { activeEvents += 1 })
+  const offText2 = handle.subscribeText(() => { textEvents.push(handle.getSnapshot()) })
+  assert.equal(handle.getActive(), true)
+  assert.equal(handle.getSnapshot(), 'rebound')
+  feedStreamingStores('stream', { sessionId: 's-race', attemptId: 'a3', phase: 'end' })
+  assert.equal(activeEvents, 4)
+  offText2()
+  offActive2()
+  assert.equal(hasStreamingStore('s-race'), false)
+  assert.equal(streamingStoreCount(), 0)
 })

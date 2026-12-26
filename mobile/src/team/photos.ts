@@ -73,14 +73,15 @@ export function createPhotoCache(
   }
 }
 
-// Tracks the ref that actually produced a placeholder image while a newer ref is loading,
-// so `fillTeamPhotos` never mistakes a stale placeholder for a hydrated image of the new ref
-// (while still reusing genuinely hydrated images across `photoCache` evictions without refetching).
-const placeholderLoadedRef = new WeakMap<object, string | undefined>()
+// Records the exact content ref that hydrated each avatar object returned by
+// `fillTeamPhotos`, so evicted refs can be reused from `prev` without refetching
+// while stale placeholders and unconfirmed optimistic uploads are never mistaken
+// for a hydrated ref.
+const hydratedLoadedRef = new WeakMap<object, string>()
 
-function loadedRefOf(avatar: { image?: string; imageRef?: string } | undefined): string | undefined {
-  if (avatar === undefined || avatar.image === undefined) return undefined
-  return placeholderLoadedRef.has(avatar) ? placeholderLoadedRef.get(avatar) : avatar.imageRef
+function loadedRefOf(avatar: { image?: string; imageRef?: string } | null | undefined): string | undefined {
+  if (avatar == null || avatar.image === undefined) return undefined
+  return hydratedLoadedRef.get(avatar)
 }
 
 // Keep the previous photo while its replacement loads; no ref means it was removed.
@@ -114,8 +115,10 @@ export function fillTeamPhotos(
       if (ref === undefined) return entry
       const cached = cache.get(ref)
       if (cached !== undefined) {
-        if (entry.avatar?.image === cached && !placeholderLoadedRef.has(entry.avatar)) return entry
-        return { ...entry, avatar: { ...entry.avatar, image: cached } }
+        if (entry.avatar?.image === cached && loadedRefOf(entry.avatar) === ref) return entry
+        const nextAvatar = { ...entry.avatar, image: cached }
+        hydratedLoadedRef.set(nextAvatar, ref)
+        return { ...entry, avatar: nextAvatar }
       }
       // Entry already holds a genuinely hydrated image for this exact content ref.
       if (entry.avatar?.image !== undefined && loadedRefOf(entry.avatar) === ref) {
@@ -127,27 +130,25 @@ export function fillTeamPhotos(
       // Reuse the matching already-displayed photo from `prev` (or another entry with
       // the same content hash) instead of re-fetching refs evicted from `photoCache`.
       if (prevImage !== undefined && prevLoadedRef === ref) {
-        return entry.avatar?.image === prevImage && !placeholderLoadedRef.has(entry.avatar)
-          ? entry
-          : { ...entry, avatar: { ...entry.avatar, image: prevImage } }
+        if (entry.avatar?.image === prevImage && loadedRefOf(entry.avatar) === ref) return entry
+        const nextAvatar = { ...entry.avatar, image: prevImage }
+        hydratedLoadedRef.set(nextAvatar, ref)
+        return { ...entry, avatar: nextAvatar }
       }
       const reused = hydratedByRef.get(ref)
       if (reused !== undefined) {
-        return entry.avatar?.image === reused && !placeholderLoadedRef.has(entry.avatar)
-          ? entry
-          : { ...entry, avatar: { ...entry.avatar, image: reused } }
+        if (entry.avatar?.image === reused && loadedRefOf(entry.avatar) === ref) return entry
+        const nextAvatar = { ...entry.avatar, image: reused }
+        hydratedLoadedRef.set(nextAvatar, ref)
+        return { ...entry, avatar: nextAvatar }
       }
       fetch(entry.id, ref, group)
       if (prevImage === undefined) return entry
-      if (
-        entry.avatar?.image === prevImage
-        && placeholderLoadedRef.has(entry.avatar)
-        && placeholderLoadedRef.get(entry.avatar) === prevLoadedRef
-      ) {
+      if (entry.avatar?.image === prevImage && loadedRefOf(entry.avatar) === prevLoadedRef) {
         return entry
       }
       const placeholder = { ...entry.avatar, image: prevImage }
-      placeholderLoadedRef.set(placeholder, prevLoadedRef)
+      if (prevLoadedRef !== undefined) hydratedLoadedRef.set(placeholder, prevLoadedRef)
       return { ...entry, avatar: placeholder }
     })
   }

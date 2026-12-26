@@ -2297,3 +2297,66 @@ test('useTeamLink fetches each avatar at most once when active team photos excee
     assert.equal(fetchCounts.get(id), 1, `expected ${id} not refetched after cache eviction`)
   }
 })
+
+test('rapid Host A -> Host B -> Host A switch does not let stale Host A finally() clear active photoFetching entry', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-aba-a', hostKey: 'ka', name: 'Mac A' }
+  const hostB = { server: 's-b', hostDeviceId: 'host-aba-b', hostKey: 'kb', name: 'Mac B' }
+  let currentHost = 'host-aba-a'
+  let revision = 1
+  const pendingHostAFetches: ((val: { ref: string; image: string }) => void)[] = []
+  const avatarCalls: string[] = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return {
+        revision,
+        bots: [{ id: 'b1', name: 'Chief', avatar: { imageRef: currentHost === 'host-aba-a' ? 'ref-aba' : 'ref-b' } }],
+      } as TeamState
+    },
+    async onRawCallBot(endpoint) {
+      if (endpoint !== 'avatar') return {}
+      avatarCalls.push(currentHost)
+      if (currentHost === 'host-aba-a') {
+        return await new Promise(resolve => { pendingHostAFetches.push(resolve) })
+      }
+      return { ref: 'ref-b', image: 'img-b' }
+    },
+  })
+  t.after(h.cleanup)
+
+  // 1. Mount on Host A: starts fetch #1 for `ref-aba` and leaves it pending.
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 1, 'initial Host A avatar fetch should be in flight')
+
+  // 2. Switch to Host B (clears photoCache + photoFetching and advances epoch).
+  currentHost = 'host-aba-b'
+  h.render(hostB)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal((h.render(hostB).team as TeamState).bots[0].avatar?.image, 'img-b')
+
+  // 3. Switch back to Host A before fetch #1 settles: starts fetch #2 for `ref-aba`.
+  currentHost = 'host-aba-a'
+  revision = 2
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 2, 'returning to Host A starts a fresh in-flight fetch for ref-aba')
+
+  // 4. Stale fetch #1 settles while fetch #2 is still pending: its .then() must be ignored AND
+  //    its .finally() must NOT delete `ref-aba` from photoFetching for the new epoch.
+  pendingHostAFetches[0]({ ref: 'ref-aba', image: 'stale-img-from-first-visit' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, undefined)
+
+  // 5. Trigger a fresh state poll on Host A while fetch #2 is still pending: must NOT launch a 3rd duplicate fetch!
+  revision = 3
+  h.render(hostA).refresh()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pendingHostAFetches.length, 2, 'photoFetching entry must still deduplicate while fetch #2 is pending')
+  assert.deepEqual(avatarCalls, ['host-aba-a', 'host-aba-b', 'host-aba-a'])
+
+  // 6. Resolving fetch #2 hydrates Host A cleanly.
+  pendingHostAFetches[1]({ ref: 'ref-aba', image: 'fresh-img-from-second-visit' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, 'fresh-img-from-second-visit')
+})

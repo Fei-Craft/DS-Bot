@@ -75,6 +75,106 @@ function opensLinkDefinitionStripped(rest: string): boolean {
   return true
 }
 
+interface LineContainerInfo {
+  bqDepth: number
+  hasListMarker: boolean
+  innerBlank: boolean
+  innerIndent: number
+}
+
+// Peels CommonMark blockquote (`>`) and list-item (`-`/`+`/`*`/`1.`/`1)`) container
+// markers using exact 4-column tab stops so indented code blocks (innerIndent >= 4)
+// can be distinguished at top level as well as inside blockquotes and list items.
+function inspectLineContainer(line: string): LineContainerInfo {
+  let pos = 0
+  let col = 0
+  let pendingSpaces = 0
+  const len = line.length
+  let bqDepth = 0
+  let hasListMarker = false
+
+  const consumeSpaces = (): number => {
+    let width = pendingSpaces
+    pendingSpaces = 0
+    while (pos < len) {
+      const ch = line[pos]
+      if (ch === ' ') {
+        width += 1
+        col += 1
+        pos += 1
+      } else if (ch === '\t') {
+        const adv = 4 - (col % 4)
+        width += adv
+        col += adv
+        pos += 1
+      } else {
+        break
+      }
+    }
+    return width
+  }
+
+  for (;;) {
+    const indent = consumeSpaces()
+    if (pos >= len) {
+      return { bqDepth, hasListMarker, innerBlank: true, innerIndent: indent }
+    }
+    if (indent >= 4) {
+      return { bqDepth, hasListMarker, innerBlank: false, innerIndent: indent }
+    }
+    const ch = line[pos]
+    if (ch === '>') {
+      bqDepth += 1
+      pos += 1
+      col += 1
+      if (pos < len) {
+        if (line[pos] === ' ') {
+          pos += 1
+          col += 1
+        } else if (line[pos] === '\t') {
+          const adv = 4 - (col % 4)
+          pos += 1
+          col += adv
+          pendingSpaces = adv - 1
+        }
+      }
+      continue
+    }
+    let markerEnd = -1
+    if (ch === '-' || ch === '+' || ch === '*') {
+      if (!THEMATIC_BREAK.test(line.slice(pos))) {
+        markerEnd = pos + 1
+      }
+    } else if (ch >= '0' && ch <= '9') {
+      let digitsEnd = pos + 1
+      while (digitsEnd < len && digitsEnd - pos < 9 && line[digitsEnd] >= '0' && line[digitsEnd] <= '9') {
+        digitsEnd += 1
+      }
+      if (digitsEnd < len && (line[digitsEnd] === '.' || line[digitsEnd] === ')')) {
+        markerEnd = digitsEnd + 1
+      }
+    }
+    if (markerEnd !== -1 && (markerEnd === len || line[markerEnd] === ' ' || line[markerEnd] === '\t')) {
+      hasListMarker = true
+      col += markerEnd - pos
+      pos = markerEnd
+      if (pos < len) {
+        if (line[pos] === ' ') {
+          pos += 1
+          col += 1
+        } else if (line[pos] === '\t') {
+          const adv = 4 - (col % 4)
+          pos += 1
+          col += adv
+          pendingSpaces = adv - 1
+        }
+      }
+      continue
+    }
+    return { bqDepth, hasListMarker, innerBlank: false, innerIndent: indent }
+  }
+}
+
 function leadingSpaces(line: string): number {
   let count = 0
   while (count < line.length && line[count] === ' ') count += 1
@@ -130,7 +230,9 @@ function parseInlineOpenTag(line: string, start: number): { end: number; tagName
   pos += 1
   while (pos < len && isTagNameChar(line.charCodeAt(pos))) pos += 1
   const tagNameLower = line.slice(nameStart, pos).toLowerCase()
-  const followedBySpace = pos < len && (line[pos] === ' ' || line[pos] === '\t')
+  // End-of-line right after `<a` means the tag continues after `\n` (multi-line open tag
+  // like `<a\nhref="...">`), whereas tags like `<article>` or `<aside>` fail `tagNameLower === 'a'`.
+  const followedBySpace = pos === len || line[pos] === ' ' || line[pos] === '\t'
 
   for (;;) {
     const wsStart = pos
@@ -249,8 +351,10 @@ function scanInlineHtmlState(line: string, state: InlineHtmlState, allowClose: b
           i += 6
           continue
         }
-        const closeComment = line.indexOf('-->', i + 4)
-        if (closeComment !== -1 && !state.maybeCodeSpanOpen && !state.maybeHtmlComment && !state.maybeInOpenTag) {
+        const closeComment = !state.maybeCodeSpanOpen && !state.maybeHtmlComment && !state.maybeInOpenTag
+          ? line.indexOf('-->', i + 4)
+          : -1
+        if (closeComment !== -1) {
           i = closeComment + 3
           continue
         }
@@ -323,6 +427,8 @@ export function splitMarkdownBlocks(text: string): string[] | null {
   let fence: FenceState | null = null
   let previousBlank = true
   let inList = false
+  let inParagraph = false
+  let prevBqDepth = 0
   let previousLineIndented = false
   const inlineHtml: InlineHtmlState = {
     anchorOpen: false,
@@ -347,6 +453,8 @@ export function splitMarkdownBlocks(text: string): string[] | null {
         fence = null
         resetParagraphInlineState(inlineHtml)
         previousBlank = false
+        inParagraph = false
+        prevBqDepth = 0
         if (!wasIndented) inList = false
         previousLineIndented = wasIndented
       }
@@ -360,6 +468,8 @@ export function splitMarkdownBlocks(text: string): string[] | null {
       if (opening !== null) {
         fence = opening
         resetParagraphInlineState(inlineHtml)
+        inParagraph = false
+        prevBqDepth = 0
         if (opening.indent === 0) inList = false
       } else {
         if (stripped !== line && fenceOpen(stripped) !== null) return null
@@ -375,15 +485,37 @@ export function splitMarkdownBlocks(text: string): string[] | null {
         const isHeading = ATX_HEADING.test(line)
         const isRule = !isHeading && THEMATIC_BREAK.test(line)
         if (isHeading || isRule) {
-          inList = false
+          if (leadingSpaces(line) === 0) inList = false
           resetParagraphInlineState(inlineHtml)
-        }
-        if (!isRule) {
-          const mayBeIndentedCode = leadingSpaces(line) >= 4 || line.startsWith('\t')
-          scanInlineHtmlState(line, inlineHtml, !mayBeIndentedCode)
-        }
-        if (isHeading) {
-          resetParagraphInlineState(inlineHtml)
+          if (isHeading) {
+            scanInlineHtmlState(line, inlineHtml, true)
+            resetParagraphInlineState(inlineHtml)
+          }
+          inParagraph = false
+          prevBqDepth = 0
+        } else {
+          const container = inspectLineContainer(line)
+          const isIndentedCode = !container.innerBlank
+            && container.innerIndent >= 4
+            && (
+              container.hasListMarker
+              || (container.bqDepth > 0
+                ? (!inParagraph || container.bqDepth !== prevBqDepth)
+                : (!inList && !inParagraph))
+            )
+          if (isIndentedCode) {
+            inParagraph = false
+            prevBqDepth = container.bqDepth
+          } else if (container.innerBlank) {
+            resetParagraphInlineState(inlineHtml)
+            inParagraph = false
+            prevBqDepth = container.bqDepth
+          } else {
+            const mayBeIndentedCode = container.innerIndent >= 4 || leadingSpaces(line) >= 4 || line.startsWith('\t')
+            scanInlineHtmlState(line, inlineHtml, !mayBeIndentedCode)
+            inParagraph = true
+            prevBqDepth = container.bqDepth
+          }
         }
         if (isListMarker) inList = true
       }
@@ -393,6 +525,8 @@ export function splitMarkdownBlocks(text: string): string[] | null {
     }
 
     resetParagraphInlineState(inlineHtml)
+    inParagraph = false
+    prevBqDepth = 0
     if (index + 1 < lines.length && !BLANK.test(lines[index + 1])) {
       const next = lines[index + 1]
       const indented = next.startsWith(' ') || next.startsWith('\t')
@@ -426,8 +560,16 @@ const lexed = new Map<string, Token[]>()
 // writes to `lexed` and never evicts any of the 400 settled history entries.
 const streamingBlocks = new Map<string, Token[]>()
 // 1-slot memo for the live streaming document & trailing tail so `hasBlockContent()`
-// and `<Markdown streaming />` in the same render share one parse without touching `lexed`.
-let lastStreamingDoc: { text: string; tokens: Token[] } | null = null
+// and `<Markdown streaming />` in the same render share one parse without touching `lexed`,
+// and long streaming replies (> STREAMING_BLOCKS_KEPT blocks) reuse unchanged committed
+// prefix tokens in O(1) without thrashing the bounded `streamingBlocks` LRU.
+interface StreamingDocMemo {
+  text: string
+  pieces: string[] | null
+  committedTokens: Token[][]
+  tokens: Token[]
+}
+let lastStreamingDoc: StreamingDocMemo | null = null
 let lastStreamingTail: { text: string; tokens: Token[] } | null = null
 
 function lexNonSpace(text: string): Token[] {
@@ -498,18 +640,33 @@ export function blockTokensOf(text: string, streaming = false): Token[] {
   }
   const pieces = splitMarkdownBlocks(text)
   let tokens: Token[]
+  const committedTokens: Token[][] = []
   if (pieces === null || pieces.length <= 1) {
     tokens = lexEphemeralTail(text)
   } else {
+    const prevPieces = lastStreamingDoc?.pieces ?? null
+    const prevCommitted = lastStreamingDoc?.committedTokens ?? null
     tokens = []
     for (let i = 0; i < pieces.length - 1; i += 1) {
-      const settled = lexStreamingCommittedBlock(pieces[i])
+      const piece = pieces[i]
+      let settled: Token[]
+      if (
+        prevPieces !== null
+        && prevCommitted !== null
+        && i < prevCommitted.length
+        && prevPieces[i] === piece
+      ) {
+        settled = prevCommitted[i]
+      } else {
+        settled = lexStreamingCommittedBlock(piece)
+      }
+      committedTokens.push(settled)
       for (const token of settled) tokens.push(token)
     }
     const tailTokens = lexEphemeralTail(pieces[pieces.length - 1])
     for (const token of tailTokens) tokens.push(token)
   }
-  lastStreamingDoc = { text, tokens }
+  lastStreamingDoc = { text, pieces, committedTokens, tokens }
   return tokens
 }
 
