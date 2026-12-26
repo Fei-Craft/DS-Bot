@@ -66,9 +66,14 @@ function validateValueAgainstSchema(
   call,
   errors,
   seen = new Set(),
+  dynamicCtx = null,
 ) {
   if (fieldPath && taintedSet.has(fieldPath)) return
   if (isTaintedRuntimeValue(value)) return
+  if (dynamicCtx?.hasDynamicSource) {
+    if (value === null) return
+    if (fieldPath && dynamicCtx.undefinedSet.has(fieldPath)) return
+  }
 
   const node = effectiveObjectSchema(fieldSchema, rootSchema, seen)
   if (!node || typeof node !== 'object' || seen.has(node)) return
@@ -95,6 +100,7 @@ function validateValueAgainstSchema(
         call,
         branchErrors,
         nextSeen,
+        dynamicCtx,
       )
       if (branchErrors.length === 0) return
       if (!firstBranchErr) firstBranchErr = branchErrors[0]
@@ -148,6 +154,7 @@ function validateValueAgainstSchema(
     for (let i = 0; i < value.length; i++) {
       const itemPath = fieldPath ? `${fieldPath}.${i}` : String(i)
       if (taintedSet.has(itemPath) || isTaintedRuntimeValue(value[i])) continue
+      if (dynamicCtx?.hasDynamicSource && (value[i] === null || dynamicCtx.undefinedSet.has(itemPath))) continue
       const childSchema = prefixItems && i < prefixItems.length ? prefixItems[i] : itemSchema
       if (childSchema) {
         validateValueAgainstSchema(
@@ -160,6 +167,7 @@ function validateValueAgainstSchema(
           call,
           errors,
           nextSeen,
+          dynamicCtx,
         )
       }
     }
@@ -177,6 +185,7 @@ function validateValueAgainstSchema(
         if (!Object.hasOwn(value, reqKey)) {
           const reqPath = fieldPath ? `${fieldPath}.${reqKey}` : reqKey
           if (taintedSet.has(reqPath)) continue
+          if (dynamicCtx?.hasDynamicSource && dynamicCtx.undefinedSet.has(reqPath)) continue
           errors.push(
             makeError(call, toolLabel, `${targetDesc} is missing required property "${reqKey}".`),
           )
@@ -210,6 +219,7 @@ function validateValueAgainstSchema(
           call,
           errors,
           nextSeen,
+          dynamicCtx,
         )
       } else if (node.additionalProperties && typeof node.additionalProperties === 'object') {
         validateValueAgainstSchema(
@@ -222,6 +232,7 @@ function validateValueAgainstSchema(
           call,
           errors,
           nextSeen,
+          dynamicCtx,
         )
       }
     }
@@ -240,7 +251,9 @@ function validateRecordedCall(call, schemaMap, errors) {
 
   const input = call.input && typeof call.input === 'object'
     ? call.input
-    : { value: undefined, tainted: false, taintedPaths: [] }
+    : { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+  const hasDynamicSource = Boolean(call.hasDynamicSource || input.hasDynamicSource)
+  const undefinedSet = new Set(Array.isArray(input.undefinedPaths) ? input.undefinedPaths : [])
 
   if (input.tainted === true || call.rawArgType === 'tainted' || isTaintedRuntimeValue(input.value)) {
     return
@@ -249,6 +262,7 @@ function validateRecordedCall(call, schemaMap, errors) {
   // Exempt bare-string sugar apply_patch(string) while still catching non-string/non-object scalars.
   if (call.toolName === 'apply_patch') {
     if (call.rawArgType === 'string') return
+    if (hasDynamicSource && call.argCount > 0 && (call.rawArgType === 'undefined' || call.rawArgType === 'null')) return
     if (call.rawArgType !== 'object' && call.rawArgType !== 'undefined') {
       errors.push(
         makeError(call, toolLabel, `${toolLabel} expects string or object, got ${call.rawArgType}.`),
@@ -259,6 +273,7 @@ function validateRecordedCall(call, schemaMap, errors) {
 
   const required = Array.isArray(schema.required) ? schema.required : []
   if (call.argCount === 0 || call.rawArgType === 'undefined' || input.value === undefined) {
+    if (hasDynamicSource && call.argCount > 0) return
     for (const reqKey of required) {
       errors.push(
         makeError(call, toolLabel, `${toolLabel} is missing required property "${reqKey}".`),
@@ -268,7 +283,18 @@ function validateRecordedCall(call, schemaMap, errors) {
   }
 
   const taintedSet = new Set(Array.isArray(input.taintedPaths) ? input.taintedPaths : [])
-  validateValueAgainstSchema(input.value, schema, rawSchema, '', taintedSet, dotPath, call, errors)
+  validateValueAgainstSchema(
+    input.value,
+    schema,
+    rawSchema,
+    '',
+    taintedSet,
+    dotPath,
+    call,
+    errors,
+    new Set(),
+    { hasDynamicSource, undefinedSet },
+  )
 }
 
 function formatErrors(errors) {
