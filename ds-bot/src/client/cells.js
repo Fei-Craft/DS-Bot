@@ -4,6 +4,7 @@ import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
+import { estimateBubbleSize, plainSearchText, rememberLazyText } from './lazy-render.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
@@ -234,7 +235,14 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   // freezing labels at mount time for callers that do not pass `lang`, while `sameBubble`
   // still invalidates memoization when `lang` changes.
   const labels = mdLabels()
-  const linked = useMemo(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs])
+  const row = useRef(null)
+  const bubble = useRef(null)
+  const near = useNearViewport(row, { eager: live })
+  const lazy = !near
+  const linked = useMemo(
+    () => (lazy ? '' : normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs))),
+    [lazy, shown, roster.bots, selfId, mentionTime, shownMentionRefs],
+  )
   const openFile = useMemo(() => (typeof actions?.openFile === 'function'
     ? target => actions.openFile(typeof target === 'string'
       ? { path: target, sessionId, ...(selfId ? { botId: selfId } : {}) }
@@ -250,7 +258,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
     : undefined), [actions, sessionId])
   const mediaSessionId = imageSessionId ?? sessionId
   const body = useMemo(
-    () => (linked === '' ? null : h(MarkdownText, {
+    () => (lazy || linked === '' ? null : h(MarkdownText, {
       text: linked,
       streaming: live,
       labels,
@@ -262,18 +270,21 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ...(revealFolder ? { onRevealFolder: revealFolder } : {}),
       ...(openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}),
     })),
-    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
+    [lazy, linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
   )
-  const row = useRef(null)
+  const size = useMemo(() => (lazy ? estimateBubbleSize(shown, { folded }) : null), [lazy, shown, folded])
+  useLayoutEffect(() => {
+    rememberLazyText(bubble.current, text)
+  }, [text])
   // Touch has no hover: a tap on the bubble opens its tools, a tap elsewhere
   // closes them. Interactive targets keep their own meaning.
   const [toolsOpen, setToolsOpen] = useState(false)
   useDismiss(toolsOpen, () => setToolsOpen(false), [row])
   const tapTools = (event) => {
+    if (lazy) return
     if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link]')) return
     setToolsOpen(value => !value)
   }
-  const bubble = useRef(null)
   const area = foldArea(body, code, codeHead, actions, uiPlaceholder)
   return h('div', {
     ref: row,
@@ -286,11 +297,21 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   },
     h('div', { className: 'bt-msg-line' },
       lead,
-      h('div', { ref: bubble, className: 'bt-bubble', title: Number.isFinite(time) ? clockLabel(time) : undefined, 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
-        control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
-        control),
-      h(ReplyGuide, { box: bubble, active: !live && !folded }),
-      live ? null : h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
+      h('div', {
+        ref: bubble,
+        className: 'bt-bubble',
+        title: Number.isFinite(time) ? clockLabel(time) : undefined,
+        'data-folded': folded || undefined,
+        'data-bt-lazy': lazy ? '' : undefined,
+        'data-bt-rendered': near ? '' : undefined,
+        'aria-hidden': lazy ? 'true' : undefined,
+        'data-text-interaction-source': textInteractionSource ? '' : undefined,
+        style: lazy ? { height: size.height, width: size.width } : undefined,
+      },
+        near ? (control && fade ? h('div', { className: 'bt-fold-body' }, area) : area) : null,
+        near ? control : null),
+      near ? h(ReplyGuide, { box: bubble, active: !live && !folded }) : null,
+      near && !live ? h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen }) : null),
     picked.length ? h('div', { className: 'bt-reacts' }, picked.map(emoji => h('button', {
       key: emoji, type: 'button', className: 'bt-react', 'aria-label': t('Remove reaction {emoji}', { emoji }), onClick: () => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys),
     }, emoji))) : null)
@@ -814,6 +835,140 @@ const scrollParent = (node) => {
   return null
 }
 
+// Viewport-gated bubble rendering: a bubble outside the scroll root's viewport (plus
+// a margin) keeps its outer row but mounts its Markdown only once it comes near, and
+// stays mounted after that so scrolling back is instant and heights stay stable.
+
+const lazyScrollRoots = new WeakMap()
+const lazyObservers = new WeakMap()
+const lazyCheckQueue = new Set()
+let lazyCheckScheduled = false
+
+const lazyScrollRootOf = (node) => {
+  if (!node) return null
+  const cached = lazyScrollRoots.get(node)
+  if (cached !== undefined && cached.parent === node.parentElement) return cached.root
+  const root = scrollParent(node)
+  lazyScrollRoots.set(node, { root, parent: node.parentElement })
+  return root
+}
+
+const lazyIsLastMessageRow = (node, lastByFlow) => {
+  const anchor = node?.closest?.('[data-bt-message-session]')
+  if (!anchor) return false
+  const flow = anchor.closest('[data-bt-flow]')
+  if (!flow) return false
+  if (!lastByFlow.has(flow)) {
+    const rows = flow.querySelectorAll('[data-bt-message-session]')
+    lastByFlow.set(flow, rows.length > 0 ? rows[rows.length - 1] : null)
+  }
+  return lastByFlow.get(flow) === anchor
+}
+
+const lazyWithinMargin = (node, margin, rootRects) => {
+  if (typeof node?.getBoundingClientRect !== 'function') return true
+  const rect = node.getBoundingClientRect()
+  const root = lazyScrollRootOf(node)
+  if (root) {
+    let bounds = rootRects.get(root)
+    if (bounds === undefined) {
+      bounds = root.getBoundingClientRect()
+      rootRects.set(root, bounds)
+    }
+    return rect.bottom >= bounds.top - margin && rect.top <= bounds.bottom + margin
+  }
+  const height = typeof window !== 'undefined' ? window.innerHeight : 0
+  return rect.bottom >= -margin && rect.top <= height + margin
+}
+
+const lazyObserveNear = (node, margin, callback) => {
+  const root = lazyScrollRootOf(node)
+  const key = root ?? (typeof document !== 'undefined' ? document : null)
+  if (key === null) return () => {}
+  let entry = lazyObservers.get(key)
+  if (!entry) {
+    const callbacks = new Map()
+    const observer = new IntersectionObserver((entries) => {
+      for (const item of entries) {
+        if (!item.isIntersecting) continue
+        const notify = callbacks.get(item.target)
+        if (!notify) continue
+        callbacks.delete(item.target)
+        observer.unobserve(item.target)
+        notify()
+      }
+    }, { root, rootMargin: `${margin}px 0px`, threshold: 0 })
+    entry = { observer, callbacks }
+    lazyObservers.set(key, entry)
+  }
+  entry.callbacks.set(node, callback)
+  entry.observer.observe(node)
+  return () => {
+    if (entry.callbacks.get(node) !== callback) return
+    entry.callbacks.delete(node)
+    entry.observer.unobserve(node)
+    if (entry.callbacks.size === 0) {
+      entry.observer.disconnect()
+      lazyObservers.delete(key)
+    }
+  }
+}
+
+const lazyRunChecks = (tasks) => {
+  const lastByFlow = new Map()
+  const rootRects = new Map()
+  for (const task of tasks) task(lastByFlow, rootRects)
+}
+
+const scheduleLazyCheck = (task) => {
+  lazyCheckQueue.add(task)
+  if (lazyCheckScheduled) return
+  if (typeof requestAnimationFrame !== 'function') {
+    const tasks = [...lazyCheckQueue]
+    lazyCheckQueue.clear()
+    lazyRunChecks(tasks)
+    return
+  }
+  lazyCheckScheduled = true
+  requestAnimationFrame(() => {
+    lazyCheckScheduled = false
+    const tasks = [...lazyCheckQueue]
+    lazyCheckQueue.clear()
+    lazyRunChecks(tasks)
+  })
+}
+
+function useNearViewport(ref, { eager = false, margin = 800 } = {}) {
+  // Without a layout engine (JSDOM, hidden documents) there is no viewport to gate on;
+  // DS Bot Desktop keeps its own virtualizer, so it never measures lazy placeholders.
+  const [near, setNear] = useState(() => eager || typeof IntersectionObserver !== 'function'
+    || typeof document === 'undefined' || (document.documentElement?.clientHeight ?? 0) === 0
+    || document.documentElement?.dataset?.dsbDesktop !== undefined)
+  useLayoutEffect(() => {
+    if (near) return undefined
+    if (eager) { setNear(true); return undefined }
+    const node = ref.current
+    if (!node) return undefined
+    let cancelled = false
+    let unsubscribe = null
+    const task = (lastByFlow, rootRects) => {
+      if (cancelled) return
+      if (lazyIsLastMessageRow(node, lastByFlow) || lazyWithinMargin(node, margin, rootRects)) {
+        setNear(true)
+        return
+      }
+      unsubscribe = lazyObserveNear(node, margin, () => { if (!cancelled) setNear(true) })
+    }
+    scheduleLazyCheck(task)
+    return () => {
+      cancelled = true
+      lazyCheckQueue.delete(task)
+      unsubscribe?.()
+    }
+  }, [near, eager, margin])
+  return near
+}
+
 function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, onToggle = null }) {
   const [localRevealed, setLocalRevealed] = useState(() => new Set())
   useEffect(() => {
@@ -861,6 +1016,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const customRender = typeof renderUserText === 'function'
     ? renderUserText
     : (typeof actions?.renderUserText === 'function' ? actions.renderUserText : null)
+  const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
+  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0
+    ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
+    : ''
+  const rowRef = useRef(null)
+  const bubbleRef = useRef(null)
+  const near = useNearViewport(rowRef, { eager: hasRich || Boolean(row.images) || fileNames !== '' })
+  const lazy = !near
   const fullSecrets = useMemo(() => detectSecrets(fullText), [fullText])
   // Disable markdown code-fence folding whenever credentials are present or the own-window
   // user renderer handles the bubble, so folded fenced code can never bypass masking.
@@ -883,10 +1046,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     })
   }
   const secretSpans = useMemo(
-    () => (fullSecrets.length > 0 ? projectSecretsToSlice(fullText, shown, fullSecrets) : []),
-    [fullText, shown, fullSecrets],
+    () => (!lazy && fullSecrets.length > 0 ? projectSecretsToSlice(fullText, shown, fullSecrets) : []),
+    [lazy, fullText, shown, fullSecrets],
   )
-  const body = fullText && shown !== ''
+  const hasBody = Boolean(fullText && shown !== '')
+  const body = !lazy && hasBody
     ? (customRender !== null
       ? h('div', { className: 'bt-umasked', style: { whiteSpace: 'pre-wrap' } },
         customRender({
@@ -910,19 +1074,28 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
         } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact' })))
     : null
   const area = foldArea(body, code, codeHead, actions, uiPlaceholder)
-  const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
   const attachments = hasRich ? renderUserAttachments(row) : null
-  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0
-    ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
-    : ''
-  const showBubble = Boolean(body || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
-  return h('div', { className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
+  const showBubble = Boolean(hasBody || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
+  const size = useMemo(() => (lazy ? estimateBubbleSize(shown, { folded }) : null), [lazy, shown, folded])
+  useLayoutEffect(() => {
+    rememberLazyText(bubbleRef.current, fullText)
+  }, [fullText])
+  return h('div', { ref: rowRef, className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
     attachments,
-    showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
-      control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
-      control,
-      !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
-      fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
+    showBubble ? h('div', {
+      ref: bubbleRef,
+      className: 'bt-ububble',
+      'data-folded': folded || undefined,
+      'data-bt-lazy': lazy ? '' : undefined,
+      'data-bt-rendered': near ? '' : undefined,
+      'aria-hidden': lazy ? 'true' : undefined,
+      'data-text-interaction-source': hasBody || code !== undefined ? '' : undefined,
+      style: lazy ? { height: size.height, width: size.width } : undefined,
+    },
+      near ? (control && fade ? h('div', { className: 'bt-fold-body' }, area) : area) : null,
+      near ? control : null,
+      near && !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
+      near && fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
     row.via !== undefined ? h('div', { className: 'bt-utime' }, h(ViaTag, { via: row.via })) : null)
 }
 

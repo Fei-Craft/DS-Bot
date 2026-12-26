@@ -1,4 +1,7 @@
+import { plainSearchText, rowSearchText } from './lazy-render.js'
+
 const HIGHLIGHT_MS = 1800
+const RECENTER_FALLBACK_MS = 120
 const HIGHLIGHT_CLASS = 'bt-message-jump'
 
 const hasMessageId = target => typeof target?.messageId === 'string' && target.messageId !== ''
@@ -48,19 +51,65 @@ export function findMessageRow(root, { sessionId, sessionIds, turn, snippet, syn
   if (messageId) return preferred.find(row => rowMatchesMessageId(row, messageId))
   if (group) return synthetic ? undefined : preferred[0]
   const match = normalized(snippet).replace(/^…/, '')
-  const matches = match ? preferred.filter(row => normalized(row.textContent).includes(match)) : []
+  const matches = match ? preferred.filter((row) => {
+    const raw = rowSearchText(row)
+    return normalized(raw).includes(match)
+      || normalized(plainSearchText(raw)).includes(match)
+      || normalized(row.textContent).includes(match)
+  }) : []
   if (synthetic) return matches.length === 1 ? matches[0] : undefined
   return matches[0] ?? (allowFallback ? (preferred[0] ?? rows[0]) : undefined)
 }
 
 const highlights = new WeakMap()
 
+function rowOnScreen(row) {
+  if (typeof row?.getBoundingClientRect !== 'function') return true
+  const rect = row.getBoundingClientRect()
+  const view = row.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+  const height = view?.innerHeight ?? 0
+  if (rect.bottom <= 0 || rect.top >= height) return false
+  if (typeof getComputedStyle === 'function') {
+    for (let at = row.parentElement; at; at = at.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(at).overflowY)) {
+        const bounds = at.getBoundingClientRect()
+        return rect.bottom > bounds.top && rect.top < bounds.bottom
+      }
+    }
+  }
+  return true
+}
+
 export function highlightMessage(row, onClear) {
   highlights.get(row)?.()
   row.scrollIntoView({ block: 'center', behavior: 'instant' })
   row.classList.add(HIGHLIGHT_CLASS)
+  let recenterObserver = null
+  let recenterTimer = 0
+  let recentered = false
+  const stopRecenter = () => {
+    if (recenterObserver) { recenterObserver.disconnect(); recenterObserver = null }
+    if (recenterTimer) { clearTimeout(recenterTimer); recenterTimer = 0 }
+  }
+  const recenter = () => {
+    if (recentered) return
+    stopRecenter()
+    if (!rowOnScreen(row)) return
+    recentered = true
+    row.scrollIntoView({ block: 'center', behavior: 'instant' })
+  }
+  if (typeof row.querySelector === 'function' && row.querySelector('[data-bt-lazy]')) {
+    if (typeof MutationObserver === 'function') {
+      recenterObserver = new MutationObserver(() => {
+        if (!row.querySelector('[data-bt-lazy]')) recenter()
+      })
+      recenterObserver.observe(row, { attributes: true, attributeFilter: ['data-bt-lazy'], subtree: true })
+    }
+    recenterTimer = setTimeout(recenter, RECENTER_FALLBACK_MS)
+  }
   const clear = () => {
     clearTimeout(timer)
+    stopRecenter()
     row.classList.remove(HIGHLIGHT_CLASS)
     highlights.delete(row)
     onClear?.()

@@ -1,0 +1,60 @@
+// Pure helpers for viewport-gated bubble rendering. The viewport hook itself lives in
+// cells.js, which already imports React, so this module adds no React import to the
+// client bundle.
+
+const LAZY_WIDE_CHAR = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/
+const LAZY_LINE_UNITS = 78
+const LAZY_LINE_HEIGHT = 24
+const LAZY_BUBBLE_PADDING = 14
+const LAZY_FOLD_CONTROL = 30
+
+const lazyTexts = new WeakMap()
+
+export function rememberLazyText(node, text) {
+  if (node && typeof text === 'string') lazyTexts.set(node, text)
+}
+
+export function rowSearchText(row) {
+  const bubbles = row?.querySelectorAll?.('.bt-bubble, .bt-ububble')
+  if (!bubbles || bubbles.length === 0) return row?.textContent ?? ''
+  let text = ''
+  for (const bubble of bubbles) text += lazyTexts.get(bubble) ?? bubble.textContent ?? ''
+  return text
+}
+
+// Markdown-free text for snippet matching against lazy rows: strip fence markers,
+// emphasis markers, link targets, heading/list markers and inline code ticks.
+export function plainSearchText(text) {
+  return String(text ?? '')
+    .replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/gm, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+/gm, '')
+    .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/~~(.*?)~~/g, '$1')
+    .replace(/`/g, '')
+}
+
+export function estimateBubbleSize(text, { folded = false } = {}) {
+  const value = typeof text === 'string' ? text : ''
+  let lines = 0
+  let longest = 0
+  let units = 0
+  for (const char of value) {
+    if (char === '\n') {
+      lines += Math.max(1, Math.ceil(units / LAZY_LINE_UNITS))
+      if (units > longest) longest = units
+      units = 0
+    } else {
+      units += LAZY_WIDE_CHAR.test(char) ? 2 : 1
+    }
+  }
+  lines += Math.max(1, Math.ceil(units / LAZY_LINE_UNITS))
+  if (units > longest) longest = units
+  const height = Math.min(12000, Math.max(38, lines * LAZY_LINE_HEIGHT + LAZY_BUBBLE_PADDING + (folded ? LAZY_FOLD_CONTROL : 0)))
+  const width = Math.min(600, Math.max(72, 24 + longest * 7))
+  return { height, width }
+}
