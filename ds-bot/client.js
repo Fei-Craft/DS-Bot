@@ -65940,48 +65940,29 @@ var HTML_SHELL_PATH = "/api/bot/deep-view-html-frame.html";
 var STYLE = "html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}";
 var THEME_EVENTS = [CANVAS_THEME_EVENT, "dv-view-theme"];
 function followCardLinks() {
-  const hashOf = (event) => {
+  const stay = (event) => {
+    if (event.defaultPrevented) return;
     const link = event.composedPath().find((node) => node.matches?.("a,area"));
-    const hash = (link?.getAttribute("href") ?? link?.getAttribute("xlink:href") ?? "").trim();
-    return hash.startsWith("#") ? hash : void 0;
-  };
-  const go = (hash) => {
-    const before = location.hash;
-    location.hash = hash;
-    if (location.hash !== before) return;
-    let name = hash.slice(1);
-    try {
-      name = decodeURIComponent(name);
-    } catch {
-    }
-    const target = document.getElementById(name) ?? document.getElementsByName(name)[0];
-    if (target) target.scrollIntoView();
-    else if (name === "" || name.toLowerCase() === "top") scrollTo(0, 0);
+    const name = link?.hasAttribute("href") ? "href" : "xlink:href";
+    const written = link?.getAttribute(name);
+    if (!written?.trim().startsWith("#")) return;
+    const own = "about:srcdoc" + written.trim();
+    link.setAttribute(name, own);
+    link.getAttribute = (key) => key === name ? written : Element.prototype.getAttribute.call(link, key);
+    setTimeout(() => {
+      delete link.getAttribute;
+      if (link.getAttribute(name) === own) link.setAttribute(name, written);
+    });
   };
   addEventListener("click", (event) => {
-    const hash = hashOf(event);
-    if (hash === void 0) return;
     for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
       event[name] = () => {
         Event.prototype[name].call(event);
-        if (event.defaultPrevented) return;
-        let cancelled = false;
-        event.preventDefault();
-        event.preventDefault = () => {
-          cancelled = true;
-        };
-        setTimeout(() => {
-          if (!cancelled) go(hash);
-        });
+        stay(event);
       };
     }
   }, true);
-  addEventListener("click", (event) => {
-    const hash = event.defaultPrevented ? void 0 : hashOf(event);
-    if (hash === void 0) return;
-    event.preventDefault();
-    go(hash);
-  });
+  addEventListener("click", stay);
 }
 var CARD_LINKS = `(${followCardLinks})();`;
 var HASH_SLOT = "__dvui_hash__";
@@ -67518,7 +67499,7 @@ var cssValue = (value) => String(value).replace(/[<>{};]/g, "");
 function frameDocument(html, vars = {}, nonce = "") {
   const root = Object.entries(vars).map(([name, value]) => `${name}:${cssValue(value)}`).join(";");
   const safeHtml = scrubNavigationTags(html);
-  const report = `(()=>{try{window.open=()=>null}catch{}document.addEventListener('click',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag==='A'||tag==='AREA'){const href=(t.getAttribute('href')||t.getAttribute('xlink:href')||'').trim();if(href&&!href.startsWith('#'))e.preventDefault();return}t=t.parentNode}},true);` + CARD_LINKS + `document.addEventListener('submit',e=>{e.preventDefault()},true);const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v))})})()`;
+  const report = `(()=>{try{window.open=()=>null}catch{}document.addEventListener('click',e=>{let t=e&&e.target;while(t&&t!==document){const tag=t.nodeName&&t.nodeName.toUpperCase();if(tag==='A'||tag==='AREA'){const href=(t.getAttribute('href')||t.getAttribute('xlink:href')||'').trim();if(href&&!href.startsWith('#'))e.preventDefault();return}t=t.parentNode}},true);` + CARD_LINKS + `document.addEventListener('submit',e=>{e.preventDefault()},true);const send=()=>parent.postMessage({type:${JSON.stringify(HEIGHT)},nonce:${JSON.stringify(nonce)},height:Math.ceil(document.documentElement.getBoundingClientRect().height)},'*');new ResizeObserver(send).observe(document.documentElement);addEventListener('load',send);addEventListener('message',e=>{if(e.source!==parent||!e.data||e.data.type!==${JSON.stringify(THEME)})return;for(const[k,v]of Object.entries(e.data.vars||{}))document.documentElement.style.setProperty(k,String(v));send()})})()`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><style>:root{${root}}html,body{margin:0;padding:0;background:transparent;color:var(--view-ink,var(--bt-ink));font:14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}*{box-sizing:border-box}</style><script>${report}<\/script></head><body>${safeHtml}</body></html>`;
 }
 function SrcDocHtmlFrame({ node, tr: tr3 }) {
@@ -67533,15 +67514,22 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
   }, [node.html, frameNonce]);
   (0, import_react38.useEffect)(() => {
     if (typeof window === "undefined" || typeof window.addEventListener !== "function") return void 0;
+    let leaving;
+    const retheme = () => frame3.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars2() }, "*");
     const onMessage = (event) => {
       if (event.source !== frame3.current?.contentWindow || event.data?.nonce !== frameNonce) return;
-      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) setStopped(true);
+      if (event.data.type === CANVAS_FRAME_LOAD_EVENT) {
+        clearTimeout(leaving);
+        leaving = setTimeout(() => setStopped(true), INLINE_HTML_RESTORE_GRACE_MS);
+        retheme();
+        return;
+      }
       if (event.data.type !== HEIGHT) return;
+      clearTimeout(leaving);
       const next = Number(event.data.height);
       if (Number.isFinite(next)) setHeight(clampFrameHeight(next));
     };
     window.addEventListener("message", onMessage);
-    const retheme = () => frame3.current?.contentWindow?.postMessage({ type: THEME, vars: themeVars2() }, "*");
     const observer2 = typeof MutationObserver === "function" && typeof document !== "undefined" ? new MutationObserver(retheme) : null;
     const attrFilter = ["data-ds-dark-theme", "data-theme", "data-color-scheme", "style", "class"];
     if (document.body) observer2?.observe(document.body, { attributes: true, attributeFilter: attrFilter });
@@ -67549,6 +67537,7 @@ function SrcDocHtmlFrame({ node, tr: tr3 }) {
     const media = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     media?.addEventListener?.("change", retheme);
     return () => {
+      clearTimeout(leaving);
       window.removeEventListener("message", onMessage);
       observer2?.disconnect();
       media?.removeEventListener?.("change", retheme);

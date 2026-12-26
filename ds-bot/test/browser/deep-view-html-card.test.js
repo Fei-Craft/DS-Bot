@@ -183,6 +183,8 @@ test('the same page as a view outside http keeps its links and its theme', async
   const card = await cardFrame(tab)
   await card.click('a')
   await card.waitForSelector('#end:target')
+  // Safari reports a load for a link like this one.
+  await card.parentFrame().evaluate(() => document.querySelector('iframe').dispatchEvent(new Event('load')))
   await tab.waitForTimeout(600)
   assert.ok(await tab.evaluate(() => document.querySelector('#app iframe').getBoundingClientRect().height) > 200)
   assert.equal(await card.textContent('#end'), 'there __dvui_hash__', 'a page is shown as it was written')
@@ -193,7 +195,7 @@ test('a link in a long card goes to its place each time, and a page can handle i
   if (!opened) return
   const { tab } = opened
   await tab.evaluate(() => window.show({
-    html: '<a id="go" href="#end">end</a><a id="own" href="#end" onclick="event.preventDefault();this.textContent=\'own\'">x</a><a id="stop" href="#end" onclick="event.stopPropagation()">s</a><a id="both" href="#end" onclick="event.stopPropagation();event.preventDefault()">b</a><span id="host"></span><script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML="<a href=#end>in</a>"</script><div style="height:4000px"></div><p id="end">there</p>',
+    html: '<a id="go" href="#end">end</a><a id="own" href="#end" onclick="event.preventDefault();this.textContent=\'own\'">x</a><a id="stop" href="#end" onclick="event.stopPropagation()">s</a><a id="both" href="#end" onclick="event.stopPropagation();event.preventDefault()">b</a><a id="no" href="#end" onclick="event.stopPropagation();this.title=this.getAttribute(\'href\');return false">n</a><span id="host"></span><script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML="<a href=#end>in</a>"</script><div style="height:4000px"></div><p id="end">there</p>',
     streaming: false,
   }))
   const card = await cardFrame(tab)
@@ -217,9 +219,14 @@ test('a link in a long card goes to its place each time, and a page can handle i
   await reset()
   await click('own')
   await click('both')
+  await click('no')
   await settled()
   assert.equal(await top(), 0)
   assert.equal(await card.textContent('#own'), 'own')
+  assert.equal(await card.getAttribute('#no', 'title'), '#end')
+  assert.deepEqual(await card.evaluate(() => [...document.links].map(link => link.getAttribute('href'))), Array(5).fill('#end'))
+  await card.click('#go')
+  assert.ok(await top() > 1000, 'a click by hand')
   // Only the shell can say that the card left.
   await tab.evaluate(() => { window.seen = []; addEventListener('message', event => window.seen.push(event.data.type)) })
   await card.evaluate(() => ['dvui-canvas-frame-load', 'other'].forEach(type => parent.postMessage({ type }, '*')))
