@@ -7,7 +7,6 @@ import { randomBytes } from 'node:crypto'
 import { normalizeCausalChain, normalizeSourceScope, normalizeTrust } from './envelope.js'
 
 const DEDUPE_CACHE_MAX = 4_000
-const BOOK_DEDUPE_INDEX_MAX = 64
 const COMPLETED_DELIVERY_CACHE_MAX = 8_000
 const DEFAULT_LIST_LIMIT = 50
 const MAX_LIST_LIMIT = 200
@@ -105,7 +104,9 @@ const newEventId = () => `ev_${randomBytes(6).toString('hex')}`
 
 export function createEventLedger(rt) {
   const dedupeCache = new Map()
-  const bookDedupeIndexes = new Map()
+  // Keyed weakly by the live `records` array owned by `rt.ledger` so evicting or
+  // replacing a monthly book immediately releases both its event payloads and index.
+  let bookDedupeIndexes = new WeakMap()
   const inFlightDedupe = new Map()
   const completedDeliveryCache = new Set()
 
@@ -123,20 +124,13 @@ export function createEventLedger(rt) {
     }
   }
 
-  const touchBookDedupeIndex = (book, entry) => {
-    bookDedupeIndexes.delete(book)
-    bookDedupeIndexes.set(book, entry)
-    while (bookDedupeIndexes.size > BOOK_DEDUPE_INDEX_MAX) {
-      bookDedupeIndexes.delete(bookDedupeIndexes.keys().next().value)
-    }
-  }
-
   const getBookDedupeIndex = (book, records) => {
+    if (!Array.isArray(records)) return new Map()
     const gen = rt.ledger?.persistedGen?.(book) ?? 0
-    const len = Array.isArray(records) ? records.length : 0
-    const cached = bookDedupeIndexes.get(book)
+    const len = records.length
+    const cached = bookDedupeIndexes.get(records)
     const canReuse = cached !== undefined
-      && cached.records === records
+      && cached.book === book
       && len >= cached.len
       && gen >= cached.persistedGen
       && (cached.len === 0 || (records[0] === cached.first && records[cached.len - 1] === cached.last))
@@ -153,7 +147,6 @@ export function createEventLedger(rt) {
         cached.last = lastRec
       }
       cached.persistedGen = gen
-      touchBookDedupeIndex(book, cached)
       return cached.map
     }
     const map = new Map()
@@ -165,40 +158,15 @@ export function createEventLedger(rt) {
       indexDedupeRecord(map, rec)
       lastRec = rec
     }
-    const fresh = {
-      records,
+    bookDedupeIndexes.set(records, {
+      book,
       len,
       first: firstRec,
       last: lastRec,
       persistedGen: gen,
       map,
-    }
-    touchBookDedupeIndex(book, fresh)
+    })
     return map
-  }
-
-  const syncCachedBookDedupeIndex = (book) => {
-    const cached = bookDedupeIndexes.get(book)
-    if (cached === undefined || !Array.isArray(cached.records)) return
-    const records = cached.records
-    const len = records.length
-    const gen = rt.ledger?.persistedGen?.(book) ?? 0
-    if (len >= cached.len && gen >= cached.persistedGen
-      && (cached.len === 0 || (records[0] === cached.first && records[cached.len - 1] === cached.last))) {
-      let lastRec = cached.last
-      for (let i = cached.len; i < len; i += 1) {
-        const rec = records[i]
-        if (i === 0) cached.first = rec
-        indexDedupeRecord(cached.map, rec)
-        lastRec = rec
-      }
-      cached.len = len
-      cached.last = lastRec
-      cached.persistedGen = gen
-      touchBookDedupeIndex(book, cached)
-    } else {
-      bookDedupeIndexes.delete(book)
-    }
   }
 
   const rememberCompletedDelivery = (key) => {
@@ -212,7 +180,7 @@ export function createEventLedger(rt) {
 
   const resetCaches = () => {
     dedupeCache.clear()
-    bookDedupeIndexes.clear()
+    bookDedupeIndexes = new WeakMap()
     completedDeliveryCache.clear()
   }
 
@@ -223,7 +191,6 @@ export function createEventLedger(rt) {
     if (cached !== undefined) return cached
     for (const book of booksToScan({ privateBotId, nowMs })) {
       if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) {
-        bookDedupeIndexes.delete(book)
         continue
       }
       const records = rt.ledger.records(book)
@@ -334,7 +301,6 @@ export function createEventLedger(rt) {
     if (record.dedupeKey && record.dryRun !== true) {
       rememberDedupe(`${privateBotId ?? 'shared'}\u0000${record.dedupeKey}`, id)
     }
-    syncCachedBookDedupeIndex(book)
     return record
   }
 

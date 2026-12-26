@@ -5,6 +5,8 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import { createRuntime } from '../index.js'
 import { install as installAvatarLibrary } from '../src/host/avatar-library.js'
 import { install as installChatIndex } from '../src/host/chat-index.js'
@@ -12,6 +14,7 @@ import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { createEventLedger, eventBookName, prevMonthKey } from '../src/host/events/ledger.js'
 import { install as installHandoffs } from '../src/host/handoffs.js'
 import { adapters } from '../src/host/im/platforms/index.js'
+import { install as installLedger } from '../src/host/ledger.js'
 import { fakeContext } from './fake-ctx.js'
 
 const makeHome = prefix => mkdtempSync(join(tmpdir(), `ds-bot-${prefix}-`))
@@ -136,6 +139,92 @@ test('events/ledger: per-book dedupe index avoids O(N^2) scans and honors latest
   assert.equal(eventLedger.findDedupeEventId('dup-key', { nowMs }), undefined)
   setBookRecords(curBook, [{ recordKind: 'event', seq: 1, id: 'ev_reborn', dedupeKey: 'dup-key' }], { resetGen: true })
   assert.equal(eventLedger.findDedupeEventId('dup-key', { nowMs }), 'ev_reborn')
+})
+
+test('events/ledger: WeakMap book dedupe index releases evicted monthly books and payloads on real ledger eviction', async (t) => {
+  const home = makeHome('events-ledger-evict')
+  const ctx = fakeContext()
+  const rt = { ctx, home, warn() {} }
+  installLedger(rt)
+  const eventLedger = createEventLedger(rt)
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  v8.setFlagsFromString('--expose-gc')
+  const gc = vm.runInNewContext('gc')
+  const nowMs = Date.UTC(2026, 7, 15, 12, 0, 0)
+  const book0 = eventBookName({ privateBotId: 'bot0', nowMs })
+
+  // Populate book0 in an isolated helper scope so no local binding keeps its records or payload alive.
+  const seedBook0 = async () => {
+    await eventLedger.recordEvent({
+      id: 'ev_bot0_old',
+      dedupeKey: 'evict-dup',
+      title: 'old',
+      payload: { blob: 'A'.repeat(32_000) },
+    }, { privateBotId: 'bot0', nowMs })
+    await eventLedger.recordEvent({
+      id: 'ev_bot0_latest',
+      dedupeKey: 'evict-dup',
+      title: 'latest',
+      payload: { blob: 'B'.repeat(32_000) },
+    }, { privateBotId: 'bot0', nowMs })
+    await eventLedger.recordEvent({
+      id: 'ev_bot0_dry',
+      dedupeKey: 'evict-dup',
+      title: 'dry',
+      dryRun: true,
+    }, { privateBotId: 'bot0', nowMs })
+    await eventLedger.recordEvent({
+      id: 'ev_bot0_dry_only',
+      dedupeKey: 'evict-dry-only',
+      title: 'dry-only',
+      dryRun: true,
+    }, { privateBotId: 'bot0', nowMs })
+
+    // Force a cache-miss scan of book0 so bookDedupeIndexes builds an index for book0's live records array.
+    assert.equal(eventLedger.findDedupeEventId('nonexistent-key-0', { privateBotId: 'bot0', nowMs }), undefined)
+    assert.equal(rt.ledger.isCached(book0), true)
+
+    const liveRecords = rt.ledger.records(book0)
+    assert.equal(liveRecords.length, 4)
+    return {
+      recordsRef: new WeakRef(liveRecords),
+      payloadRef: new WeakRef(liveRecords[0].payload),
+    }
+  }
+
+  const { recordsRef, payloadRef } = await seedBook0()
+
+  // Write and index 35 additional books so the real ledger LRU (MAX_BOOKS = 32) evicts book0.
+  for (let i = 1; i <= 35; i += 1) {
+    const privateBotId = `bot${i}`
+    await eventLedger.recordEvent({
+      dedupeKey: `k-${i}`,
+      title: `book-${i}`,
+      payload: { seq: i },
+    }, { privateBotId, nowMs })
+    assert.equal(eventLedger.findDedupeEventId(`miss-${i}`, { privateBotId, nowMs }), undefined)
+  }
+
+  assert.equal(rt.ledger.isCached(book0), false, 'real ledger LRU must have evicted book0')
+  assert.ok(rt.ledger.cachedBooks() <= 32, `expected <= 32 cached ledger books, got ${rt.ledger.cachedBooks()}`)
+
+  // Without calling resetCaches(), GC must reclaim BOTH the evicted records array and its event payload.
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await gc({ type: 'major', execution: 'async' })
+    if (recordsRef.deref() === undefined && payloadRef.deref() === undefined) break
+  }
+  assert.equal(recordsRef.deref(), undefined, 'bookDedupeIndexes must not retain evicted ledger records array')
+  assert.equal(payloadRef.deref(), undefined, 'bookDedupeIndexes must not retain payloads from evicted books')
+
+  // Reloading book0 after resetCaches() rebuilds its index from disk and preserves latest-wins + dryRun semantics.
+  eventLedger.resetCaches()
+  assert.equal(eventLedger.findDedupeEventId('evict-dup', { privateBotId: 'bot0', nowMs }), 'ev_bot0_latest')
+  assert.equal(eventLedger.findDedupeEventId('evict-dry-only', { privateBotId: 'bot0', nowMs }), undefined)
 })
 
 test('avatar-library: importPhotos flushes index.json once per batch, preserves partial progress on unexpected throw, and handles index write failure cleanly', async (t) => {
