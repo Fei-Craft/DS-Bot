@@ -2353,7 +2353,7 @@ export function install(rt) {
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_view')
-      return 'The view is on screen; the user\'s answer arrives as their next message.'
+      return `The view is on screen; the user's answer arrives as their next message.${revisionNote}`
     },
   }))
 

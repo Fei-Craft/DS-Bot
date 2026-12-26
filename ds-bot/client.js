@@ -54056,8 +54056,8 @@ function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSe
   const key = keys.find((item) => Object.hasOwn(exact, item));
   if (key !== void 0) return exact[key];
   const noted2 = Object.keys(exact).filter((item) => item.startsWith(`${modelCallId}@`));
-  const isUntimed = !Number.isInteger(callSeq) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
-  if (keys.length > 0 && noted2.length > 0 && !isUntimed) return void 0;
+  const isUntimed = !Number.isInteger(callSeq) && Number.isFinite(callTime) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
+  if (noted2.length > 0 && !isUntimed) return void 0;
   if (modelCallId !== callId) return void 0;
   const byId = roster?.closedCards?.[sessionId];
   return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;

@@ -20,11 +20,11 @@ export function closedOutcome(roster, sessionId, { callId, modelCallId = callId,
   const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime })
   const key = keys.find(item => Object.hasOwn(exact, item))
   if (key !== undefined) return exact[key]
-  // What the bare id tells is about another call with this id. One record without its time can
-  // still be this call when only the time is known.
+  // What the bare id tells is about another call with this id, also for a call the log does not
+  // have yet. One record without its time can still be this call when only the time is known.
   const noted = Object.keys(exact).filter(item => item.startsWith(`${modelCallId}@`))
-  const isUntimed = !Number.isInteger(callSeq) && noted.length === 1 && !noted[0].startsWith(`${modelCallId}@t`)
-  if (keys.length > 0 && noted.length > 0 && !isUntimed) return undefined
+  const isUntimed = !Number.isInteger(callSeq) && Number.isFinite(callTime) && noted.length === 1 && !noted[0].startsWith(`${modelCallId}@t`)
+  if (noted.length > 0 && !isUntimed) return undefined
   if (modelCallId !== callId) return undefined
   const byId = roster?.closedCards?.[sessionId]
   return byId !== undefined && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : undefined

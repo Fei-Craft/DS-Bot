@@ -1061,8 +1061,9 @@ export function install(rt) {
   }
   // Cards closed before their time was saved get it from the log when their chat opens: it is
   // what DSH's own page knows a call by.
+  const timedSessions = new Set()
   async function timeClosedCards(sessionId) {
-    const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
+    const untimed = timedSessions.has(sessionId) ? [] : untimedCards(rt.own(state.closedCardSeqs, sessionId))
     if (untimed.length === 0 || rt.readOnly?.() !== undefined) return
     const timed = await rt.observeSession?.(sessionId, ({ events }) => {
       const cards = new Map(untimed.map(card => [card.seq, card]))
@@ -1073,8 +1074,11 @@ export function install(rt) {
           : closedCardKeys({ callId: card.callId, callTime: event.time }).map(key => [key, card.outcome])
       })
     }, { projectionMode: 'none' })
+    if (timed === undefined) return
+    // A card whose call is not in the log is not looked up again.
+    timedSessions.add(sessionId)
     const saved = rt.own(state.closedCardSeqs, sessionId)
-    if (timed === undefined || timed.length === 0 || saved === undefined) return
+    if (timed.length === 0 || saved === undefined) return
     state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
     await rt.save()
   }

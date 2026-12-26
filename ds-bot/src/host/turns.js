@@ -4252,7 +4252,7 @@ export function install(rt) {
         const ownerActive = !ownerKnown
           || (typeof parentCallId === 'string' && entry.calls?.has(parentCallId) === true)
           || (typeof rootCallId === 'string' && entry.calls?.has(rootCallId) === true)
-        if (ownerActive) startCall(id, entry, subCallId, name, rawArgs, undefined, event.time)
+        if (ownerActive) startCall(id, entry, subCallId, name, rawArgs, undefined, event.time, { turn: (entry.calls?.get(parentCallId) ?? entry.calls?.get(rootCallId))?.turn })
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1

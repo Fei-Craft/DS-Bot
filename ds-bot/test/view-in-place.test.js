@@ -158,6 +158,13 @@ test('a question under the id of a card already drawn stays on the phone, with o
   }
 })
 
+test('a view that waits tells its revision, so the Bot can update it', async (t) => {
+  const { show } = await bot(t)
+  const result = await show(1, 'a', { view_id: 'report', view: { type: 'confirm', id: 'go' } })
+  assert.equal(viewRevisionOf(result), 1)
+  assert.doesNotMatch(await show(1, 'b', { view: { type: 'confirm', id: 'go' } }), /revision/)
+})
+
 test('a view sent again whole, under one call id, is still one card', async (t) => {
   const { show, phone, web } = await bot(t)
   await show(1, 'call_0', { view_id: 'report', view: metric(1) })
@@ -344,7 +351,6 @@ test('cards closed before their time was saved get it from the log when the chat
   assert.deepEqual([1005, 1015].map(outcome), ['dismissed', undefined])
   assert.equal(Object.keys(rt.state.closedCardSeqs.s1).some(key => key.startsWith('other@t')), false, 'the log has another call there')
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'other', callTime: 1024 }), 'replied', 'a card whose call is not found keeps its label')
-  delete rt.state.closedCardSeqs.s1['other@24']
   reads = 0
   await open()
   assert.equal(reads, 0, 'nothing left to look up')
@@ -357,4 +363,7 @@ test('a closed card is found by its number or its time, never by another record 
   assert.equal(outcome({ 'call_0@5': 'dismissed', 'call_0@9': 'replied' }, { callTime: 1015 }), undefined)
   assert.equal(outcome({ 'call_0@5': 'dismissed' }, { callSeq: 15, callTime: 1015 }), undefined)
   assert.equal(outcome({}, { callTime: 1015 }), 'bare')
+  // A call still being written is not in the log yet.
+  assert.equal(outcome({ 'call_0@5': 'dismissed', 'call_0@t1005': 'dismissed' }, {}), undefined)
+  assert.equal(outcome({ 'call_0@5': 'dismissed' }, {}), undefined)
 })
