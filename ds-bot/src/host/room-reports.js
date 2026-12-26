@@ -7,6 +7,7 @@
 // it once via `rt.kickScheduler()` — eliminating crash-before-delivery loss and double reports.
 import { randomUUID } from 'node:crypto'
 import { LATE_ANSWER, MESSAGE_INLINE_MAX } from './constants.js'
+import { TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
 import { threadCurrentOfPart } from './threads.js'
 import { failureLine } from './turns.js'
@@ -193,13 +194,25 @@ export function createRoomReports(rt, deps) {
     return out
   }
 
-  const getReportById = (id) => {
+  const getReportWork = (id) => {
     if (typeof id !== 'string' || id === '') return undefined
     const handle = existingDb()
     if (handle === null || handle.isClosed?.()) return undefined
-    const work = handle.getWork(reportWorkId(id))
-    if (!work || ['done', 'failed', 'stopped'].includes(work.status)) return undefined
+    return handle.getWork(reportWorkId(id))
+  }
+
+  const getReportById = (id) => {
+    const work = getReportWork(id)
+    if (!work || TERMINAL_WORK_STATUSES.has(work.status)) return undefined
     return projectReport(work)
+  }
+
+  const isRoomReportTerminal = (id) => {
+    try {
+      return TERMINAL_WORK_STATUSES.has(getReportWork(id)?.status)
+    } catch {
+      return false
+    }
   }
 
   const patchReport = (id, patch) => {
@@ -385,12 +398,13 @@ export function createRoomReports(rt, deps) {
     }
   }
 
-  const memberBusyForReport = (room, botId, ignoreTaskId) => {
-    if (activeInRoom(room, botId, ignoreTaskId)) return true
+  const memberBusyForReport = (room, botId, report) => {
+    if (activeInRoom(room, botId, report?.fromTaskId)) return true
     const sessionId = room.sessions?.[botId]
     if (sessionId !== undefined) {
       if (rt.live.get(sessionId)?.retrying === true) return true
       if (rt.waitsForApproval?.(sessionId) === true) return true
+      if (report && !report.stopped && rt.liveRoomActivityJobTurn?.(sessionId, { reportId: report.id }) !== undefined) return true
     }
     return [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id && job.botId === botId)
   }
@@ -631,11 +645,11 @@ export function createRoomReports(rt, deps) {
     }
     if (hasRoomPendingWork(room)) return true
     if (Array.isArray(report.ids)) {
-      if (report.ids.some(id => room.members.includes(id) && memberBusyForReport(room, id, report.fromTaskId))) return true
+      if (report.ids.some(id => room.members.includes(id) && memberBusyForReport(room, id, report))) return true
       if (hasActiveRoomCalls(room.id, { memberIds: report.ids, ignoreTaskId: report.fromTaskId, ignoreBotId: report.botId, waitingForUser })) return true
       return false
     }
-    if (room.members.some(id => memberBusyForReport(room, id, report.fromTaskId))) return true
+    if (room.members.some(id => memberBusyForReport(room, id, report))) return true
     if (hasActiveRoomCalls(room.id, { ignoreTaskId: report.fromTaskId, ignoreBotId: report.botId, waitingForUser })) return true
     const activeGoalAdmin = room.admin !== undefined && room.admin !== null && room.members.includes(room.admin) && rt.botOf(room.admin) !== undefined
     if (room.goal?.status === 'active' && room.goal.idle !== true && activeGoalAdmin) {
@@ -650,12 +664,14 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
+  const trackingReportsForMember = (roomId, botId) => listActiveReports(roomId)
+    .filter(report => report.status === 'tracking' && (botId === undefined || !Array.isArray(report.ids) || report.ids.includes(botId)))
+  const trackingRoomReportIds = (roomId, botId) => new Set(trackingReportsForMember(roomId, botId).map(report => report.id))
+
   const markRoomReportsWorked = (roomId, botId) => {
     if (roomId === undefined) return
-    for (const report of listActiveReports(roomId)) {
-      if (report.status !== 'tracking' || report.worked === true) continue
-      if (Array.isArray(report.ids) && botId !== undefined && !report.ids.includes(botId)) continue
-      patchReport(report.id, { worked: true })
+    for (const report of trackingReportsForMember(roomId, botId)) {
+      if (!report.worked) patchReport(report.id, { worked: true })
     }
   }
 
@@ -1134,6 +1150,8 @@ export function createRoomReports(rt, deps) {
     dropRoomReport,
     hasRoomReportFor,
     roomReportImOrigin,
+    trackingRoomReportIds,
+    isRoomReportTerminal,
     markRoomReportsWorked,
     settleRoomReports,
     forgetRoomReports,

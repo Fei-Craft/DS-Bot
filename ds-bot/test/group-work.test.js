@@ -6221,6 +6221,278 @@ test('post_to_group defaults to reporting back once finished, and report_back fa
   assert.equal(host.agentOf('a').calls.length, 1, 'report_back false sends nothing back to the caller')
 })
 
+async function startJobReport(t) {
+  const jobs = []
+  const host = await start(t, {}, {
+    jobs: {
+      list: id => id === 'gb' ? jobs : [],
+      kill: id => finishJob(id, 'killed'),
+    },
+  })
+  const startJob = (id) => {
+    const job = { id, owner: 'gb', status: 'running', startedAt: Date.now(), toolCall: { callId: id } }
+    host.emit('gb', 'tool/call', { name: 'pwsh', callId: id, arguments: '{"run_in_background":true}' })
+    jobs.push(job)
+    const worked = activeRoomReports('r1')[0]?.apiMeta?.worked
+    host.emit('gb', 'job/registered', { ...job, jobId: id })
+    assert.equal(activeRoomReports('r1')[0]?.apiMeta?.worked, worked, 'registering a job is not a successful tool result')
+    host.emit('gb', 'tool/result', { callId: id })
+  }
+  const finishJob = (id, status = 'completed') => {
+    const job = jobs.find(item => item.id === id)
+    job.status = status
+    host.emit('gb', 'job/settled', { ...job, jobId: id, cause: 'producer' })
+  }
+  const request = async (...ids) => {
+    const n = host.agentOf('gb').calls.length
+    await host.tool('post_to_group', { group: 'Ops', intent: 'request', report_back: true, message: '@Writer Run the checks' }, 'a')
+    const round = host.round('checks', host.takePost())
+    await settle(() => host.agentOf('gb').calls.length === n + 1)
+    host.begin('gb')
+    for (const id of ids) startJob(id)
+    host.finish('gb', 'The checks are running.')
+    await waitRound(round)
+    await rt.settleRoomReports('r1')
+    assert.equal(activeRoomReports('r1').length, 1, 'the interim reply must not close the report')
+    assert.equal(host.agentOf('a').calls.length, 0)
+  }
+  const wake = () => {
+    finishJob('pwsh-1')
+    host.agentOf('gb').followup({
+      content: [{ type: 'text', text: 'background job pwsh-1 (pwsh: checks) finished [status: completed]' }],
+      source: { kind: 'tool-jobs', form: 'notice' },
+    })
+  }
+  return { host, startJob, finishJob, request, wake }
+}
+
+test('post_to_group returns a final member reply after its native job completes (#3791)', async (t) => {
+  const { host, request, wake } = await startJobReport(t)
+  await request('pwsh-1')
+  wake()
+  host.begin('gb')
+  host.finish('gb', 'All checks passed.')
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  await waitRound(host.round('final', host.takePost()))
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /Writer: All checks passed\./)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
+test('post_to_group waits for the native job wake and reviewer before reporting once (#3791)', async (t) => {
+  const { host, request, wake } = await startJobReport(t)
+  await request('pwsh-1')
+  rt.liveAgent = host.agentOf
+  wake()
+  await rt.settleRoomReports('r1')
+  assert.equal(activeRoomReports('r1').length, 1, 'the completion wake is queued')
+  host.begin('gb')
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Review the checks' }, 'gb')
+  host.finish('gb', '[PASS]')
+  await settle(() => host.agentOf('r1').calls.length === 1)
+  const review = host.round('review', host.takePost())
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  assert.equal(host.agentOf('a').calls.length, 0)
+  host.begin('gc')
+  host.finish('gc', 'Verified the checks.')
+  await settle(() => host.agentOf('gb').calls.length === 3)
+  host.begin('gb')
+  host.finish('gb', 'All checks passed.')
+  await waitRound(review)
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /Writer: All checks passed\./)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
+test('post_to_group waits for all its jobs but not a prior job of the same member (#3791)', async (t) => {
+  const { host, request, startJob, finishJob } = await startJobReport(t)
+  const prior = host.round('prior', host.say('@Writer start the server'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  startJob('server')
+  host.finish('gb', 'The server is up.')
+  await waitRound(prior)
+  await request('pwsh-1', 'pwsh-2')
+  finishJob('pwsh-1')
+  await rt.settleRoomReports('r1')
+  assert.equal(host.agentOf('a').calls.length, 0)
+  finishJob('pwsh-2')
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
+async function fillRoomJobHistory(t, { completed = false } = {}) {
+  const { host, request, startJob, finishJob } = await startJobReport(t)
+  await request('first')
+  const [reportId] = rt.trackingRoomReportIds('r1', 'b')
+  if (completed) {
+    finishJob('first')
+    await settle(() => host.agentOf('a').calls.length === 1)
+    assert.equal(rt.coordDb.getWork(`room-report:${reportId}`).status, 'done')
+  }
+
+  host.emit('gb', 'turn/start', { turn: 2 })
+  for (let i = 1; i < 200; i += 1) {
+    startJob(`later-${i}`)
+    finishJob(`later-${i}`)
+  }
+  rt.liveAgent = host.agentOf
+  // A late wake makes the original binding observable without exposing the history map.
+  const wake = () => host.agentOf('gb').followup({ source: { kind: 'tool-jobs', jobId: 'first' } })
+  const firstTurn = () => rt.liveRoomActivityJobTurn('gb', { reportId, except: 2 })
+  return { host, reportId, startJob, finishJob, wake, firstTurn }
+}
+
+for (const completed of [false, true]) test(`room job history ${completed ? 'evicts a completed report’s job' : 'keeps an active report’s job'} under pressure (#3799)`, async (t) => {
+  const { startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t, { completed })
+  if (!completed) finishJob('first')
+  startJob('overflow')
+  wake()
+  assert.equal(firstTurn(), completed ? undefined : 1)
+})
+
+test('room job history bounds registration reads while short reports finish beside a long job (#3799)', async (t) => {
+  const { host, request, startJob, finishJob } = await startJobReport(t)
+  await request('long')
+  const [long] = rt.trackingRoomReportIds('r1', 'b')
+  const db = rt.coordDb
+  const getWork = db.getWork
+  let reads = 0
+  db.getWork = id => {
+    if (id.startsWith('room-report:')) reads += 1
+    return getWork(id)
+  }
+  // Count only synchronous registration lookups, excluding tool results and settlement.
+  const counts = []
+  const emit = host.emit
+  host.emit = (session, type, data) => {
+    const before = reads
+    emit(session, type, data)
+    if (type === 'job/registered') counts.push(reads - before)
+  }
+  for (let turn = 2; turn <= 526; turn += 1) {
+    const id = `short-${turn}`
+    const report = rt.openRoomReportCall(rt.roomOf('r1'), { id, botId: 'a' })
+    assert.deepEqual(rt.trackingRoomReportIds('r1', 'b'), new Set([id, long]))
+    host.agentOf('gb').followup(host.say('Run the next check'))
+    host.begin('gb')
+    startJob(id)
+    finishJob(id)
+    host.finish('gb', '[PASS]')
+    await until(() => db.getWork(report.workId)?.status === 'done', SETTLE_MS, 1)
+  }
+  assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: long }), 1)
+  rt.liveAgent = host.agentOf
+  for (const turn of [2, 525]) {
+    host.agentOf('gb').followup({ source: { kind: 'tool-jobs', jobId: `short-${turn}` } })
+    assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: long }), turn)
+  }
+  assert.equal(counts.length, 525)
+  const samples = [200, 201, 301, 526].map(turn => counts[turn - 2])
+  const total = counts.reduce((sum, count) => sum + count, 0)
+  assert.deepEqual({ samples, total }, { samples: [0, 0, 0, 0], total: 0 })
+})
+
+test('room job history reclaims a job with many terminal reports behind queued wakes (#3799)', async (t) => {
+  const { host, startJob, finishJob } = await startJobReport(t)
+  rt.liveAgent = host.agentOf
+  const agent = host.agentOf('gb')
+  const notice = jobId => ({ source: { kind: 'tool-jobs', jobId } })
+  const ids = Array.from({ length: 65 }, (_, i) => `report-${i}`)
+  for (const id of ids) rt.openRoomReportCall(rt.roomOf('r1'), { id, botId: 'a' })
+  host.emit('gb', 'turn/start', { turn: 1 })
+  for (let i = 0; i < 16; i += 1) {
+    startJob(`queued-${i}`)
+    finishJob(`queued-${i}`)
+    agent.followup(notice(`queued-${i}`))
+  }
+  startJob('passive')
+  finishJob('passive')
+  agent.steer(notice('passive'))
+  ids.forEach(rt.dropRoomReport)
+
+  const checks = t.mock.method(rt, 'isRoomReportTerminal')
+  for (let i = 0; i < 230; i += 1) {
+    const before = checks.mock.callCount()
+    startJob(`new-${i}`)
+    finishJob(`new-${i}`)
+    assert.ok(checks.mock.callCount() - before <= 8, 'spread this job’s checks across registrations')
+  }
+  assert.equal(checks.mock.callCount(), ids.length, 'each positive lookup is reused')
+  agent.inbox.nextTurn.length = 0
+  agent.followup(notice('passive'))
+  assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: ids[0] }), undefined)
+  agent.followup(notice('queued-0'))
+  assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: ids[0] }), 1)
+})
+
+test('room job history keeps an active binding beyond 500 newer queued reports (#3799)', async (t) => {
+  const { host, reportId, startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
+  finishJob('first')
+  const db = rt.coordDb
+  const queued = Array.from({ length: 500 }, (_, i) => `queued-${i}`)
+  db.transaction(() => {
+    for (const id of queued) {
+      db.createWork({
+        workId: `room-report:${id}`, kind: 'room_work', roomId: 'r1', botId: 'a',
+        originKind: 'group_report', status: 'waiting', meta: { kind: 'room_report', status: 'queued' },
+      })
+    }
+  })
+  assert.equal(rt.trackingRoomReportIds('r1', 'b').has(reportId), false)
+  assert.equal(reportWork(reportId).status, 'waiting')
+  startJob('overflow')
+  finishJob('overflow')
+  db.transaction(() => queued.forEach(rt.dropRoomReport))
+  wake()
+  // End the unrelated turn without starting a late reply that would itself hold the report open.
+  host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+  assert.equal(firstTurn(), 1)
+  await rt.settleRoomReports('r1')
+  assert.equal(db.getWork(`room-report:${reportId}`).status, 'waiting')
+  host.agentOf('gb').inbox.nextTurn.length = 0
+  await rt.settleRoomReports('r1')
+  assert.equal(db.getWork(`room-report:${reportId}`).status, 'done')
+})
+
+test('room job history keeps bound jobs while the coordination database is unavailable (#3799)', async (t) => {
+  const { startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
+  finishJob('first')
+  const db = rt.coordDb
+  try {
+    rt.coordDb = null
+    startJob('overflow')
+  } finally {
+    rt.coordDb = db
+  }
+  wake()
+  assert.equal(firstTurn(), 1)
+})
+
+test('room job history protects running jobs and queued wakes even after the report stops (#3799)', async (t) => {
+  const { host, reportId, startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
+  rt.dropRoomReport(reportId)
+  startJob('overflow')
+  assert.equal(firstTurn(), 1)
+  finishJob('first')
+  wake()
+  startJob('another')
+  assert.equal(firstTurn(), 1)
+  host.agentOf('gb').inbox.nextTurn.length = 0
+  startJob('after-wake')
+  wake()
+  assert.equal(firstTurn(), undefined)
+})
+
+test('stopping the member releases the native job report with a stopped outcome (#3791)', async (t) => {
+  const { host, request } = await startJobReport(t)
+  await request('pwsh-1')
+  assert.equal((await host.call('stop-member-work', { roomId: 'r1', botId: 'b' })).value, true)
+  await settle(() => host.agentOf('a').calls.length === 1)
+  assert.match(text(host.agentOf('a').calls[0]), /Stopped before finishing: Writer/)
+  assert.deepEqual(activeRoomReports('r1'), [])
+})
+
 test('post_to_group from Chief outside a group waits across >15s parallel work, batch wake, and admin summary', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const lab = { id: 'r2', name: 'Lab', members: ['b', 'c', 'd'], mode: 'admin', admin: 'b', named: true, sessions: { b: 'lb', c: 'lc', d: 'ld' }, log: [], seq: 0, seen: {} }

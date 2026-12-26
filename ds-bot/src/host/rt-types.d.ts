@@ -982,6 +982,8 @@ export interface HostRuntime {
   isRoomIdentityCancelled: any
   /** @owner src/host/groups.js */
   isRoomMemberActive: any
+  /** @owner src/host/room-reports.js */
+  isRoomReportTerminal: any
   /** @owner src/host/parts.js */
   isSamePartStalledSwitch: any
   /** @owner src/host/session-pool.js */
@@ -1982,6 +1984,8 @@ export interface HostRuntime {
   touchRoomWorkGrace: any
   /** @owner src/host/session-pool.js */
   touchSession: any
+  /** @owner src/host/room-reports.js */
+  trackingRoomReportIds: any
   /** @owner src/host/changes.js */
   turnChanges: any
   /** @owner src/host/turns.js */
