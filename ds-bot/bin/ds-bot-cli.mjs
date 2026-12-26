@@ -534,7 +534,7 @@ export async function main(argv) {
       try {
         raw = readFileSync(secretsFile, 'utf8')
       } catch (err) {
-        if (err?.code === 'ENOENT') return { exists: false, locked: false, secrets: [] }
+        if (err?.code === 'ENOENT') return { exists: false, locked: false, secrets: [], groupTombstones: [] }
         throw new Error(`Cannot read ${secretsFile}: ${err?.message ?? err}`)
       }
       let parsed
@@ -547,12 +547,22 @@ export async function main(argv) {
       if (isEncryptedSecretsFile(parsed)) {
         const envPass = passphraseFromEnv(process.env)
         if (!envPass || typeof envPass.passphrase !== 'string') {
-          return { exists: true, locked: true, secrets: [], lockError: envPass?.error }
+          return { exists: true, locked: true, secrets: [], groupTombstones: [], lockError: envPass?.error }
         }
         const payload = decryptSecrets(parsed, envPass.passphrase)
-        return { exists: true, locked: false, secrets: Array.isArray(payload?.secrets) ? payload.secrets : [] }
+        return {
+          exists: true,
+          locked: false,
+          secrets: Array.isArray(payload?.secrets) ? payload.secrets : [],
+          groupTombstones: Array.isArray(payload?.groupTombstones) ? payload.groupTombstones : [],
+        }
       }
-      return { exists: true, locked: false, secrets: Array.isArray(parsed?.secrets) ? parsed.secrets : [] }
+      return {
+        exists: true,
+        locked: false,
+        secrets: Array.isArray(parsed?.secrets) ? parsed.secrets : [],
+        groupTombstones: Array.isArray(parsed?.groupTombstones) ? parsed.groupTombstones : [],
+      }
     }
 
     try {
@@ -771,13 +781,24 @@ export async function main(argv) {
               + 'Set DS_BOT_SECRETS_PASSPHRASE or DS_BOT_SECRETS_PASSPHRASE_FILE so group vault redaction can run.',
             )
           }
-          const entries = vault.secrets
-            .filter(s => typeof s?.value === 'string' && s.value.length > 0)
-            .map(s => ({ name: s.name, value: s.value }))
-          const metadata = [
-            ...vault.secrets.map(({ name, purpose }) => ({ name, purpose })),
-            ...Object.values(state.secretRequests ?? {}).flat().map(({ name, purpose }) => ({ name, purpose })),
+          const tombstones = Array.isArray(vault.groupTombstones) ? vault.groupTombstones : []
+          const entries = [
+            ...vault.secrets,
+            ...tombstones,
           ]
+            .filter(s => typeof s?.value === 'string' && s.value.length > 0)
+            .map(s => ({ name: typeof s.name === 'string' ? s.name : '', value: s.value }))
+          const metadata = [
+            ...vault.secrets,
+            ...tombstones,
+            ...Object.values(state.secretRequests ?? {}).flat(),
+          ]
+            .filter(s => s && typeof s === 'object')
+            .map(s => ({
+              name: typeof s.name === 'string' ? s.name : '',
+              purpose: typeof s.purpose === 'string' ? s.purpose : '',
+            }))
+            .filter(m => m.name.length > 0 || m.purpose.length > 0)
           const maskFn = (entries.length === 0 && metadata.length === 0)
             ? (v => v)
             : redactor(entries, { anonymous: true, metadata })

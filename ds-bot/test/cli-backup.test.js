@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readZipBuffer } from '../src/host/zip.js'
 import { serializeSessionLogBuffer } from '../src/host/session-log-repair.js'
+import { encryptSecrets } from '../src/host/secrets-crypto.js'
 
 const CLI_PATH = fileURLToPath(new URL('../bin/ds-bot-cli.mjs', import.meta.url))
 
@@ -426,19 +427,52 @@ test('ds-bot CLI supports --flag=true|false, rejects corrupt backup-config.json,
     )
     rmSync(join(home, 'backup-config.json'), { force: true })
 
-    // 3. Group export redacts plaintext secrets from secrets.json.
-    writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    // 3. Group export redacts active secrets and rotated/deleted groupTombstones
+    //    (values, names, and purposes) from both plaintext and encrypted secrets.json.
+    const secretsPayload = {
       version: 1,
       secrets: [{ id: 's1', name: 'MY_TOKEN', value: 'super-secret-value-9999', scope: 'all' }],
-    }))
+      groupTombstones: [
+        {
+          name: 'OLD_ROTATED_TOKEN',
+          purpose: 'Legacy billing webhook secret',
+          value: 'retired-secret-value-7777',
+          bots: ['bot-cli'],
+          rooms: ['room-cli'],
+        },
+      ],
+    }
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify(secretsPayload))
     writeFileSync(join(home, 'ledger', 'group-room-cli.jsonl'), [
-      JSON.stringify({ seq: 1, kind: 'user', text: 'Leak check: super-secret-value-9999', at: '2026-01-15T10:00:00Z' }),
+      JSON.stringify({
+        seq: 1,
+        kind: 'user',
+        text: 'Leak check: super-secret-value-9999 / retired-secret-value-7777 / OLD_ROTATED_TOKEN / Legacy billing webhook secret',
+        at: '2026-01-15T10:00:00Z',
+      }),
     ].join('\n') + '\n')
     const grpPath = join(outDir, 'redacted-group.md')
     runCli(['export', '--home', home, '--group', 'room-cli', '--format', 'md', '--out', grpPath, '--json'])
     const grpMd = readFileSync(grpPath, 'utf8')
-    assert.ok(!grpMd.includes('super-secret-value-9999'), 'secret value must be redacted in CLI group export')
+    assert.ok(!grpMd.includes('super-secret-value-9999'), 'active secret value must be redacted in CLI group export')
+    assert.ok(!grpMd.includes('retired-secret-value-7777'), 'tombstoned secret value must be redacted in CLI group export')
+    assert.ok(!grpMd.includes('OLD_ROTATED_TOKEN'), 'tombstoned secret name must be redacted in CLI group export')
+    assert.ok(!grpMd.includes('Legacy billing webhook secret'), 'tombstoned secret purpose must be redacted in CLI group export')
     assert.match(grpMd, /\[secret\]/)
+
+    // Also verify encrypted secrets.json preserves groupTombstones redaction when unlocked via env passphrase.
+    const encryptedSecrets = encryptSecrets(secretsPayload, 'vault-pass-1234')
+    writeFileSync(join(home, 'secrets.json'), JSON.stringify(encryptedSecrets))
+    const encGrpPath = join(outDir, 'redacted-group-enc.md')
+    runCli(
+      ['export', '--home', home, '--group', 'room-cli', '--format', 'md', '--out', encGrpPath, '--json'],
+      { DS_BOT_SECRETS_PASSPHRASE: 'vault-pass-1234' },
+    )
+    const encGrpMd = readFileSync(encGrpPath, 'utf8')
+    assert.ok(!encGrpMd.includes('super-secret-value-9999'), 'encrypted active secret value must be redacted')
+    assert.ok(!encGrpMd.includes('retired-secret-value-7777'), 'encrypted tombstoned secret value must be redacted')
+    assert.ok(!encGrpMd.includes('OLD_ROTATED_TOKEN'), 'encrypted tombstoned secret name must be redacted')
+    assert.ok(!encGrpMd.includes('Legacy billing webhook secret'), 'encrypted tombstoned secret purpose must be redacted')
 
     // 4. Mixed-turn hidden bot input hides pre-human replies and deliverables merge into owning assistant message.
     const mixedHeader = { type: 'session', version: 4, id: 'part-cli', createdAt: 1736931600000 }
