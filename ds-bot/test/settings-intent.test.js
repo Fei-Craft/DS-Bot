@@ -142,8 +142,12 @@ test('short saved secrets matching static catalog options or bounds do not lock 
     { id: 'memory-limit-team', kind: 'number', name: 'Memory: Team memory size', value: 4000, min: 1000, max: 200000, step: 1000 },
     { id: 'network-proxy-address', kind: 'text', name: 'Network: Proxy address', value: 'http://127.0.0.1:7890', nullable: true },
     { id: 'bot:chief:name', kind: 'text', name: 'Chief: Name', value: 'Chief' },
+    { id: 'bot:chief:model', kind: 'model', name: 'Chief: Model (模型)', value: 'deepseek/chat' },
+    { id: 'room:r1:mode', kind: 'choice', name: 'Launch: Who answers', value: 'admin', options: [['admin', 'Admin leads'], ['everyone', 'Everyone']] },
     { id: 'go:bot:chief', kind: 'open', name: 'Bot: Chief, all settings' },
     { id: 'go:app:mail', kind: 'open', name: 'Connector: Mailbox, connect or disconnect' },
+    { id: 'dsh:agent-presets', kind: 'open', name: 'Agent presets' },
+    { id: 'dsh-item:transcript-view', kind: 'open', name: 'Transcript view' },
   ]
   const rt = host({
     redactSecrets: shortRedact,
@@ -155,9 +159,34 @@ test('short saved secrets matching static catalog options or bounds do not lock 
   )
   assert.equal(rt.calls.length, 2)
 
+  // A saved secret matching a static bot/room control label (e.g. "Model" or "Hide") still does not
+  // false-positive when the trailing control label suffix is stripped cleanly.
+  const labelRedact = redactor([
+    { name: 'LBL_MODEL', value: 'Model' },
+    { name: 'LBL_HIDE', value: 'Hide' },
+  ])
+  const labelRt = host({
+    redactSecrets: labelRedact,
+    answer: '{"items":[{"id":"font-size","value":16}],"note":""}',
+  })
+  assert.deepEqual(
+    await planSettings(labelRt, {
+      text: 'make font bigger',
+      settings: [
+        ...richSpecs,
+        { id: 'bot:chief:hidden', kind: 'switch', name: 'Chief: Hide from sidebar (从侧边栏隐藏)', value: false },
+      ],
+      models: MODELS,
+    }),
+    { items: [{ id: 'font-size', value: 16 }], note: '' },
+  )
+
   const longBotName = `${'A'.repeat(150)} hunter2`
+  const clippedColonBotName = `${'A'.repeat(151)}: hunter2`
+  const clippedColonRoomName = `${'R'.repeat(151)}: hunter2`
   // Saved secrets in user input, free-text values, dynamic entity names (including clipped >160-char
-  // Bot/Group names, plugins, connectors, providers), custom theme options, or models are refused.
+  // Bot/Group names containing ": ", dsh:*/dsh-item:*, plugins, connectors, providers), custom/unknown
+  // choice options, or models are refused.
   for (const badBody of [
     { text: 'set password to hunter2', settings: richSpecs, models: MODELS },
     { text: 'switch to dark mode', settings: richSpecs, models: MODELS },
@@ -188,6 +217,16 @@ test('short saved secrets matching static catalog options or bounds do not lock 
     },
     {
       text: 'make font bigger',
+      settings: [...richSpecs, { id: 'bot:clipped:model', kind: 'model', name: `${clippedColonBotName}: Model`, value: 'deepseek/chat' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'room:clipped:mode', kind: 'choice', name: `${clippedColonRoomName}: Who answers`, value: 'admin', options: [['admin', 'Admin leads'], ['everyone', 'Everyone']] }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
       settings: [...richSpecs, { id: 'bot:b4:model', kind: 'model', name: 'hunter2: Model', value: 'deepseek/chat' }],
       models: MODELS,
     },
@@ -213,6 +252,31 @@ test('short saved secrets matching static catalog options or bounds do not lock 
     },
     {
       text: 'make font bigger',
+      settings: [...richSpecs.filter(s => s.id !== 'go:app:mail'), { id: 'go:app:mail', kind: 'open', name: 'Connector: hunter2, connect or disconnect' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh:custom-sec', kind: 'open', name: 'Custom hunter2 Panel' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh:corp-hunter2', kind: 'open', name: 'Custom Panel' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh-item:foo', kind: 'open', name: 'Foo hunter2 Item' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'dsh-item:sync-hunter2', kind: 'open', name: 'Sync Item' }],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
       settings: [...richSpecs, { id: 'bot:hunter2:model', kind: 'model', name: 'Ops: Model', value: 'deepseek/chat' }],
       models: MODELS,
     },
@@ -232,6 +296,19 @@ test('short saved secrets matching static catalog options or bounds do not lock 
         ...richSpecs.filter(s => s.id !== 'theme-picker'),
         { id: 'theme-picker', kind: 'choice', name: 'Appearance: Theme', value: 'my-custom', options: [['deepseek', 'DeepSeek'], ['my-custom', 'My hunter2 theme']] },
       ],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [
+        ...richSpecs.filter(s => s.id !== 'color-mode'),
+        { id: 'color-mode', kind: 'choice', name: 'Color mode', value: 'hunter2', options: [['light', 'Light'], ['hunter2', 'Custom']] },
+      ],
+      models: MODELS,
+    },
+    {
+      text: 'make font bigger',
+      settings: [...richSpecs, { id: 'custom-choice', kind: 'choice', name: 'Custom choice', value: 'opt1', options: [['opt1', 'Uses hunter2']] }],
       models: MODELS,
     },
     {

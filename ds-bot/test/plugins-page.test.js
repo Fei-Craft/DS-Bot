@@ -1501,3 +1501,63 @@ test('PluginsPage custom direct install shows one error banner on failure and av
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0)
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, '')
 })
+
+test('PluginsPage clears yellow approval banner on failed Approve & install and preserves edited custom spec on approval success', async () => {
+  let approveFails = true
+  const { draw } = mountPluginsPage({
+    actions: {
+      pluginsInstall(body) {
+        if (!body.approvedBuilds) {
+          return Promise.reject(Object.assign(new Error('Build scripts blocked'), {
+            code: 'bot/refused',
+            details: { pendingBuilds: ['esbuild'] },
+          }))
+        }
+        if (approveFails) return Promise.reject(new Error('postinstall script exited with code 1'))
+        return Promise.resolve({ view: SAMPLE_VIEW })
+      },
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+
+  // Open Custom subview and trigger pendingBuilds for pkg-a.
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
+  tree = draw()
+  findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0]
+    .props.onChange({ target: { value: 'pkg-a' } })
+  tree = draw()
+  await findAll(tree, n => n.type === 'form' && n.props.className === 'bt-plg-form')[0]
+    .props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 1)
+
+  // 1. Non-pending failure during Approve & install clears the stale yellow approval banner and shows only the red error.
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve & install')[0].props.onClick()
+  await flush()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0, 'failed approval retry must clear stale yellow approval banner')
+  const errs = findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error')
+  assert.equal(errs.length, 1)
+  assert.match(textOf(errs[0]), /postinstall script exited with code 1/)
+
+  // 2. Trigger pendingBuilds for pkg-a again, then edit input to pkg-b BEFORE approving pkg-a; pkg-b must NOT be wiped on success.
+  approveFails = false
+  await findAll(tree, n => n.type === 'form' && n.props.className === 'bt-plg-form')[0]
+    .props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 1)
+
+  findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0]
+    .props.onChange({ target: { value: 'pkg-b' } })
+  tree = draw()
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve & install')[0].props.onClick()
+  await flush()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 0)
+  assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
+})

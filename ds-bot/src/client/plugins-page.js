@@ -574,6 +574,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const mountedRef = useRef(true)
+  const specRef = useRef(spec)
+  specRef.current = spec
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
@@ -583,9 +585,11 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError('')
   }
-  const resetCustomForm = () => {
+  const resetCustomForm = (expectedSpec = null) => {
     if (!mountedRef.current) return
     setLocalError('')
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return
+    specRef.current = ''
     setName('')
     setSpec('')
     setPrefixes('')
@@ -618,7 +622,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes,
               },
             } : {}),
-          }, { onApprovedSuccess: resetCustomForm, onClearError: clearLocalError })
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec), onClearError: clearLocalError })
           if (result?.pendingApproval) return
         } else {
           await onSaveCustom({
@@ -678,7 +682,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
               disabled,
               value: spec,
               placeholder: 'npm-package / github:owner/repo',
-              onChange: e => setSpec(e.target.value),
+              onChange: e => { specRef.current = e.target.value; setSpec(e.target.value) },
             }),
             h('button', { type: 'submit', className: 'bt-send bt-soft-sm bt-with-icon', disabled },
               h(PlusIcon), view?.managerAvailable ? t('Install') : t('Add')))
@@ -887,6 +891,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError })
           return true
         }
+        setPendingApproval(null)
         return suppressError
       },
     }).then((res) => {

@@ -99735,6 +99735,8 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = (0, import_react98.useState)("");
   const [localError, setLocalError] = (0, import_react98.useState)("");
   const mountedRef = (0, import_react98.useRef)(true);
+  const specRef = (0, import_react98.useRef)(spec);
+  specRef.current = spec;
   (0, import_react98.useEffect)(() => {
     mountedRef.current = true;
     return () => {
@@ -99745,9 +99747,11 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError("");
   };
-  const resetCustomForm = () => {
+  const resetCustomForm = (expectedSpec = null) => {
     if (!mountedRef.current) return;
     setLocalError("");
+    if (expectedSpec !== null && specRef.current.trim() !== expectedSpec) return;
+    specRef.current = "";
     setName("");
     setSpec("");
     setPrefixes("");
@@ -99782,7 +99786,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
                 toolPrefixes: visiblePrefixes
               }
             } : {}
-          }, { onApprovedSuccess: resetCustomForm, onClearError: clearLocalError });
+          }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
           if (result?.pendingApproval) return;
         } else {
           await onSaveCustom({
@@ -99847,7 +99851,10 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
             disabled,
             value: spec,
             placeholder: "npm-package / github:owner/repo",
-            onChange: (e) => setSpec(e.target.value)
+            onChange: (e) => {
+              specRef.current = e.target.value;
+              setSpec(e.target.value);
+            }
           }),
           (0, import_react98.createElement)(
             "button",
@@ -100122,6 +100129,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError });
           return true;
         }
+        setPendingApproval(null);
         return suppressError;
       }
     }).then((res) => {
