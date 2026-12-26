@@ -750,6 +750,14 @@ function isValidPinnedGitRefAndPath(refAndPath) {
 // Validate a remote DSH `install.spec` delivered by a schemaVersion: 1 registry document.
 // Blocks local paths (`file:`, `link:`, relative/absolute paths), CLI flag injection (`-...`),
 // `npm:` alias smuggling, private/non-HTTPS URLs, and unpinned git specs.
+function plainNpmSpecPackageName(rawSpec) {
+  const spec = String(rawSpec ?? '').trim()
+  if (!spec || spec.startsWith('-') || spec.startsWith('.') || spec.startsWith('/')) return ''
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec)) return ''
+  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@')
+  return (at === -1 ? spec : spec.slice(0, at)).trim()
+}
+
 function isValidRemoteDshSpec(rawSpec) {
   const spec = String(rawSpec ?? '').trim()
   if (!spec || spec.length > 512 || spec.startsWith('-')) return false
@@ -901,7 +909,8 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
     const install = {}
     if (kind === 'dsh') {
       const spec = String(raw.install?.spec ?? raw.install?.packageName ?? '').trim()
-      const packageName = String(raw.install?.packageName ?? spec).trim()
+      const explicitPkg = String(raw.install?.packageName ?? '').trim()
+      const packageName = explicitPkg || plainNpmSpecPackageName(spec)
       if (!spec || !packageName) continue
       if (!isAllowedRegistryDshPackageName(packageName) || !isValidRemoteDshSpec(spec)) continue
       install.spec = spec

@@ -457,17 +457,33 @@ export function installPluginManagerBridge(rt, api) {
         || (typeof entry.bundle === 'string' && entry.bundle.trim())
         || null
       const modulePkg = packageNameFromModule(entry.moduleName)
-      const owningBundle = bundlesList.find(bundle =>
-        Array.isArray(bundle.rows) && bundle.rows.some(r =>
-          r.entryId === rawTarget
-          || (entry.patchId && r.rowId === entry.patchId)
-          || (entry.moduleName && r.moduleName === entry.moduleName),
-        ),
-      )
-        ?? (entryBundleHint ? bundlesList.find(bundle => bundle.name === entryBundleHint) : null)
-        ?? (entry.moduleName ? bundlesList.find(bundle => bundle.name === entry.moduleName) : null)
-        ?? (modulePkg ? bundlesList.find(bundle => bundle.name === modulePkg) : null)
-        ?? null
+      const owningBundle = (() => {
+        if (rawTarget) {
+          const exactEntry = bundlesList.find(b => Array.isArray(b?.rows) && b.rows.some(r => r?.entryId === rawTarget))
+          if (exactEntry) return exactEntry
+        }
+        if (entry.patchId) {
+          const exactPatch = bundlesList.find(b => Array.isArray(b?.rows) && b.rows.some(r => r?.rowId === entry.patchId))
+          if (exactPatch) return exactPatch
+        }
+        if (entryBundleHint) {
+          const byHint = bundlesList.find(b => b?.name === entryBundleHint)
+          if (byHint) return byHint
+        }
+        if (entry.moduleName) {
+          const byModule = bundlesList.find(b => b?.name === entry.moduleName)
+          if (byModule) return byModule
+        }
+        if (modulePkg) {
+          const byPkg = bundlesList.find(b => b?.name === modulePkg)
+          if (byPkg) return byPkg
+        }
+        if (entry.moduleName) {
+          const moduleMatches = bundlesList.filter(b => Array.isArray(b?.rows) && b.rows.some(r => r?.moduleName === entry.moduleName))
+          if (moduleMatches.length === 1) return moduleMatches[0]
+        }
+        return null
+      })()
       const ownerPkg = owningBundle?.name ?? entryBundleHint ?? modulePkg
       const ownerCandidates = [...new Set([
         owningBundle?.name,
@@ -571,7 +587,7 @@ export function installPluginManagerBridge(rt, api) {
 
     let resolved = resolveDshItem(view.plugins, rawTarget)
     if (!resolved.item && !resolved.ambiguous) {
-      const aliasTargetId = api.resolveCatalogIdForPackage?.(rawTarget.replace(/^dsh:/, ''))
+      const aliasTargetId = api.resolveCatalogIdForPackage?.(rawTarget.replace(/^dsh(?:-pkg)?:/, ''))
       if (aliasTargetId) resolved = resolveDshItem(view.plugins, aliasTargetId)
     }
     if (resolved.ambiguous) {
@@ -587,11 +603,13 @@ export function installPluginManagerBridge(rt, api) {
         ? [...new Set(args.approvedBuilds.map(entry => String(entry ?? '').trim()).filter(Boolean))]
         : []
 
+      const bareTarget = rawTarget.replace(/^dsh(?:-pkg)?:/, '')
       const installSpec = item ? (item.installSpec || item.packageName || rawTarget) : rawTarget
-      const specPkg = api.packageNameForSpec?.(installSpec)
-      const specTargets = api.packageNamesForSpec?.(installSpec) ?? []
+      const specForCandidates = item ? installSpec : bareTarget
+      const specPkg = api.packageNameForSpec?.(specForCandidates)
+      const specTargets = api.packageNamesForSpec?.(specForCandidates) ?? []
       const candidatePkgs = [
-        rawTarget.replace(/^dsh:/, ''),
+        bareTarget,
         item?.packageName,
         specPkg,
         ...specTargets,

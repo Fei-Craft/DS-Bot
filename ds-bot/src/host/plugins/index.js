@@ -9297,6 +9297,38 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
+  // Resolve the owning bundle for a plugin entry in strict ordered passes so an earlier
+  // bundle that happens to reference the same `moduleName` can never hijack security,
+  // consent, kill-list, platform, or system-bundle checks from the exact owning bundle.
+  function resolveOwningBundle(bundles, { entryId, patchId, bundleName, moduleName, modulePkg } = {}) {
+    const list = Array.isArray(bundles) ? bundles : [...bundles]
+    if (entryId) {
+      const exactEntry = list.find(b => Array.isArray(b?.rows) && b.rows.some(r => r?.entryId === entryId))
+      if (exactEntry) return exactEntry
+    }
+    if (patchId) {
+      const exactPatch = list.find(b => Array.isArray(b?.rows) && b.rows.some(r => r?.rowId === patchId))
+      if (exactPatch) return exactPatch
+    }
+    if (bundleName) {
+      const byHint = list.find(b => b?.name === bundleName)
+      if (byHint) return byHint
+    }
+    if (moduleName) {
+      const byModule = list.find(b => b?.name === moduleName)
+      if (byModule) return byModule
+    }
+    if (modulePkg) {
+      const byPkg = list.find(b => b?.name === modulePkg)
+      if (byPkg) return byPkg
+    }
+    if (moduleName) {
+      const moduleMatches = list.filter(b => Array.isArray(b?.rows) && b.rows.some(r => r?.moduleName === moduleName))
+      if (moduleMatches.length === 1) return moduleMatches[0]
+    }
+    return null
+  }
+
   // Gated loader-entry enablement for DSH 0.2.2+ built-in/host plugins invoked via
   // `pm.setPluginEnabled(entryId, true)` (such as `schedules.js` `schedule-enable`):
   // enforces the offline kill-list (id/version and hash-only, failing closed when a
@@ -9342,17 +9374,13 @@ function oversizedConsentMessage(hashError) {
           : (typeof row?.patchId === 'string' && row.patchId.trim() ? row.patchId.trim() : null)
         // Mirror `bridge.js` owning-bundle resolution: DSH 0.2.2+ `listPlugins()` rows
         // often omit `bundleName`/`bundle` while `listBundles()` links them via `bundle.rows`.
-        const backingBundle = [...cachedBundles.values()].find(b =>
-          Array.isArray(b?.rows) && b.rows.some(r =>
-            r?.entryId === cleanEntryId
-            || (patchId && r?.rowId === patchId)
-            || (moduleName && r?.moduleName === moduleName),
-          ),
-        )
-          ?? (bundleName ? cachedBundles.get(bundleName) : null)
-          ?? (moduleName ? cachedBundles.get(moduleName) : null)
-          ?? (modulePkg ? cachedBundles.get(modulePkg) : null)
-          ?? null
+        const backingBundle = resolveOwningBundle(cachedBundles.values(), {
+          entryId: cleanEntryId,
+          patchId,
+          bundleName,
+          moduleName,
+          modulePkg,
+        })
         const pkgName = backingBundle?.name ?? bundleName ?? modulePkg ?? moduleName ?? null
         if (!allowReservedCua && (pkgName === RESERVED_CUA_BUNDLE || modulePkg === RESERVED_CUA_BUNDLE)) {
           throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
@@ -9636,17 +9664,13 @@ function oversizedConsentMessage(hashError) {
     const patchId = typeof liveRow?.patchId === 'string' && liveRow.patchId.trim()
       ? liveRow.patchId.trim()
       : (typeof fallbackRow?.patchId === 'string' && fallbackRow.patchId.trim() ? fallbackRow.patchId.trim() : null)
-    const backingBundle = [...cachedBundles.values()].find(b =>
-      Array.isArray(b?.rows) && b.rows.some(r =>
-        r?.entryId === cleanEntryId
-        || (patchId && r?.rowId === patchId)
-        || (moduleName && r?.moduleName === moduleName),
-      ),
-    )
-      ?? (bundleName ? cachedBundles.get(bundleName) : null)
-      ?? (moduleName ? cachedBundles.get(moduleName) : null)
-      ?? (modulePkg ? cachedBundles.get(modulePkg) : null)
-      ?? null
+    const backingBundle = resolveOwningBundle(cachedBundles.values(), {
+      entryId: cleanEntryId,
+      patchId,
+      bundleName,
+      moduleName,
+      modulePkg,
+    })
     const pkgName = backingBundle?.name ?? bundleName ?? modulePkg ?? moduleName ?? null
     return { moduleName, modulePkg, bundleName, patchId, backingBundle, pkgName }
   }

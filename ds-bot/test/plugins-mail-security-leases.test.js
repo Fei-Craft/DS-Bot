@@ -3238,3 +3238,253 @@ test('R7-P2-3: killListStore.updateFromSource persists on subsequent unchanged c
   assert.equal(readFileSync(kCache2, 'utf8'), newerOnDisk, 'post-takeover flush must not roll back a newer on-disk kill list')
   assert.ok(store2.evaluate({ id: 'dsh:host-b-newer' }), 'post-takeover flush must adopt newer on-disk kill list into memory')
 })
+
+// --- R8 Review Fixup #1 & #2 (P1): multi-pass owning-bundle precedence prevents moduleName hijacking ---
+
+test('R8-P1-1 & R8-P1-2: enableDshPluginGated and bridge set_plugin resolve exact entryId/patchId/bundleName over earlier shared moduleName and fail closed on ambiguous moduleName', async (t) => {
+  const setPluginCalls = []
+  const bundles = [
+    // Listed FIRST: host-trusted installation bundle referencing the same moduleName as bundle B.
+    {
+      name: 'ds-bot',
+      official: true,
+      availability: 'installation',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      removable: false,
+      rows: [
+        { entryId: 'entry:sys-other', rowId: 'row-sys-other', moduleName: 'shared-mod/entry' },
+        { moduleName: 'ambig-mod/entry' },
+      ],
+      overrides: [],
+    },
+    // Listed SECOND: killed profile bundle that actually owns the target entries.
+    {
+      name: 'bundle-b-killed',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: false,
+      installed: true,
+      removable: true,
+      rows: [
+        { entryId: 'entry:target-exact', rowId: 'row-target-exact', moduleName: 'shared-mod/entry' },
+        { rowId: 'row-target-patch', moduleName: 'shared-mod/entry' },
+        { moduleName: 'ambig-mod/entry' },
+      ],
+      overrides: [],
+    },
+  ]
+  const plugins = [
+    { entryId: 'entry:target-exact', patchId: 'row-target-exact', moduleName: 'shared-mod/entry', enabled: false },
+    { entryId: 'entry:target-patch', patchId: 'row-target-patch', moduleName: 'shared-mod/entry', enabled: false },
+    { entryId: 'entry:target-hint', bundleName: 'bundle-b-killed', moduleName: 'shared-mod/entry', enabled: false },
+    { entryId: 'entry:target-ambig', moduleName: 'ambig-mod/entry', enabled: false },
+  ]
+  const pm = {
+    async listBundles() { return bundles.map(b => ({ ...b, rows: b.rows.map(r => ({ ...r })) })) },
+    async listPlugins() { return plugins.map(p => ({ ...p })) },
+    async setPluginEnabled(id, enabled) {
+      setPluginCalls.push({ id, enabled })
+      return { changed: true, application: 'applied', target: id, enabled }
+    },
+    async setBundleEnabled(name, enabled) {
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+
+  const h = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', sessionId: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'builtin:bot-browser' },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          {
+            id: 'dsh:bundle-b-killed',
+            name: 'Killed Bundle B',
+            kind: 'dsh',
+            install: { packageName: 'bundle-b-killed', spec: 'bundle-b-killed@1.0.0' },
+          },
+        ],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: '2026-06-10T00:00:00.000Z',
+          entries: [{ id: 'dsh:bundle-b-killed', versions: '*', reason: 'revoked bundle B' }],
+        },
+      }),
+    },
+    services: { pluginManager: pm, approval: {} },
+  })
+  t.after(h.stop)
+  const approvalCalls = []
+  h.rt.requestActionApproval = async (req, meta) => {
+    approvalCalls.push({ req, meta })
+    return 'allowed-once'
+  }
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+
+  // 1. enableDshPluginGated (even with allowHostSystemEntry: true like Engine Settings) must
+  // resolve bundle-b-killed via entryId, patchId, and bundleName hint — NOT host system bundle A!
+  for (const targetEntryId of ['entry:target-exact', 'entry:target-patch', 'entry:target-hint']) {
+    assert.equal(await h.rt.plugins.resolvePluginOwnerBundle(targetEntryId), 'bundle-b-killed')
+    await assert.rejects(
+      () => h.rt.plugins.enableDshPluginGated(targetEntryId, { allowHostSystemEntry: true }),
+      err => err?.code === 'bot/refused' && /kill|revoked|disabled/i.test(err.message),
+      `enableDshPluginGated(${targetEntryId}) must enforce bundle-b-killed kill list instead of hijacking to ds-bot`,
+    )
+    const engRes = await h.call('engine-plugins-toggle-plugin', { id: targetEntryId, enabled: true })
+    assert.equal(engRes.ok, false)
+    assert.equal(engRes.error?.code, 'bot/refused')
+  }
+
+  // 2. Ambiguous moduleName-only entry fails closed in enableDshPluginGated (never picks bundle A).
+  await assert.rejects(
+    () => h.rt.plugins.enableDshPluginGated('entry:target-ambig', { allowHostSystemEntry: true }),
+    err => err?.code === 'bot/refused' && /owning bundle/i.test(err.message),
+  )
+
+  // 3. Bridge set_plugin resolves bundle-b-killed (rejecting as killed) and fails closed on
+  // ambiguous moduleName BEFORE requesting human approval or touching pm.setPluginEnabled.
+  const bridge = (h.ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'bridgeBotPluginManager')
+  for (const targetEntryId of ['entry:target-exact', 'entry:target-patch', 'entry:target-hint']) {
+    const res = JSON.parse((await bridge({
+      name: 'plugin_manager',
+      arguments: { action: 'set_plugin', target: targetEntryId, enabled: true },
+      agent: { id: 'bot-1', session: { id: 'bot-1' } },
+      callId: `call-r8-${targetEntryId}`,
+      signal: new AbortController().signal,
+    }, () => ({ isError: true, value: 'fell through' }))).value)
+    assert.equal(res.application, 'failed')
+    assert.match(res.error?.diagnostic ?? '', /kill list/i, `bridge set_plugin(${targetEntryId}) must evaluate bundle-b-killed`)
+  }
+  const ambigRes = JSON.parse((await bridge({
+    name: 'plugin_manager',
+    arguments: { action: 'set_plugin', target: 'entry:target-ambig', enabled: true },
+    agent: { id: 'bot-1', session: { id: 'bot-1' } },
+    callId: 'call-r8-ambig',
+    signal: new AbortController().signal,
+  }, () => ({ isError: true, value: 'fell through' }))).value)
+  assert.equal(ambigRes.application, 'failed')
+  assert.match(ambigRes.error?.diagnostic ?? '', /owning bundle/i)
+  assert.equal(approvalCalls.length, 0, 'hijacked or ambiguous entries must fail before approval')
+  assert.equal(setPluginCalls.length, 0, 'pm.setPluginEnabled must never run for hijacked or ambiguous entries')
+})
+
+// --- R8 Review Fixup #3 (P2): parsePluginRegistry schemaVersion 1 derives packageName from plain npm spec ---
+
+test('R8-P2-3: parsePluginRegistry schemaVersion 1 derives bare packageName from versioned npm spec while still requiring explicit packageName for git specs', () => {
+  const sha40 = 'a'.repeat(40)
+  const parsed = parsePluginRegistry({
+    schemaVersion: 1,
+    plugins: [
+      { id: 'dsh:ver-unscoped', name: 'Unscoped Versioned', kind: 'dsh', install: { spec: 'my-plugin@1.2.3' } },
+      { id: 'dsh:ver-scoped', name: 'Scoped Versioned', kind: 'dsh', install: { spec: '@scope/my-plugin@1.2.3' } },
+      { id: 'dsh:git-no-pkg', name: 'Git Without Pkg', kind: 'dsh', install: { spec: `github:org/repo#${sha40}` } },
+      { id: 'dsh:git-with-pkg', name: 'Git With Pkg', kind: 'dsh', install: { packageName: 'git-plugin', spec: `github:org/repo#${sha40}` } },
+      { id: 'dsh:blocked-ver', name: 'Blocked Engine', kind: 'dsh', install: { spec: '@deepseek-ai/dsh-subagent-codex@1.0.0' } },
+      { id: 'dsh:system-ver', name: 'System Bundle', kind: 'dsh', install: { spec: 'ds-bot@1.0.0' } },
+      { id: 'dsh:alias-smuggle', name: 'Alias Smuggle', kind: 'dsh', install: { spec: 'safe-alias@npm:ds-bot@1.0.0' } },
+    ],
+  }, { sourceId: 'custom-1', sourceName: 'Custom' })
+
+  assert.deepEqual(parsed.plugins.map(p => [p.id, p.install.packageName, p.install.spec]), [
+    ['dsh:ver-unscoped', 'my-plugin', 'my-plugin@1.2.3'],
+    ['dsh:ver-scoped', '@scope/my-plugin', '@scope/my-plugin@1.2.3'],
+    ['dsh:git-with-pkg', 'git-plugin', `github:org/repo#${sha40}`],
+  ])
+})
+
+// --- R8 Review Fixup #4 (P2): bridge install_bundle strips dsh-pkg: prefix consistently ---
+
+test('R8-P2-4: bridge install_bundle strips dsh-pkg: prefix and maps blocked/system/reserved CUA targets to management-required', async (t) => {
+  const bridge = makeBridgeEnv()
+  t.after(bridge.stop)
+  await bridge.rt.load()
+
+  for (const target of [
+    'dsh-pkg:@deepseek-ai/dsh-subagent-codex',
+    'dsh-pkg:@deepseek-ai/dsh-cua-bundle',
+    'dsh-pkg:@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    'dsh-pkg:alias@npm:@deepseek-ai/dsh-cua-bundle',
+    'dsh-pkg:ds-bot',
+  ]) {
+    const res = await bridge.invokePluginManager({ action: 'install_bundle', target })
+    assert.equal(res.parsed.application, 'failed', `expected failure for ${target}`)
+    assert.equal(res.parsed.error?.code, 'management-required', `expected management-required for ${target}, got ${JSON.stringify(res.parsed.error)}`)
+  }
+  assert.equal(bridge.approvalRequests.length, 0)
+  assert.equal(bridge.pmCalls.length, 0)
+})
+
+// --- R8 Review Fixup #5 (P2): killListStore pruneSources matches source IDs case-insensitively ---
+
+test('R8-P2-5: killListStore pruneSources preserves mixed-case allowed sources like Official and enforces anti-rollback consistently', async (t) => {
+  const kHome = mkdtempSync(join(tmpdir(), 'ds-bot-r8-kill-case-'))
+  t.after(() => rmSync(kHome, { recursive: true, force: true }))
+  const kCache = join(kHome, 'plugin-kill-list.json')
+
+  writeFileSync(kCache, JSON.stringify({
+    schemaVersion: 1,
+    sources: {
+      Official: {
+        schemaVersion: 1,
+        issuedAt: '2026-06-10T00:00:00.000Z',
+        entries: [{ id: 'dsh:official-revoked', versions: '*', reason: 'mixed-case official key' }],
+      },
+      'Src-Legacy': {
+        schemaVersion: 1,
+        issuedAt: '2026-06-10T00:00:00.000Z',
+        entries: [{ id: 'dsh:legacy-untrusted', versions: '*', reason: 'untrusted' }],
+      },
+    },
+  }, null, 2), 'utf8')
+
+  const store = createKillListStore({
+    cachePath: kCache,
+    allowedSources: new Set(['official', 'bundled']),
+  })
+  await store.load()
+  assert.ok(store.evaluate({ id: 'dsh:official-revoked' }), 'Official key must load under allowedSources=[official,bundled]')
+  assert.equal(store.evaluate({ id: 'dsh:legacy-untrusted' }), null)
+
+  // Pruning with lowercase ['official', 'bundled'] must keep Official while purging Src-Legacy.
+  const pruned = await store.pruneSources(['official', 'bundled'])
+  assert.equal(pruned.removed, true)
+  assert.equal(pruned.removedCount, 1)
+  assert.ok(store.evaluate({ id: 'dsh:official-revoked' }), 'pruneSources([official]) must preserve Official case-insensitively')
+  const onDisk = JSON.parse(readFileSync(kCache, 'utf8'))
+  assert.ok(onDisk.sources.official, 'disk cache must retain canonical official source')
+  assert.equal(onDisk.sources['Src-Legacy'], undefined)
+
+  // Pruning with uppercase ['OFFICIAL', 'BUNDLED'] is a clean no-op.
+  const noop = await store.pruneSources(['OFFICIAL', 'BUNDLED'])
+  assert.equal(noop.removed, false)
+  assert.equal(noop.removedCount, 0)
+
+  // Anti-rollback watermark loaded from 'Official' rejects an older 'official' update.
+  const stale = await store.updateFromSource('official', {
+    schemaVersion: 1,
+    issuedAt: '2026-06-09T00:00:00.000Z',
+    entries: [],
+  })
+  assert.deepEqual(stale, { applied: false, reason: 'stale' })
+  assert.ok(store.evaluate({ id: 'dsh:official-revoked' }))
+})

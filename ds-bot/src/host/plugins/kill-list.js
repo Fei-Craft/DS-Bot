@@ -161,14 +161,15 @@ export function createKillListStore({
   assertWriteLease = null,
   allowedSources = null,
 } = {}) {
+  const normalizeSourceId = sourceId => String(sourceId ?? '').trim().toLowerCase()
   /** @type {Map<string, { schemaVersion: 1, issuedAt: string, issuedAtMs: number, entries: object[] }>} */
   const perSource = new Map()
   const allowedSet = allowedSources instanceof Set || Array.isArray(allowedSources)
-    ? new Set([...allowedSources].map(id => String(id ?? '').trim().toLowerCase()).filter(Boolean))
+    ? new Set([...allowedSources].map(normalizeSourceId).filter(Boolean))
     : null
   const isAllowedSource = (sourceId) => {
     if (!allowedSet) return true
-    const clean = String(sourceId ?? '').trim().toLowerCase()
+    const clean = normalizeSourceId(sourceId)
     return clean !== '' && allowedSet.has(clean)
   }
   const droppedDisallowedOnLoad = new Set()
@@ -192,13 +193,18 @@ export function createKillListStore({
           const parsed = JSON.parse(text)
           if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1 || typeof parsed.sources !== 'object') return
           for (const [sourceId, doc] of Object.entries(parsed.sources)) {
-            const cleanId = String(sourceId ?? '').trim()
+            const cleanId = normalizeSourceId(sourceId)
             if (!isAllowedSource(cleanId)) {
               if (cleanId) droppedDisallowedOnLoad.add(cleanId)
               continue
             }
+            if (!cleanId) continue
             try {
-              perSource.set(sourceId, validateKillListDocument(doc, { now: () => Number.POSITIVE_INFINITY }))
+              const validDoc = validateKillListDocument(doc, { now: () => Number.POSITIVE_INFINITY })
+              const existing = perSource.get(cleanId)
+              if (!existing || validDoc.issuedAtMs >= existing.issuedAtMs) {
+                perSource.set(cleanId, validDoc)
+              }
             } catch { /* a corrupt per-source entry is dropped, the rest survives */ }
           }
         } catch { /* missing or corrupt cache means no kills yet */ } finally {
@@ -238,12 +244,17 @@ export function createKillListStore({
     if (!parsed) return true
 
     const diskSources = parsed.sources
+    const seenDiskNormalized = new Set()
     for (const [diskId, rawDiskDoc] of Object.entries(diskSources)) {
-      const cleanId = String(diskId ?? '').trim()
-      if (!isAllowedSource(cleanId) || pendingDiskRemovals.has(cleanId)) {
+      const cleanId = normalizeSourceId(diskId)
+      if (!cleanId || !isAllowedSource(cleanId) || pendingDiskRemovals.has(cleanId)) {
         diskNeedsWrite = true
         continue
       }
+      if (seenDiskNormalized.has(cleanId)) {
+        diskNeedsWrite = true
+      }
+      seenDiskNormalized.add(cleanId)
       let diskDoc
       try {
         diskDoc = validateKillListDocument(rawDiskDoc, { now: () => Number.POSITIVE_INFINITY })
@@ -251,11 +262,11 @@ export function createKillListStore({
         diskNeedsWrite = true
         continue
       }
-      const memDoc = perSource.get(diskId)
+      const memDoc = perSource.get(cleanId)
       if (!memDoc || diskDoc.issuedAtMs > memDoc.issuedAtMs) {
         // Anti-rollback across hosts: another host wrote a strictly newer kill list
         // while this window was read-only or lost its lock. Adopt it instead of rolling back.
-        perSource.set(diskId, diskDoc)
+        perSource.set(cleanId, diskDoc)
       } else if (
         memDoc.issuedAtMs > diskDoc.issuedAtMs
         || JSON.stringify(memDoc.entries) !== JSON.stringify(diskDoc.entries)
@@ -264,7 +275,7 @@ export function createKillListStore({
       }
     }
     for (const memId of perSource.keys()) {
-      if (!Object.prototype.hasOwnProperty.call(diskSources, memId)) {
+      if (!seenDiskNormalized.has(memId)) {
         diskNeedsWrite = true
         break
       }
@@ -336,7 +347,7 @@ export function createKillListStore({
   async function removeSource(sourceId) {
     const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
-    const id = String(sourceId ?? '').trim()
+    const id = normalizeSourceId(sourceId)
     if (!id) return { removed: false }
     const hadLegacyDisk = droppedDisallowedOnLoad.has(id)
     const hadPendingRemoval = pendingDiskRemovals.has(id)
@@ -361,20 +372,20 @@ export function createKillListStore({
     if (!loaded) await load()
     const keep = new Set(
       Array.isArray(activeSourceIds) || activeSourceIds instanceof Set
-        ? [...activeSourceIds].map(id => String(id ?? '').trim()).filter(Boolean)
+        ? [...activeSourceIds].map(normalizeSourceId).filter(Boolean)
         : [],
     )
     const legacyToDrop = []
     for (const id of droppedDisallowedOnLoad) {
-      if (!keep.has(id)) legacyToDrop.push(id)
+      if (!keep.has(normalizeSourceId(id))) legacyToDrop.push(id)
     }
     const pendingToDrop = []
     for (const id of pendingDiskRemovals.keys()) {
-      if (!keep.has(id)) pendingToDrop.push(id)
+      if (!keep.has(normalizeSourceId(id))) pendingToDrop.push(id)
     }
     let removedMemoryCount = 0
     for (const id of perSource.keys()) {
-      if (!keep.has(id)) {
+      if (!keep.has(normalizeSourceId(id))) {
         perSource.delete(id)
         mutationSeq += 1
         pendingDiskRemovals.set(id, mutationSeq)
@@ -408,7 +419,7 @@ export function createKillListStore({
   async function updateFromSource(sourceId, rawDoc) {
     const lease = hasLeaseFence ? (captureWriteLease() ?? null) : NO_LEASE_ARG
     if (!loaded) await load()
-    const id = String(sourceId ?? '').trim() || 'unknown'
+    const id = normalizeSourceId(sourceId) || 'unknown'
     if (!isAllowedSource(id)) {
       return { applied: false, reason: 'untrusted-source' }
     }
