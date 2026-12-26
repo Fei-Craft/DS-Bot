@@ -3546,13 +3546,14 @@ export function install(rt) {
   })
 
   function followupPartInput(agent, message, heldSessionId) {
-    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId)
+    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId, { explicitCommit: true })
     try {
       agent.followup(message)
     } catch (error) {
       restoreClaim?.()
       throw error
     }
+    restoreClaim?.commit?.()
   }
 
   // Input for an earlier part goes on in the current one: a browser may still show the
