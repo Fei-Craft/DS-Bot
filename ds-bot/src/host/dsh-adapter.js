@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, DISPATCH_FLUSH_TIMEOUT_MS, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, REPLY_KIND, SOURCE_KIND, TEXT_KEPT } from './constants.js'
 import { boundedDispatchStage, dispatchStageTimeout, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
-import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-db.js'
+import { externalWaitSessions, isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { isContextOnlySource } from './context-messages.js'
 import { isSqliteBusyError, isWriteLeaseLossError, warnPersistenceError } from './errors.js'
 import { headOf, textOf } from './text.js'
@@ -4753,50 +4753,118 @@ export function install(rt) {
     return Boolean(sw && sw.archiveOnly !== true && sw.orphanOnly !== true && sw.stalled !== true)
   }
 
-  const collectExternalWaitSessions = (coordDb) => {
-    const busy = collectBusySessions()
-    try {
-      const candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
-      for (const work of candidateWorks) {
-        const sid = work.sessionId
-        if (!sid || busy.has(sid)) continue
-        if ((rt.runningJobs?.(sid)?.length ?? 0) > 0
-          || rt.hasSubagents?.(sid) === true
-          || rt.hasDispatchedSessions?.(sid, work.workId) === true
-          || rt.waitsForApproval?.(sid) === true
-          || rt.hasPendingApproval?.(sid) === true
-          || isSessionPartTransitioning(sid)
-          || hasUnownedOrOwnSessionCard(coordDb, work, [sid])
-          || pendingContinuationsOf(work).some(item => item?.source?.coordDiscardContinuation !== true)
-          || isSessionTurnLive(sid)
-          || liveInboxHasPendingMessages(sid)) {
-          busy.add(sid)
-        }
-      }
-    } catch { /* best-effort */ }
-    return busy
+  const closedSubagentsFor = (work, sessionId, options) => {
+    if (rt.hasSubagents?.(sessionId) !== true) return undefined
+    const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    return db?.subagentsWithClosedWaits?.(work.workId, options)
   }
 
-  const anyCandidateSessionActive = (sessionIds, workId) => {
+  const workExternalActivity = (work, sessionId, turn, excludedSubagents = closedSubagentsFor(work, sessionId)) => {
+    const saved = externalWaitSessions(work.meta?.externalWaits).find(record => record.sessionId === sessionId)
+    return {
+      jobIds: rt.jobsForWork?.(sessionId, work.workId, {
+        turn,
+        savedIds: Array.isArray(saved?.jobIds) ? saved.jobIds : [],
+        adopted: turn !== undefined && rt.isAdoptedTurn?.(sessionId, turn) === true,
+      }) ?? [],
+      subagentIds: rt.subagentsForWork?.(sessionId, work.workId, {
+        turn,
+        savedIds: Array.isArray(saved?.subagentIds) ? saved.subagentIds : [],
+        excludedIds: excludedSubagents,
+      }) ?? [],
+    }
+  }
+
+  const snapshotExternalWaits = (work, sessionId, turn) => {
+    const active = [...candidateSessionsForWork(work, sessionId)]
+      .map(sid => ({ sessionId: sid, ...workExternalActivity(work, sid, sid === sessionId ? turn : undefined) }))
+      .filter(({ jobIds, subagentIds }) => jobIds.length > 0 || subagentIds.length > 0)
+    return {
+      active,
+      snapshot: active.length > 1 ? active : (active[0] ?? { sessionId, jobIds: [], subagentIds: [] }),
+    }
+  }
+
+  const hasWorkExternalWaits = (work, sessionIds = candidateSessionsForWork(work)) => {
+    // Only a fresh recorded waiting row describes the current set of waits. A running,
+    // idle, or invalidated waiting work may have started more activity since its last snapshot.
+    const needsSessionFallback = work.status !== 'waiting'
+      || work.meta?.externalWaits === undefined
+      || work.meta?.externalWaitsStale === true
+    const fallbackSids = new Set([
+      work?.sessionId,
+      work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined,
+      activeWorkClaims.get(work.workId),
+    ].filter(s => typeof s === 'string' && s !== ''))
+    for (const sid of sessionIds) {
+      const closedSubagents = closedSubagentsFor(work, sid)
+      if (rt.hasPendingApproval?.(sid, { workId: work.workId })) return true
+      if (needsSessionFallback
+        && fallbackSids.has(sid)
+        && ((rt.runningJobs?.(sid)?.length ?? 0) > 0
+          || rt.hasSubagents?.(sid, { excludedIds: closedSubagents }) === true
+          || rt.waitsForApproval?.(sid) === true
+          || rt.hasPendingApproval?.(sid) === true)) return true
+      const { jobIds, subagentIds } = workExternalActivity(work, sid, sid === work.sessionId ? work.activeTurn : undefined, closedSubagents)
+      if (jobIds.length > 0 || subagentIds.length > 0) return true
+      if (work.kind !== 'foreground' && rt.hasDispatchedSessions?.(sid, work.workId) === true) return true
+    }
+    if (work.kind !== 'foreground' && rt.hasDispatchedSessions?.(undefined, work.workId) === true) return true
+    return false
+  }
+
+  const collectExternalWaitBlocks = (coordDb) => {
+    const busySessionIds = collectBusySessions()
+    const busyWorkIds = new Set()
+    let candidateWorks
+    try {
+      candidateWorks = coordDb.listWorks({ statuses: ['waiting', 'idle'], limit: null })
+    } catch {
+      // Unknown across the board: busyWorkIds undefined makes sweep/unblockedUnread fall
+      // back to waitingOnExternalActivity instead of treating checks as already done.
+      return { busySessionIds, busyWorkIds: undefined }
+    }
+    for (const work of candidateWorks) {
+      try {
+        const sessionIds = candidateSessionsForWork(work)
+        for (const sid of sessionIds) {
+          if (isSessionTurnLive(sid)
+            || liveInboxHasPendingMessages(sid)
+            || isSessionPartTransitioning(sid)) {
+            busySessionIds.add(sid)
+          }
+        }
+        if (hasUnownedOrOwnSessionCard(coordDb, work, sessionIds)
+          || pendingContinuationsOf(work).some(item => item?.source?.coordDiscardContinuation !== true)) {
+          busyWorkIds.add(work.workId)
+        }
+        if (work.kind !== 'foreground' && hasWorkExternalWaits(work, sessionIds)) busyWorkIds.add(work.workId)
+      } catch {
+        // Fail closed for just this work: a failed external check never unstars or wakes it
+        // without blocking healthy sibling works sharing the same sessionId.
+        busyWorkIds.add(work.workId)
+      }
+    }
+    return { busySessionIds, busyWorkIds }
+  }
+
+  const anyCandidateSessionActive = (work, sessionIds) => {
     for (const s of sessionIds) {
       if (typeof s !== 'string' || s === '') continue
       if (isSessionTurnLive(s)
         || liveInboxHasPendingMessages(s)
-        || (rt.runningJobs?.(s)?.length ?? 0) > 0
-        || rt.hasSubagents?.(s) === true
-        || rt.hasDispatchedSessions?.(s, workId) === true
-        || rt.waitsForApproval?.(s) === true
-        || rt.hasPendingApproval?.(s) === true
         || isSessionPartTransitioning(s)) {
         return true
       }
     }
-    return false
+    return hasWorkExternalWaits(work, sessionIds)
   }
 
   const candidateSessionsForWork = (work, claimSid) => {
     const resolvedSid = work?.logicalAddress ? rt.resolveLogicalSession?.(work.logicalAddress) : undefined
-    return new Set([work?.sessionId, resolvedSid, claimSid].filter(s => typeof s === 'string' && s !== ''))
+    const recordedSids = externalWaitSessions(work?.meta?.externalWaits).map(record => record.sessionId)
+    return new Set([work?.sessionId, resolvedSid, claimSid, ...recordedSids]
+      .filter(s => typeof s === 'string' && s !== ''))
   }
 
   const releaseAllWorkClaims = (workId, sessionIds) => {
@@ -4855,7 +4923,7 @@ export function install(rt) {
     if (isExcludedStrandedWork(work)) return { requeued: false, reason: 'excluded_work', work }
     const claimSid = activeWorkClaims.get(workId)
     const candidateSids = candidateSessionsForWork(work, claimSid)
-    if (anyCandidateSessionActive(candidateSids, work.workId) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
+    if (anyCandidateSessionActive(work, candidateSids) || hasUnownedOrOwnSessionCard(coordDb, work, candidateSids)) {
       return { requeued: false, reason: 'session_active' }
     }
     const activeClaim = claimSid !== undefined ? activeClaims.get(claimSid) : undefined
@@ -4975,7 +5043,7 @@ export function install(rt) {
         }
         const currentSids = candidateSessionsForWork(current, currentClaimSid)
         if (typeof querySid === 'string' && querySid !== '') currentSids.add(querySid)
-        if (anyCandidateSessionActive(currentSids, current.workId) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
+        if (anyCandidateSessionActive(current, currentSids) || hasUnownedOrOwnSessionCard(db, current, currentSids)) {
           return { ok: false, result: { requeued: false, reason: 'session_active' } }
         }
         return { ok: true, db, work: current, claimSid: currentClaimSid, candidateSids: currentSids }
@@ -5314,7 +5382,7 @@ export function install(rt) {
           if (isExcludedStrandedWork(current)) return { action: 'excluded', reason: 'excluded_work', work: current }
           const txSids = candidateSessionsForWork(current, activeWorkClaims.get(workId))
           txSids.add(querySid)
-          if (anyCandidateSessionActive(txSids, current.workId) || hasUnownedOrOwnSessionCard(latestDb, current, txSids)) {
+          if (anyCandidateSessionActive(current, txSids) || hasUnownedOrOwnSessionCard(latestDb, current, txSids)) {
             return { action: 'excluded', reason: 'session_active', work: current }
           }
 
@@ -5571,11 +5639,11 @@ export function install(rt) {
         }
       } catch { /* best-effort */ }
     }
-    const busySessionIds = collectExternalWaitSessions(coordDb)
+    const waitBlocks = collectExternalWaitBlocks(coordDb)
     let healed = { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
     if (typeof coordDb.reconcileRuntimeInvariants === 'function') {
       try {
-        healed = coordDb.reconcileRuntimeInvariants({ reason, busySessionIds })
+        healed = coordDb.reconcileRuntimeInvariants({ reason, ...waitBlocks })
       } catch (error) {
         if (!disposed && !isWriteLeaseLossError(error)) {
           rt.warn?.('ds-bot: runtime coordination reconcile failed: %s', error?.message ?? error)
@@ -5608,7 +5676,7 @@ export function install(rt) {
     if (shouldKick) {
       kickSchedulerSafe()
     }
-    return { ...healed, hasReady, kicked: shouldKick, busyCount: busySessionIds.size }
+    return { ...healed, hasReady, kicked: shouldKick, busyCount: waitBlocks.busySessionIds.size + (waitBlocks.busyWorkIds?.size ?? 0) }
   }
 
   const MAX_IDLE_RECONCILE_INTERVAL_MS = 60_000
@@ -6733,15 +6801,17 @@ export function install(rt) {
             })
           }
         } else if (activeAuth) {
+          const externalWaits = work.kind === 'foreground' ? undefined : snapshotExternalWaits(work, sessionId, event.turn)
           if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
           const yieldHasDispatched = work.kind !== 'foreground' && rt.hasDispatchedSessions?.(sessionId, active.workId) === true
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
-            ...(yieldHasDispatched ? { nextStatus: 'waiting' } : {}),
+            ...(externalWaits?.active.length > 0 || yieldHasDispatched ? { nextStatus: 'waiting' } : {}),
             expectedRevision: active.claimedRevision,
             expectedInboxSeq: deliveryCommitted ? active.claimedInboxSeq : (work.lastConsumedSeq ?? 0),
             ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
+            externalWaits: externalWaits?.snapshot,
           })
         }
         if (event.type === 'turn/failed' && BLOCKING_CODES.has(event.failure?.code) && work.botId) {
@@ -6794,6 +6864,7 @@ export function install(rt) {
                   expectedRevision: active.claimedRevision,
                   expectedInboxSeq: active.claimedInboxSeq,
                   ...(deliveryCommitted && deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
+                  externalWaits: snapshotExternalWaits(work, sessionId, event.turn).snapshot,
                 })
                 // A revision/new revise inbox legitimately requeues the work; that is a handled
                 // outcome, not a failure to force-settle.
@@ -6886,9 +6957,7 @@ export function install(rt) {
         if (res.settled) emitWorkSettled({ outcome: 'stopped', ...res })
       } else {
         const openReqWaits = coordDb.listWaits({ workId: active.workId, status: 'open' }).filter(w => w.required)
-        const hasRunningJobs = (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
-        const hasPendingApproval = rt.waitsForApproval?.(sessionId) === true
-        const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
+        const { active: externalActivity, snapshot } = snapshotExternalWaits(work, sessionId, event.turn)
         let hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
           || (Array.isArray(work.meta?.dispatchedSessions) && work.meta.dispatchedSessions.length > 0)
         // If durable SQLite meta lists dispatchedSessions that are not yet hydrated in memory
@@ -6900,17 +6969,35 @@ export function install(rt) {
           rt.hydrateDispatchedSessions?.()
           hasActiveDispatchedSessions = rt.hasDispatchedSessions?.(undefined, active.workId) === true
         }
-        if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents || hasActiveDispatchedSessions) {
+        const pendingApproval = rt.hasPendingApproval?.(sessionId, { workId: active.workId })
+        if (openReqWaits.length > 0 || pendingApproval || externalActivity.length > 0 || hasActiveDispatchedSessions) {
           if (activeAuth) {
             ackExactDeliveryIfNeeded(coordDb, active, event.turn)
-            coordDb.yieldWork({
+            const { yielded } = coordDb.yieldWork({
               workId: active.workId,
               ...activeAuth,
               nextStatus: 'waiting',
               expectedRevision: active.claimedRevision,
               expectedInboxSeq: active.claimedInboxSeq,
               ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
+              externalWaits: snapshot,
             })
+            if (yielded) {
+              const reasons = [...new Set(openReqWaits.map(wait => wait.kind))]
+              if (pendingApproval && !reasons.includes('approval')) reasons.push('approval')
+              if (externalActivity.some(({ jobIds }) => jobIds.length > 0)) reasons.push('job')
+              if (externalActivity.some(({ subagentIds }) => subagentIds.length > 0)) reasons.push('subagent')
+              if (hasActiveDispatchedSessions) reasons.push('dispatched-session')
+              rt.noteFailure?.({
+                level: 'info',
+                code: 'work/external-wait',
+                botId: work.botId,
+                workId: work.workId,
+                sessionId,
+                reason: reasons.join(', '),
+                text: `Work waiting after turn completion (${reasons.join(', ')})`,
+              })
+            }
           }
         } else {
           const senderName = rt.botOf?.(work.botId)?.name ?? 'The other Bot'
@@ -7446,18 +7533,19 @@ export function install(rt) {
     let legacyDirectCancel = false
     let claimSnapshot
     let directDeliveryKey
-    const ownedSubagentChildIds = new Set()
+    let recordedWaits = externalWaitSessions(executionSnapshot?.meta?.externalWaits)
+    const historicalSubagentIds = new Set()
     const collectCoordSubagentChildren = (targetWorkId) => {
       if (!targetWorkId || !coordDb || coordDb.isClosed?.()) return
       try {
         for (const w of coordDb.listWorks?.({ limit: null }) ?? []) {
           if (w.parentWorkId === targetWorkId && typeof w.meta?.child === 'string' && w.meta.child !== '') {
-            ownedSubagentChildIds.add(w.meta.child)
+            historicalSubagentIds.add(w.meta.child)
           }
         }
         for (const wait of coordDb.listWaits?.({ workId: targetWorkId, kind: 'subagent' }) ?? []) {
           const cid = wait.meta?.childId ?? wait.targetId
-          if (typeof cid === 'string' && cid !== '') ownedSubagentChildIds.add(cid)
+          if (typeof cid === 'string' && cid !== '') historicalSubagentIds.add(cid)
         }
       } catch { /* best-effort */ }
     }
@@ -7469,6 +7557,7 @@ export function install(rt) {
         if (existing) {
           const execution = existing.status === 'stopped' ? executionSnapshot ?? existing : existing
           sessionId ??= execution.sessionId ?? rt.resolveLogicalSession?.(execution.logicalAddress)
+          recordedWaits = externalWaitSessions(execution.meta?.externalWaits)
           collectCoordSubagentChildren(workId)
           let memoryClaim = sessionId ? activeClaims.get(sessionId) : undefined
           const memoryOwnsTurn = memoryClaim?.workId === workId
@@ -7518,6 +7607,22 @@ export function install(rt) {
         }
       }
 
+      const stoppedElsewhere = new Set()
+      for (const recorded of recordedWaits) {
+        if (recorded.sessionId === sessionId) continue
+        const baseSaved = Array.isArray(recorded.subagentIds) ? recorded.subagentIds : []
+        const savedIds = [...new Set([...baseSaved, ...historicalSubagentIds])]
+        if (!workId && savedIds.length === 0) continue
+        // Exclude only waits closed before cancellation (e.g. resolved), never waits marked
+        // `cancelled` by `cancelWork`/`stopWork` for this cancellation, so stale historical
+        // `savedIds` never stop an unrelated idle child while live owned children still stop.
+        const excludedIds = workId ? closedSubagentsFor({ workId }, recorded.sessionId, { excludeCancelled: true }) : undefined
+        const childIds = (rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+        if (childIds.length === 0) continue
+        for (const childId of childIds) stoppedElsewhere.add(childId)
+        await rt.stopSubagents?.(recorded.sessionId, { workId, childIds }).catch(() => {})
+      }
+
       if (typeof sessionId === 'string' && sessionId !== '') {
         // An open turn must prove the exact delivery; a durable row only records the attempt.
         const directAuthority = workId === undefined || legacyDirectCancel
@@ -7528,12 +7633,8 @@ export function install(rt) {
           }
           return claim === undefined && hasOpenTurnDeliveryEvidence(sessionId, directDeliveryKey)
         }
-        // Verify ownership BEFORE touching subagents: when this work owns the live turn, stop
-        // the session's subagents; otherwise (e.g. parent turn finished and work is `waiting`
-        // on its background helper), stop ONLY subagents provably owned by this work so
-        // helpers belonging to another turn are never interrupted.
-        const preAuthorized = directAuthority || ownsLiveCommittedTurn()
-        if (preAuthorized) {
+        // Owning the live turn does not authorize stopping a waiting sibling's helpers.
+        if (directAuthority) {
           await rt.stopSubagents?.(sessionId).catch((error) => {
             warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
           })
@@ -7541,11 +7642,16 @@ export function install(rt) {
             warnPersistenceError(rt, `stopping dispatched sessions for ${sessionId}`, error, { disposed })
           })
         } else if (workId) {
-          for (const childId of rt.subagentsForWork?.(sessionId, workId) ?? []) {
-            ownedSubagentChildIds.add(childId)
-          }
-          if (ownedSubagentChildIds.size > 0) {
-            await rt.stopSubagents?.(sessionId, { workId, childIds: [...ownedSubagentChildIds] }).catch((error) => {
+          const saved = recordedWaits
+            .filter(record => record.sessionId === sessionId)
+            .flatMap(record => Array.isArray(record.subagentIds) ? record.subagentIds : [])
+          const savedIds = [...new Set([...saved, ...historicalSubagentIds])]
+          const excludedIds = closedSubagentsFor({ workId }, sessionId, { excludeCancelled: true })
+          const ownsTurn = ownsLiveCommittedTurn()
+          const turn = ownsTurn ? rt.live?.get?.(sessionId)?.turn : undefined
+          const childIds = (rt.subagentsForWork?.(sessionId, workId, { turn, savedIds, excludedIds }) ?? []).filter(id => !stoppedElsewhere.has(id))
+          if (ownsTurn || childIds.length > 0) {
+            await rt.stopSubagents?.(sessionId, { workId, childIds }).catch((error) => {
               warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
             })
           }
@@ -7956,6 +8062,7 @@ export function install(rt) {
     dshCapabilities,
     kickScheduler,
     reconcileScheduler,
+    hasWorkExternalWaits,
     recoverStrandedRunningWork,
     recoverStrandedRunningWorkAsync,
     isPendingAttachWork: workId => pendingAttachWorks.has(workId),

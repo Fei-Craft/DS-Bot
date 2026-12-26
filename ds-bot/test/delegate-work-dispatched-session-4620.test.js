@@ -2573,6 +2573,7 @@ test('#4620-R26: background PTC run_code retains #W ownership after parent turn 
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: w1Msg.content, source: w1Msg.source })
   emit('b', 'tool/call', { callId: 'ptc-bg-1', name: 'run_code', arguments: '{"code":"spawnReview()"}' })
+  emit('b', 'job/registered', { owner: 'b', jobId: 'ptc-job-1', toolCall: { callId: 'ptc-bg-1', rootCallId: 'ptc-bg-1' } })
   emit('b', 'assistant/message', assistantText('Running background script.'))
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(rt.coordDb.getWork(w1Id).status, 'waiting', 'W1 waits on background run_code job')

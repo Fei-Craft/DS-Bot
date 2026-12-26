@@ -210,6 +210,32 @@ export function install(rt) {
     const db = writableCoordDb()
     if (!db) return undefined
     try {
+      // Attribute subagent approvals to the subagent's own owning work rather than
+      // whichever unrelated work happens to be running on the parent session.
+      if (owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId && typeof rt.subagentOwnerWorkId === 'function') {
+        const subLineage = [owner.sessionId, ...(owner.lineageSessionIds ?? []).filter(id => id && id !== owner.sessionId && id !== owner.ownerSessionId)]
+        let subWorkId
+        for (const sid of subLineage) {
+          const resolved = rt.subagentOwnerWorkId(sid)
+          if (resolved !== undefined) {
+            subWorkId = resolved
+            break
+          }
+        }
+        if (subWorkId === null) return undefined
+        if (typeof subWorkId === 'string' && subWorkId !== '') {
+          const bySub = db.getWork(subWorkId)
+          if (bySub && !TERMINAL_WORK_STATUSES.has(bySub.status)) return bySub
+          return undefined
+        }
+        // Keep a work row bound directly to the subagent session itself, while refusing
+        // to fall back to a live (non-archived) parent session that may be running another work.
+        const bySelf = db.getWorkBySessionId(owner.sessionId)
+        if (bySelf && !TERMINAL_WORK_STATUSES.has(bySelf.status)) {
+          if (owner.archived !== true || bySelf.status === 'running' || bySelf.kind === 'foreground') return bySelf
+        }
+        if (owner.archived !== true) return undefined
+      }
       if (owner.taskId !== undefined && owner.archived !== true) {
         const byTask = db.getWork(`task:${owner.taskId}`) ?? db.getWork(owner.taskId)
         if (byTask && !TERMINAL_WORK_STATUSES.has(byTask.status)) return byTask
@@ -243,9 +269,10 @@ export function install(rt) {
 
   const openCoordWait = (entry, owner) => {
     const db = writableCoordDb()
-    if (!db) return undefined
-    const work = coordWorkOf(owner)
-    if (!work) return undefined
+    const live = owner.sessionId === owner.ownerSessionId ? rt.live?.get(owner.sessionId) : undefined
+    const liveWorkId = live?.info?.coordWorkId
+    const work = db && coordWorkOf(owner)
+    if (!work) return liveWorkId ? { workId: liveWorkId } : undefined
     const waitId = `wt_appr_${entry.id}`
     try {
       db.addWait({
@@ -273,13 +300,17 @@ export function install(rt) {
       return { waitId, workId: work.workId, botId: work.botId }
     } catch (error) {
       rt.warn?.('ds-bot: failed to record approval wait %s: %s', entry.id, error?.message ?? error)
-      return undefined
+      // Keep ownership on the pending entry until it closes, even without a SQLite wait.
+      // Session lookup can point at a parked delegation during a plain user turn.
+      if (liveWorkId) return { workId: liveWorkId }
+      if (live?.userInput === true) return undefined
+      return { workId: work.workId }
     }
   }
 
   const settleCoordWait = (coordWait, entry, outcome, reviewed) => {
     const db = writableCoordDb()
-    if (!db || !coordWait) return
+    if (!db || !coordWait?.waitId) return
     try {
       db.transaction(() => {
         const summary = `[Approval ${outcome}] ${entry.tool || 'tool'}${entry.reason ? `: ${entry.reason}` : ''}`
@@ -1065,11 +1096,10 @@ export function install(rt) {
     }
     return false
   }
-  const hasPendingApproval = sessionId => [...pending.values()].some(
-    entry => entry.sessionId === sessionId
-      || entry.ownerSessionId === sessionId
-      || entry.lineageSessionIds?.includes(sessionId),
-  )
+  const hasPendingApproval = (sessionId, { workId } = {}) => [...pending.values()].some(entry => {
+    if (workId !== undefined && (entry.coordWait?.workId !== workId || entry.coordWait.waitId !== undefined)) return false
+    return entry.sessionId === sessionId || entry.ownerSessionId === sessionId || entry.lineageSessionIds?.includes(sessionId)
+  })
   function answerApproval(id, choice, options) {
     const key = String(id ?? '')
     const channel = options?.channel
