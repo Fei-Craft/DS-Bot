@@ -2198,6 +2198,7 @@ export function install(rt) {
   const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent))
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     const tracked = agents.get(sessionId)?.deref()
     agents.delete(sessionId)
     clearSession(sessionId)

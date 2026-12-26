@@ -7,9 +7,11 @@ import { serviceOf } from './services.js'
 
 export function install(rt) {
   const { ctx } = rt
+  const preListeners = new Set()
   const listeners = new Set()
   const unarchivingListeners = new Set()
   const pendingReleases = new Map()
+  const deferredSiblingReleases = new Map()
   let disposed = false
 
   const isActiveOwner = (sessionId) => (
@@ -21,10 +23,11 @@ export function install(rt) {
 
   const liveAgentOf = (sessionId) => serviceOf(ctx, 'agents')?.get?.(sessionId)
 
-  function onSessionReleased(listener) {
+  function onSessionReleased(listener, { beforeSiblings = false } = {}) {
     if (disposed || typeof listener !== 'function') return () => {}
-    listeners.add(listener)
-    return () => { listeners.delete(listener) }
+    const target = beforeSiblings ? preListeners : listeners
+    target.add(listener)
+    return () => { target.delete(listener) }
   }
 
   function onSessionUnarchiving(listener) {
@@ -38,13 +41,19 @@ export function install(rt) {
     return pendingReleases.get(sessionId) ?? Promise.resolve()
   }
 
-  function releaseSession(sessionId, { reason = 'released', force = false } = {}) {
-    if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
-    if (!force && isActiveOwner(sessionId)) return false
-    if (listeners.size === 0) return false
-    const agent = liveAgentOf(sessionId)
+  function trackPendingRelease(sessionId, promise) {
+    const previous = pendingReleases.get(sessionId)
+    const joined = Promise.all(previous === undefined ? [promise] : [previous, promise]).then(() => {})
+    pendingReleases.set(sessionId, joined)
+    joined.finally(() => {
+      if (pendingReleases.get(sessionId) === joined) pendingReleases.delete(sessionId)
+    })
+    return joined
+  }
+
+  function dispatchListeners(targetListeners, sessionId, { agent, reason }) {
     const pending = []
-    for (const listener of Array.from(listeners)) {
+    for (const listener of targetListeners) {
       try {
         const result = listener(sessionId, { agent, reason })
         if (result !== null && result !== undefined && typeof result.then === 'function') {
@@ -57,12 +66,61 @@ export function install(rt) {
       }
     }
     if (pending.length > 0) {
-      const previous = pendingReleases.get(sessionId)
-      const joined = Promise.all(previous === undefined ? pending : [previous, ...pending]).then(() => {})
-      pendingReleases.set(sessionId, joined)
-      joined.finally(() => {
-        if (pendingReleases.get(sessionId) === joined) pendingReleases.delete(sessionId)
+      trackPendingRelease(sessionId, Promise.all(pending).then(() => {}))
+    }
+    return pending.length > 0 ? Promise.all(pending).then(() => {}) : undefined
+  }
+
+  function flushDeferredSessionRelease(sessionId, { deferMicrotask = false } = {}) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
+    const deferred = deferredSiblingReleases.get(sessionId)
+    if (deferred === undefined) return false
+    if (deferMicrotask) {
+      const entry = deferred
+      const scheduled = Promise.resolve().then(() => {
+        if (disposed || deferredSiblingReleases.get(sessionId) !== entry) return
+        if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
+        deferredSiblingReleases.delete(sessionId)
+        const agent = liveAgentOf(sessionId)
+        return dispatchListeners(Array.from(entry.listeners), sessionId, { agent, reason: entry.reason })
       })
+      trackPendingRelease(sessionId, scheduled)
+      return true
+    }
+    deferredSiblingReleases.delete(sessionId)
+    const agent = liveAgentOf(sessionId)
+    dispatchListeners(Array.from(deferred.listeners), sessionId, { agent, reason: deferred.reason })
+    return true
+  }
+
+  function releaseSession(sessionId, { reason = 'released', force = false } = {}) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return false
+    if (!force && isActiveOwner(sessionId)) return false
+    if (preListeners.size === 0 && listeners.size === 0) return false
+    const agent = liveAgentOf(sessionId)
+    if (preListeners.size > 0) {
+      dispatchListeners(Array.from(preListeners), sessionId, { agent, reason })
+    }
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) {
+      if (reason === 'idle-unload') return true
+      // Preserve live-turn runtime mounts (tools, command shields, capabilities, turn state)
+      // while dsh-adapter retains an active turn across permanent release; flush them once
+      // deferred release finalizes (or discard if the session unarchives first).
+      if (listeners.size > 0) {
+        let entry = deferredSiblingReleases.get(sessionId)
+        if (entry === undefined) {
+          entry = { listeners: new Set(listeners), reason }
+          deferredSiblingReleases.set(sessionId, entry)
+        } else {
+          for (const listener of listeners) entry.listeners.add(listener)
+          entry.reason = reason
+        }
+      }
+      return true
+    }
+    deferredSiblingReleases.delete(sessionId)
+    if (listeners.size > 0) {
+      dispatchListeners(Array.from(listeners), sessionId, { agent, reason })
     }
     return true
   }
@@ -77,6 +135,7 @@ export function install(rt) {
 
   ctx.on?.('workspace/session-unarchiving', async ({ sessionId } = {}) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
+    deferredSiblingReleases.delete(sessionId)
     while (pendingReleases.has(sessionId)) {
       await pendingReleases.get(sessionId)
     }
@@ -100,10 +159,12 @@ export function install(rt) {
 
   ctx.effect?.(() => () => {
     disposed = true
+    preListeners.clear()
     listeners.clear()
     unarchivingListeners.clear()
     pendingReleases.clear()
+    deferredSiblingReleases.clear()
   }, 'ds-bot: session lifecycle')
 
-  Object.assign(rt, { onSessionReleased, onSessionUnarchiving, releaseSession, awaitSessionRelease })
+  Object.assign(rt, { onSessionReleased, onSessionUnarchiving, releaseSession, awaitSessionRelease, flushDeferredSessionRelease })
 }

@@ -5400,4 +5400,563 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(afterW2.status, 'running')
     assert.notEqual(afterW2.activeDeliveryKey, 'dk-p23-2', 're-dispatched work must receive a fresh delivery key')
   })
+
+  it('Round 2 #1a: transient flush failure on unarchive tracks dirty session and auto-recovers via bounded retry once flush succeeds', async () => {
+    const agent = makeFakeAgent('sess-r2-flush-retry', { status: 'idle', queueInInbox: true })
+    const agents = new Map([['sess-r2-flush-retry', agent]])
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        schedulerRetryInitialMs: 15,
+        schedulerRetryMaxMs: 40,
+      },
+    })
+    const archivedSet = new Set(['sess-r2-flush-retry'])
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+
+    let flushAttempts = 0
+    ctx.sessions = {
+      async flush() {
+        flushAttempts += 1
+        // First two flushes fail after in-memory inbox.remove(); third flush succeeds.
+        return flushAttempts >= 3
+      },
+    }
+
+    const { work } = createStrandedRunningWork(rt.coordDb, {
+      botId: 'b-r2-1a',
+      sessionId: 'sess-r2-flush-retry',
+      deliveryKey: 'dk-r2-1a',
+      withUnreadFollowUp: false,
+    })
+    rt.coordDb.pauseWork(work.workId, {
+      status: 'needs_verification',
+      reason: 'session_released_while_held',
+      detail: {
+        sessionId: 'sess-r2-flush-retry',
+        deliveryKey: 'dk-r2-1a',
+        releaseReason: 'archived',
+        deliveryStatus: 'queued',
+      },
+    })
+    agent.inbox.nextTurn.push({
+      id: 'parked-r2-1a',
+      content: [{ type: 'text', text: 'parked before unarchive' }],
+      source: {
+        kind: SOURCE_KIND,
+        coordWorkId: work.workId,
+        idempotencyKey: 'dk-r2-1a',
+        coordClaimToken: work.claimToken,
+        coordDeliveryKey: 'dk-r2-1a',
+      },
+    })
+
+    // Emit workspace/session-unarchiving ONCE and clear archive snapshot (real DSH flow).
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-r2-flush-retry' })
+    ctx.workspaceRegistry.archivedSessionIds = new Set()
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    assert.equal(agent.inbox.nextTurn.length, 0, 'first attempt removes parked entry in memory')
+    assert.equal(flushAttempts >= 1, true)
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'needs_verification', 'must NOT resume while durable flush is still failing')
+    assert.equal(agent.followups.length, 0)
+
+    // Without re-emitting unarchive, bounded retry flushes the dirty session and resumes the work once flush succeeds.
+    await new Promise(resolve => setTimeout(resolve, 140))
+
+    assert.equal(flushAttempts >= 3, true, 'bounded retry must re-flush dirty session even after parked entry is gone from memory')
+    assert.equal(agent.followups.length, 1, 'work must auto-recover and dispatch once after durable flush succeeds')
+    const after = rt.coordDb.getWork(work.workId)
+    assert.equal(after.status, 'running')
+    assert.notEqual(after.activeDeliveryKey, 'dk-r2-1a')
+  })
+
+  it('Round 2 #1b: reconcileScheduler and recoverUnarchivedHeldWorks recover archived held work after restart without touching non-archive or still-archived pauses', async () => {
+    const agentRecovered = makeFakeAgent('sess-r2-restart-ok', { status: 'idle', queueInInbox: true })
+    const agentStillArch = makeFakeAgent('sess-r2-restart-arch', { status: 'idle', queueInInbox: true })
+    const agentPartSwitch = makeFakeAgent('sess-r2-restart-part', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-r2-restart-ok', agentRecovered],
+      ['sess-r2-restart-arch', agentStillArch],
+      ['sess-r2-restart-part', agentPartSwitch],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+    // Simulate post-restart state: sess-r2-restart-ok was unarchived, sess-r2-restart-arch is still archived,
+    // and workspace/session-unarchiving will NEVER re-fire for already-unarchived sessions.
+    ctx.workspaceRegistry = { archivedSessionIds: new Set(['sess-r2-restart-arch']) }
+
+    const seedPaused = (sid, botId, dk, releaseReason) => {
+      const { work } = createStrandedRunningWork(rt.coordDb, {
+        botId,
+        sessionId: sid,
+        deliveryKey: dk,
+        withUnreadFollowUp: false,
+      })
+      rt.coordDb.pauseWork(work.workId, {
+        status: 'needs_verification',
+        reason: 'session_released_while_held',
+        detail: {
+          sessionId: sid,
+          deliveryKey: dk,
+          releaseReason,
+          deliveryStatus: 'queued',
+          inboxRemoved: true,
+        },
+      })
+      return work
+    }
+
+    const wOk = seedPaused('sess-r2-restart-ok', 'b-r2-ok', 'dk-r2-ok', 'archived')
+    const wArch = seedPaused('sess-r2-restart-arch', 'b-r2-arch', 'dk-r2-arch', 'archived')
+    const wPart = seedPaused('sess-r2-restart-part', 'b-r2-part', 'dk-r2-part', 'part-switched')
+
+    // Call reconcileScheduler (periodic sweep / post-restart recovery).
+    rt.reconcileScheduler({ kick: true })
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    assert.equal(agentRecovered.followups.length, 1, 'unarchived held work must recover via reconcileScheduler after restart')
+    assert.equal(rt.coordDb.getWork(wOk.workId).status, 'running')
+    assert.equal(rt.coordDb.getWork(wArch.workId).status, 'needs_verification', 'still-archived session must stay paused')
+    assert.equal(agentStillArch.followups.length, 0)
+    assert.equal(rt.coordDb.getWork(wPart.workId).status, 'needs_verification', 'non-archive part-switched pause must NOT be auto-resumed')
+    assert.equal(agentPartSwitch.followups.length, 0)
+
+    // Also verify startup adoptLiveWork helper `recoverUnarchivedHeldWorks({ force: true })` resolves cleanly for a second unarchived work.
+    const wStartup = seedPaused('sess-r2-restart-arch', 'b-r2-startup', 'dk-r2-startup', 'task-archived')
+    ctx.workspaceRegistry.archivedSessionIds = new Set()
+    const res = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb, force: true })
+    assert.equal(res.launched, 2, 'both previously-archived works on sess-r2-restart-arch must launch once unarchived')
+    await res.promise
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.notEqual(rt.coordDb.getWork(wArch.workId).status, 'needs_verification')
+    assert.notEqual(rt.coordDb.getWork(wStartup.workId).status, 'needs_verification')
+  })
+
+  it('Round 2 #2: moveSilentNotes isolates each rebindSession in its own transaction and stops on SQLITE_BUSY', () => {
+    const { rt } = makeHarness()
+    const makeWork = (botId) => rt.coordDb.createWork({
+      botId,
+      kind: 'task',
+      sessionId: 'sess-move-src',
+      priority: 'interactive',
+    }).work
+
+    const w1 = makeWork('b-mv-1')
+    const w2 = makeWork('b-mv-2')
+    const w3 = makeWork('b-mv-3')
+    const w4 = makeWork('b-mv-4')
+    assert.ok(w1 && w2 && w3 && w4)
+
+    // Bind test behaviors to the actual iteration order of `listWorks` so the
+    // assertions stay deterministic regardless of SQLite timestamp tie-breaking.
+    const [wFailId, wOkId, wBusyId, wSkippedId] = rt.coordDb
+      .listWorks({ limit: 500 })
+      .filter(w => w.sessionId === 'sess-move-src')
+      .map(w => w.workId)
+    assert.ok(wFailId && wOkId && wBusyId && wSkippedId)
+
+    const origRebind = rt.coordDb.rebindSession.bind(rt.coordDb)
+    const attempted = []
+    rt.coordDb.rebindSession = (workId, toSessionId) => {
+      attempted.push(workId)
+      if (workId === wFailId) {
+        // Perform a real SQLite write inside wFailId's transaction, then fail mid-operation:
+        // per-item transaction isolation must roll back wFailId cleanly without affecting wOkId.
+        origRebind(workId, toSessionId)
+        throw new Error('simulated mid-rebind failure on first work')
+      }
+      if (workId === wBusyId) {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+      }
+      return origRebind(workId, toSessionId)
+    }
+
+    rt.moveSilentNotes('sess-move-src', 'sess-move-dst')
+
+    assert.equal(rt.coordDb.getWork(wFailId).sessionId, 'sess-move-src', 'first work partial write must roll back inside its own transaction')
+    assert.equal(rt.coordDb.getWork(wOkId).sessionId, 'sess-move-dst', 'second work independent transaction must commit despite first work failure')
+    assert.equal(rt.coordDb.getWork(wBusyId).sessionId, 'sess-move-src', 'third work failed with SQLITE_BUSY')
+    assert.equal(attempted.includes(wSkippedId), false, 'moveSilentNotes must break immediately on SQLITE_BUSY without stalling on remaining works')
+    assert.equal(rt.coordDb.getWork(wSkippedId).sessionId, 'sess-move-src')
+  })
+
+  it('Round 2 #3: reconcileScheduler breaks + backs off on SQLITE_BUSY, and evicted release reconciliation retries remaining entries on SQLITE_BUSY', async () => {
+    // 3A: reconcileScheduler breaks immediately on first SQLITE_BUSY instead of looping over remaining works.
+    const agent1 = makeFakeAgent('sess-r2-busy-1', { status: 'idle' })
+    const agent2 = makeFakeAgent('sess-r2-busy-2', { status: 'idle' })
+    const agent3 = makeFakeAgent('sess-r2-busy-3', { status: 'idle' })
+    const agentsA = new Map([
+      ['sess-r2-busy-1', agent1],
+      ['sess-r2-busy-2', agent2],
+      ['sess-r2-busy-3', agent3],
+    ])
+    const { rt: rtA } = makeHarness({ agents: agentsA })
+    const { work: wb1 } = createStrandedRunningWork(rtA.coordDb, { botId: 'b-busy-1', sessionId: 'sess-r2-busy-1', deliveryKey: 'dk-busy-1', withUnreadFollowUp: true })
+    const { work: wb2 } = createStrandedRunningWork(rtA.coordDb, { botId: 'b-busy-2', sessionId: 'sess-r2-busy-2', deliveryKey: 'dk-busy-2', withUnreadFollowUp: true })
+    const { work: wb3 } = createStrandedRunningWork(rtA.coordDb, { botId: 'b-busy-3', sessionId: 'sess-r2-busy-3', deliveryKey: 'dk-busy-3', withUnreadFollowUp: true })
+
+    const origRequeue = rtA.coordDb.requeueStrandedRunningWork.bind(rtA.coordDb)
+    const touched = []
+    rtA.coordDb.requeueStrandedRunningWork = (workId, opts) => {
+      touched.push(workId)
+      if (touched.length === 1) {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+      }
+      return origRequeue(workId, opts)
+    }
+
+    const resA = rtA.reconcileScheduler({ kick: true })
+    assert.equal(resA.busy, true, 'reconcileScheduler must surface busy: true on SQLITE_BUSY')
+    assert.equal(resA.kicked, false)
+    assert.equal(touched.length, 1, 'reconcileScheduler must break out of running-works sweep on first SQLITE_BUSY')
+    assert.equal([wb1.workId, wb2.workId, wb3.workId].includes(touched[0]), true)
+
+    // 3B: scheduleReleasedHeldAdoptionReconciliation retries remaining evicted entries on SQLITE_BUSY.
+    const agentEv = makeFakeAgent('sess-r2-evict-busy', { status: 'running', queueInInbox: true })
+    const agentsB = new Map([['sess-r2-evict-busy', agentEv]])
+    const { ctx: ctxB, rt: rtB } = makeHarness({
+      agents: agentsB,
+      overrides: {
+        schedulerRetryInitialMs: 15,
+        schedulerRetryMaxMs: 40,
+      },
+    })
+    ctxB.workspaceRegistry = { archivedSessionIds: new Set(['sess-r2-evict-busy']) }
+
+    const { work: wRun } = createStrandedRunningWork(rtB.coordDb, { botId: 'b-ev-run', sessionId: 'sess-r2-evict-busy', deliveryKey: 'dk-ev-run', withUnreadFollowUp: false })
+    const { work: wEv1 } = createStrandedRunningWork(rtB.coordDb, { botId: 'b-ev-1', sessionId: 'sess-r2-evict-busy', deliveryKey: 'dk-ev-1', withUnreadFollowUp: false })
+    const { work: wEv2 } = createStrandedRunningWork(rtB.coordDb, { botId: 'b-ev-2', sessionId: 'sess-r2-evict-busy', deliveryKey: 'dk-ev-2', withUnreadFollowUp: false })
+
+    assert.equal((await rtB.adoptActiveDelivery(wRun, 'sess-r2-evict-busy', { status: 'running', consumed: true, turn: 1 })).adopted, true)
+    rtB.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-r2-evict-busy', turn: 1 })
+    rtB.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-r2-evict-busy', turn: 1, source: { idempotencyKey: 'dk-ev-run' } })
+    assert.equal((await rtB.adoptActiveDelivery(wEv1, 'sess-r2-evict-busy', { status: 'queued', consumed: false })).held, true)
+    assert.equal((await rtB.adoptActiveDelivery(wEv2, 'sess-r2-evict-busy', { status: 'queued', consumed: false })).held, true)
+
+    const origGetWork = rtB.coordDb.getWork.bind(rtB.coordDb)
+    let injectedBusy = false
+    rtB.coordDb.getWork = (workId) => {
+      if (workId === wEv2.workId && !injectedBusy && agentEv.status === 'idle') {
+        injectedBusy = true
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+      }
+      return origGetWork(workId)
+    }
+
+    ctxB.emit('workspace/session-archived', { sessionId: 'sess-r2-evict-busy' })
+    agentEv.status = 'idle'
+    rtB.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r2-evict-busy', turn: 1, reasonKind: 'completed', text: 'done' })
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    assert.equal(injectedBusy, true)
+    assert.equal(rtB.coordDb.getWork(wEv1.workId).status, 'needs_verification', 'first evicted entry must pause')
+    assert.equal(rtB.coordDb.getWork(wEv2.workId).status, 'needs_verification', 'remaining evicted entry must be retried after SQLITE_BUSY instead of dropped')
+  })
+
+  it('Round 2 #4: alreadyClaimed direct continuation aborted before send releases SQLite claim, and dispatch error.archived requeues instead of failing', async () => {
+    // 4A: alreadyClaimed: true, reusedInMemory: false direct continuation released while awaiting ensureCapabilities.
+    const agent = makeFakeAgent('sess-r2-dc-ac', { status: 'idle', queueInInbox: true })
+    const agents = new Map([['sess-r2-dc-ac', agent]])
+    let releaseCapGate
+    const capEntered = new Promise((resolve) => { releaseCapGate = resolve })
+    let resolveCap
+    const capPromise = new Promise((resolve) => { resolveCap = resolve })
+
+    const { rt } = makeHarness({
+      agents,
+      overrides: {
+        ensureCapabilities: async (sid) => {
+          if (sid === 'sess-r2-dc-ac') {
+            releaseCapGate()
+            await capPromise
+          }
+        },
+      },
+    })
+
+    const { work } = rt.coordDb.createWork({
+      botId: 'b-r2-dc',
+      kind: 'task',
+      sessionId: 'sess-r2-dc-ac',
+      priority: 'interactive',
+    })
+    const ctok = 'ctok-r2-dc-ac'
+    const dk = 'dk-r2-dc-ac'
+    // Claim in SQLite directly so activeClaims in memory is EMPTY (producing alreadyClaimed: true, reusedInMemory: false).
+    const preClaim = rt.coordDb.claimDirectContinuation({
+      workId: work.workId,
+      owner: 'user-card-reply',
+      sessionId: 'sess-r2-dc-ac',
+      idempotencyKey: dk,
+      continuationToken: ctok,
+    })
+    assert.equal(preClaim.claimed, true)
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+    assert.equal(rt.hasActiveSessionClaim('sess-r2-dc-ac'), false)
+
+    rt.coordDb.updateWorkMeta(work.workId, meta => ({
+      ...meta,
+      pendingDirectContinuations: [{
+        idempotencyKey: dk,
+        continuationToken: ctok,
+        sessionId: 'sess-r2-dc-ac',
+        workId: work.workId,
+        state: 'pending',
+        content: [{ type: 'text', text: 'resume continuation' }],
+        source: { kind: SOURCE_KIND, coordWorkId: work.workId, coordDirectContinuation: true, idempotencyKey: dk, coordContinuationToken: ctok },
+        createdAt: Date.now(),
+      }],
+    }))
+
+    const pumpPromise = rt.scanPendingDirectContinuations()
+    await capEntered
+    // Permanent release fires before sendAttempted!
+    rt.releaseSession('sess-r2-dc-ac', { reason: 'part-switched', force: true })
+    resolveCap()
+    await pumpPromise
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    const afterDc = rt.coordDb.getWork(work.workId)
+    assert.equal(afterDc.status, 'idle', 'alreadyClaimed (reusedInMemory: false) continuation aborted before send must yield SQLite claim instead of stranding in running')
+    assert.equal(afterDc.claimToken, null)
+    assert.equal(afterDc.activeDeliveryKey, null)
+    assert.equal(rt.hasActiveSessionClaim('sess-r2-dc-ac'), false)
+
+    // 4A-ii: Same path when ensureCapabilities rejects after release (!sendAttempted catch branch).
+    let releaseCapGateErr
+    const capEnteredErr = new Promise((resolve) => { releaseCapGateErr = resolve })
+    let rejectCapErr
+    const capPromiseErr = new Promise((_, reject) => { rejectCapErr = reject })
+    const agentErr = makeFakeAgent('sess-r2-dc-err', { status: 'idle', queueInInbox: true })
+    const { rt: rtErr } = makeHarness({
+      agents: new Map([['sess-r2-dc-err', agentErr]]),
+      overrides: {
+        ensureCapabilities: async (sid) => {
+          if (sid === 'sess-r2-dc-err') {
+            releaseCapGateErr()
+            await capPromiseErr
+          }
+        },
+      },
+    })
+    const { work: wErr } = rtErr.coordDb.createWork({
+      botId: 'b-r2-dc-err',
+      kind: 'task',
+      sessionId: 'sess-r2-dc-err',
+      priority: 'interactive',
+    })
+    const ctokErr = 'ctok-r2-dc-err'
+    const dkErr = 'dk-r2-dc-err'
+    assert.equal(rtErr.coordDb.claimDirectContinuation({
+      workId: wErr.workId,
+      owner: 'user-card-reply',
+      sessionId: 'sess-r2-dc-err',
+      idempotencyKey: dkErr,
+      continuationToken: ctokErr,
+    }).claimed, true)
+    rtErr.coordDb.updateWorkMeta(wErr.workId, meta => ({
+      ...meta,
+      pendingDirectContinuations: [{
+        idempotencyKey: dkErr,
+        continuationToken: ctokErr,
+        sessionId: 'sess-r2-dc-err',
+        workId: wErr.workId,
+        state: 'pending',
+        content: [{ type: 'text', text: 'resume after cap error' }],
+        source: { kind: SOURCE_KIND, coordWorkId: wErr.workId, coordDirectContinuation: true, idempotencyKey: dkErr, coordContinuationToken: ctokErr },
+        createdAt: Date.now(),
+      }],
+    }))
+    const errPumpPromise = rtErr.scanPendingDirectContinuations()
+    await capEnteredErr
+    rtErr.releaseSession('sess-r2-dc-err', { reason: 'archived', force: true })
+    rejectCapErr(new Error('capability check aborted after release'))
+    await errPumpPromise
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const afterDcErr = rtErr.coordDb.getWork(wErr.workId)
+    assert.equal(afterDcErr.status, 'idle', '!sendAttempted catch after release must also release alreadyClaimed SQLite claim')
+    assert.equal(afterDcErr.claimToken, null)
+    assert.equal(afterDcErr.activeDeliveryKey, null)
+
+    // 4B: dispatchClaimedWork catching error.archived === true must reconcile back to queued instead of failing permanently.
+    const { rt: rtB } = makeHarness({
+      overrides: {
+        resolveAgent: async () => {
+          throw Object.assign(new Error('Session is archived'), { code: 'session/not_found', archived: true })
+        },
+      },
+    })
+    const { work: wArchErr } = rtB.coordDb.createWork({
+      botId: 'b-r2-arch-err',
+      kind: 'task',
+      sessionId: 'sess-r2-arch-err',
+      priority: 'interactive',
+    })
+    rtB.coordDb.receiveMessage({
+      workId: wArchErr.workId,
+      kind: 'request',
+      bodyPreview: 'task prompt',
+      payload: { text: 'task prompt' },
+      wake: true,
+    })
+
+    await rtB.kickScheduler({ workId: wArchErr.workId })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    const afterArchErr = rtB.coordDb.getWork(wArchErr.workId)
+    assert.equal(afterArchErr.status, 'queued', 'error.archived === true must requeue work instead of failing it permanently')
+    assert.equal(afterArchErr.claimToken, null)
+  })
+
+  it('Round 2 #5: rt.pastOwners is not treated as archived, stale Classic unarchivingSessions entries are pruned, and Classic inbox claims are ignored', async () => {
+    const agentPast = makeFakeAgent('sess-r2-past-owner', { status: 'idle', queueInInbox: true })
+    const agentClassic = makeFakeAgent('sess-r2-classic', { status: 'idle', queueInInbox: true })
+    const agents = new Map([
+      ['sess-r2-past-owner', agentPast],
+      ['sess-r2-classic', agentClassic],
+    ])
+    const { ctx, rt } = makeHarness({
+      agents,
+      overrides: {
+        pastOwners: new Set(['sess-r2-past-owner']),
+        isTeamSession: sid => sid === 'sess-r2-past-owner',
+      },
+    })
+    const snap1 = new Set(['sess-r2-classic'])
+    ctx.workspaceRegistry = { archivedSessionIds: snap1 }
+
+    // 5A: sess-r2-past-owner is in rt.pastOwners but NOT archived -> scheduler must claim and dispatch it.
+    const { work: wPast } = rt.coordDb.createWork({
+      botId: 'b-r2-past',
+      kind: 'task',
+      sessionId: 'sess-r2-past-owner',
+      priority: 'interactive',
+    })
+    rt.coordDb.receiveMessage({
+      workId: wPast.workId,
+      kind: 'request',
+      bodyPreview: 'past owner prompt',
+      payload: { text: 'past owner prompt' },
+      wake: true,
+    })
+    await rt.kickScheduler({ workId: wPast.workId })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    assert.equal(agentPast.followups.length, 1, 'rt.pastOwners membership must NOT cause isSessionKnownArchived to block dispatch')
+    assert.equal(rt.coordDb.getWork(wPast.workId).status, 'running')
+
+    // 5B: Classic session unarchives (captures WeakRef to snap1), then registry advances to snap2 (unarchived),
+    // then later re-archives into snap3 -> stale snap1 entry must be pruned and snap3 must be recognized as archived.
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-r2-classic' })
+    ctx.workspaceRegistry.archivedSessionIds = new Set()
+    rt.reconcileScheduler({ kick: false })
+    ctx.workspaceRegistry.archivedSessionIds = new Set(['sess-r2-classic'])
+
+    const { work: wClassicArch } = rt.coordDb.createWork({
+      botId: 'b-r2-classic',
+      kind: 'task',
+      sessionId: 'sess-r2-classic',
+      priority: 'interactive',
+    })
+    rt.coordDb.receiveMessage({
+      workId: wClassicArch.workId,
+      kind: 'request',
+      bodyPreview: 'classic archived prompt',
+      payload: { text: 'classic archived prompt' },
+      wake: true,
+    })
+    await rt.kickScheduler({ workId: wClassicArch.workId })
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    assert.equal(agentClassic.followups.length, 0, 're-archived Classic session must be recognized as archived after stale unarchivingSessions entry is pruned')
+    assert.equal(rt.coordDb.getWork(wClassicArch.workId).status, 'queued')
+
+    // 5C: Non-team Classic session `agent/inbox/claimed` must not retain claimedInboxEvidence or block permanent release cleanup.
+    ctx.emit('agent/inbox/claimed', {
+      agent: agentClassic,
+      message: { source: { idempotencyKey: 'classic-user-prompt-1' } },
+      turn: 1,
+    })
+    assert.equal(rt.isSessionReleaseDeferred('sess-r2-classic'), false)
+  })
+
+  it('Round 2 #6: deferred permanent release preserves sibling onSessionReleased listeners and capabilities until turn ends, and cancels them on unarchive', async () => {
+    const agent1 = makeFakeAgent('sess-r2-sib-1', { status: 'running', queueInInbox: true })
+    const agent2 = makeFakeAgent('sess-r2-sib-2', { status: 'running', queueInInbox: true })
+    const agent3 = makeFakeAgent('sess-r2-sib-3', { status: 'running', queueInInbox: true })
+    const agents = new Map([
+      ['sess-r2-sib-1', agent1],
+      ['sess-r2-sib-2', agent2],
+      ['sess-r2-sib-3', agent3],
+    ])
+    const { ctx, rt } = makeHarness({ agents })
+    const archivedSet = new Set()
+    ctx.workspaceRegistry = { archivedSessionIds: archivedSet }
+
+    const siblingReleaseCalls = []
+    const capabilityArchivedTears = []
+    rt.onSessionReleased((sid, info) => {
+      siblingReleaseCalls.push({ sid, reason: info?.reason })
+    })
+    // Mirrors capabilities.js offArchived guard.
+    ctx.on('workspace/session-archived', ({ sessionId } = {}) => {
+      if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
+      capabilityArchivedTears.push(sessionId)
+    })
+
+    const adoptRunning = async (sid, botId, dk) => {
+      const { work } = createStrandedRunningWork(rt.coordDb, { botId, sessionId: sid, deliveryKey: dk, withUnreadFollowUp: false })
+      assert.equal((await rt.adoptActiveDelivery(work, sid, { status: 'running', consumed: true, turn: 1 })).adopted, true)
+      rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 1 })
+      rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 1, source: { idempotencyKey: dk } })
+      return work
+    }
+
+    // 6A: Live turn running on sess-r2-sib-1 -> archive defers sibling listeners -> turn/ended flushes them once!
+    const w1 = await adoptRunning('sess-r2-sib-1', 'b-sib-1', 'dk-sib-1')
+    archivedSet.add('sess-r2-sib-1')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-r2-sib-1' })
+
+    assert.equal(rt.isSessionReleaseDeferred('sess-r2-sib-1'), true)
+    assert.deepEqual(siblingReleaseCalls, [], 'sibling onSessionReleased listeners must NOT tear down live turn mid-execution')
+    assert.deepEqual(capabilityArchivedTears, [], 'capabilities archived handler must respect isSessionReleaseDeferred')
+
+    agent1.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r2-sib-1', turn: 1, reasonKind: 'completed', text: 'w1 finished' })
+    assert.equal(rt.isSessionReleaseDeferred('sess-r2-sib-1'), false)
+    assert.equal(rt.coordDb.getWork(w1.workId).status, 'done')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(siblingReleaseCalls, [{ sid: 'sess-r2-sib-1', reason: 'archived' }], 'sibling listeners must flush once retained turn completes')
+
+    // 6B: Live turn running on sess-r2-sib-2 -> archive defers siblings -> unarchive cancels deferred sibling release before turn ends!
+    await adoptRunning('sess-r2-sib-2', 'b-sib-2', 'dk-sib-2')
+    archivedSet.add('sess-r2-sib-2')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-r2-sib-2' })
+    assert.equal(rt.isSessionReleaseDeferred('sess-r2-sib-2'), true)
+
+    await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-r2-sib-2' })
+    archivedSet.delete('sess-r2-sib-2')
+    assert.equal(rt.isSessionReleaseDeferred('sess-r2-sib-2'), false)
+
+    agent2.status = 'idle'
+    rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r2-sib-2', turn: 1, reasonKind: 'completed', text: 'w2 finished' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(siblingReleaseCalls.filter(c => c.sid === 'sess-r2-sib-2').length, 0, 'unarchiving before turn end must cancel deferred sibling release')
+
+    // 6C: Live turn running on sess-r2-sib-3 -> archive defers siblings -> stray idle-unload must NOT downgrade or clear deferred permanent release -> agent/disposed flushes with reason 'archived'.
+    await adoptRunning('sess-r2-sib-3', 'b-sib-3', 'dk-sib-3')
+    archivedSet.add('sess-r2-sib-3')
+    ctx.emit('workspace/session-archived', { sessionId: 'sess-r2-sib-3' })
+    rt.releaseSession('sess-r2-sib-3', { reason: 'idle-unload', force: true })
+    assert.equal(rt.isSessionReleaseDeferred('sess-r2-sib-3'), true)
+    assert.equal(siblingReleaseCalls.filter(c => c.sid === 'sess-r2-sib-3').length, 0)
+
+    ctx.emit('agent/disposed', { agent: agent3 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(
+      siblingReleaseCalls.filter(c => c.sid === 'sess-r2-sib-3'),
+      [{ sid: 'sess-r2-sib-3', reason: 'archived' }],
+      'agent/disposed must flush deferred sibling release with original archived reason',
+    )
+  })
 })

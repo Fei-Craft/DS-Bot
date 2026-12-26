@@ -10,7 +10,7 @@ import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-d
 import { isContextOnlySource } from './context-messages.js'
 import { isSqliteBusyError, isWriteLeaseLossError, warnPersistenceError } from './errors.js'
 import { headOf, textOf } from './text.js'
-import { serviceOf } from './services.js'
+import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf, unwrapService } from './services.js'
 import { isMissingSessionError, threadOfPart } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
 import { answerSender, BLOCKING_CODES } from './turns.js'
@@ -453,22 +453,42 @@ export function install(rt) {
   const pendingReleaseReconciles = new Map()
   /** @type {Map<string, Set<{released:boolean, releaseReason:string|undefined, unarchivedAfterRelease:boolean, parkedInLiveInbox:boolean, claimRecord:object}>>} pre-wake queued adoptions awaiting capabilities or hydration */
   const inFlightPreWakeAdoptions = new Map()
-  /** @type {Map<string, any>} sessions currently unarchiving while DSH's workspaceRegistry.archivedSessionIds still holds the pre-setState snapshot */
+  /** @type {Map<string, WeakRef<object>>} sessions currently unarchiving while DSH's workspaceRegistry.archivedSessionIds still holds the pre-setState snapshot */
   const unarchivingSessions = new Map()
+  /** @type {WeakMap<object, Set<string>>} per-Session removed delivery keys whose durable inbox flush has not yet completed */
+  const unflushedRemovedInboxKeys = new WeakMap()
+  /** @type {Map<string, Promise<string>>} in-flight unarchived held-work recoveries keyed by workId */
+  const inFlightUnarchivedHeldRecoveries = new Map()
+  /** @type {Map<string, {sessionId:string, attempts:number, nextRetryAt:number, timer:ReturnType<typeof setTimeout>|undefined}>} bounded backoff state for unarchived held works whose recovery hit a transient error */
+  const unarchivedHeldRetryState = new Map()
+
+  const registryContainsArchived = (archived, sessionId) => (
+    (typeof archived?.has === 'function' && archived.has(sessionId))
+    || (Array.isArray(archived) && archived.includes(sessionId))
+  )
+
+  const pruneStaleUnarchivingSessions = (archived = ctx.workspaceRegistry?.archivedSessionIds) => {
+    if (unarchivingSessions.size === 0) return
+    for (const [sid, ref] of unarchivingSessions.entries()) {
+      const captured = ref?.deref?.()
+      if (captured === undefined || captured !== archived || !registryContainsArchived(archived, sid)) {
+        unarchivingSessions.delete(sid)
+      }
+    }
+  }
 
   const isSessionKnownArchived = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return false
     if (deferredReleaseSessions.has(sessionId)) return true
-    if (rt.pastOwners?.has?.(sessionId) === true) return true
     const archived = ctx.workspaceRegistry?.archivedSessionIds
-    const registryArchived = (typeof archived?.has === 'function' && archived.has(sessionId))
-      || (Array.isArray(archived) && archived.includes(sessionId))
-    if (!registryArchived) {
+    pruneStaleUnarchivingSessions(archived)
+    if (!registryContainsArchived(archived, sessionId)) {
       unarchivingSessions.delete(sessionId)
       return false
     }
-    if (unarchivingSessions.has(sessionId)) {
-      if (archived === unarchivingSessions.get(sessionId)) return false
+    const ref = unarchivingSessions.get(sessionId)
+    if (ref !== undefined) {
+      if (ref.deref() === archived) return false
       unarchivingSessions.delete(sessionId)
     }
     return true
@@ -918,13 +938,55 @@ export function install(rt) {
     return hits
   }
 
+  const hasUnflushedRemovedInboxKey = (agent, deliveryKey) => {
+    if (typeof deliveryKey !== 'string' || deliveryKey === '') return false
+    const sessionKey = agent?.session !== null && typeof agent?.session === 'object'
+      ? unwrapService(agent.session)
+      : undefined
+    return sessionKey !== undefined && unflushedRemovedInboxKeys.get(sessionKey)?.has(deliveryKey) === true
+  }
+
   async function removeAndFlushParkedInboxDelivery(sessionId, agent, deliveryKey, {
     claim,
     isStillValid,
     logContext,
+    flushPendingIfMissing = false,
   } = {}) {
     const parkedEntries = findParkedInboxEntries(agent, deliveryKey, claim)
-    if (parkedEntries.length === 0) return { status: 'not_parked', removed: false }
+    const sessionsSvc = serviceOf(ctx, 'sessions')
+    const hasSessionFlush = typeof sessionsSvc?.flush === 'function'
+    const sessionKey = agent?.session !== null && typeof agent?.session === 'object'
+      ? unwrapService(agent.session)
+      : undefined
+    if (parkedEntries.length === 0) {
+      const pendingKeys = sessionKey !== undefined ? unflushedRemovedInboxKeys.get(sessionKey) : undefined
+      const hasPendingKey = pendingKeys !== undefined && pendingKeys.has(deliveryKey)
+      if (sessionKey !== undefined && hasSessionFlush && (hasPendingKey || flushPendingIfMissing)) {
+        try {
+          const flushedPending = await boundedDispatchStage(
+            () => ensureSessionInboxFlushed(ctx, agent.session, {
+              markDirty: false,
+              label: logContext ?? `removed parked inbox entry on ${sessionId}`,
+            }),
+            'session flush',
+            sessionId,
+            flushTimeoutMs(),
+          )
+          if (hasPendingKey) {
+            pendingKeys.delete(deliveryKey)
+            if (pendingKeys.size === 0) unflushedRemovedInboxKeys.delete(sessionKey)
+            return { status: 'removed_and_flushed', removed: true }
+          }
+          return { status: 'not_parked', removed: false, flushedPending: flushedPending === true }
+        } catch (error) {
+          if (!disposed && isStillValid?.() !== false && !isWriteLeaseLossError(error)) {
+            warnPersistenceError(rt, `${logContext ?? 'flushing pending removed inbox entry'} on ${sessionId}`, error, { disposed })
+          }
+          return { status: 'flush_failed', removed: false, error }
+        }
+      }
+      return { status: 'not_parked', removed: false, flushedPending: false }
+    }
     if (typeof agent.inbox?.remove !== 'function') return { status: 'remove_failed', removed: false }
     let removedAny = false
     for (const parked of parkedEntries) {
@@ -939,22 +1001,45 @@ export function install(rt) {
       }
       if (!removed) return { status: 'remove_failed', removed: removedAny }
       removedAny = true
+      if (sessionKey !== undefined) {
+        markSessionInboxDirty(agent.session)
+        let pendingKeys = unflushedRemovedInboxKeys.get(sessionKey)
+        if (pendingKeys === undefined) unflushedRemovedInboxKeys.set(sessionKey, pendingKeys = new Set())
+        pendingKeys.add(deliveryKey)
+      }
     }
-    let flushed
+    if (!hasSessionFlush) {
+      if (sessionKey !== undefined) {
+        const pendingKeys = unflushedRemovedInboxKeys.get(sessionKey)
+        pendingKeys?.delete(deliveryKey)
+        if (pendingKeys?.size === 0) unflushedRemovedInboxKeys.delete(sessionKey)
+      }
+      return { status: 'removed_and_flushed', removed: true }
+    }
     try {
-      flushed = await boundedDispatchStage(
-        () => ctx.sessions?.flush?.(agent.session),
+      const flushed = await boundedDispatchStage(
+        () => sessionKey !== undefined
+          ? ensureSessionInboxFlushed(ctx, agent.session, {
+              markDirty: false,
+              label: logContext ?? `removed parked inbox entry on ${sessionId}`,
+            })
+          : sessionsSvc.flush(agent.session),
         'session flush',
         sessionId,
         flushTimeoutMs(),
       )
+      if (flushed === false) return { status: 'flush_failed', removed: true }
     } catch (error) {
       if (!disposed && isStillValid?.() !== false && !isWriteLeaseLossError(error)) {
         warnPersistenceError(rt, `${logContext ?? 'flushing removed parked inbox entry'} on ${sessionId}`, error, { disposed })
       }
       return { status: 'flush_failed', removed: true, error }
     }
-    if (flushed === false) return { status: 'flush_failed', removed: true }
+    if (sessionKey !== undefined) {
+      const pendingKeys = unflushedRemovedInboxKeys.get(sessionKey)
+      pendingKeys?.delete(deliveryKey)
+      if (pendingKeys?.size === 0) unflushedRemovedInboxKeys.delete(sessionKey)
+    }
     return { status: 'removed_and_flushed', removed: true }
   }
 
@@ -1653,7 +1738,13 @@ export function install(rt) {
   function cancelPendingReleaseReconciles(sessionId) {
     const tokens = pendingReleaseReconciles.get(sessionId)
     if (tokens === undefined) return
-    for (const token of tokens) token.cancelled = true
+    for (const token of tokens) {
+      token.cancelled = true
+      if (token.timer !== undefined) {
+        clearTimeout(token.timer)
+        token.timer = undefined
+      }
+    }
     pendingReleaseReconciles.delete(sessionId)
   }
 
@@ -1738,13 +1829,35 @@ export function install(rt) {
     return true
   }
 
-  function scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries) {
+  function scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries, { attempt = 0 } = {}) {
     if (disposed || !Array.isArray(evictedEntries) || evictedEntries.length === 0) return
     const dispatchLease = rt.teamWriteLease?.()
-    const token = { cancelled: false }
+    const token = { cancelled: false, timer: undefined }
     let tokens = pendingReleaseReconciles.get(sessionId)
     if (tokens === undefined) pendingReleaseReconciles.set(sessionId, tokens = new Set())
     tokens.add(token)
+    const scheduleRemainingOnBusy = (fromIndex) => {
+      if (disposed || token.cancelled || fromIndex >= evictedEntries.length) return
+      const initialMs = Math.max(10, Number(rt.schedulerRetryInitialMs) || SCHEDULER_RETRY_INITIAL_MS)
+      const maxMs = Math.max(initialMs, Number(rt.schedulerRetryMaxMs) || SCHEDULER_RETRY_MAX_MS)
+      const delayMs = Math.min(initialMs * (2 ** Math.min(attempt, 5)), maxMs)
+      const retryToken = { cancelled: false, timer: undefined }
+      let activeTokens = pendingReleaseReconciles.get(sessionId)
+      if (activeTokens === undefined) pendingReleaseReconciles.set(sessionId, activeTokens = new Set())
+      activeTokens.add(retryToken)
+      retryToken.timer = setTimeout(() => {
+        retryToken.timer = undefined
+        const cur = pendingReleaseReconciles.get(sessionId)
+        if (cur !== undefined) {
+          cur.delete(retryToken)
+          if (cur.size === 0) pendingReleaseReconciles.delete(sessionId)
+        }
+        if (!disposed && !retryToken.cancelled) {
+          scheduleReleasedHeldAdoptionReconciliation(sessionId, evictedEntries.slice(fromIndex), { attempt: attempt + 1 })
+        }
+      }, delayMs)
+      retryToken.timer.unref?.()
+    }
     queueMicrotask(() => {
       void (async () => {
         try {
@@ -1753,7 +1866,11 @@ export function install(rt) {
           try {
             coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
           } catch (error) {
-            if (isWriteLeaseLossError(error) || isSqliteBusyError(error)) return
+            if (isWriteLeaseLossError(error)) return
+            if (isSqliteBusyError(error)) {
+              scheduleRemainingOnBusy(0)
+              return
+            }
             warnPersistenceError(rt, `reconciling released held adoptions for ${sessionId}`, error, { disposed })
             return
           }
@@ -1799,20 +1916,21 @@ export function install(rt) {
                     detail: {
                       sessionId,
                       deliveryKey: heldWork.activeDeliveryKey,
-                      releaseReason: entry?.releaseReason ?? 'released',
+                      releaseReason: entry?.releaseReason ?? 'archived',
                       deliveryStatus: d2Status?.status ?? 'not_found',
                     },
                   })
                 })
               } catch (error) {
-                if (isWriteLeaseLossError(error) || isSqliteBusyError(error) || isStopped(coordDb)) return true
+                if (isWriteLeaseLossError(error) || isStopped(coordDb)) return 'stopped'
+                if (isSqliteBusyError(error)) return 'busy'
                 warnPersistenceError(rt, `pausing evicted held work ${workId} on archived ${sessionId}`, error, { disposed })
-                return true
+                return 'handled'
               }
               if (paused?.wokenParents?.length > 0) kickSchedulerSafe()
-              return true
+              return 'handled'
             }
-            if (typeof coordDb.reconcileDeliveryStatus !== 'function') return false
+            if (typeof coordDb.reconcileDeliveryStatus !== 'function') return 'unsupported'
             let res
             try {
               res = await reconcileWorkWithD2Status({
@@ -1840,12 +1958,13 @@ export function install(rt) {
                 },
               })
             } catch (error) {
-              if (isWriteLeaseLossError(error) || isSqliteBusyError(error) || isStopped(coordDb)) return true
+              if (isWriteLeaseLossError(error) || isStopped(coordDb)) return 'stopped'
+              if (isSqliteBusyError(error)) return 'busy'
               warnPersistenceError(rt, `reconciling evicted held work ${workId} on ${sessionId}`, error, { disposed })
-              return true
+              return 'handled'
             }
             const reconciled = res?.reconciled
-            if (!reconciled || reconciled.action === 'stale_snapshot' || res?.aborted !== undefined) return true
+            if (!reconciled || reconciled.action === 'stale_snapshot' || res?.aborted !== undefined) return 'handled'
             if (reconciled.settled && (reconciled.action === 'settled' || reconciled.action === 'failed' || reconciled.action === 'stopped')) {
               emitWorkSettled({ outcome: reconciled.action === 'settled' ? 'done' : reconciled.action, ...reconciled })
               kickSchedulerSafe()
@@ -1858,10 +1977,11 @@ export function install(rt) {
                 scanPendingDirectContinuationsSafe()
               }
             }
-            return true
+            return 'handled'
           }
 
-          for (const entry of evictedEntries) {
+          for (let entryIndex = 0; entryIndex < evictedEntries.length; entryIndex += 1) {
+            const entry = evictedEntries[entryIndex]
             if (disposed || token.cancelled || !hasDispatchLease(coordDb, dispatchLease)) return
             const heldWork = entry?.work
             if (!heldWork || typeof heldWork.workId !== 'string' || heldWork.workId === '') continue
@@ -1872,7 +1992,11 @@ export function install(rt) {
             try {
               current = coordDb.getWork(workId)
             } catch (error) {
-              if (isWriteLeaseLossError(error) || isSqliteBusyError(error)) return
+              if (isWriteLeaseLossError(error)) return
+              if (isSqliteBusyError(error)) {
+                scheduleRemainingOnBusy(entryIndex)
+                return
+              }
               warnPersistenceError(rt, `reading evicted held work ${workId} on ${sessionId}`, error, { disposed })
               continue
             }
@@ -1904,14 +2028,23 @@ export function install(rt) {
 
             const { dead: d2Dead, terminal: d2Terminal } = classifyD2(d2Status)
             if (d2Dead || d2Terminal) {
-              await reconcileEvictedWithD2(workId, heldWork, current, d2Status, entry)
+              const recStatus = await reconcileEvictedWithD2(workId, heldWork, current, d2Status, entry)
+              if (recStatus === 'stopped') return
+              if (recStatus === 'busy') {
+                scheduleRemainingOnBusy(entryIndex)
+                return
+              }
               continue
             }
 
             try {
               current = coordDb.getWork(workId)
             } catch (error) {
-              if (isWriteLeaseLossError(error) || isSqliteBusyError(error)) return
+              if (isWriteLeaseLossError(error)) return
+              if (isSqliteBusyError(error)) {
+                scheduleRemainingOnBusy(entryIndex)
+                return
+              }
               warnPersistenceError(rt, `re-reading evicted held work ${workId} on ${sessionId}`, error, { disposed })
               continue
             }
@@ -1939,7 +2072,11 @@ export function install(rt) {
               try {
                 current = coordDb.getWork(workId)
               } catch (error) {
-                if (isWriteLeaseLossError(error) || isSqliteBusyError(error)) return
+                if (isWriteLeaseLossError(error)) return
+                if (isSqliteBusyError(error)) {
+                  scheduleRemainingOnBusy(entryIndex)
+                  return
+                }
                 warnPersistenceError(rt, `re-reading evicted held work ${workId} after inbox sweep on ${sessionId}`, error, { disposed })
                 continue
               }
@@ -1971,13 +2108,22 @@ export function install(rt) {
                   if (d2Recheck !== undefined) d2Status = d2Recheck
                   const rechecked = classifyD2(d2Status)
                   if (rechecked.dead || rechecked.terminal) {
-                    await reconcileEvictedWithD2(workId, heldWork, current, d2Status, entry)
+                    const recStatus = await reconcileEvictedWithD2(workId, heldWork, current, d2Status, entry)
+                    if (recStatus === 'stopped') return
+                    if (recStatus === 'busy') {
+                      scheduleRemainingOnBusy(entryIndex)
+                      return
+                    }
                     continue
                   }
                   try {
                     current = coordDb.getWork(workId)
                   } catch (error) {
-                    if (isWriteLeaseLossError(error) || isSqliteBusyError(error)) return
+                    if (isWriteLeaseLossError(error)) return
+                    if (isSqliteBusyError(error)) {
+                      scheduleRemainingOnBusy(entryIndex)
+                      return
+                    }
                     continue
                   }
                   if (!matchesEvictedRow(current, heldWork)) continue
@@ -2017,7 +2163,11 @@ export function install(rt) {
                 })
               })
             } catch (error) {
-              if (isWriteLeaseLossError(error) || isSqliteBusyError(error) || isStopped(coordDb)) return
+              if (isWriteLeaseLossError(error) || isStopped(coordDb)) return
+              if (isSqliteBusyError(error)) {
+                scheduleRemainingOnBusy(entryIndex)
+                return
+              }
               warnPersistenceError(rt, `pausing evicted held work ${workId} on ${sessionId}`, error, { disposed })
               continue
             }
@@ -2111,6 +2261,9 @@ export function install(rt) {
     if (evictedByWork.size > 0 && !disposed) {
       scheduleReleasedHeldAdoptionReconciliation(sessionId, [...evictedByWork.values()])
     }
+    if (!disposed) {
+      rt.flushDeferredSessionRelease?.(sessionId, { deferMicrotask: deferPostTurnCleanup })
+    }
   }
 
   const releaseSessionState = (sessionId, { agent, reason } = {}) => {
@@ -2119,6 +2272,7 @@ export function install(rt) {
     if (reason === 'idle-unload') return
 
     unarchivingSessions.delete(sessionId)
+    clearUnarchivedHeldRetriesForSession(sessionId)
     invalidateSessionGeneration(sessionId)
     const liveAgent = agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId)
     const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
@@ -2246,120 +2400,321 @@ export function install(rt) {
     finalizeDeferredSessionRelease(sessionId, { releaseReason: reason ?? 'released' })
   }
 
-  async function recoverUnarchivedHeldWork(sessionId, work, sessionGuard) {
+  function clearUnarchivedHeldRetry(workId) {
+    const entry = unarchivedHeldRetryState.get(workId)
+    if (entry === undefined) return
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    unarchivedHeldRetryState.delete(workId)
+  }
+
+  function clearUnarchivedHeldRetriesForSession(sessionId) {
+    for (const [workId, entry] of unarchivedHeldRetryState.entries()) {
+      if (entry.sessionId === sessionId) {
+        if (entry.timer !== undefined) clearTimeout(entry.timer)
+        unarchivedHeldRetryState.delete(workId)
+      }
+    }
+  }
+
+  function scheduleUnarchivedHeldRetry(sessionId, workId) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return
+    if (isSessionKnownArchived(sessionId)) {
+      clearUnarchivedHeldRetry(workId)
+      return
+    }
+    const prev = unarchivedHeldRetryState.get(workId)
+    if (prev?.timer !== undefined) clearTimeout(prev.timer)
+    const attempts = (prev?.attempts ?? 0) + 1
+    const initialMs = Math.max(10, Number(rt.schedulerRetryInitialMs) || SCHEDULER_RETRY_INITIAL_MS)
+    const maxMs = Math.max(initialMs, Number(rt.schedulerRetryMaxMs) || SCHEDULER_RETRY_MAX_MS)
+    const delayMs = Math.min(initialMs * (2 ** Math.min(attempts - 1, 6)), maxMs)
+    const entry = {
+      sessionId,
+      attempts,
+      nextRetryAt: Date.now() + delayMs,
+      timer: undefined,
+    }
+    unarchivedHeldRetryState.set(workId, entry)
+    if (attempts <= 6) {
+      const timer = setTimeout(() => {
+        if (entry.timer === timer) entry.timer = undefined
+        if (disposed || unarchivedHeldRetryState.get(workId) !== entry) return
+        if (isSessionKnownArchived(sessionId)) {
+          clearUnarchivedHeldRetry(workId)
+          return
+        }
+        let coordDb
+        try {
+          coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) return
+          if (isSqliteBusyError(error)) scheduleUnarchivedHeldRetry(sessionId, workId)
+          return
+        }
+        if (!coordDb || isStopped(coordDb) || coordDb.readonly) return
+        let current
+        try {
+          current = coordDb.getWork(workId)
+        } catch (error) {
+          if (isSqliteBusyError(error)) scheduleUnarchivedHeldRetry(sessionId, workId)
+          return
+        }
+        if (!current || current.status !== 'needs_verification'
+          || current.pauseReason !== 'session_released_while_held'
+          || current.pauseDetail?.sessionId !== sessionId) {
+          clearUnarchivedHeldRetry(workId)
+          return
+        }
+        const retryGuard = acquireSessionGeneration(sessionId)
+        void recoverUnarchivedHeldWork(sessionId, current, retryGuard)
+          .catch((error) => {
+            if (!disposed && !isWriteLeaseLossError(error)) {
+              warnPersistenceError(rt, `retrying held work ${workId} recovery on unarchived ${sessionId}`, error, { disposed })
+            }
+          })
+          .finally(() => { retryGuard.release() })
+      }, delayMs)
+      timer.unref?.()
+      entry.timer = timer
+    }
+  }
+
+  function recoverUnarchivedHeldWork(sessionId, work, sessionGuard) {
     const workId = work?.workId
     const deliveryKey = work?.pauseDetail?.deliveryKey ?? work?.activeDeliveryKey
-    if (typeof workId !== 'string' || workId === '' || typeof deliveryKey !== 'string' || deliveryKey === '') return
-    const dispatchLease = rt.teamWriteLease?.()
-    let coordDb
-    try {
-      coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
-    } catch (error) {
-      if (isWriteLeaseLossError(error)) return
-      throw error
+    if (typeof workId !== 'string' || workId === '' || typeof deliveryKey !== 'string' || deliveryKey === '') {
+      return Promise.resolve('skipped')
     }
-    if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return
-    const matchesPausedHeld = (row) => (
-      row !== undefined
-      && row.status === 'needs_verification'
-      && row.pauseReason === 'session_released_while_held'
-      && row.pauseDetail?.sessionId === sessionId
-      && (row.pauseDetail?.deliveryKey ?? row.activeDeliveryKey) === deliveryKey
-    )
-    if (!matchesPausedHeld(coordDb.getWork(workId))) return
-
-    let safeToResume = false
-    let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-    if (agent === undefined && typeof rt.resolveAgent === 'function') {
+    const existing = inFlightUnarchivedHeldRecoveries.get(workId)
+    if (existing !== undefined) return existing
+    const run = (async () => {
+      const dispatchLease = rt.teamWriteLease?.()
+      let coordDb
       try {
-        agent = await boundedDispatchStage(
-          Promise.resolve().then(() => rt.resolveAgent(sessionId, {
-            activationTimeoutMs: activationTimeoutMs(),
-            activationCancelTimeoutMs: activationCancelTimeoutMs(),
-          })),
-          'session activation',
-          sessionId,
-          activationTimeoutMs(),
-        )
+        coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
       } catch (error) {
-        if (!disposed && sessionGuard.isValid() && !isWriteLeaseLossError(error)) {
-          warnPersistenceError(rt, `hydrating unarchived session ${sessionId} for held work ${workId}`, error, { disposed })
+        if (isWriteLeaseLossError(error)) return 'stopped'
+        if (isSqliteBusyError(error)) {
+          scheduleUnarchivedHeldRetry(sessionId, workId)
+          return 'retryable'
         }
-        return
+        throw error
       }
-    }
-    if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return
-    if (!matchesPausedHeld(coordDb.getWork(workId))) return
-
-    const inboxRes = await removeAndFlushParkedInboxDelivery(sessionId, agent, deliveryKey, {
-      isStillValid: () => sessionGuard.isValid(),
-      logContext: `flushing removed parked inbox entry on unarchived ${sessionId} for ${workId}`,
-    })
-    if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return
-
-    if (inboxRes.status === 'removed_and_flushed') {
-      safeToResume = true
-    } else if (inboxRes.status === 'remove_failed' || inboxRes.status === 'flush_failed') {
-      return
-    } else if (hasDeliveryStatusBackend(sessionId)) {
-      let status
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
+      const matchesPausedHeld = (row) => (
+        row !== undefined
+        && row.status === 'needs_verification'
+        && row.pauseReason === 'session_released_while_held'
+        && row.pauseDetail?.sessionId === sessionId
+        && (row.pauseDetail?.deliveryKey ?? row.activeDeliveryKey) === deliveryKey
+      )
+      let currentRow
       try {
-        status = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: deliveryKey }, activationTimeoutMs())
-      } catch {
-        return
-      }
-      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return
-      const unconsumed = (status?.status === 'not_found' && status?.truncated !== true)
-        || ((status?.status === 'aborted' || status?.status === 'failed') && status?.consumed === false)
-      if (unconsumed) {
-        // When an earlier archive sweep removed the inbox entry in memory but failed to flush
-        // it to disk (`flushFailed` / in-memory `aborted` cancel), ensure the session log is
-        // flushed before resuming so a fresh delivery key cannot race an unflushed removal.
-        if (agent?.session !== undefined && (status?.status === 'aborted' || status?.status === 'failed' || work.pauseDetail?.flushFailed === true)) {
-          let flushed
-          try {
-            flushed = await boundedDispatchStage(
-              () => ctx.sessions?.flush?.(agent.session),
-              'session flush',
-              sessionId,
-              flushTimeoutMs(),
-            )
-          } catch (error) {
-            if (!disposed && sessionGuard.isValid() && !isWriteLeaseLossError(error)) {
-              warnPersistenceError(rt, `flushing unarchived session ${sessionId} before resuming held work ${workId}`, error, { disposed })
-            }
-            return
-          }
-          if (flushed === false || !sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return
+        currentRow = coordDb.getWork(workId)
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return 'stopped'
+        if (isSqliteBusyError(error)) {
+          scheduleUnarchivedHeldRetry(sessionId, workId)
+          return 'retryable'
         }
+        throw error
+      }
+      if (!matchesPausedHeld(currentRow)) {
+        clearUnarchivedHeldRetry(workId)
+        return 'terminal'
+      }
+
+      let safeToResume = false
+      let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      if (agent === undefined && typeof rt.resolveAgent === 'function') {
+        try {
+          agent = await boundedDispatchStage(
+            Promise.resolve().then(() => rt.resolveAgent(sessionId, {
+              activationTimeoutMs: activationTimeoutMs(),
+              activationCancelTimeoutMs: activationCancelTimeoutMs(),
+            })),
+            'session activation',
+            sessionId,
+            activationTimeoutMs(),
+          )
+        } catch (error) {
+          if (!disposed && sessionGuard.isValid() && !isWriteLeaseLossError(error)) {
+            warnPersistenceError(rt, `hydrating unarchived session ${sessionId} for held work ${workId}`, error, { disposed })
+            if (!(isNotFoundSessionError(error) && error?.archived !== true)) {
+              scheduleUnarchivedHeldRetry(sessionId, workId)
+              return 'retryable'
+            }
+          }
+          return 'skipped'
+        }
+      }
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
+      try {
+        currentRow = coordDb.getWork(workId)
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return 'stopped'
+        if (isSqliteBusyError(error)) {
+          scheduleUnarchivedHeldRetry(sessionId, workId)
+          return 'retryable'
+        }
+        throw error
+      }
+      if (!matchesPausedHeld(currentRow)) {
+        clearUnarchivedHeldRetry(workId)
+        return 'terminal'
+      }
+
+      const inboxRes = await removeAndFlushParkedInboxDelivery(sessionId, agent, deliveryKey, {
+        isStillValid: () => sessionGuard.isValid(),
+        logContext: `flushing removed parked inbox entry on unarchived ${sessionId} for ${workId}`,
+        flushPendingIfMissing: currentRow.pauseDetail?.flushFailed === true,
+      })
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
+
+      if (inboxRes.status === 'removed_and_flushed') {
+        safeToResume = true
+      } else if (inboxRes.status === 'remove_failed' || inboxRes.status === 'flush_failed') {
+        scheduleUnarchivedHeldRetry(sessionId, workId)
+        return 'retryable'
+      } else if (hasDeliveryStatusBackend(sessionId)) {
+        let status
+        try {
+          status = await queryDeliveryStatusCancellable(sessionId, { idempotencyKey: deliveryKey }, activationTimeoutMs())
+        } catch {
+          scheduleUnarchivedHeldRetry(sessionId, workId)
+          return 'retryable'
+        }
+        if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
+        const unconsumed = (status?.status === 'not_found' && status?.truncated !== true)
+          || ((status?.status === 'aborted' || status?.status === 'failed') && status?.consumed === false)
+        if (unconsumed) {
+          // When an earlier archive sweep removed the inbox entry in memory but failed to flush
+          // it to disk (`flushFailed` / in-memory `aborted` cancel), ensure the session log is
+          // flushed before resuming so a fresh delivery key cannot race an unflushed removal.
+          const sessionsSvc = serviceOf(ctx, 'sessions')
+          if (agent?.session !== undefined
+            && typeof sessionsSvc?.flush === 'function'
+            && !inboxRes.flushedPending
+            && (status?.status === 'aborted' || status?.status === 'failed' || currentRow.pauseDetail?.flushFailed === true)) {
+            let flushed
+            try {
+              flushed = await boundedDispatchStage(
+                () => sessionsSvc.flush(agent.session),
+                'session flush',
+                sessionId,
+                flushTimeoutMs(),
+              )
+            } catch (error) {
+              if (!disposed && sessionGuard.isValid() && !isWriteLeaseLossError(error)) {
+                warnPersistenceError(rt, `flushing unarchived session ${sessionId} before resuming held work ${workId}`, error, { disposed })
+              }
+              scheduleUnarchivedHeldRetry(sessionId, workId)
+              return 'retryable'
+            }
+            if (flushed === false) {
+              scheduleUnarchivedHeldRetry(sessionId, workId)
+              return 'retryable'
+            }
+            if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
+          }
+          safeToResume = true
+        }
+      } else if (currentRow.pauseDetail?.inboxRemoved === true || (currentRow.pauseDetail?.flushFailed === true && inboxRes.flushedPending === true)) {
         safeToResume = true
       }
-    } else if (work.pauseDetail?.inboxRemoved === true) {
-      safeToResume = true
-    }
 
-    if (!safeToResume || !sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease)) return
-    let resumed
-    try {
-      resumed = coordDb.transaction(() => {
-        if (!sessionGuard.isValid() || !matchesPausedHeld(coordDb.getWork(workId))) return undefined
-        return coordDb.resumeWork(workId, {
-          resumeChain: false,
-          resetProgress: false,
-          reason: 'session_unarchived',
+      if (!safeToResume) {
+        clearUnarchivedHeldRetry(workId)
+        return 'skipped'
+      }
+      if (!sessionGuard.isValid() || !hasDispatchLease(coordDb, dispatchLease) || isSessionKnownArchived(sessionId)) return 'skipped'
+      let resumed
+      try {
+        resumed = coordDb.transaction(() => {
+          if (!sessionGuard.isValid() || !matchesPausedHeld(coordDb.getWork(workId))) return undefined
+          return coordDb.resumeWork(workId, {
+            resumeChain: false,
+            resetProgress: false,
+            reason: 'session_unarchived',
+          })
         })
-      })
-    } catch (error) {
-      if (isWriteLeaseLossError(error) || isStopped(coordDb)) return
-      throw error
+      } catch (error) {
+        if (isWriteLeaseLossError(error) || isStopped(coordDb)) return 'stopped'
+        if (isSqliteBusyError(error)) {
+          scheduleUnarchivedHeldRetry(sessionId, workId)
+          return 'retryable'
+        }
+        throw error
+      }
+      clearUnarchivedHeldRetry(workId)
+      if (resumed?.queuedWorkIds?.includes(workId) && sessionGuard.isValid()) {
+        kickSchedulerSafe({ workId })
+        return 'resumed'
+      }
+      return 'terminal'
+    })().finally(() => {
+      if (inFlightUnarchivedHeldRecoveries.get(workId) === run) {
+        inFlightUnarchivedHeldRecoveries.delete(workId)
+      }
+    })
+    inFlightUnarchivedHeldRecoveries.set(workId, run)
+    return run
+  }
+
+  function recoverUnarchivedHeldWorks({ coordDb: passedDb, force = false } = {}) {
+    if (disposed || rt.readOnly?.() !== undefined) return { launched: 0, pending: 0, promise: Promise.resolve([]) }
+    const coordDb = passedDb ?? (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb)
+    if (!coordDb || isStopped(coordDb) || coordDb.readonly) return { launched: 0, pending: 0, promise: Promise.resolve([]) }
+    const pausedWorks = coordDb.listWorks({ statuses: ['needs_verification'], limit: null })
+    const now = Date.now()
+    const hasRegistry = ctx.workspaceRegistry?.archivedSessionIds !== undefined
+    const tasks = []
+    let launched = 0
+    let pending = 0
+    for (const work of pausedWorks) {
+      if (!work || work.pauseReason !== 'session_released_while_held') continue
+      if (isGroupRelayStrandedWork(work) || isExcludedStrandedWork(work)) continue
+      const heldSid = work.pauseDetail?.sessionId
+      if (typeof heldSid !== 'string' || heldSid === '') continue
+      if (isSessionKnownArchived(heldSid)) {
+        clearUnarchivedHeldRetry(work.workId)
+        continue
+      }
+      const releaseReason = work.pauseDetail?.releaseReason
+      const archivePaused = releaseReason === undefined || releaseReason === 'archived' || releaseReason === 'task-archived'
+      const retry = unarchivedHeldRetryState.get(work.workId)
+      if (retry === undefined && !(archivePaused && hasRegistry)) continue
+      if (inFlightUnarchivedHeldRecoveries.has(work.workId)) {
+        pending += 1
+        continue
+      }
+      if (isWorkDispatching(work.workId) || pendingAttachWorks.has(work.workId) || stoppingWorkIds.has(work.workId)) continue
+      if (!force && retry !== undefined && retry.nextRetryAt > now) {
+        pending += 1
+        continue
+      }
+      const childGuard = acquireSessionGeneration(heldSid)
+      launched += 1
+      tasks.push(
+        recoverUnarchivedHeldWork(heldSid, work, childGuard)
+          .catch((error) => {
+            if (!disposed && !isWriteLeaseLossError(error)) {
+              warnPersistenceError(rt, `recovering held work ${work.workId} on unarchived ${heldSid}`, error, { disposed })
+            }
+          })
+          .finally(() => { childGuard.release() }),
+      )
     }
-    if (resumed?.queuedWorkIds?.includes(workId) && sessionGuard.isValid()) {
-      kickSchedulerSafe({ workId })
+    return {
+      launched,
+      pending,
+      promise: tasks.length > 0 ? Promise.allSettled(tasks) : Promise.resolve([]),
     }
   }
 
   function recoverSessionAfterUnarchive(sessionId, sessionGuard) {
     try {
+      pruneStaleUnarchivingSessions()
       if (disposed || !sessionGuard.isValid() || rt.readOnly?.() !== undefined) return
       let coordDb
       try {
@@ -2400,9 +2755,11 @@ export function install(rt) {
       }
 
       let shouldKick = false
+      let hasPendingContinuations = false
       for (const work of works) {
         if (!sessionGuard.isValid()) return
         if (!work || isGroupRelayStrandedWork(work) || isExcludedStrandedWork(work)) continue
+        if (pendingContinuationsOf(work).length > 0) hasPendingContinuations = true
         if (work.status === 'running' && typeof work.activeDeliveryKey === 'string' && work.activeDeliveryKey !== '') {
           if (isWorkDispatching(work.workId) || adoptionRecoveryProtects(work.workId, coordDb) || pendingAttachWorks.has(work.workId) || stoppingWorkIds.has(work.workId)) continue
           if (activeWorkClaims.get(work.workId) === sessionId && isSessionTurnLive(sessionId)) continue
@@ -2416,6 +2773,7 @@ export function install(rt) {
         if (work.status === 'needs_verification'
           && work.pauseReason === 'session_released_while_held'
           && work.pauseDetail?.sessionId === sessionId) {
+          clearUnarchivedHeldRetry(work.workId)
           const childGuard = acquireSessionGeneration(sessionId)
           void recoverUnarchivedHeldWork(sessionId, work, childGuard)
             .catch((error) => {
@@ -2430,25 +2788,33 @@ export function install(rt) {
           shouldKick = true
         }
       }
+      if (hasPendingContinuations && sessionGuard.isValid()) scanPendingDirectContinuationsSafe()
       if (shouldKick && sessionGuard.isValid()) kickSchedulerSafe()
     } finally {
+      pruneStaleUnarchivingSessions()
       sessionGuard.release()
     }
   }
 
   const offSessionReleased = rt.onSessionReleased?.((sessionId, info) => {
     releaseSessionState(sessionId, info)
-  })
+  }, { beforeSiblings: true })
   const offSessionUnarchiving = rt.onSessionUnarchiving?.((sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     const archivedNow = ctx.workspaceRegistry?.archivedSessionIds
-    const registryArchivedNow = (typeof archivedNow?.has === 'function' && archivedNow.has(sessionId))
-      || (Array.isArray(archivedNow) && archivedNow.includes(sessionId))
-    if (registryArchivedNow) unarchivingSessions.set(sessionId, archivedNow)
-    else unarchivingSessions.delete(sessionId)
+    pruneStaleUnarchivingSessions(archivedNow)
+    if (archivedNow !== null && typeof archivedNow === 'object' && registryContainsArchived(archivedNow, sessionId)) {
+      if (unarchivingSessions.size >= 256 && !unarchivingSessions.has(sessionId)) {
+        unarchivingSessions.delete(unarchivingSessions.keys().next().value)
+      }
+      unarchivingSessions.set(sessionId, new WeakRef(archivedNow))
+    } else {
+      unarchivingSessions.delete(sessionId)
+    }
     deferredReleaseSessions.delete(sessionId)
     deferredEvictedHeldAdoptions.delete(sessionId)
     cancelPendingReleaseReconciles(sessionId)
+    clearUnarchivedHeldRetriesForSession(sessionId)
     const preWakeEntries = inFlightPreWakeAdoptions.get(sessionId)
     if (preWakeEntries !== undefined) {
       for (const entry of preWakeEntries) {
@@ -2463,6 +2829,16 @@ export function install(rt) {
   const offInboxClaimed = ctx.on?.('agent/inbox/claimed', ({ agent, message, turn } = {}) => {
     const sid = agent?.id ?? agent?.session?.id
     if (typeof sid !== 'string' || sid === '') return
+    if (typeof rt.isTeamSession === 'function'
+      && !rt.isTeamSession(sid)
+      && !activeClaims.has(sid)
+      && !heldAdoptions.has(sid)
+      && !deferredReleaseSessions.has(sid)
+      && !inFlightPreWakeAdoptions.has(sid)
+      && typeof message?.source?.coordWorkId !== 'string'
+      && message?.source?.kind !== SOURCE_KIND) {
+      return
+    }
     const keys = deliveryEvidenceKeys(message?.source)
     const active = activeClaims.get(sid)
     if (matchesActiveRetryDelivery(message?.source, active) && !keys.includes(message.source.coordDeliveryKey)) {
@@ -2475,7 +2851,10 @@ export function install(rt) {
     }
     const turnKey = Number.isInteger(turn) ? turn : -1
     let byTurn = claimedInboxEvidence.get(sid)
-    if (byTurn === undefined) claimedInboxEvidence.set(sid, byTurn = new Map())
+    if (byTurn === undefined) {
+      if (claimedInboxEvidence.size >= 512) claimedInboxEvidence.delete(claimedInboxEvidence.keys().next().value)
+      claimedInboxEvidence.set(sid, byTurn = new Map())
+    }
     let set = byTurn.get(turnKey)
     if (set === undefined) byTurn.set(turnKey, set = new Set())
     for (const key of keys) set.add(key)
@@ -2493,6 +2872,7 @@ export function install(rt) {
   })
   const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId === 'string' && sessionId !== '') unarchivingSessions.delete(sessionId)
+    pruneStaleUnarchivingSessions()
     invalidateSessionNoteEventCache(sessionId)
   })
 
@@ -4560,13 +4940,19 @@ export function install(rt) {
 
   const collectBusySessions = () => {
     const busy = new Set()
+    let dbBusy = false
     for (const sid of [...activeClaims.keys()]) {
+      if (dbBusy) {
+        busy.add(sid)
+        continue
+      }
       try {
         if (pruneStaleActiveClaim(sid) !== undefined) busy.add(sid)
       } catch (error) {
         if (isWriteLeaseLossError(error)) throw error
         warnPersistenceError(rt, `checking active claim on ${sid}`, error, { disposed })
         busy.add(sid)
+        if (isSqliteBusyError(error)) dbBusy = true
       }
     }
     for (const sid of Object.keys(rt.state?.switching ?? {})) {
@@ -5026,7 +5412,7 @@ export function install(rt) {
     pendingContinuationFlushes.set(flushKey, run)
   }
   const continuationTerminal = work => work === undefined || work.status === 'done' || work.status === 'failed' || work.status === 'stopped'
-  const releaseUncommittedClaim = (coordDb, active, { sessionId, dispatchLease } = {}) => {
+  const releaseUncommittedClaim = (coordDb, active, { sessionId, dispatchLease, allowAlreadyClaimedSqlRelease = false } = {}) => {
     if (!active) return
     const record = active.claimRecord ?? active
     const leaseHeld = hasDispatchLease(coordDb, dispatchLease)
@@ -5041,7 +5427,7 @@ export function install(rt) {
       }
     }
 
-    if (active.alreadyClaimed === true) {
+    if (active.alreadyClaimed === true && !allowAlreadyClaimedSqlRelease) {
       if (!leaseHeld) {
         if (typeof sessionId === 'string' && sessionId !== '') {
           releaseClaimRecord(sessionId, record)
@@ -5060,7 +5446,11 @@ export function install(rt) {
     if (leaseHeld) {
       try {
         const work = coordDb.getWork(active.workId)
-        if (work?.status === 'running' && work.claimToken === active.claimToken && work.activeDeliveryKey === active.deliveryKey) {
+        const unstartedForAlreadyClaimed = active.alreadyClaimed !== true || work?.activeTurn == null
+        if (work?.status === 'running'
+          && work.claimToken === active.claimToken
+          && work.activeDeliveryKey === active.deliveryKey
+          && unstartedForAlreadyClaimed) {
           coordDb.yieldWork({
             workId: active.workId,
             claimToken: active.claimToken,
@@ -5308,8 +5698,18 @@ export function install(rt) {
       const claimRecord = claim.claimRecord ?? claim
       const sessionGuard = acquireSessionGeneration(targetSessionId)
       const releaseReleasedContinuationBeforeSend = () => {
-        releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-        if (claim.alreadyClaimed === true || !hasDispatchLease(coordDb, dispatchLease)) {
+        const canReleaseSqlClaim = claim.alreadyClaimed !== true
+          || (claim.reusedInMemory !== true
+            && item.state !== 'enqueued'
+            && !hasOpenTurnDeliveryEvidence(targetSessionId, claim.deliveryKey)
+            && !hasOpenClaimedInboxEvidence(targetSessionId, claim.deliveryKey)
+            && !isDeliveryQueuedInLiveInbox(targetSessionId, claimRecord))
+        releaseUncommittedClaim(coordDb, claim, {
+          sessionId: targetSessionId,
+          dispatchLease,
+          allowAlreadyClaimedSqlRelease: canReleaseSqlClaim,
+        })
+        if (!canReleaseSqlClaim || !hasDispatchLease(coordDb, dispatchLease)) {
           return { sent: false, held: true, status: 'session_released' }
         }
         try {
@@ -5334,8 +5734,15 @@ export function install(rt) {
             && latestLiveSessionId !== ''
             && latestLiveSessionId !== targetSessionId
             && !isSessionDispatchBlockedBySwitch(latestLiveSessionId)
-          if (stillNeedsPump && hasLiveUnblockedSuccessor) {
-            rescanKey = latestItem.idempotencyKey
+          if (stillNeedsPump) {
+            if (hasLiveUnblockedSuccessor) {
+              rescanKey = latestItem.idempotencyKey
+            } else if (typeof latestLiveSessionId === 'string'
+              && latestLiveSessionId !== ''
+              && latestLiveSessionId !== targetSessionId
+              && !isSessionSamePartStalled(latestLiveSessionId)) {
+              schedulePendingContinuationRetry()
+            }
           }
         } catch (error) {
           if (!isWriteLeaseLossError(error)) {
@@ -5466,9 +5873,12 @@ export function install(rt) {
           if (!sendAttempted) {
             claimRecord.verifyingSend = false
             if (ownsCreatedClaim) claimRecord.admitted = false
+            if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
+              releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
+              return { sent: false, held: false, stopped: true }
+            }
+            if (!sessionGuard.isValid()) return releaseReleasedContinuationBeforeSend()
             releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-            if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) return { sent: false, held: false, stopped: true }
-            if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released' }
             if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
             return { sent: false, held: true, error }
           }
@@ -6439,6 +6849,14 @@ export function install(rt) {
   // external wait across BOTH the claim's session and the work's current session) while
   // unread waking inbox input (e.g. an `answer_work` reply) sits waiting with zero
   // blocking required waits (#2947).
+  const conservativeBusyCount = () => {
+    const busy = new Set(activeClaims.keys())
+    for (const sid of Object.keys(rt.state?.switching ?? {})) {
+      if (isSessionDispatchBlockedBySwitch(sid)) busy.add(sid)
+    }
+    return busy.size
+  }
+
   const recoverStrandedRunningWork = (workId, { reason = 'stranded_running_requeue' } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof workId !== 'string' || workId === '') {
       return { requeued: false, reason: 'stopped' }
@@ -6776,6 +7194,7 @@ export function install(rt) {
                   detail: {
                     sessionId: querySid,
                     deliveryKey: snapshot.activeDeliveryKey,
+                    releaseReason: 'archived',
                     deliveryStatus: 'queued',
                     ...(inboxRemoved ? { inboxRemoved: true } : {}),
                     ...(flushFailed ? { flushFailed: true } : {}),
@@ -6794,6 +7213,46 @@ export function install(rt) {
             return { requeued: false, reason: 'claim_changed' }
           }
           const liveAgentForQueued = serviceOf(ctx, 'agents')?.get?.(querySid)
+          if (liveAgentForQueued !== undefined && hasUnflushedRemovedInboxKey(liveAgentForQueued, snapshot.activeDeliveryKey)) {
+            const inboxRes = await removeAndFlushParkedInboxDelivery(querySid, liveAgentForQueued, snapshot.activeDeliveryKey, {
+              claim: claimFromWork(latest),
+              isStillValid: () => !isSessionKnownArchived(querySid),
+              logContext: `flushing pending removed parked inbox entry on ${querySid} for ${workId}`,
+            })
+            checked = revalidatePostAwait()
+            if (!checked.ok) return checked.result
+            latestDb = checked.db
+            latest = checked.work
+            currentClaimSid = checked.claimSid
+            currentSids = checked.candidateSids
+            if (inboxRes.status === 'flush_failed') {
+              return { requeued: false, reason: 'inbox_flush_failed' }
+            }
+            if (inboxRes.status === 'removed_and_flushed'
+              && !isSessionKnownArchived(querySid)
+              && typeof latestDb.reconcileDeliveryStatus === 'function') {
+              const requeued = latestDb.transaction(() => {
+                const current = latestDb.getWork(workId)
+                if (!current || current.status !== 'running'
+                  || current.claimToken !== snapshot.claimToken
+                  || current.activeDeliveryKey !== snapshot.activeDeliveryKey) {
+                  return { action: 'stale_snapshot' }
+                }
+                return latestDb.reconcileDeliveryStatus({
+                  workId,
+                  deliveryStatus: { status: 'not_found', consumed: false },
+                  autoSettle: true,
+                  expectedClaimToken: snapshot.claimToken,
+                  expectedDeliveryKey: snapshot.activeDeliveryKey,
+                })
+              })
+              if (requeued?.action === 'requeue' || requeued?.work?.status === 'queued') {
+                releaseAllWorkClaims(workId, currentSids)
+                if (shouldKick) kickSchedulerSafe({ workId })
+                return { requeued: true, action: 'requeue', reason: 'requeue', work: requeued.work }
+              }
+            }
+          }
           if (liveAgentForQueued !== undefined && liveAgentForQueued.status !== 'running' && activeClaims.get(querySid) === undefined) {
             const adoption = await adoptActiveDelivery(latest, querySid, status)
             if (adoption?.woken === true) {
@@ -7016,6 +7475,26 @@ export function install(rt) {
           }
           return { requeued: false, reason: 'claim_changed' }
         }
+        const liveAgentForDead = serviceOf(ctx, 'agents')?.get?.(querySid)
+        if (liveAgentForDead !== undefined && hasUnflushedRemovedInboxKey(liveAgentForDead, snapshot.activeDeliveryKey)) {
+          const flushRes = await removeAndFlushParkedInboxDelivery(querySid, liveAgentForDead, snapshot.activeDeliveryKey, {
+            claim: claimFromWork(latest),
+            isStillValid: () => !isSessionKnownArchived(querySid),
+            logContext: `flushing pending removed inbox entry before requeuing ${workId} on ${querySid}`,
+          })
+          checked = revalidatePostAwait()
+          if (!checked.ok) return checked.result
+          latestDb = checked.db
+          latest = checked.work
+          currentClaimSid = checked.claimSid
+          currentSids = checked.candidateSids
+          if (flushRes.status === 'flush_failed') {
+            return { requeued: false, reason: 'inbox_flush_failed' }
+          }
+          if (isSessionKnownArchived(querySid)) {
+            return { requeued: false, reason: 'session_archived' }
+          }
+        }
         let rec
         try {
           rec = latestDb.requeueStrandedRunningWork(workId, { reason, afterClaimedOnly: false })
@@ -7152,7 +7631,7 @@ export function install(rt) {
       if (isSqliteBusyError(error)) {
         warnPersistenceError(rt, 'runtime coordination reconcile', error, { disposed })
         if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
-        return { swept: 0, kicked: false, busy: true }
+        return { swept: 0, kicked: false, busy: true, busyCount: conservativeBusyCount() }
       }
       throw error
     }
@@ -7160,13 +7639,19 @@ export function install(rt) {
     if (busyOpenError !== undefined) {
       warnPersistenceError(rt, 'runtime coordination reconcile', busyOpenError, { disposed })
       if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
-      return { swept: 0, kicked: false, busy: true }
+      return { swept: 0, kicked: false, busy: true, busyCount: conservativeBusyCount() }
     }
     if (isStopped(coordDb)) return { swept: 0, kicked: false }
+    pruneStaleUnarchivingSessions()
     try {
       restoreTransientRetries()
     } catch (error) {
       if (isWriteLeaseLossError(error)) return { swept: 0, kicked: false }
+      if (isSqliteBusyError(error)) {
+        warnPersistenceError(rt, 'restoring transient retries during scheduler reconcile', error, { disposed })
+        if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+        return { swept: 0, kicked: false, busy: true, busyCount: conservativeBusyCount() }
+      }
       warnPersistenceError(rt, 'restoring transient retries during scheduler reconcile', error, { disposed })
     }
     for (const sessionId of Array.from(heldAdoptions.keys())) {
@@ -7192,6 +7677,11 @@ export function install(rt) {
         runningWorks = coordDb.listWorks({ statuses: ['running'], limit: null })
       } catch (error) {
         if (isWriteLeaseLossError(error)) return { swept: recoveredRunning, kicked: false }
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, 'listing running works during scheduler reconcile', error, { disposed })
+          if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+          return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
+        }
         warnPersistenceError(rt, 'listing running works during scheduler reconcile', error, { disposed })
       }
       for (const work of runningWorks) {
@@ -7219,8 +7709,24 @@ export function install(rt) {
           }
         } catch (error) {
           if (isWriteLeaseLossError(error)) return { swept: recoveredRunning, kicked: false }
+          if (isSqliteBusyError(error)) {
+            warnPersistenceError(rt, `recovering stranded running work ${work.workId} during scheduler reconcile`, error, { disposed })
+            if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+            return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
+          }
           warnPersistenceError(rt, `recovering stranded running work ${work.workId} during scheduler reconcile`, error, { disposed })
         }
+      }
+      try {
+        recoverUnarchivedHeldWorks({ coordDb })
+      } catch (error) {
+        if (isWriteLeaseLossError(error)) return { swept: recoveredRunning, kicked: false }
+        if (isSqliteBusyError(error)) {
+          warnPersistenceError(rt, 'recovering unarchived held works during scheduler reconcile', error, { disposed })
+          if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
+          return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
+        }
+        warnPersistenceError(rt, 'recovering unarchived held works during scheduler reconcile', error, { disposed })
       }
     }
     let busySessionIds
@@ -7231,7 +7737,7 @@ export function install(rt) {
       if (isSqliteBusyError(error)) {
         warnPersistenceError(rt, 'collecting busy sessions during scheduler reconcile', error, { disposed })
         if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
-        return { swept: recoveredRunning, kicked: false, busy: true }
+        return { swept: recoveredRunning, kicked: false, busy: true, busyCount: conservativeBusyCount() }
       }
       throw error
     }
@@ -7245,7 +7751,7 @@ export function install(rt) {
         }
         if (isSqliteBusyError(error)) {
           if (kick) scheduleRetryIfReady({ madeProgress: false, forceRetry: true })
-          return { swept: recoveredRunning, kicked: false, busy: true }
+          return { swept: recoveredRunning, kicked: false, busy: true, busyCount: busySessionIds.size }
         }
         return { swept: recoveredRunning, kicked: false }
       }
@@ -7304,6 +7810,8 @@ export function install(rt) {
               && pendingStrandedVerifications.size === 0
               && heldAdoptions.size === 0
               && adoptionRecoveryClaims.size === 0
+              && inFlightUnarchivedHeldRecoveries.size === 0
+              && unarchivedHeldRetryState.size === 0
             if (quiet) {
               quietReconcileTicks += 1
               if (quietReconcileTicks >= 3) {
@@ -7786,13 +8294,13 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      if (!sendAttempted && !sessionGuard.isValid()) {
+      if (!sendAttempted && (!sessionGuard.isValid() || error?.archived === true || isSessionKnownArchived(sessionId))) {
         return reconcileRetiredDispatchBeforeSend()
       }
       rt.warn?.('ds-bot: dispatching work %s to %s failed: %s', work.workId, sessionId, error?.message ?? error)
       onError?.(work.workId, error)
 
-      if (work.kind !== 'foreground' && (isNotFoundSessionError(error) || error?.code === 'bot/unknown')) {
+      if (work.kind !== 'foreground' && ((isNotFoundSessionError(error) && error?.archived !== true) || error?.code === 'bot/unknown')) {
         claimRecord.verifyingSend = false
         claimRecord.admitted = false
         releaseClaimRecord(sessionId, claimRecord)
@@ -9980,8 +10488,16 @@ export function install(rt) {
     deferredEvictedHeldAdoptions.clear()
     inFlightPreWakeAdoptions.clear()
     unarchivingSessions.clear()
+    inFlightUnarchivedHeldRecoveries.clear()
+    for (const entry of unarchivedHeldRetryState.values()) {
+      if (entry.timer !== undefined) clearTimeout(entry.timer)
+    }
+    unarchivedHeldRetryState.clear()
     for (const tokens of pendingReleaseReconciles.values()) {
-      for (const token of tokens) token.cancelled = true
+      for (const token of tokens) {
+        token.cancelled = true
+        if (token.timer !== undefined) clearTimeout(token.timer)
+      }
     }
     pendingReleaseReconciles.clear()
     clearRetryTimer()
@@ -10249,17 +10765,20 @@ export function install(rt) {
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     try {
       const works = coordDb.listWorks({ limit: 500 }).filter(w => w.sessionId === fromSessionId)
-      if (works.length > 0) {
-        coordDb.transaction(() => {
-          for (const w of works) {
-            try {
+      for (const w of works) {
+        try {
+          if (typeof coordDb.transaction === 'function') {
+            coordDb.transaction(() => {
               coordDb.rebindSession(w.workId, toSessionId)
-            } catch (error) {
-              if (isWriteLeaseLossError(error)) throw error
-              warnPersistenceError(rt, `rebinding silent notes for ${w.workId} from ${fromSessionId} to ${toSessionId}`, error, { disposed })
-            }
+            })
+          } else {
+            coordDb.rebindSession(w.workId, toSessionId)
           }
-        })
+        } catch (error) {
+          if (isWriteLeaseLossError(error)) throw error
+          warnPersistenceError(rt, `rebinding silent notes for ${w.workId} from ${fromSessionId} to ${toSessionId}`, error, { disposed })
+          if (isSqliteBusyError(error)) break
+        }
       }
     } catch (error) {
       warnPersistenceError(rt, `moving silent notes from ${fromSessionId} to ${toSessionId}`, error, { disposed })
@@ -10305,6 +10824,8 @@ export function install(rt) {
     dshCapabilities,
     kickScheduler,
     reconcileScheduler,
+    recoverUnarchivedHeldWorks,
+    isSessionReleaseDeferred: sessionId => typeof sessionId === 'string' && deferredReleaseSessions.has(sessionId),
     recoverStrandedRunningWork,
     recoverStrandedRunningWorkAsync,
     isPendingAttachWork: workId => pendingAttachWorks.has(workId),
