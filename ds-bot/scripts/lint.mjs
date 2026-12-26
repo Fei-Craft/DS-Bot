@@ -30,12 +30,14 @@ const VALUE_FLAGS = new Set([
   '--ignore-path', '--ignore-pattern', '--threads',
   '-A', '--allow', '-W', '--warn', '-D', '--deny',
 ])
-let hasPositionalTarget = false
+const positionalTargets = []
 const appForwardArgs = []
 for (let i = 0; i < extraArgs.length; i += 1) {
   const arg = extraArgs[i]
   if (arg === '--') {
-    if (i + 1 < extraArgs.length) hasPositionalTarget = true
+    for (let j = i + 1; j < extraArgs.length; j += 1) {
+      positionalTargets.push(resolve(extraArgs[j]))
+    }
     break
   }
   if (arg.startsWith('-')) {
@@ -48,9 +50,10 @@ for (let i = 0; i < extraArgs.length; i += 1) {
     }
     if (takesValue) i += 1
   } else {
-    hasPositionalTarget = true
+    positionalTargets.push(resolve(arg))
   }
 }
+const hasPositionalTarget = positionalTargets.length > 0
 
 if (!appOnly && !mobileOnly) {
   const result = spawnSync(
@@ -65,9 +68,10 @@ if (!appOnly && !mobileOnly) {
 // Enforce react/rules-of-hooks on desktop React components (`app/ui/src/`) as well as `ds-bot/src/client/`.
 const appUiSrc = join(plugin, '..', 'app', 'ui', 'src')
 if (existsSync(appUiSrc) && (appOnly || (!mobileOnly && !hasPositionalTarget))) {
+  const appTargets = hasPositionalTarget ? positionalTargets : [appUiSrc]
   const appHooks = spawnSync(
     process.execPath,
-    [bin, '-A', 'all', '--react-plugin', '-D', 'react/rules-of-hooks', ...appForwardArgs, appUiSrc],
+    [bin, '-A', 'all', '--react-plugin', '-D', 'react/rules-of-hooks', ...appForwardArgs, ...appTargets],
     { cwd: plugin, stdio: 'inherit' },
   )
   if (appHooks.error) console.error(`lint(app/ui): ${appHooks.error.message}`)
@@ -79,7 +83,9 @@ const mobileRoot = join(plugin, '..', 'mobile')
 const mobileSrc = join(mobileRoot, 'src')
 const mobileApp = join(mobileRoot, 'App.tsx')
 if (existsSync(mobileSrc) && (mobileOnly || (!appOnly && !hasPositionalTarget))) {
-  const mobileTargets = existsSync(mobileApp) ? [mobileSrc, mobileApp] : [mobileSrc]
+  const mobileTargets = hasPositionalTarget
+    ? positionalTargets
+    : (existsSync(mobileApp) ? [mobileSrc, mobileApp] : [mobileSrc])
   const mobileHooks = spawnSync(
     process.execPath,
     [
